@@ -100,8 +100,8 @@ Egress proxy:
 
 - One CA per host VM. sbxr generates it when it creates the host VM and deletes it with the host VM. Host VMs never share a CA, so a certificate from one host VM's CA is not trusted in another host VM.
 - The private CA key stays on the physical host. sbxr stores it in the OS keychain and falls back to a `0600` file in the state directory.
-- The egress proxy decrypts TLS only for domains that have a credential rule. It classifies other TLS by SNI and by the DNS answers it served.
-- When SNI and the HTTP `Host` header differ on a decrypted connection, deny the connection.
+- The egress proxy decrypts TLS only for domains that have a credential rule. For TLS passthrough, it applies domain rules per connection using visible SNI, the destination IP, and the DNS answers it served to that host VM. Requests within an allowed encrypted connection can reach other origins served by the same endpoint.
+- Before injecting a credential, check every decrypted request against the credential domain and TLS SNI. Deny the connection if the request names a different host. For HTTP/2, check `:authority` and reject a conflicting `Host` header.
 
 CA trust in containers:
 
@@ -157,9 +157,10 @@ Operations:
 
 - Each host VM gets small default CPU and memory. The user can change them per host VM.
 - The data disk is sparse, has a size cap, and returns freed space to the physical host. `sbxr` shows disk usage.
-- Root image updates are explicit (`sbxr host upgrade`). An upgrade keeps images, volumes, and other Docker data. sbxr warns when the installed sbxr release bundles a newer root image than a host VM runs. This check is local and makes no network calls.
+- Root image updates are explicit (`sbxr host upgrade`). An upgrade keeps the host VM's machine ID, images, volumes, and other Docker data. In `/etc`, local edits and deletions survive an upgrade, and untouched files pick up new defaults. sbxr warns when the installed sbxr release bundles a newer root image than a host VM runs. This check is local and makes no network calls.
 - Physical host sleep, resume, and network changes need no host VM restart. The guest clock resyncs, and DNS and egress keep working.
 - Shut down a host VM only when it is really idle. Idle means no running containers, builds, exec or attach sessions, open Docker API connections (including event and log streams), and open connections on published ports for the whole timeout.
+- Keep the physical host's Docker API listener open through host VM shutdown and wake. Serialize start and stop decisions per host VM so requests queued during shutdown share one wake.
 - The guest agent reports guest-side activity. The daemon reports physical-host-side activity. When either signal is missing or unclear, the host VM stays up.
 - `sbxr host status` shows why a host VM is not idle and when it will shut down.
 - A local audit log records allowed and denied connections and credential injections. The user can query it with `sbxr`. It never contains real secret values.
@@ -218,7 +219,7 @@ Tests:
 - CA isolation tests check that a container in one host VM rejects a certificate from another host VM's CA.
 - Build trust tests use the embedded builder and a `docker-container` builder, with cache disabled. A passthrough domain works without the CA. A credential-rule domain fails without the build secret and works with it, for curl, Node, and Python Requests. Exported layers, image config, and provenance do not contain the CA bundle.
 - Idle tests check that each activity in Operations keeps the host VM up past the timeout, and that a truly idle host VM shuts down.
-- Memory and wake-time tests write a JSON result on every run.
+- Starting in Phase A, measure memory growth with repeated paired VM-off and idle VM-on samples on a quiet physical host. Report the variation alongside the measured growth. Memory and wake-time tests write a JSON result on every run.
 
 Earlier findings. Treat them as leads to verify, not facts, because upstream projects change:
 
