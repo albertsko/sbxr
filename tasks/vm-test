@@ -42,7 +42,7 @@ expect guest-log "${docker[@]}" logs "$container"
 expect guest-exec "${docker[@]}" exec "$container" echo guest-exec
 port="$("${docker[@]}" inspect --format '{{(index (index .NetworkSettings.Ports "80/tcp") 0).HostPort}}' "$container")"
 for addr in 127.0.0.1 '[::1]'; do
-	[[ "$(curl --noproxy '*' --retry 8 --retry-connrefused --retry-delay 1 --max-time 10 -gfsS "http://$addr:$port/")" == ready ]]
+	[[ "$(curl --noproxy '*' --retry 8 --retry-all-errors --retry-delay 1 --max-time 10 -gfsS "http://$addr:$port/")" == ready ]]
 done
 "${docker[@]}" compose -p "$project" -f "$work/compose.yaml" down --timeout 1
 cat >"$work/Dockerfile" <<'DOCKER'

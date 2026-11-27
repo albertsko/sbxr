@@ -32,7 +32,7 @@ fi
 
 server="$("${first[@]}" run -d --rm -p 80 busybox:1.37 sh -ec 'echo isolated-service >/tmp/index.html; exec httpd -f -p 80 -h /tmp')"
 port="$("${first[@]}" inspect --format '{{(index (index .NetworkSettings.Ports "80/tcp") 0).HostPort}}' "$server")"
-body="$(curl --noproxy '*' --retry 10 --retry-connrefused --retry-delay 1 --max-time 10 -fsS "http://127.0.0.1:$port/")"
+body="$(curl --noproxy '*' --retry 10 --retry-all-errors --retry-delay 1 --max-time 10 -fsS "http://127.0.0.1:$port/")"
 [[ "$body" == isolated-service ]]
 # Use the second VM's own gateway to check the physical loopback boundary.
 # shellcheck disable=SC2016
