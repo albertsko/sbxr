@@ -1,0 +1,6 @@
+{
+  "default-runtime": "sbxr",
+  "runtimes": {
+    "sbxr": {"runtimeType": "io.containerd.sbxr.v2"}
+  }
+}

@@ -15,4 +15,4 @@ linux-amd64 | linux-arm64) libs=(runtime/libkrun.so runtime/libkrunfw.so.5) ;;
 	exit 1
 	;;
 esac
-tar -cf "$target/bundle.tar" -C bin sbxr-vmm runtime/kernel runtime/initrd runtime/root.raw.gz runtime/data.raw.gz runtime/release "${libs[@]}" runtime/libkrun.LICENSE runtime/LICENSE-GPL-2.0-only runtime/LICENSE-LGPL-2.1-only
+tar -cf "$target/bundle.tar" -C bin sbxr-vmm runtime/kernel runtime/initrd runtime/workload.initrd runtime/root.raw.gz runtime/data.raw.gz runtime/release "${libs[@]}" runtime/libkrun.LICENSE runtime/LICENSE-GPL-2.0-only runtime/LICENSE-LGPL-2.1-only

@@ -1,4 +1,4 @@
-// Package vm starts a host VM in a dedicated worker process.
+// Package vm starts a Linux VM in a dedicated worker process.
 package vm
 
 import (
@@ -7,14 +7,48 @@ import (
 	"runtime"
 	"syscall"
 
-	"github.com/albertsko/sbxr/internal/protocol"
-
 	"github.com/ebitengine/purego"
 )
 
-// Boot opens a raw disk and starts Ubuntu. libkrun exits the worker on guest shutdown.
-func Boot(library, kernel, initrd, disk, data, console, socket, egress, ports string, cpus uint8, memory uint32, shares []protocol.Share) error {
-	handle, err := purego.Dlopen(library, purego.RTLD_NOW|purego.RTLD_LOCAL)
+// Config describes the devices and boot assets of one physical-host VM worker.
+type Config struct {
+	Library     string
+	Kernel      string
+	Initrd      string
+	CommandLine string
+	Console     string
+	CPUs        uint8
+	MemoryMiB   uint32
+	Network     bool
+	Disks       []Disk
+	Sockets     []Socket
+	Shares      []Share
+}
+
+// Disk attaches one host-owned block image.
+type Disk struct {
+	ID       string
+	Path     string
+	ReadOnly bool
+}
+
+// Socket maps a guest vsock port to a host Unix socket.
+type Socket struct {
+	Port         uint32
+	Path         string
+	GuestListens bool
+}
+
+// Share attaches a directory with a guest-visible virtiofs tag.
+type Share struct {
+	Tag      string
+	Path     string
+	ReadOnly bool
+}
+
+// Boot enters libkrun. The worker exits when the guest shuts down.
+func Boot(spec Config) error {
+	handle, err := purego.Dlopen(spec.Library, purego.RTLD_NOW|purego.RTLD_LOCAL)
 	if err != nil {
 		return fmt.Errorf("load libkrun: %w", err)
 	}
@@ -57,7 +91,7 @@ func Boot(library, kernel, initrd, disk, data, console, socket, egress, ports st
 	}
 
 	ctx := uint32(id) //nolint:gosec // Negative results returned above.
-	if err := result("configure VM", config(ctx, cpus, memory)); err != nil {
+	if err := result("configure VM", config(ctx, spec.CPUs, spec.MemoryMiB)); err != nil {
 		return err
 	}
 
@@ -71,46 +105,40 @@ func Boot(library, kernel, initrd, disk, data, console, socket, egress, ports st
 		return err
 	}
 
-	mac := [6]byte{2, 0, 0, 0, 0, 2}
-	if err := result("attach isolated virtio network", addNet(ctx, nil, 3, &mac[0], 0, 0)); err != nil {
-		return err
+	if spec.Network {
+		mac := [6]byte{2, 0, 0, 0, 0, 2}
+		if err := result("attach isolated virtio network", addNet(ctx, nil, 3, &mac[0], 0, 0)); err != nil {
+			return err
+		}
 	}
 
 	if err := result("add vsock without socket impersonation", addVSock(ctx, 0)); err != nil {
 		return err
 	}
 
-	if err := result("expose guest Docker socket", addPort(ctx, 2375, socket, true)); err != nil {
-		return err
-	}
-
-	if err := result("forward published ports", addPort(ctx, 2377, ports, true)); err != nil {
-		return err
-	}
-
-	if err := result("connect guest egress to host proxy", addPort(ctx, 3128, egress, false)); err != nil {
-		return err
+	for _, socket := range spec.Sockets {
+		if err := result("attach vsock port", addPort(ctx, socket.Port, socket.Path, socket.GuestListens)); err != nil {
+			return err
+		}
 	}
 
 	if err := result("disable implicit init", disableInit(ctx)); err != nil {
 		return err
 	}
 
-	if err := result("attach raw root disk", addDisk(ctx, "root", disk, false)); err != nil {
-		return err
-	}
-
-	if err := result("attach Docker data disk", addDisk(ctx, "data", data, false)); err != nil {
-		return err
-	}
-
-	for i, share := range shares {
-		if err := result("add project share", addShare(ctx, fmt.Sprintf("sbxr%d", i), share.Path, 0, share.ReadOnly)); err != nil {
+	for _, disk := range spec.Disks {
+		if err := result("attach disk "+disk.ID, addDisk(ctx, disk.ID, disk.Path, disk.ReadOnly)); err != nil {
 			return err
 		}
 	}
 
-	if err := result("configure console", setConsole(ctx, console)); err != nil {
+	for _, share := range spec.Shares {
+		if err := result("attach share "+share.Tag, addShare(ctx, share.Tag, share.Path, 0, share.ReadOnly)); err != nil {
+			return err
+		}
+	}
+
+	if err := result("configure console", setConsole(ctx, spec.Console)); err != nil {
 		return err
 	}
 
@@ -119,20 +147,12 @@ func Boot(library, kernel, initrd, disk, data, console, socket, egress, ports st
 		format = 0 // Uncompressed Linux Image.
 	}
 
-	info, err := os.Stat(initrd)
+	ramdisk, err := initrdPath(spec.Initrd)
 	if err != nil {
-		return fmt.Errorf("inspect initramfs: %w", err)
+		return err
 	}
 
-	var ramdisk *byte
-	if info.Size() > 0 {
-		ramdisk, err = syscall.BytePtrFromString(initrd)
-		if err != nil {
-			return fmt.Errorf("encode initramfs path: %w", err)
-		}
-	}
-
-	if err := result("configure Ubuntu kernel", setKernel(ctx, kernel, format, ramdisk, "console=hvc0 root=/dev/vda rootfstype=ext4 rootwait rw page_reporting.page_reporting_order=4")); err != nil {
+	if err := result("configure Ubuntu kernel", setKernel(ctx, spec.Kernel, format, ramdisk, spec.CommandLine)); err != nil {
 		return err
 	}
 
@@ -145,4 +165,22 @@ func result(operation string, code int32) error {
 	}
 
 	return nil
+}
+
+func initrdPath(path string) (*byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("inspect initramfs: %w", err)
+	}
+
+	if info.Size() == 0 {
+		return nil, nil //nolint:nilnil // libkrun requires NULL for a directly bootable disk.
+	}
+
+	ptr, err := syscall.BytePtrFromString(path)
+	if err != nil {
+		return nil, fmt.Errorf("encode initramfs path: %w", err)
+	}
+
+	return ptr, nil
 }

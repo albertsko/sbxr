@@ -84,7 +84,7 @@ linters:
             - pkg: github.com/albertsko/sbxr/internal/guest
               desc: Keep guest code inside the guest.
         guest:
-          files: ["**/internal/guest/**/*.go", "**/internal/guest/*.go", "**/cmd/sbxr-guest/*.go"]
+          files: ["**/internal/guest/**/*.go", "**/internal/guest/*.go", "**/cmd/sbxr-guest/*.go", "**/cmd/sbxr-workload/*.go", "**/cmd/containerd-shim-sbxr-v2/*.go"]
           deny:
             - pkg: github.com/albertsko/sbxr/internal/host
               desc: Keep physical host code outside the guest.
@@ -117,6 +117,8 @@ linters:
     exhaustruct_v5:
       allow-empty: true
       ignore-patterns:
+        - ^github\.com/hanwen/go-fuse/v2/(fs\.Options|fuse\.MountOptions)$
+        - ^github\.com/vishvananda/netlink\.Route$
         - ^github\.com/spf13/cobra\.Command$
         - ^syscall\.SysProcAttr$
         - ^net\.Dialer$

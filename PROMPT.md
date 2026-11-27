@@ -6,7 +6,7 @@ sbxr is a Go project. Stage 1 is a polished local product. Stage 2 (Kubernetes) 
 
 The main Stage 1 user is a developer who runs AI coding agents and other untrusted code in Docker. Defaults favor safety.
 
-1. A local CLI (`sbxr`) and one per-user daemon on macOS arm64, Linux amd64, and Linux arm64. The daemon runs real Docker (`dockerd` and `runc`) inside an isolated Ubuntu 26.04 LTS libkrun microVM. Containers run as plain `runc` containers in that VM. There is no VM per container. The user reaches the VM through `docker context`.
+1. A local CLI (`sbxr`) and one per-user daemon on macOS arm64, Linux amd64, and Linux arm64. The daemon runs real Docker Engine inside a named Ubuntu 26.04 LTS libkrun microVM. Docker uses the sbxr containerd shim by default. The shim asks the physical-host daemon to boot one sibling microVM per container. Docker owns images, volumes, networks and container lifecycle. The user reaches the VM through `docker context`.
 2. Multiple host VMs: each host VM has a name, its own Docker context, credential authority, and egress policy.
 3. Credentials through a MITM (man-in-the-middle) proxy on the physical host, like smolvm (https://github.com/smol-machines/smolvm). Real secret values and private CA keys stay on the physical host. A guest gets only placeholders and the public CA certificate it needs. Stage 1 injects HTTP API tokens (for example `Authorization` headers). Real values come from the OS keychain (macOS Keychain, Linux Secret Service) or from references to environment variables. Document which process resolves environment variable references.
 4. Egress control per host VM. The user allows or denies destinations by domain (for example `example.com` and `*.example.com`) and by IP range (for example `203.0.113.0/24`). Rules match domains and IP ranges only, not URL paths. The policy covers all traffic that leaves the host VM, including image pulls by `dockerd`. A new host VM denies all egress except an editable preset: name resolution through sbxr on the physical host, Docker Hub, and common image registries.
@@ -28,7 +28,8 @@ Terms:
 
 - Physical host: the Mac or Linux machine.
 - Host VM: the Ubuntu VM that runs `dockerd`. Each host VM has one Docker context.
-- Guest: everything that runs inside a host VM.
+- Workload VM: a sibling VM running a Docker container.
+- Guest: software inside either VM.
 
 Language and dependencies:
 

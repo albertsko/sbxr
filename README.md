@@ -1,6 +1,15 @@
 # sbxr
 
-Run Docker workloads in a named Ubuntu 26.04 LTS microVM on your machine. Each host VM has its own Docker Engine, disk, project shares, egress policy, and credential authority. The physical host runs one daemon for your user. Each VM uses libkrun with HVF on Apple Silicon or KVM on Linux. [VM worker](internal/host/vm/boot.go)
+Run each Docker container in its own microVM on your machine. A named Ubuntu 26.04 LTS host VM runs Docker Engine. Each host VM has its own Docker Engine, disk, project shares, egress policy, and credential authority. The physical host runs one daemon for your user. Each VM uses libkrun with HVF on Apple Silicon or KVM on Linux. [VM worker](internal/host/vm/boot.go)
+
+## How Docker runs a container
+
+1. Select the named host's Docker context. Docker Engine in that VM owns images, writable layers, named volumes, and Docker networks. The default runtime is `sbxr`. [Engine configuration](packaging/guest/daemon.json)
+2. The containerd shim requests a sibling VM from the physical-host daemon. The daemon selects its kernel, memory limit and devices. Both VMs run on the physical host. The workload VM boots a small initramfs and starts the OCI process with `crun`. The boot configuration is independent of Docker. [Shim](cmd/containerd-shim-sbxr-v2), [VM configuration](internal/host/vm/boot.go)
+3. Docker resolves each mount source inside the engine VM. When the source is an approved project directory, the daemon attaches that directory directly with virtiofs. Edits appear on the physical host. Docker-managed files, writable layers and named volumes stay on the engine's ext4 disk. The shim serves their live contents to the workload through FUSE. A mounted Docker socket grants access to that engine. [Project devices](internal/host/project_devices.go), [filesystem server](cmd/containerd-shim-sbxr-v2/filesystem_linux.go)
+4. Docker assigns each endpoint, IP address and published port. The shim connects the endpoint to the workload VM. Workloads use the named host's egress policy. Docker's embedded BuildKit runs Dockerfile build steps inside the engine VM. Use `--runtime=runc` for workloads that require the engine's PID or network namespace. Existing named hosts adopt the new default after an explicit OS upgrade. [Networking](cmd/containerd-shim-sbxr-v2/network_linux.go), [upgrade](internal/host/upgrade.go)
+
+On macOS, the Docker data disk is `~/Library/Application Support/sbxr/hosts/<name>/data.raw`. The active Ubuntu disk is `os/root.raw` in the same directory. On Linux, look under `${XDG_CONFIG_HOME:-$HOME/.config}/sbxr/hosts/<name>/`. An approved project directory stays at its original physical path. Set `SBXR_HOME` to a short, absolute directory owned by your user with mode `0700` to isolate test state and sockets. [Path resolution](internal/host/paths.go)
 
 ## Install
 
@@ -127,7 +136,8 @@ mise run ci
 mise run guest-build
 mise run runtime-build
 export PATH="$PWD/bin:$PATH"
-sbxr host create check
+sbxr host create check --share-rw "$PWD"
+mise run vm-siblings check "$PWD"
 mise run vm-test check
 mise run measure check
 ```
@@ -136,7 +146,7 @@ Pull requests exercise the Linux amd64 Docker and isolation suites on a GitHub-h
 
 Run the memory check on an otherwise idle physical host. It samples system-wide memory before boot, after Docker is ready, and after shutdown. On macOS it uses page size times wired pages plus nonnegative anonymous-minus-purgeable pages plus pages occupied by the compressor. On Linux it uses `MemTotal - MemAvailable` from `/proc/meminfo`. Each sample is the median of seven readings. The check subtracts the mean of the two stopped samples from the running sample and times the first Docker version call. The target is 384 MiB and the hard limit is 512 MiB. [Measurement task](tasks/measure)
 
-### Local verification on 2026-11-26
+### Engine-only baseline on 2026-11-26
 
 | Machine                                                | Configured guest | System-wide growth      | Cold Docker wake      |
 | ------------------------------------------------------ | ---------------- | ----------------------- | --------------------- |
@@ -144,3 +154,5 @@ Run the memory check on an otherwise idle physical host. It samples system-wide 
 | Linux arm64 KVM inside a 4 GiB Lima VM on the same Mac | 2 CPUs, 384 MiB  | 316.4 MiB               | 89.809 s              |
 
 Each Mac trial started and ended with the host VM stopped. The Linux figures measure the Lima machine. Native Linux hardware measurements and the three-platform CI run are pending. [Measurement procedure](tasks/measure), [hardware jobs](.github/workflows/vm.yml)
+
+On 2026-11-27 the sibling runtime passed the macOS Docker, storage, credential and isolation suites. The updated engine used 333.2 MiB above the stopped baseline and woke in 4.156 seconds on the M4 Pro. This measurement covers an idle engine with zero running workload VMs. [Sibling checks](tasks/vm-siblings), [workflow checks](tasks/vm-ci), [measurement procedure](tasks/measure)

@@ -150,6 +150,34 @@ func (m *machine) start(ctx context.Context, backend string) error {
 
 	networkCtx, stopNetwork := context.WithCancel(ctx)
 
+	if _, err := os.Stat(filepath.Join(dir, "os", "workload.initrd")); err == nil {
+		path := filepath.Join(m.paths.Run, m.params.Name+".workloads")
+
+		broker, err := listen(path)
+		if err != nil {
+			stopNetwork()
+
+			_ = life.Close()
+
+			return err
+		}
+
+		cmd.Args = append(cmd.Args, "-workloads", path)
+
+		roots, err := openProjects(m.params.Shares)
+		if err != nil {
+			_ = broker.Close()
+
+			stopNetwork()
+
+			_ = life.Close()
+
+			return err
+		}
+
+		go serveWorkloads(networkCtx, broker, filepath.Join(assets, lib), roots, m.paths, m.params)
+	}
+
 	nic, err := network.Start(networkCtx, m.gateway.Flow)
 	if err != nil {
 		stopNetwork()

@@ -36,7 +36,8 @@ body="$(curl --noproxy '*' --retry 10 --retry-connrefused --retry-delay 1 --max-
 [[ "$body" == isolated-service ]]
 # Use the second VM's own gateway to check the physical loopback boundary.
 # shellcheck disable=SC2016
-"${second[@]}" run --rm --privileged --network host alpine:3.22 sh -ec '
+"${second[@]}" run --rm --privileged alpine:3.22 sh -ec '
+    ip route get 192.168.127.1 >/dev/null
     if wget -T 3 -qO /dev/null "http://192.168.127.1:$1/"; then
         echo "cross-VM access to a published port" >&2
         exit 1

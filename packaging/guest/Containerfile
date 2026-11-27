@@ -1,9 +1,13 @@
 FROM docker.io/library/ubuntu:26.04 AS guest
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    systemd-sysv dbus docker.io linux-image-virtual initramfs-tools iproute2 iptables ca-certificates && \
+    systemd-sysv dbus docker.io linux-image-virtual initramfs-tools iproute2 iptables systemd-zram-generator ca-certificates crun cpio qemu-user-binfmt && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
-RUN apt-get update && apt-get install -y --no-install-recommends qemu-user-binfmt && apt-get clean && rm -rf /var/lib/apt/lists/*
-COPY sbxr-guest /usr/local/libexec/sbxr-guest
+COPY sbxr-guest sbxr-workload /usr/local/libexec/
+COPY containerd-shim-sbxr-v2 /usr/local/bin/
+COPY zram-generator.conf /etc/systemd/zram-generator.conf
+COPY daemon.json /etc/docker/daemon.json
+COPY workload-initrd.sh /tmp/workload-initrd.sh
+RUN bash /tmp/workload-initrd.sh && rm /tmp/workload-initrd.sh
 COPY docker-proxy.conf /etc/systemd/system/docker.service.d/proxy.conf
 COPY sbxr-forward.socket sbxr-forward@.service sbxr-proxy.service sbxr-docker.socket sbxr-docker.service /etc/systemd/system/
 RUN systemctl enable sbxr-forward.socket sbxr-proxy.service docker.service sbxr-docker.socket && \

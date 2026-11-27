@@ -2,6 +2,8 @@
 set -euo pipefail
 
 mkdir -p /out
+mv /guest/out/workload.initrd /out/
+rmdir /guest/out
 cp /guest/boot/vmlinuz-* /out/vmlinuz
 # Boot directly when the Ubuntu kernel includes its block transport and root filesystem.
 if grep -qx CONFIG_VIRTIO_BLK=y /guest/boot/config-* && grep -qx CONFIG_EXT4_FS=y /guest/boot/config-* && grep -qx CONFIG_VIRTIO_MMIO=y /guest/boot/config-*; then

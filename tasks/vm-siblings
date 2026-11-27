@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+#MISE description="Check workload kernels, shared mounts and writable image state through a real sbxr Docker context"
+set -euo pipefail
+
+[[ $# == 2 ]] || {
+	echo "usage: mise run vm-siblings HOST WRITABLE-SHARED-DIRECTORY" >&2
+	exit 2
+}
+docker=(docker --context "sbxr-$1")
+work="$(mktemp -d "$(cd -- "$2" && pwd -P)/.sbxr-test.XXXXXXXX")"
+prefix="${work##*/}"
+prefix="sbxr-${prefix#.}"
+first="$prefix-first"
+second="$prefix-second"
+volume="$prefix-data"
+cleanup() {
+	"${docker[@]}" rm -f "$first" "$second" >/dev/null 2>&1 || true
+	"${docker[@]}" volume rm "$volume" >/dev/null 2>&1 || true
+	rm -rf -- "$work"
+}
+trap cleanup EXIT
+
+image=ubuntu:latest
+if message="$("${docker[@]}" run --rm --annotation io.containerd.runc.v2.group=shared "$image" true 2>&1)"; then
+	echo "Docker accepted a shared shim instance" >&2
+	exit 1
+elif [[ "$message" != *"requests a shared shim"* ]]; then
+	echo "$message" >&2
+	exit 1
+fi
+engine_id="$("${docker[@]}" run --rm --runtime=runc "$image" cat /proc/sys/kernel/random/boot_id)"
+"${docker[@]}" volume create "$volume" >/dev/null
+for name in "$first" "$second"; do
+	mode=rw
+	[[ "$name" == "$first" ]] || mode=ro
+	"${docker[@]}" run -d --name "$name" --runtime=sbxr -v "$volume:/data" -v "$work:/project:$mode" "$image" sleep infinity >/dev/null
+done
+
+# Verify the project is attached directly by the physical host.
+# shellcheck disable=SC2016 # awk evaluates the mount fields.
+"${docker[@]}" exec "$first" awk '$2=="/project" && $3=="virtiofs" {found=1} END {exit !found}' /proc/mounts
+one="$("${docker[@]}" exec "$first" cat /proc/sys/kernel/random/boot_id)"
+two="$("${docker[@]}" exec "$second" cat /proc/sys/kernel/random/boot_id)"
+[[ "$one" =~ ^[0-9a-f-]{36}$ && "$two" =~ ^[0-9a-f-]{36}$ && "$engine_id" =~ ^[0-9a-f-]{36}$ ]]
+[[ "$one" != "$two" && "$one" != "$engine_id" && "$two" != "$engine_id" ]]
+echo mac >"$work/from-host"
+"${docker[@]}" exec "$first" sh -ec 'cat /project/from-host >/data/message; echo workload >/project/from-workload; echo private >/writable'
+[[ "$(cat "$work/from-workload")" == workload ]]
+[[ "$("${docker[@]}" exec "$second" cat /data/message)" == mac ]]
+if "${docker[@]}" exec "$second" touch /project/unexpected; then
+	echo "read-only project mount accepted a write" >&2
+	exit 1
+fi
+"${docker[@]}" exec "$first" sh -ec 'flock /data/lock sh -ec "touch /data/locked; while test ! -e /data/release; do sleep 0.1; done"' &
+holder=$!
+# shellcheck disable=SC2016 # The guest shell records the lock result.
+"${docker[@]}" exec "$second" timeout 15 sh -ec 'until test -e /data/locked; do sleep 0.1; done; result=0; flock -n /data/lock true || result=$?; touch /data/release; test "$result" = 1'
+wait "$holder"
+"${docker[@]}" cp "$first:/writable" "$work/copy"
+[[ "$(cat "$work/copy")" == private ]]
+"${docker[@]}" stop "$first" >/dev/null
+"${docker[@]}" start "$first" >/dev/null
+[[ "$("${docker[@]}" exec "$first" cat /writable)" == private ]]
+"${docker[@]}" rm -f "$first" "$second" >/dev/null
+[[ "$("${docker[@]}" run --rm --runtime=sbxr -v "$volume:/data" "$image" cat /data/message)" == mac ]]

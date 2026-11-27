@@ -34,11 +34,34 @@ func Locate() (Paths, error) {
 	}
 
 	p := Paths{State: filepath.Join(config, "sbxr", "hosts"), Run: "/tmp/sbxr-" + strconv.Itoa(os.Getuid()), Bin: filepath.Dir(exe)}
-	if err := os.Mkdir(p.Run, 0o700); err != nil && !os.IsExist(err) {
+
+	if dir := os.Getenv("SBXR_HOME"); dir != "" {
+		if !filepath.IsAbs(dir) {
+			return Paths{}, fmt.Errorf("SBXR_HOME must be absolute")
+		}
+
+		if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // The user selects the private state directory, validated for type, ownership and permissions.
+			return Paths{}, fmt.Errorf("create sbxr home: %w", err)
+		}
+
+		info, err := os.Lstat(dir) //nolint:gosec // The user selects the private state directory, validated for type, ownership and permissions.
+		if err != nil {
+			return Paths{}, fmt.Errorf("inspect sbxr home: %w", err)
+		}
+
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || !info.IsDir() || info.Mode().Perm() != 0o700 || int64(st.Uid) != int64(os.Getuid()) {
+			return Paths{}, fmt.Errorf("SBXR_HOME must be a private directory owned by the current user")
+		}
+
+		p.State, p.Run = filepath.Join(dir, "hosts"), filepath.Join(dir, "run")
+	}
+
+	if err := os.Mkdir(p.Run, 0o700); err != nil && !os.IsExist(err) { //nolint:gosec // The user selects the private state directory, validated for type, ownership and permissions.
 		return Paths{}, fmt.Errorf("create socket directory: %w", err)
 	}
 
-	info, err := os.Lstat(p.Run)
+	info, err := os.Lstat(p.Run) //nolint:gosec // The user selects the private state directory, validated for type, ownership and permissions.
 	if err != nil {
 		return Paths{}, fmt.Errorf("inspect socket directory: %w", err)
 	}

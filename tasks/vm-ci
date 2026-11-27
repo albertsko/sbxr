@@ -6,7 +6,10 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 # The registry issues an anonymous token scoped to pulling this public image.
 SBXR_TEST_PULL_TOKEN="$(curl -fsS 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/alpine:pull' | jq -er .token)"
 export SBXR_TEST_PULL_TOKEN
-bin/sbxr host create ci
+project="$(pwd -P)/bin/vm-test-project"
+mkdir -p "$project"
+bin/sbxr host create ci --share-rw "$project"
+tasks/vm-siblings ci "$project"
 tasks/vm-security security
 tasks/vm-isolation ci security
 bin/sbxr host stop security

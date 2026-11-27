@@ -60,7 +60,7 @@ func installOS(dir, assets string) error {
 
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	for _, name := range []string{"kernel", "initrd"} {
+	for _, name := range []string{"kernel", "initrd", "workload.initrd"} {
 		if err := copyBootAsset(assets, tmp, name); err != nil {
 			return err
 		}
