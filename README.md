@@ -155,4 +155,11 @@ Run the memory check on an otherwise idle physical host. It samples system-wide 
 
 Each Mac trial started and ended with the host VM stopped. The Linux figures measure the Lima machine. Native Linux hardware measurements and the three-platform CI run are pending. [Measurement procedure](tasks/measure), [hardware jobs](.github/workflows/vm.yml)
 
-On 2026-11-27 the sibling runtime passed the macOS Docker, storage, credential and isolation suites. The updated engine used 333.2 MiB above the stopped baseline and woke in 4.156 seconds on the M4 Pro. This measurement covers an idle engine with zero running workload VMs. [Sibling checks](tasks/vm-siblings), [workflow checks](tasks/vm-ci), [measurement procedure](tasks/measure)
+### Sibling runtime verification on 2026-11-27
+
+| Machine                                            | Configured engine | Idle engine growth | Cold Docker wake |
+| -------------------------------------------------- | ----------------- | ------------------ | ---------------- |
+| Physical Apple M4 Pro, macOS 26.7.2                | 2 CPUs, 320 MiB   | 325.1 MiB          | 3.942 s          |
+| Linux arm64 KVM in a 4 GiB Lima VM on the same Mac | 2 CPUs, 384 MiB   | 333.2 MiB          | 86.295 s         |
+
+Both measurements cover the engine with zero running workload VMs. The macOS suite and the Linux checks exercised distinct workload kernels, project mounts, named volumes, credentials, isolation, Compose, image builds, foreign images and Testcontainers with Ryuk. The Linux checks ran in stages on the Lima runner. [Sibling checks](tasks/vm-siblings), [Docker workflows](tasks/vm-test), [measurement procedure](tasks/measure)
