@@ -40,3 +40,22 @@ jobs:
         with:
           path: *go-cache-paths
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
+  linux-vm:
+    name: Linux amd64 Docker workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - name: Prepare the ephemeral Linux builder
+        run: |
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev libcap-ng-dev
+      - run: mise run build
+      - run: mise run guest-build
+      - run: mise run runtime-build
+      - run: mise run vm-ci

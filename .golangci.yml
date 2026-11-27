@@ -14,6 +14,7 @@ linters:
     # Bugs and correctness.
     - bidichk
     - bodyclose
+    - depguard
     - durationcheck
     - errcheck
     - errorlint
@@ -75,6 +76,35 @@ linters:
     - wsl_v5
 
   settings:
+    depguard:
+      rules:
+        host:
+          files: ["**/internal/host/**/*.go", "**/internal/host/*.go", "**/cmd/sbxr/*.go", "**/cmd/sbxr-vmm/*.go"]
+          deny:
+            - pkg: github.com/albertsko/sbxr/internal/guest
+              desc: Keep guest code inside the guest.
+        guest:
+          files: ["**/internal/guest/**/*.go", "**/internal/guest/*.go", "**/cmd/sbxr-guest/*.go"]
+          deny:
+            - pkg: github.com/albertsko/sbxr/internal/host
+              desc: Keep physical host code outside the guest.
+        protocol:
+          files: ["**/internal/protocol/*.go", "**/internal/protocol/**/*.go"]
+          deny:
+            - pkg: github.com/albertsko/sbxr/internal/host
+              desc: Keep the wire protocol independent.
+            - pkg: github.com/albertsko/sbxr/internal/guest
+              desc: Keep the wire protocol independent.
+        testing:
+          files: ["$all"]
+          deny:
+            - pkg: github.com/stretchr/testify/mock
+              desc: Exercise real implementations.
+            - pkg: go.uber.org/mock
+              desc: Exercise real implementations.
+            - pkg: github.com/golang/mock
+              desc: Exercise real implementations.
+
     dupl:
       threshold: 200
 
@@ -86,6 +116,19 @@ linters:
 
     exhaustruct_v5:
       allow-empty: true
+      ignore-patterns:
+        - ^github\.com/spf13/cobra\.Command$
+        - ^syscall\.SysProcAttr$
+        - ^net\.Dialer$
+        - ^golang\.org/x/net/dns/dnsmessage\.(Message|Header|ResourceHeader)$
+        - ^gvisor\.dev/gvisor/pkg/tcpip/stack\.(Options|PacketBufferOptions)$
+        - ^gvisor\.dev/gvisor/pkg/tcpip\.Route$
+        - ^net/http\.(Client|Server|Transport)$
+        - ^net/http/httputil\.ReverseProxy$
+        - ^net/url\.URL$
+        - ^crypto/tls\.(Config|Certificate)$
+        - ^crypto/x509\.Certificate$
+        - ^crypto/x509/pkix\.Name$
 
     gocritic:
       enabled-tags:

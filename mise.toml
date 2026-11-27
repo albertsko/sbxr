@@ -1,6 +1,7 @@
 min_version = "2026.10.14"
 
 [settings]
+activate_aggressive = true
 auto_install = false
 minimum_release_age = "7d"
 
@@ -9,6 +10,8 @@ includes = ["tasks"]
 
 [tools]
 go = "latest"
+uv = "0.13.9"
+
 "github:golangci/golangci-lint" = "2.15.0"
 "github:goreleaser/goreleaser" = "2.20.2"
 "github:jdx/hk" = "2.12.0"

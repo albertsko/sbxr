@@ -4,8 +4,8 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
+flags=(-race -json)
 if [[ -n "${CI:-}" ]]; then
-	exec go test -race -shuffle=on ./... "$@"
+	flags+=(-shuffle=on)
 fi
-
-exec go test -race ./... "$@"
+go test "${flags[@]}" ./... "$@" | go run ./internal/testresult

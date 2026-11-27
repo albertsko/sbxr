@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+#MISE description="Exercise a dedicated sbxr Docker context, Compose, emulation and Testcontainers"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+[[ $# == 1 ]] || {
+	echo "usage: mise run vm-test HOST" >&2
+	exit 2
+}
+name="$1"
+ctx="sbxr-$name"
+docker=(docker --context "$ctx")
+work="$(mktemp -d)"
+project="sbxrtest$$"
+cleanup() {
+	"${docker[@]}" compose -p "$project" -f "$work/compose.yaml" down --timeout 1 >/dev/null
+	rm -rf -- "$work"
+}
+cat >"$work/compose.yaml" <<'YAML'
+services:
+  web:
+    image: busybox:1.37
+    command: [sh, -ec, "echo ready > /tmp/index.html; echo guest-log; exec httpd -f -p 80 -h /tmp"]
+    ports: ["80"]
+YAML
+trap cleanup EXIT
+expect() {
+	local want="$1" got
+	shift
+	got="$("$@")"
+	if [[ "$got" != "$want" ]]; then
+		printf "Expected %s, received %s\n" "$want" "$got" >&2
+		return 1
+	fi
+}
+expect runc "${docker[@]}" info --format '{{.DefaultRuntime}}'
+expect guest-run "${docker[@]}" run --rm alpine:3.22 echo guest-run
+"${docker[@]}" compose -p "$project" -f "$work/compose.yaml" up -d
+container="$("${docker[@]}" compose -p "$project" -f "$work/compose.yaml" ps -q web)"
+expect guest-log "${docker[@]}" logs "$container"
+expect guest-exec "${docker[@]}" exec "$container" echo guest-exec
+port="$("${docker[@]}" inspect --format '{{(index (index .NetworkSettings.Ports "80/tcp") 0).HostPort}}' "$container")"
+for addr in 127.0.0.1 '[::1]'; do
+	[[ "$(curl --noproxy '*' --retry 8 --retry-connrefused --retry-delay 1 --max-time 10 -gfsS "http://$addr:$port/")" == ready ]]
+done
+cat >"$work/Dockerfile" <<'DOCKER'
+FROM alpine:3.22
+RUN echo guest-build >/result
+CMD ["cat","/result"]
+DOCKER
+"${docker[@]}" build -t "$project" "$work"
+expect guest-build "${docker[@]}" run --rm "$project"
+foreign=amd64
+expected=x86_64
+if [[ "$(go env GOARCH)" == amd64 ]]; then
+	foreign=arm64
+	expected=aarch64
+fi
+expect "$expected" "${docker[@]}" run --rm --platform "linux/$foreign" alpine:3.22 uname -m
+
+endpoint="$(docker context inspect "$ctx" --format '{{.Endpoints.docker.Host}}')"
+(cd integration && DOCKER_HOST="$endpoint" TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1 TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock TESTCONTAINERS_RYUK_DISABLED=false go test -json -count=1 ./...) | go run ./internal/testresult

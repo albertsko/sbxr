@@ -1,0 +1,40 @@
+name: Host VM
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: vm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vm:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: darwin, arch: arm64, runner: sbxr-macos-arm64}
+          - {os: linux, arch: amd64, runner: sbxr-linux-amd64}
+          - {os: linux, arch: arm64, runner: sbxr-linux-arm64}
+    runs-on: [self-hosted, "${{ matrix.runner }}"]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+      - run: mise run build
+      - run: mise run guest-build
+      - run: mise run runtime-build
+      - run: mise run vm-ci
+      - run: mise run measure ci
+      - run: mise run bundle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-${{ matrix.os }}-${{ matrix.arch }}
+          path: bin/release/${{ matrix.os }}-${{ matrix.arch }}/bundle.tar
+          if-no-files-found: error
+          compression-level: 0

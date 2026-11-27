@@ -1,0 +1,8 @@
+[Unit]
+Description=Forward a connection to a published port in the host VM
+
+[Service]
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/usr/local/libexec/sbxr-guest forward

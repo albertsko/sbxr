@@ -11,44 +11,33 @@ import (
 func TestRun(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name       string
-		args       []string
-		wantStdout string
-		wantStderr string
-		wantErr    error
-	}{
-		{name: "greeting", args: nil, wantStdout: "Less setup, more Go! 🚀\n", wantStderr: "", wantErr: nil},
-		{name: "version", args: []string{"-version"}, wantStdout: "dev\n", wantStderr: "", wantErr: nil},
-		{name: "help", args: []string{"-h"}, wantStdout: "", wantStderr: "Usage of sbxr", wantErr: nil},
-		{name: "unknown flag", args: []string{"-nope"}, wantStdout: "", wantStderr: "Usage of sbxr", wantErr: errUsage},
-		{name: "extra argument", args: []string{"extra"}, wantStdout: "", wantStderr: "unexpected argument: extra", wantErr: errUsage},
+	for _, args := range [][]string{nil, {"--help"}, {"host", "--help"}} {
+		var stdout, stderr bytes.Buffer
+		if err := run(args, &stdout, &stderr); err != nil {
+			t.Fatal(err)
+		}
+
+		if !strings.Contains(stdout.String(), "host") {
+			t.Fatalf("missing host help for %v: %s", args, stdout.String())
+		}
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	for _, flag := range []string{"-version", "--version"} {
+		var stdout, stderr bytes.Buffer
+		if err := run([]string{flag}, &stdout, &stderr); err != nil {
+			t.Fatal(err)
+		}
 
-			var stdout, stderr bytes.Buffer
+		if stdout.String() != "dev\n" {
+			t.Fatalf("unexpected version %q", stdout.String())
+		}
+	}
 
-			err := run(tt.args, &stdout, &stderr)
-			if !errors.Is(err, tt.wantErr) {
-				t.Fatalf("run(%q) error = %v, want %v", tt.args, err, tt.wantErr)
-			}
-
-			if got := stdout.String(); got != tt.wantStdout {
-				t.Errorf("run(%q) stdout = %q, want %q", tt.args, got, tt.wantStdout)
-			}
-
-			gotStderr := stderr.String()
-			if tt.wantStderr == "" && gotStderr != "" {
-				t.Errorf("run(%q) stderr = %q, want it empty", tt.args, gotStderr)
-			}
-
-			if !strings.Contains(gotStderr, tt.wantStderr) {
-				t.Errorf("run(%q) stderr = %q, want it to contain %q", tt.args, gotStderr, tt.wantStderr)
-			}
-		})
+	for _, args := range [][]string{{"--unknown"}, {"unknown"}, {"host", "create"}} {
+		var stdout, stderr bytes.Buffer
+		if err := run(args, &stdout, &stderr); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
 	}
 }
 

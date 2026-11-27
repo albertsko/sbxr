@@ -4,16 +4,37 @@ builds:
   - main: ./cmd/sbxr
     env:
       - CGO_ENABLED=0
-    goos: [linux, darwin, windows]
+    goos: [linux, darwin]
     goarch: [amd64, arm64]
+    ignore:
+      - goos: darwin
+        goarch: amd64
     flags: [-trimpath]
     ldflags:
       - -s -w -X main.version={{ .Version }}
 archives:
   - formats: [tar.gz]
-    format_overrides:
-      - goos: windows
-        formats: [zip]
+    files:
+      - LICENSE.md
+      - README.md
+      - src: "bin/release/runtime-{{ .Os }}-{{ .Arch }}/sbxr-vmm"
+        strip_parent: true
+      - src: "bin/release/runtime-{{ .Os }}-{{ .Arch }}/runtime/*"
+        dst: runtime
+        strip_parent: true
+homebrew_casks:
+  - name: sbxr
+    binaries: [sbxr]
+    homepage: https://github.com/albertsko/sbxr
+    description: Local Docker host VMs for isolated development
+    dependencies:
+      - formula: docker
+      - formula: docker-compose
+      - formula: docker-buildx
+    repository:
+      owner: albertsko
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
 checksum:
   name_template: checksums.txt
 changelog:

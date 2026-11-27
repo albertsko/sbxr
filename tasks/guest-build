@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Build the native Ubuntu guest disk, kernel and initramfs with Docker BuildKit"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+mkdir -p bin/runtime
+CGO_ENABLED=0 GOOS=linux go build -o bin/runtime/sbxr-guest ./cmd/sbxr-guest
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+cp packaging/guest/* bin/runtime/sbxr-guest "$work/"
+docker build --platform "linux/$(go env GOARCH)" --output type=local,dest=bin/runtime -f "$work/Containerfile" "$work"
+go run ./internal/buildkernel bin/runtime/vmlinuz >bin/runtime/kernel.tmp
+mv bin/runtime/kernel.tmp bin/runtime/kernel
+(cd bin/runtime && shasum -a 256 kernel initrd root.raw.gz | shasum -a 256 | cut -d " " -f 1 >release)

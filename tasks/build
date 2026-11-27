@@ -11,3 +11,8 @@ name="$(_name_of "$(go list -m)")"
 mkdir -p bin
 
 go build -o "bin/$name" "./cmd/$name"
+
+go build -o bin/sbxr-vmm ./cmd/sbxr-vmm
+if [[ "$(uname -s)" == Darwin ]]; then
+	codesign -f -s - --entitlements packaging/hypervisor.plist bin/sbxr-vmm
+fi

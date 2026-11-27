@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+#MISE description="Measure cold wake time and system-wide memory growth for a dedicated idle host VM"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+[[ $# == 1 ]] || {
+	echo "usage: mise run measure HOST" >&2
+	exit 2
+}
+name="$1"
+docker=(docker --context "sbxr-$name")
+used_kib() {
+	if [[ "$(uname -s)" == Darwin ]]; then
+		vm_stat | awk '
+			/page size of/ { page=$8 }
+			/^Pages wired down:/ { wired=$NF; fields++ }
+			/^Anonymous pages:/ { anon=$NF; fields++ }
+			/^Pages purgeable:/ { purgeable=$NF; fields++ }
+			/^Pages occupied by compressor:/ { compressor=$NF; fields++ }
+			END { if (fields!=4 || page<1) exit 1; print (wired+(anon>purgeable?anon-purgeable:0)+compressor)*page/1024 }
+		'
+	else
+		awk '/^MemTotal:/ { total=$2 } /^MemAvailable:/ { available=$2 }
+			END { if (!available || !total) exit 1; print total-available }' /proc/meminfo
+	fi
+}
+median() {
+	for _ in 1 2 3 4 5 6 7; do
+		used_kib
+		sleep 1
+	done | sort -n | sed -n '4p'
+}
+[[ -z "$("${docker[@]}" ps -q)" ]] || {
+	echo "measurement requires a host with no running containers" >&2
+	exit 1
+}
+bin/sbxr host stop "$name" >/dev/null
+sleep 5
+baseline="$(median)"
+start="$(date +%s%N)"
+"${docker[@]}" version --format '{{.Server.Version}}' >/dev/null
+end="$(date +%s%N)"
+sleep 20
+running="$(median)"
+bin/sbxr host list
+bin/sbxr host stop "$name" >/dev/null
+sleep 5
+stopped="$(median)"
+awk -v before="$baseline" -v after="$running" -v stopped="$stopped" -v ms="$(((end - start) / 1000000))" 'BEGIN {
+	growth=(after-(before+stopped)/2)/1024
+	printf "stopped before %.1f MiB, running %.1f MiB, stopped after %.1f MiB, growth %.1f MiB, cold wake %d ms\n",before/1024,after/1024,stopped/1024,growth,ms
+	if (growth<0) { print "System memory decreased during measurement. Repeat on an idle machine."; exit 1 }
+	if (growth>512) { print "Exceeded 512 MiB hard limit"; exit 1 }
+	if (growth>384) { print "Above 384 MiB target"; exit 1 }
+}'

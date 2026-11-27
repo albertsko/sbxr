@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+#MISE description="Verify separate identities, trust roots and Docker storage on two host VMs"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+[[ $# == 2 && "$1" != "$2" ]] || {
+	echo "usage: mise run vm-isolation FIRST-HOST SECOND-HOST" >&2
+	exit 2
+}
+first=(docker --context "sbxr-$1")
+second=(docker --context "sbxr-$2")
+volume="sbxr-isolation-$(date +%s)-$$"
+identity() {
+	"$@" run --rm -v /etc/machine-id:/id:ro -v /usr/local/share/ca-certificates/sbxr.crt:/ca:ro alpine:3.22 sh -ec 'cat /id; sha256sum /ca'
+}
+left="$(identity "${first[@]}")"
+right="$(identity "${second[@]}")"
+[[ "${left%%$'\n'*}" =~ ^[a-f0-9]{32}$ && "${right%%$'\n'*}" =~ ^[a-f0-9]{32}$ ]]
+[[ "${left%%$'\n'*}" != "${right%%$'\n'*}" && "${left#*$'\n'}" != "${right#*$'\n'}" ]]
+"${first[@]}" volume create "$volume" >/dev/null
+server=""
+cleanup() {
+	if [[ -n "$server" ]]; then "${first[@]}" rm -f "$server" >/dev/null; fi
+	"${first[@]}" volume rm "$volume" >/dev/null
+}
+trap cleanup EXIT
+volumes="$("${second[@]}" volume ls --format '{{.Name}}')"
+if grep -Fxq "$volume" <<<"$volumes"; then
+	echo "second Docker Engine can see first host VM's volume" >&2
+	exit 1
+fi
+
+server="$("${first[@]}" run -d --rm -p 80 busybox:1.37 sh -ec 'echo isolated-service >/tmp/index.html; exec httpd -f -p 80 -h /tmp')"
+port="$("${first[@]}" inspect --format '{{(index (index .NetworkSettings.Ports "80/tcp") 0).HostPort}}' "$server")"
+body="$(curl --noproxy '*' --retry 10 --retry-connrefused --retry-delay 1 --max-time 10 -fsS "http://127.0.0.1:$port/")"
+[[ "$body" == isolated-service ]]
+# Use the second VM's own gateway to check the physical loopback boundary.
+# shellcheck disable=SC2016
+"${second[@]}" run --rm --privileged --network host alpine:3.22 sh -ec '
+    if wget -T 3 -qO /dev/null "http://192.168.127.1:$1/"; then
+        echo "cross-VM access to a published port" >&2
+        exit 1
+    fi
+' sh "$port"
+audit="$(bin/sbxr host audit "$2")"
+[[ "$audit" == *"deny destination=\"192.168.127.1\" port=$port"* ]]

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+#MISE description="Stage the verified native worker and guest assets for release"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+os="$(go env GOOS)"
+arch="$(go env GOARCH)"
+target="bin/release/$os-$arch"
+mkdir -p "$target"
+case "$os-$arch" in
+darwin-arm64) libs=(runtime/libkrun.dylib runtime/libkrunfw.5.dylib) ;;
+linux-amd64 | linux-arm64) libs=(runtime/libkrun.so runtime/libkrunfw.so.5) ;;
+*)
+	echo "unsupported release target $os-$arch" >&2
+	exit 1
+	;;
+esac
+tar -cf "$target/bundle.tar" -C bin sbxr-vmm runtime/kernel runtime/initrd runtime/root.raw.gz runtime/data.raw.gz runtime/release "${libs[@]}" runtime/libkrun.LICENSE runtime/LICENSE-GPL-2.0-only runtime/LICENSE-LGPL-2.1-only

@@ -1,0 +1,9 @@
+[Unit]
+Description=Forward the sbxr host VM socket to Docker Engine
+Requires=docker.service
+After=docker.service
+
+[Service]
+StandardError=journal
+ExecStart=/usr/local/libexec/sbxr-guest
+NoNewPrivileges=yes

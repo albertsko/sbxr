@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#MISE description="Build pinned libkrun and libkrunfw for the native host"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+out="$(pwd)/bin/runtime"
+[[ -s "$out/kernel" ]] || {
+	echo "Run mise run guest-build first" >&2
+	exit 1
+}
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+
+fetch() {
+	local project="$1" revision="$2"
+	mkdir "$work/$project"
+	curl -fsSL --retry 3 "https://codeload.github.com/containers/$project/tar.gz/$revision" | tar -xz -C "$work/$project" --strip-components=1
+}
+
+fetch libkrun c4d283c233bc0ae1993c289ec2a1b4da2242f1f8
+fetch libkrunfw b31ee3033103aaabdfef63e3d12a6ada873ace92
+cp "$work/libkrun/LICENSE" "$out/libkrun.LICENSE"
+cp "$work/libkrunfw"/LICENSE-* "$out/"
+os="$(uname -s)"
+kernel_type=Image
+[[ "$(uname -m)" != x86_64 ]] || kernel_type=vmlinux
+lib=libkrun.so
+fw=libkrunfw.so.5
+if [[ "$os" == Darwin ]]; then
+	lib=libkrun.dylib
+	fw=libkrunfw.5.dylib
+fi
+
+cd "$work/libkrun"
+cargo build --locked --release -p libkrun --no-default-features --features blk,net
+install -m 755 "target/release/$lib" "$out/$lib.tmp"
+mv "$out/$lib.tmp" "$out/$lib"
+
+cd "$work/libkrunfw"
+uv run --with pyelftools bin2cbundle.py --os "$os" -t "$kernel_type" "$out/kernel" kernel.c
+cc -fPIC -DABI_VERSION=5 -shared -o "$out/$fw" kernel.c
