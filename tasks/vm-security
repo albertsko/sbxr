@@ -23,7 +23,12 @@ jq '.credentials=[{"domain":"registry-1.docker.io","placeholder":"sbxr-test-plac
 mv "$state/policy.next" "$state/egress.json"
 docker=(docker --context "$ctx")
 gateway="$("${docker[@]}" network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
-probe=("${docker[@]}" run --rm --privileged -v /usr/local/share/ca-certificates/sbxr.crt:/ca.crt:ro curlimages/curl:latest --max-time 15 -sS --cacert /ca.crt --proxy "http://$gateway:3128")
+client="$("${docker[@]}" run -d --rm --privileged -v /usr/local/share/ca-certificates/sbxr.crt:/ca.crt:ro --entrypoint sleep curlimages/curl:latest infinity)"
+cleanup() {
+	"${docker[@]}" rm -f "$client" >/dev/null
+}
+trap cleanup EXIT
+probe=("${docker[@]}" exec "$client" curl --max-time 15 -sS --cacert /ca.crt --proxy "http://$gateway:3128")
 registry=https://registry-1.docker.io/v2/library/alpine/manifests/3.22
 code="$("${probe[@]}" -o /dev/null -w '%{http_code}' "$registry")"
 [[ "$code" == 401 ]]
@@ -48,4 +53,6 @@ code="$("${probe[@]}" -o /dev/null -w '%{http_code}' http://127.0.0.1/)"
 '
 audit="$(bin/sbxr host audit "$name")"
 [[ "$audit" == *'inject destination="registry-1.docker.io"'* && "$audit" == *'deny destination="example.com"'* ]]
+cleanup
+trap - EXIT
 bin/sbxr host stop "$name"
