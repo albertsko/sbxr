@@ -9,7 +9,7 @@ COPY daemon.json /etc/docker/daemon.json
 COPY workload-initrd.sh /tmp/workload-initrd.sh
 RUN bash /tmp/workload-initrd.sh && rm /tmp/workload-initrd.sh
 COPY docker-proxy.conf /etc/systemd/system/docker.service.d/proxy.conf
-COPY sbxr-forward.socket sbxr-forward@.service sbxr-proxy.service sbxr-docker.socket sbxr-docker.service /etc/systemd/system/
+COPY sbxr-forward.socket sbxr-forward.service sbxr-proxy.service sbxr-docker.socket sbxr-docker.service /etc/systemd/system/
 RUN systemctl enable sbxr-forward.socket sbxr-proxy.service docker.service sbxr-docker.socket && \
     rm -f /usr/sbin/policy-rc.d /var/lib/dbus/machine-id && \
     truncate -s 0 /etc/machine-id && ln -s /etc/machine-id /var/lib/dbus/machine-id && \

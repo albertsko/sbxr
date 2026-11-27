@@ -3,7 +3,6 @@ Description=Receive published port connections from the sbxr daemon
 
 [Socket]
 ListenStream=vsock::2377
-Accept=yes
 
 [Install]
 WantedBy=sockets.target

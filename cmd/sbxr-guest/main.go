@@ -1,4 +1,4 @@
-// Command sbxr-guest serves one systemd-activated Docker API stream.
+// Command sbxr-guest serves systemd-activated sockets in the engine VM.
 package main
 
 import (
@@ -13,13 +13,13 @@ import (
 )
 
 func main() {
-	run := relay
+	run := func() error { return serve(relayClient) }
 	if len(os.Args) == 2 && os.Args[1] == "proxy" {
 		run = proxy
 	}
 
 	if len(os.Args) == 2 && os.Args[1] == "forward" {
-		run = forward
+		run = func() error { return serve(forward) }
 	}
 
 	if err := run(); err != nil {
@@ -29,7 +29,7 @@ func main() {
 	}
 }
 
-func relay() error {
+func serve(handle func(net.Conn) error) error {
 	fd := os.NewFile(3, "systemd-vsock")
 
 	l, err := vsock.FileListener(fd)
@@ -44,13 +44,13 @@ func relay() error {
 	for {
 		c, err := l.Accept()
 		if err != nil {
-			return fmt.Errorf("accept Docker client: %w", err)
+			return fmt.Errorf("accept vsock connection: %w", err)
 		}
 
 		go func() {
 			defer func() { _ = c.Close() }()
 
-			if err := relayClient(c); err != nil {
+			if err := handle(c); err != nil {
 				_, _ = fmt.Fprintln(os.Stderr, err)
 			}
 		}()

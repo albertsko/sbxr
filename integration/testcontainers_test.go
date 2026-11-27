@@ -59,17 +59,18 @@ func TestPublishedUDP(t *testing.T) {
 	}
 	for _, host := range []string{"127.0.0.1", "::1"} {
 		t.Run(host, func(t *testing.T) {
+			conn, err := net.DialTimeout("udp", net.JoinHostPort(host, port.Port()), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+
 			until := time.Now().Add(15 * time.Second)
 			for time.Now().Before(until) {
-				conn, err := net.DialTimeout("udp", net.JoinHostPort(host, port.Port()), time.Second)
-				if err != nil {
-					t.Fatal(err)
-				}
 				_ = conn.SetDeadline(time.Now().Add(time.Second))
 				_, err = conn.Write([]byte("published UDP"))
 				var buf [64]byte
 				n, readErr := conn.Read(buf[:])
-				_ = conn.Close()
 				if err == nil && readErr == nil && string(buf[:n]) == "published UDP" {
 					return
 				}

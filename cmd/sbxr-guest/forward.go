@@ -13,9 +13,9 @@ import (
 	"github.com/albertsko/sbxr/internal/protocol/stream"
 )
 
-func forward() error {
+func forward(peer net.Conn) error {
 	var header [2]byte
-	if _, err := io.ReadFull(os.Stdin, header[:]); err != nil {
+	if _, err := io.ReadFull(peer, header[:]); err != nil {
 		return fmt.Errorf("read guest port: %w", err)
 	}
 
@@ -23,13 +23,13 @@ func forward() error {
 	if port == 0 {
 		var action [1]byte
 
-		n, err := io.ReadFull(os.Stdin, action[:])
+		n, err := io.ReadFull(peer, action[:])
 		if err != nil {
 			return fmt.Errorf("read guest action: %w", err)
 		}
 
 		if action[0] == 2 {
-			return forwardUDP()
+			return forwardUDP(peer)
 		}
 
 		if action[0] > 2 {
@@ -65,7 +65,7 @@ func forward() error {
 	defer func() { _ = c.Close() }()
 
 	go func() {
-		if err := stream.Receive(c, os.Stdin); err != nil {
+		if err := stream.Receive(c, peer); err != nil {
 			_ = c.Close()
 			return
 		}
@@ -75,16 +75,16 @@ func forward() error {
 		}
 	}()
 
-	if _, err := io.Copy(os.Stdout, c); err != nil {
+	if _, err := io.Copy(peer, c); err != nil {
 		return fmt.Errorf("read guest port: %w", err)
 	}
 
 	return nil
 }
 
-func forwardUDP() error {
+func forwardUDP(peer net.Conn) error {
 	var port [2]byte
-	if _, err := io.ReadFull(os.Stdin, port[:]); err != nil {
+	if _, err := io.ReadFull(peer, port[:]); err != nil {
 		return fmt.Errorf("read UDP port: %w", err)
 	}
 
@@ -102,7 +102,7 @@ func forwardUDP() error {
 
 		buf := make([]byte, 65535)
 		for {
-			data, err := stream.ReadDatagram(os.Stdin, buf)
+			data, err := stream.ReadDatagram(peer, buf)
 			if err != nil {
 				return
 			}
@@ -120,7 +120,7 @@ func forwardUDP() error {
 			return fmt.Errorf("read guest UDP: %w", err)
 		}
 
-		if err := stream.WriteDatagram(os.Stdout, buf[:n]); err != nil {
+		if err := stream.WriteDatagram(peer, buf[:n]); err != nil {
 			return fmt.Errorf("send UDP reply: %w", err)
 		}
 	}
