@@ -91,6 +91,10 @@ linters:
           files: ["**/internal/proto/**"]
           list-mode: strict
           allow: [$gostd]
+        local-jsonrpc:
+          files: ["**/internal/local/jsonrpc/**"]
+          list-mode: strict
+          allow: [$gostd, github.com/albertsko/sbxr/internal/local/jsonrpc$, github.com/albertsko/sbxr/internal/proto/api$]
         # A trailing $ is an exact match. External test packages import their own package.
         assert:
           files: ["**/internal/assert/**"]
