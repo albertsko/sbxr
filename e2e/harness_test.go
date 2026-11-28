@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -325,6 +326,9 @@ func (s *suite) preloadImages() error {
 
 	for _, locked := range locks {
 		archive := filepath.Join(cache, strings.TrimPrefix(locked.digest, "sha256:")+".tar")
+		if err := verifyArchiveChecksum(archive); err != nil {
+			return fmt.Errorf("verify cached image %s: %w", archive, err)
+		}
 
 		image, loadErr := crane.Load(archive)
 		if loadErr != nil {
@@ -343,6 +347,33 @@ func (s *suite) preloadImages() error {
 		}
 
 		s.images[repository] = locked.repository + ":" + locked.tag
+	}
+
+	return nil
+}
+
+func verifyArchiveChecksum(path string) error {
+	expectedData, err := os.ReadFile(path + ".sha256")
+	if err != nil {
+		return fmt.Errorf("read checksum: %w", err)
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open archive: %w", err)
+	}
+	defer file.Close()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return fmt.Errorf("hash archive: %w", err)
+	}
+
+	expected := strings.TrimSpace(string(expectedData))
+	actual := fmt.Sprintf("%x", hash.Sum(nil))
+
+	if actual != expected {
+		return fmt.Errorf("checksum is %s, want %s", actual, expected)
 	}
 
 	return nil

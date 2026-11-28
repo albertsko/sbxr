@@ -35,20 +35,26 @@ while read -r image tag amd64_digest arm64_digest; do
 	esac
 
 	archive="$cache/${digest#sha256:}.tar"
-	if [[ -s "$archive" ]] && tar -tf "$archive" manifest.json >/dev/null 2>&1; then
+	checksum="$archive.sha256"
+	if [[ -s "$archive" && -s "$checksum" ]] &&
+		tar -tf "$archive" manifest.json >/dev/null 2>&1 &&
+		[[ "$(shasum -a 256 "$archive" | awk '{print $1}')" == "$(<"$checksum")" ]]; then
 		continue
 	fi
 
 	source_ref="$image@$digest"
 	tagged_ref="$image:$tag"
 	tmp="$archive.tmp.$$"
-	trap 'rm -f -- "$tmp"' EXIT
+	checksum_tmp="$checksum.tmp.$$"
+	trap 'rm -f -- "$tmp" "$checksum_tmp"' EXIT
 
 	timeout 5m docker pull --platform "linux/$arch" "$source_ref" >&2
 	docker tag "$source_ref" "$tagged_ref"
 	timeout 5m docker image save --output "$tmp" "$tagged_ref"
 	tar -tf "$tmp" manifest.json >/dev/null
 	mv -- "$tmp" "$archive"
+	shasum -a 256 "$archive" | awk '{print $1}' >"$checksum_tmp"
+	mv -- "$checksum_tmp" "$checksum"
 	trap - EXIT
 done <e2e/images.lock
 
