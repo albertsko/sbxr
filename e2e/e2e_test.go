@@ -342,7 +342,6 @@ func testTestcontainers(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix://"+dockerSocket)
 	t.Setenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/var/run/docker.sock")
 	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "false")
-	t.Setenv("TESTCONTAINERS_RYUK_CONTAINER_IMAGE", e2eSuite.images[ryukRepository])
 
 	request := testcontainers.ContainerRequest{
 		Image:           e2eSuite.images[helloRepository],
@@ -378,7 +377,9 @@ func testTestcontainers(t *testing.T) {
 	requireHTTPBody(t, "http://127.0.0.1:"+mappedPort.Port()+"/", "Hello world")
 
 	result := e2eSuite.docker(t, e2eSuite.primaryHost, "ps", "--format", "{{.Image}}")
-	if !strings.Contains(result.stdout, e2eSuite.images[ryukRepository]) {
+
+	ryukImage := strings.TrimPrefix(e2eSuite.images[ryukRepository], "docker.io/")
+	if !strings.Contains(result.stdout, ryukImage) {
 		t.Fatalf("Testcontainers Ryuk is not running: %s", result.stdout)
 	}
 
