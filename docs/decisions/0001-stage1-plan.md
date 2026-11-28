@@ -51,6 +51,8 @@ Gates: G2 boot, G3 recovery, G5 hosted KVM. Demo: `sbxr __vm` boots systemd and 
 
 Lanes: daemon and units (`internal/local/daemon/`, `internal/proto/api/`), CLI (`cmd/sbxr/`, `internal/local/cli/`), Docker endpoint (`internal/local/dockerctx/`, `internal/local/dockerapi/`), Docker API proxy (`internal/guest/dockerproxy/`), published ports (`internal/host/network/publish/`), e2e harness and CI (`e2e/`, workflows). Gates: G4 installed-unit recovery, Docker workflows, port tests.
 
+The component contracts are recorded in [0004](0004-stage2-contracts.md). Merge-time service ownership, Docker stream closure, port reconciliation, hermetic mirror, and hosted-gate decisions are recorded in [0005](0005-stage2-decisions.md).
+
 ### Stage 3: egress milestone
 
 Lanes: policy and classifier (`internal/host/egress/{policy,classify}/`), resolver (`internal/host/network/resolver/`, `internal/platform/*/dnsconfig/`), audit (`internal/host/audit/`), flows (`internal/host/network/flows/`). Gate: bypass tests from `PROMPT.md`.

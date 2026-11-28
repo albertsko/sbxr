@@ -36,6 +36,8 @@ Commands that act on one host VM accept either a positional name or `--host <nam
 
 Creates a host VM and its `sbxr-<name>` Docker context. The first host becomes `default_host`.
 
+If a valid `hosts/<name>.yaml` exists without persisted VM state, the command preserves and uses that file. This supports first-boot settings such as `registry_mirrors` and `egress.allow`.
+
 ### `sbxr host list`
 
 Lists host VM state, config status, published ports, and resident VM process memory.
@@ -78,6 +80,8 @@ export DOCKER_CONTEXT=sbxr-<name>
 
 Read-only configuration commands work without the daemon. Commands that write configuration call the daemon's validated `Config.Write` method.
 
+Registry mirrors accept HTTPS URLs. Stage 2 also accepts HTTP URLs with a non-loopback IP literal and an explicit nonzero port. HTTP hostname, loopback, unspecified-address, and credential-bearing URLs are rejected. An HTTP mirror is configured as an insecure registry inside the guest and still needs a matching IP or CIDR in `egress.allow`.
+
 ### `sbxr config path`
 
 Prints the sbxr configuration directory.
@@ -112,6 +116,8 @@ Migrates every configuration file to the current format through validated daemon
 
 The CLI normally starts the daemon on demand. It launches `sbxr __daemon` in a new session, redirects its standard streams to the daemon log, and waits for `daemon.sock` for a bounded time.
 
+The installed user unit restarts the daemon after a crash and the new daemon adopts running host VMs. Open Docker and shell connections reset during adoption.
+
 ### `sbxr daemon status`
 
 Shows daemon version, PID, uptime, and host VM summaries.
@@ -119,6 +125,10 @@ Shows daemon version, PID, uptime, and host VM summaries.
 ### `sbxr daemon stop [--yes]`
 
 Stops every host VM and requests an intentional daemon shutdown.
+
+### `sbxr daemon uninstall [--yes]`
+
+Stops every host VM and the daemon, then removes the daemon user unit.
 
 ## Exit codes
 

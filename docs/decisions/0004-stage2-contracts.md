@@ -49,13 +49,13 @@ Status: accepted. Stage 2 lanes build against these contracts. Contract 0003 sti
 
 - The guest agent's proxy calls the daemon over vsock port 1025 (`host.sock`) with guestapi frames. Types live in `internal/proto/guestapi`:
 
-| Call            | Content                                                                                        |
-| --------------- | ---------------------------------------------------------------------------------------------- |
-| `Ports.Admit`   | Request ID, list of `{protocol (tcp or udp), container port, requested host port (0 for any)}` |
-| `Ports.Commit`  | Request ID, container ID                                                                       |
-| `Ports.Abort`   | Request ID                                                                                     |
-| `Ports.Release` | Container ID                                                                                   |
-| `Ports.Reconcile` | Full set of container IDs that still exist in dockerd                                      |
+| Call              | Content                                                                                        |
+| ----------------- | ---------------------------------------------------------------------------------------------- |
+| `Ports.Admit`     | Request ID, list of `{protocol (tcp or udp), container port, requested host port (0 for any)}` |
+| `Ports.Commit`    | Request ID, container ID                                                                       |
+| `Ports.Abort`     | Request ID                                                                                     |
+| `Ports.Release`   | Container ID                                                                                   |
+| `Ports.Reconcile` | Full set of container IDs that still exist in dockerd                                          |
 
 - The daemon enforces `ports.allow` (default `1024-65535`) and `ports.deny`, binds `127.0.0.1:<port>` and best-effort `[::1]:<port>` before answering, and answers with the bound ports or a Docker-style error message. A conflict or a denied port is an error. The daemon never binds a wildcard address.
 - The guest host port equals the physical host port, so `docker inspect` shows the real port. The daemon relays each accepted physical connection into the guest at `10.200.0.2:<port>` through that host VM's network stack. It never dials through the physical host network or another host VM's stack.

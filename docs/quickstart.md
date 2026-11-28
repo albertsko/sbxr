@@ -18,11 +18,30 @@ sbxr doctor
 
 ## 2. Create a Docker host VM
 
+Stage 2 refuses DNS. If the image is not already cached in the host VM, preconfigure a registry mirror on a non-loopback physical-host IP and allow that IP:
+
+```sh
+config_dir="$(sbxr config path)"
+mkdir -p "$config_dir/hosts"
+cat >"$config_dir/hosts/dev.yaml" <<'EOF'
+version: 1
+registry_mirrors:
+  - http://192.0.2.10:5000
+egress:
+  allow:
+    - 192.0.2.10/32
+EOF
+```
+
+Replace the example IP and port with a reachable mirror that contains the images used below. An HTTP mirror requires an IP literal and explicit port. HTTPS mirrors are also supported.
+
+Create the host VM:
+
 ```sh
 sbxr host create dev
 ```
 
-The command creates Docker context `sbxr-dev`. The first host VM also becomes `default_host`.
+The command preserves a valid preexisting host file, creates Docker context `sbxr-dev`, and makes the first host VM `default_host`.
 
 ## 3. Use the Docker context
 
@@ -40,6 +59,8 @@ docker run --rm hello-world
 ```
 
 `sbxr` does not change Docker's current context.
+
+The `hello-world` command requires that image in the configured mirror or the host VM's image cache.
 
 ## 4. Inspect the host VM
 
