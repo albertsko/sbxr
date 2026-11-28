@@ -45,6 +45,7 @@ func DialVSock(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read local vsock address: %w", err)
 	}
+
 	remoteAddr, err := socketAddress(fd, true)
 	if err != nil {
 		return nil, fmt.Errorf("read remote vsock address: %w", err)
@@ -69,6 +70,7 @@ func waitForConnect(ctx context.Context, fd int) error {
 		if deadline, ok := ctx.Deadline(); ok {
 			timeout = min(timeout, time.Until(deadline))
 		}
+
 		if timeout <= 0 {
 			return fmt.Errorf("connect to host vsock port %d: %w", guestapi.HostPort, context.DeadlineExceeded)
 		}
@@ -79,6 +81,7 @@ func waitForConnect(ctx context.Context, fd int) error {
 			Events:  unix.POLLOUT,
 			Revents: 0,
 		}}
+
 		ready, err := unix.Poll(pollFD, milliseconds)
 		if err != nil {
 			if errors.Is(err, unix.EINTR) {
@@ -87,6 +90,7 @@ func waitForConnect(ctx context.Context, fd int) error {
 
 			return fmt.Errorf("poll host vsock connection: %w", err)
 		}
+
 		if ready == 0 {
 			continue
 		}
@@ -95,6 +99,7 @@ func waitForConnect(ctx context.Context, fd int) error {
 		if err != nil {
 			return fmt.Errorf("read host vsock connection error: %w", err)
 		}
+
 		if socketErr != 0 {
 			return fmt.Errorf("connect to host vsock port %d: %w", guestapi.HostPort, unix.Errno(socketErr))
 		}
@@ -104,15 +109,19 @@ func waitForConnect(ctx context.Context, fd int) error {
 }
 
 func socketAddress(fd int, peer bool) (vsockAddr, error) {
-	var address unix.Sockaddr
-	var err error
+	var (
+		address unix.Sockaddr
+		err     error
+	)
+
 	if peer {
 		address, err = unix.Getpeername(fd)
 	} else {
 		address, err = unix.Getsockname(fd)
 	}
+
 	if err != nil {
-		return vsockAddr{}, err
+		return vsockAddr{}, fmt.Errorf("read vsock socket address: %w", err)
 	}
 
 	vm, ok := address.(*unix.SockaddrVM)
