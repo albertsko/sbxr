@@ -3,6 +3,11 @@
 
 version: "2"
 
+run:
+  # Paths in exclusion rules are relative to the go.mod of the linted module,
+  # so the lint fixture module in internal/lintcheck/fixture uses the same rules.
+  relative-path-mode: gomod
+
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
@@ -14,12 +19,14 @@ linters:
     # Bugs and correctness.
     - bidichk
     - bodyclose
+    - depguard
     - durationcheck
     - errcheck
     - errorlint
     - exhaustive
     - exhaustruct_v5
     - fatcontext
+    - forbidigo
     - gocheckcompilerdirectives
     - gochecksumtype
     - gocritic
@@ -75,6 +82,92 @@ linters:
     - wsl_v5
 
   settings:
+    # Package boundaries from PROMPT.md "DevEx". Each rule applies to every
+    # file that matches its globs, including test files and nested packages.
+    # internal/lintcheck proves each rule with failing fixtures.
+    depguard:
+      rules:
+        proto:
+          files: ["**/internal/proto/**"]
+          list-mode: strict
+          allow: [$gostd]
+        # A trailing $ is an exact match. External test packages import their own package.
+        assert:
+          files: ["**/internal/assert/**"]
+          list-mode: strict
+          allow: [$gostd, github.com/albertsko/sbxr/internal/assert$]
+        logging:
+          files: ["**/internal/logging/**"]
+          list-mode: strict
+          allow: [$gostd, github.com/albertsko/sbxr/internal/logging$]
+        reusable:
+          files: ["**/internal/host/**", "**/internal/guest/agent/**"]
+          deny:
+            - pkg: github.com/albertsko/sbxr/internal/local
+              desc: reusable code takes plain option structs and never imports Stage 1-only code
+            - pkg: github.com/albertsko/sbxr/internal/guest/dockerproxy
+              desc: reusable code never imports the Stage 1-only Docker API proxy
+        guest:
+          files: ["**/internal/guest/**"]
+          deny:
+            - pkg: github.com/albertsko/sbxr/internal/host
+              desc: guest code never imports physical-host code
+            - pkg: github.com/albertsko/sbxr/internal/local
+              desc: guest code never imports Stage 1-only physical-host code
+        charm:
+          files: ["$all", "!**/cmd/**", "!**/internal/local/cli/**"]
+          deny:
+            - pkg: charm.land
+              desc: charm modules are allowed only in cmd/ and internal/local/cli
+            - pkg: github.com/charmbracelet
+              desc: charm modules are allowed only in cmd/ and internal/local/cli
+        config:
+          files: ["$all"]
+          deny:
+            - pkg: github.com/knadh/koanf
+              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+            - pkg: sigs.k8s.io/yaml
+              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+            - pkg: github.com/ghodss/yaml
+              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+            - pkg: github.com/spf13/viper
+              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+        mocks:
+          files: ["$all"]
+          deny:
+            - pkg: github.com/golang/mock
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: go.uber.org/mock
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/stretchr/testify/mock
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/vektra/mockery
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/matryer/moq
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/maxbrunsfeld/counterfeiter
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/gojuno/minimock
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/petergtz/pegomock
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/ovechkin-dm/mockio
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/DATA-DOG/go-sqlmock
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/jarcoal/httpmock
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/h2non/gock
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: gopkg.in/h2non/gock
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/agiledragon/gomonkey
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: bou.ke/monkey
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+            - pkg: github.com/undefinedlabs/go-mpatch
+              desc: no mocks, fakes, or test doubles; test against real dependencies
+
     dupl:
       threshold: 200
 
@@ -86,6 +179,14 @@ linters:
 
     exhaustruct_v5:
       allow-empty: true
+
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^os\.Exit$
+          msg: os.Exit skips deferred calls; return an error, or use internal/assert for invariants
+        - pattern: ^recover$
+          msg: recover hides crashes; only the http.ErrAbortHandler re-panic may use it, with a nolint reason
 
     gocritic:
       enabled-tags:
@@ -104,6 +205,12 @@ linters:
     nolintlint:
       require-specific: true
       require-explanation: true
+
+    sloglint:
+      no-global: all
+      no-raw-keys: true
+      static-msg: true
+      key-naming-case: snake
 
     revive:
       enable-default-rules: true
@@ -124,6 +231,11 @@ linters:
           - exhaustruct_v5
           - gocognit
           - gosec
+      # Only entrypoints and failed assertions end the process. recover stays banned there.
+      - path: ^(cmd|internal/assert)/
+        linters:
+          - forbidigo
+        text: 'because "os\.Exit '
 
 formatters:
   enable:
