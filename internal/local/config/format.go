@@ -62,6 +62,14 @@ func formatDocument(kind FileKind, document *yaml.Node, valueType reflect.Type) 
 func canonicalizeNode(node *yaml.Node, expected reflect.Type, path string) {
 	node.Style &^= yaml.FlowStyle | yaml.TaggedStyle
 
+	if expected == nil {
+		for _, child := range node.Content {
+			canonicalizeNode(child, nil, path)
+		}
+
+		return
+	}
+
 	for expected.Kind() == reflect.Pointer {
 		expected = expected.Elem()
 	}

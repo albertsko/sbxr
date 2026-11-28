@@ -268,6 +268,46 @@ func TestHostsDryRunDoesNotWrite(t *testing.T) {
 	}
 }
 
+func TestHostsWriteRevalidatesEditedNode(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	configDir := filepath.Join(root, "config")
+	hostsDir := filepath.Join(configDir, "hosts")
+	mkdirPrivate(t, hostsDir)
+
+	path := filepath.Join(hostsDir, "dev.yaml")
+	original := []byte("version: 1\ncpus: 2\n")
+	writePrivate(t, path, original)
+
+	repository := NewHosts(configDir)
+
+	document, err := repository.Load(t.Context(), "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cpus, err := mappingValue(document.Node, "cpus")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cpus.Value = "0"
+
+	if _, err := repository.Write(t.Context(), "dev", document, false); err == nil {
+		t.Fatal("Write() succeeded, want full validation error")
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(data) != string(original) {
+		t.Errorf("invalid write changed file to %q, want %q", data, original)
+	}
+}
+
 func TestHostsWriteNewDocument(t *testing.T) {
 	t.Parallel()
 

@@ -30,7 +30,7 @@ func NewGlobal(configDir string) Global {
 	return Global{path: filepath.Join(configDir, "config.yaml")}
 }
 
-// NewHosts returns the host config repository under configDir.
+// NewHosts returns the host repository and excludes configDir plus protectedDirs from shares.
 func NewHosts(configDir string, protectedDirs ...string) Hosts {
 	protected := append([]string{configDir}, protectedDirs...)
 	return Hosts{dir: filepath.Join(configDir, "hosts"), protected: protected}
@@ -64,12 +64,28 @@ func (repository Global) Load(ctx context.Context) (*Document[GlobalConfig], err
 
 // Write writes config.yaml or returns its unified diff when dryRun is true.
 func (repository Global) Write(ctx context.Context, document *Document[GlobalConfig], dryRun bool) (string, error) {
-	data, err := FormatGlobal(document)
+	validated, err := parseNode(repository.path, document.Node, ParseGlobal)
 	if err != nil {
 		return "", err
 	}
 
-	return writeDocument(ctx, repository.path, document, data, dryRun)
+	data, err := FormatGlobal(validated)
+	if err != nil {
+		return "", err
+	}
+
+	inheritReadState(validated, document)
+
+	diff, err := writeDocument(ctx, repository.path, validated, data, dryRun)
+	if err != nil {
+		return "", err
+	}
+
+	if !dryRun {
+		*document = *validated
+	}
+
+	return diff, nil
 }
 
 // Load reads and validates one host config.
@@ -115,23 +131,39 @@ func (repository Hosts) Write(
 		return "", err
 	}
 
-	data, err := FormatHost(document)
+	path := filepath.Join(repository.dir, string(name)+".yaml")
+
+	validated, err := parseNode(path, document.Node, ParseHost)
 	if err != nil {
 		return "", err
 	}
+
+	data, err := FormatHost(validated)
+	if err != nil {
+		return "", err
+	}
+
+	inheritReadState(validated, document)
 
 	protected := slices.Clone(repository.protected)
 	if document.snapshot != nil && document.snapshot.state.resolved != "" {
 		protected = append(protected, document.snapshot.state.resolved)
 	}
 
-	if err := ValidateShareExclusions(document.Value.Shares, protected...); err != nil {
+	if err := ValidateShareExclusions(validated.Value.Shares, protected...); err != nil {
 		return "", err
 	}
 
-	path := filepath.Join(repository.dir, string(name)+".yaml")
+	diff, err := writeDocument(ctx, path, validated, data, dryRun)
+	if err != nil {
+		return "", err
+	}
 
-	return writeDocument(ctx, path, document, data, dryRun)
+	if !dryRun {
+		*document = *validated
+	}
+
+	return diff, nil
 }
 
 // Load reads and validates one user preset.
@@ -223,14 +255,30 @@ func (repository Presets) Write(
 		return "", fmt.Errorf("user preset %q would conflict with a built-in preset", name)
 	}
 
-	data, err := FormatPreset(document)
+	path := filepath.Join(repository.dir, string(name)+".yaml")
+
+	validated, err := parseNode(path, document.Node, ParsePreset)
 	if err != nil {
 		return "", err
 	}
 
-	path := filepath.Join(repository.dir, string(name)+".yaml")
+	data, err := FormatPreset(validated)
+	if err != nil {
+		return "", err
+	}
 
-	return writeDocument(ctx, path, document, data, dryRun)
+	inheritReadState(validated, document)
+
+	diff, err := writeDocument(ctx, path, validated, data, dryRun)
+	if err != nil {
+		return "", err
+	}
+
+	if !dryRun {
+		*document = *validated
+	}
+
+	return diff, nil
 }
 
 func writeDocument[T any](

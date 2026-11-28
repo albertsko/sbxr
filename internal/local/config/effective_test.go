@@ -115,3 +115,49 @@ func TestResolveEffectiveRollsBackMissingPreset(t *testing.T) {
 		t.Errorf("effective config = %#v, want zero value on rollback", effective)
 	}
 }
+
+func TestResolveEffectiveAppliesNestedDefaults(t *testing.T) {
+	t.Parallel()
+
+	global, err := ParseGlobal("config.yaml", []byte("version: 1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host, err := ParseHost("hosts/dev.yaml", []byte(`version: 1
+ports:
+  deny:
+    - 4000
+credentials:
+  - name: example
+    domain: example.com
+    header: Authorization
+    template: Bearer {secret}
+    source:
+      keychain:
+        service: sbxr
+        account: example
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	effective, err := ResolveEffective(global, host, map[PresetName]*Document[PresetConfig]{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !reflect.DeepEqual(effective.Ports.Allow.Value, []PortRange{defaultPortRange}) ||
+		effective.Ports.Allow.Source.Kind != SourceDefault {
+		t.Errorf("ports.allow = %#v, want default range", effective.Ports.Allow)
+	}
+
+	if !reflect.DeepEqual(effective.Ports.Deny.Value, []PortRange{"4000"}) ||
+		effective.Ports.Deny.Source.Kind != SourceFile {
+		t.Errorf("ports.deny = %#v, want host file rule", effective.Ports.Deny)
+	}
+
+	if got := *effective.Credentials.Value[0].TTL; got != defaultCredentialTTL {
+		t.Errorf("credential ttl = %q, want %q", got, defaultCredentialTTL)
+	}
+}

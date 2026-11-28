@@ -7,11 +7,12 @@ import (
 )
 
 const (
-	defaultCPUs        CPUCount  = 2
-	defaultMemory      ByteSize  = "2GiB"
-	defaultDiskCap     ByteSize  = "64GiB"
-	defaultIdleTimeout Duration  = "15m"
-	defaultPortRange   PortRange = "1024-65535"
+	defaultCPUs          CPUCount  = 2
+	defaultMemory        ByteSize  = "2GiB"
+	defaultDiskCap       ByteSize  = "64GiB"
+	defaultIdleTimeout   Duration  = "15m"
+	defaultCredentialTTL Duration  = "5m"
+	defaultPortRange     PortRange = "1024-65535"
 )
 
 // SourceKind identifies where an effective value came from.
@@ -46,6 +47,12 @@ type EffectiveEgress struct {
 	Deny  []Attributed[EgressRule]
 }
 
+// EffectivePorts is a source-attributed physical-host port policy.
+type EffectivePorts struct {
+	Allow Attributed[[]PortRange]
+	Deny  Attributed[[]PortRange]
+}
+
 // EffectiveHost is the fully merged, typed host VM configuration.
 type EffectiveHost struct {
 	CPUs            Attributed[CPUCount]
@@ -56,7 +63,7 @@ type EffectiveHost struct {
 	RegistryMirrors Attributed[[]string]
 	Presets         Attributed[[]PresetName]
 	Egress          EffectiveEgress
-	Ports           Attributed[PortPolicy]
+	Ports           EffectivePorts
 	Credentials     Attributed[[]Credential]
 	CAKeyStore      Attributed[CAKeyStore]
 	CATrustInject   Attributed[bool]
@@ -110,17 +117,9 @@ func defaultEffective() EffectiveHost {
 		RegistryMirrors: attributedDefault([]string(nil)),
 		Presets:         attributedDefault([]PresetName(nil)),
 		Egress:          EffectiveEgress{},
-		Ports: Attributed[PortPolicy]{
-			Value: PortPolicy{
-				Allow: []PortRange{defaultPortRange},
-				Deny:  nil,
-			},
-			Source: Source{
-				Kind:   SourceDefault,
-				File:   "",
-				Line:   0,
-				Preset: "",
-			},
+		Ports: EffectivePorts{
+			Allow: attributedDefault([]PortRange{defaultPortRange}),
+			Deny:  attributedDefault([]PortRange(nil)),
 		},
 		Credentials:   attributedDefault([]Credential(nil)),
 		CAKeyStore:    attributedDefault(CAKeyStoreFile),
@@ -217,18 +216,24 @@ func applyHost(effective *EffectiveHost, doc *Document[HostConfig]) {
 	}
 
 	if host.Ports != nil {
-		effective.Ports = Attributed[PortPolicy]{
-			Value: PortPolicy{
-				Allow: slices.Clone(host.Ports.Allow),
-				Deny:  slices.Clone(host.Ports.Deny),
-			},
-			Source: fileSource(doc, "/ports"),
+		if host.Ports.Allow != nil {
+			effective.Ports.Allow = Attributed[[]PortRange]{
+				Value:  slices.Clone(host.Ports.Allow),
+				Source: fileSource(doc, "/ports/allow"),
+			}
+		}
+
+		if host.Ports.Deny != nil {
+			effective.Ports.Deny = Attributed[[]PortRange]{
+				Value:  slices.Clone(host.Ports.Deny),
+				Source: fileSource(doc, "/ports/deny"),
+			}
 		}
 	}
 
 	if host.Credentials != nil {
 		effective.Credentials = Attributed[[]Credential]{
-			Value:  slices.Clone(host.Credentials),
+			Value:  effectiveCredentials(host.Credentials),
 			Source: fileSource(doc, "/credentials"),
 		}
 	}
@@ -243,6 +248,57 @@ func applyHost(effective *EffectiveHost, doc *Document[HostConfig]) {
 			Source: fileSource(doc, "/ca_trust/inject"),
 		}
 	}
+}
+
+func effectiveCredentials(credentials []Credential) []Credential {
+	effective := slices.Clone(credentials)
+
+	for index := range effective {
+		effective[index].Source.Keychain = cloneKeychainSource(effective[index].Source.Keychain)
+		effective[index].Source.Command = cloneCommandSource(effective[index].Source.Command)
+
+		effective[index].Source.File = cloneFileSource(effective[index].Source.File)
+		if effective[index].TTL == nil {
+			ttl := defaultCredentialTTL
+			effective[index].TTL = &ttl
+		} else {
+			ttl := *effective[index].TTL
+			effective[index].TTL = &ttl
+		}
+	}
+
+	return effective
+}
+
+func cloneKeychainSource(source *KeychainSource) *KeychainSource {
+	if source == nil {
+		return nil
+	}
+
+	cloned := *source
+
+	return &cloned
+}
+
+func cloneCommandSource(source *CommandSource) *CommandSource {
+	if source == nil {
+		return nil
+	}
+
+	cloned := *source
+	cloned.Argv = slices.Clone(source.Argv)
+
+	return &cloned
+}
+
+func cloneFileSource(source *FileSource) *FileSource {
+	if source == nil {
+		return nil
+	}
+
+	cloned := *source
+
+	return &cloned
 }
 
 func applyPreset(effective *EffectiveHost, name PresetName, doc *Document[PresetConfig]) {

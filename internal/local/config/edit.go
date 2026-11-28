@@ -192,3 +192,16 @@ func cloneNode(node *yaml.Node) *yaml.Node {
 
 	return &cloned
 }
+
+func parseNode[T any](
+	path string,
+	node *yaml.Node,
+	parse func(string, []byte) (*Document[T], error),
+) (*Document[T], error) {
+	data, err := yaml.Dump(cloneNode(node), yaml.WithIndent(2))
+	if err != nil {
+		return nil, fmt.Errorf("encode edited config %s: %w", path, err)
+	}
+
+	return parse(path, data)
+}
