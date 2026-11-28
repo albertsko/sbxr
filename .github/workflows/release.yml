@@ -14,7 +14,7 @@ jobs:
     name: release
     needs: check
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     permissions:
       contents: write
     steps:
@@ -26,7 +26,8 @@ jobs:
         with:
           minimum_release_age: 7d
           cache: false
-          install_args: go github:goreleaser/goreleaser
+          install_args: go github:goreleaser/goreleaser github:indygreg/apple-platform-rs
+      - run: mise run deps:prepare-release
       - run: scripts/release.sh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
