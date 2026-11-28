@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,9 +15,12 @@ import (
 
 	"github.com/albertsko/sbxr/internal/local/config"
 	"github.com/albertsko/sbxr/internal/local/state"
+	"github.com/albertsko/sbxr/internal/logging"
 	"github.com/albertsko/sbxr/internal/proto/api"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
+
+const yamlExtension = ".yaml"
 
 func (daemon *Daemon) reconcile(ctx context.Context) error {
 	if err := daemon.reloadAll(ctx); err != nil {
@@ -24,6 +28,7 @@ func (daemon *Daemon) reconcile(ctx context.Context) error {
 	}
 
 	daemon.mu.Lock()
+
 	hosts := make([]*host, 0, len(daemon.hosts))
 	for _, actor := range daemon.hosts {
 		hosts = append(hosts, actor)
@@ -31,9 +36,10 @@ func (daemon *Daemon) reconcile(ctx context.Context) error {
 	daemon.mu.Unlock()
 
 	var errs []error
+
 	for _, actor := range hosts {
 		if err := actor.adopt(ctx); err != nil {
-			actor.logger.ErrorContext(ctx, "host VM adoption failed", "error", err)
+			actor.logger.ErrorContext(ctx, "host VM adoption failed", logging.Err(err))
 			errs = append(errs, fmt.Errorf("adopt host VM %q: %w", actor.name, err))
 		}
 	}
@@ -51,8 +57,9 @@ func (daemon *Daemon) reloadLoop(ctx context.Context) {
 			return
 		case <-timer.C:
 			if err := daemon.reloadAll(ctx); err != nil {
-				daemon.logger.WarnContext(ctx, "config reload failed", "error", err)
+				daemon.logger.WarnContext(ctx, "config reload failed", logging.Err(err))
 			}
+
 			timer.Reset(daemon.reloadInterval)
 		}
 	}
@@ -62,11 +69,12 @@ func (daemon *Daemon) reloadAll(ctx context.Context) error {
 	configNames, configErr := daemon.configHostNames()
 	stateNames, stateErr := daemon.vms.Names(ctx)
 
-	names := append(configNames, stateNames...)
+	names := append(slices.Clone(configNames), stateNames...)
 	slices.Sort(names)
 	names = slices.Compact(names)
 
 	var errs []error
+
 	errs = append(errs, configErr, stateErr)
 
 	for _, name := range names {
@@ -93,6 +101,7 @@ func (daemon *Daemon) reloadAll(ctx context.Context) error {
 
 func (daemon *Daemon) configHostNames() ([]string, error) {
 	dir := filepath.Join(daemon.dirs.Config, "hosts")
+
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return []string{}, nil
@@ -104,11 +113,11 @@ func (daemon *Daemon) configHostNames() ([]string, error) {
 
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".yaml" {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != yamlExtension {
 			continue
 		}
 
-		name, err := config.ParseHostName(strings.TrimSuffix(entry.Name(), ".yaml"))
+		name, err := config.ParseHostName(strings.TrimSuffix(entry.Name(), yamlExtension))
 		if err != nil {
 			return nil, fmt.Errorf("host VM config %s: %w", entry.Name(), err)
 		}
@@ -130,14 +139,14 @@ func (daemon *Daemon) loadEffective(
 ) (config.EffectiveHost, error) {
 	hostName, err := config.ParseHostName(name)
 	if err != nil {
-		return config.EffectiveHost{}, err
+		return config.EffectiveHost{}, fmt.Errorf("parse host VM name %q: %w", name, err)
 	}
 
 	global := globalOverride
 	if global == nil {
 		global, err = config.NewGlobal(daemon.dirs.Config).Load(ctx)
 		if err != nil {
-			return config.EffectiveHost{}, err
+			return config.EffectiveHost{}, fmt.Errorf("load global config: %w", err)
 		}
 	}
 
@@ -145,7 +154,7 @@ func (daemon *Daemon) loadEffective(
 	if hostDocument == nil {
 		hostDocument, err = config.NewHosts(daemon.dirs.Config, daemon.dirs.State).Load(ctx, hostName)
 		if err != nil {
-			return config.EffectiveHost{}, err
+			return config.EffectiveHost{}, fmt.Errorf("load host VM config %q: %w", name, err)
 		}
 	}
 
@@ -165,8 +174,9 @@ func (daemon *Daemon) loadEffective(
 		} else {
 			preset, err = presetRepository.Load(ctx, presetName)
 		}
+
 		if err != nil {
-			return config.EffectiveHost{}, err
+			return config.EffectiveHost{}, fmt.Errorf("load preset %q: %w", presetName, err)
 		}
 
 		presets[presetName] = preset
@@ -187,7 +197,7 @@ func (daemon *Daemon) loadEffective(
 func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCreateResult, error) {
 	hostName, err := config.ParseHostName(name)
 	if err != nil {
-		return api.HostCreateResult{}, err
+		return api.HostCreateResult{}, fmt.Errorf("parse host VM name %q: %w", name, err)
 	}
 
 	hostPath := filepath.Join(daemon.dirs.Config, "hosts", name+".yaml")
@@ -197,44 +207,60 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		return api.HostCreateResult{}, fmt.Errorf("inspect host VM config: %w", err)
 	}
 
-	hostDocument, err := config.NewHostDocument(hostPath, config.HostConfig{Version: config.CurrentVersion})
+	hostDocument, err := config.NewHostDocument(hostPath, config.HostConfig{
+		Version:         config.CurrentVersion,
+		CPUs:            nil,
+		Memory:          nil,
+		Disk:            nil,
+		IdleTimeout:     nil,
+		Shares:          nil,
+		RegistryMirrors: nil,
+		Presets:         nil,
+		Egress:          nil,
+		Ports:           nil,
+		Credentials:     nil,
+		CAKeyStore:      nil,
+		CATrust:         nil,
+	})
 	if err != nil {
-		return api.HostCreateResult{}, err
+		return api.HostCreateResult{}, fmt.Errorf("create host VM config document: %w", err)
 	}
 
 	hostRepository := config.NewHosts(daemon.dirs.Config, daemon.dirs.State)
 	if _, err := hostRepository.Write(ctx, hostName, hostDocument, false); err != nil {
-		return api.HostCreateResult{}, err
+		return api.HostCreateResult{}, fmt.Errorf("write host VM config: %w", err)
 	}
 
 	globalRepository := config.NewGlobal(daemon.dirs.Config)
 	global, err := globalRepository.Load(ctx)
 	globalCreated := false
+
 	if errors.Is(err, os.ErrNotExist) {
 		defaultHost := hostName
 		global, err = config.NewGlobalDocument(
 			filepath.Join(daemon.dirs.Config, "config.yaml"),
-			config.GlobalConfig{Version: config.CurrentVersion, DefaultHost: &defaultHost},
+			config.GlobalConfig{Version: config.CurrentVersion, DefaultHost: &defaultHost, Defaults: nil},
 		)
 		globalCreated = true
 	}
+
 	if err != nil {
 		_ = os.Remove(hostPath)
-		return api.HostCreateResult{}, err
+		return api.HostCreateResult{}, fmt.Errorf("load or create global config: %w", err)
 	}
 
 	if !globalCreated && global.Value.DefaultHost == nil {
-		global, err = config.EditGlobal(global, config.Edit{Path: "/default_host", Value: hostName})
+		global, err = config.EditGlobal(global, config.Edit{Path: "/default_host", Value: hostName, Delete: false})
 		if err != nil {
 			_ = os.Remove(hostPath)
-			return api.HostCreateResult{}, err
+			return api.HostCreateResult{}, fmt.Errorf("set default host VM: %w", err)
 		}
 	}
 
 	if globalCreated || global.Value.DefaultHost != nil && *global.Value.DefaultHost == hostName {
 		if _, err := globalRepository.Write(ctx, global, false); err != nil {
 			_ = os.Remove(hostPath)
-			return api.HostCreateResult{}, err
+			return api.HostCreateResult{}, fmt.Errorf("write global config: %w", err)
 		}
 	}
 
@@ -245,33 +271,38 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 	}
 
 	diskCap, err := parseByteSize(effective.Disk.Value)
-	if err != nil || diskCap > mathMaxInt64 {
+	if err != nil || diskCap > math.MaxInt64 {
 		_ = os.Remove(hostPath)
+
 		if err == nil {
 			err = fmt.Errorf("data disk cap %s exceeds int64", effective.Disk.Value)
 		}
+
 		return api.HostCreateResult{}, err
 	}
 
 	if _, err := daemon.vms.CreateDataDisk(ctx, name, int64(diskCap)); err != nil {
 		_ = os.Remove(hostPath)
-		return api.HostCreateResult{}, err
+		return api.HostCreateResult{}, fmt.Errorf("create host VM data disk: %w", err)
 	}
 
 	if err := daemon.vms.Write(ctx, name, state.VM{
 		Generation:     1,
 		DesiredRunning: false,
+		GuestBootID:    "",
 		Processes:      []state.ProcessIdentity{},
 	}); err != nil {
 		_ = daemon.vms.Remove(ctx, name)
 		_ = os.Remove(hostPath)
-		return api.HostCreateResult{}, err
+
+		return api.HostCreateResult{}, fmt.Errorf("write initial host VM state: %w", err)
 	}
 
 	actor, err := daemon.ensureHost(ctx, name)
 	if err != nil {
 		_ = daemon.vms.Remove(ctx, name)
 		_ = os.Remove(hostPath)
+
 		return api.HostCreateResult{}, err
 	}
 
@@ -282,9 +313,11 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 	dockerPath := filepath.Join(daemon.dockerRuntimeDir(name), guestapi.DockerSocketName)
 	if err := daemon.hooks.CreateDockerContext(ctx, name, "unix://"+dockerPath); err != nil {
 		_ = actor.close()
+
 		daemon.removeHost(name)
 		_ = daemon.vms.Remove(ctx, name)
 		_ = os.Remove(hostPath)
+
 		return api.HostCreateResult{}, fmt.Errorf("create Docker context: %w", err)
 	}
 
@@ -293,8 +326,6 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		DockerContext: "sbxr-" + name,
 	}, nil
 }
-
-const mathMaxInt64 = uint64(^uint64(0) >> 1)
 
 func (daemon *Daemon) removeHostVM(ctx context.Context, name string) (api.HostRemoveResult, error) {
 	actor, ok := daemon.host(name)
@@ -313,24 +344,16 @@ func (daemon *Daemon) removeHostVM(ctx context.Context, name string) (api.HostRe
 	if err := actor.close(); err != nil {
 		return api.HostRemoveResult{}, err
 	}
+
 	daemon.removeHost(name)
 
-	hostName, err := config.ParseHostName(name)
-	if err != nil {
-		return api.HostRemoveResult{}, err
-	}
-
-	hostRepository := config.NewHosts(daemon.dirs.Config, daemon.dirs.State)
-	if _, err := hostRepository.Load(ctx, hostName); err != nil {
-		return api.HostRemoveResult{}, err
-	}
-
-	if err := os.Remove(filepath.Join(daemon.dirs.Config, "hosts", name+".yaml")); err != nil {
+	if err := os.Remove(filepath.Join(daemon.dirs.Config, "hosts", name+".yaml")); err != nil &&
+		!errors.Is(err, os.ErrNotExist) {
 		return api.HostRemoveResult{}, fmt.Errorf("remove host VM config: %w", err)
 	}
 
 	if err := daemon.vms.Remove(ctx, name); err != nil {
-		return api.HostRemoveResult{}, err
+		return api.HostRemoveResult{}, fmt.Errorf("remove host VM state: %w", err)
 	}
 
 	if err := os.RemoveAll(daemon.vmRuntimeDir(name)); err != nil {
@@ -351,22 +374,23 @@ func (daemon *Daemon) useHost(ctx context.Context, name string) (api.HostUseResu
 
 	hostName, err := config.ParseHostName(name)
 	if err != nil {
-		return api.HostUseResult{}, err
+		return api.HostUseResult{}, fmt.Errorf("parse host VM name %q: %w", name, err)
 	}
 
 	repository := config.NewGlobal(daemon.dirs.Config)
+
 	global, err := repository.Load(ctx)
 	if err != nil {
-		return api.HostUseResult{}, err
+		return api.HostUseResult{}, fmt.Errorf("load global config: %w", err)
 	}
 
-	edited, err := config.EditGlobal(global, config.Edit{Path: "/default_host", Value: hostName})
+	edited, err := config.EditGlobal(global, config.Edit{Path: "/default_host", Value: hostName, Delete: false})
 	if err != nil {
-		return api.HostUseResult{}, err
+		return api.HostUseResult{}, fmt.Errorf("set default host VM: %w", err)
 	}
 
 	if _, err := repository.Write(ctx, edited, false); err != nil {
-		return api.HostUseResult{}, err
+		return api.HostUseResult{}, fmt.Errorf("write global config: %w", err)
 	}
 
 	if err := daemon.reloadAll(ctx); err != nil {
@@ -378,6 +402,7 @@ func (daemon *Daemon) useHost(ctx context.Context, name string) (api.HostUseResu
 
 func (daemon *Daemon) configStatus() api.ConfigStatusResult {
 	daemon.mu.Lock()
+
 	hosts := make([]*host, 0, len(daemon.hosts))
 	for _, actor := range daemon.hosts {
 		hosts = append(hosts, actor)
@@ -420,15 +445,16 @@ func (daemon *Daemon) writeConfig(ctx context.Context, request api.ConfigWriteRe
 	switch {
 	case relative == "config.yaml":
 		diff, err = daemon.writeGlobalCandidate(ctx, path, []byte(request.Content), request.DryRun)
-	case filepath.Dir(relative) == "hosts" && filepath.Ext(relative) == ".yaml":
-		name := strings.TrimSuffix(filepath.Base(relative), ".yaml")
+	case filepath.Dir(relative) == "hosts" && filepath.Ext(relative) == yamlExtension:
+		name := strings.TrimSuffix(filepath.Base(relative), yamlExtension)
 		diff, err = daemon.writeHostCandidate(ctx, path, name, []byte(request.Content), request.DryRun)
-	case filepath.Dir(relative) == "presets" && filepath.Ext(relative) == ".yaml":
-		name := strings.TrimSuffix(filepath.Base(relative), ".yaml")
+	case filepath.Dir(relative) == "presets" && filepath.Ext(relative) == yamlExtension:
+		name := strings.TrimSuffix(filepath.Base(relative), yamlExtension)
 		diff, err = daemon.writePresetCandidate(ctx, path, name, []byte(request.Content), request.DryRun)
 	default:
 		err = fmt.Errorf("config file must be config.yaml, hosts/<name>.yaml, or presets/<name>.yaml")
 	}
+
 	if err != nil {
 		return api.ConfigWriteResult{}, err
 	}
@@ -449,6 +475,7 @@ func verifyExpectedDigest(path, expected string) error {
 		if expected != "" {
 			return fmt.Errorf("%w: config file %s does not exist", errConflict, path)
 		}
+
 		return nil
 	case err != nil:
 		return fmt.Errorf("read config file for expected hash: %w", err)
@@ -474,12 +501,12 @@ func verifyExpectedDigest(path, expected string) error {
 func (daemon *Daemon) writeGlobalCandidate(ctx context.Context, path string, data []byte, dryRun bool) (string, error) {
 	candidate, err := config.ParseGlobal(path, data)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("parse global config candidate: %w", err)
 	}
 
 	names, err := daemon.configHostNames()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("load or create global config document: %w", err)
 	}
 
 	for _, name := range names {
@@ -489,27 +516,35 @@ func (daemon *Daemon) writeGlobalCandidate(ctx context.Context, path string, dat
 	}
 
 	repository := config.NewGlobal(daemon.dirs.Config)
+
 	document, err := repository.Load(ctx)
 	if errors.Is(err, os.ErrNotExist) {
 		document, err = config.NewGlobalDocument(path, candidate.Value)
 	}
+
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("load or create global config document: %w", err)
 	}
+
 	document.Node = candidate.Node
 
-	return repository.Write(ctx, document, dryRun)
+	diff, err := repository.Write(ctx, document, dryRun)
+	if err != nil {
+		return "", fmt.Errorf("write global config candidate: %w", err)
+	}
+
+	return diff, nil
 }
 
 func (daemon *Daemon) writeHostCandidate(ctx context.Context, path, name string, data []byte, dryRun bool) (string, error) {
 	hostName, err := config.ParseHostName(name)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("parse host VM name %q: %w", name, err)
 	}
 
 	candidate, err := config.ParseHost(path, data)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("parse host VM config candidate: %w", err)
 	}
 
 	if _, err := daemon.loadEffective(ctx, name, nil, candidate, nil); err != nil {
@@ -517,22 +552,30 @@ func (daemon *Daemon) writeHostCandidate(ctx context.Context, path, name string,
 	}
 
 	repository := config.NewHosts(daemon.dirs.Config, daemon.dirs.State)
+
 	document, err := repository.Load(ctx, hostName)
 	if errors.Is(err, os.ErrNotExist) {
 		document, err = config.NewHostDocument(path, candidate.Value)
 	}
+
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("load or create host VM config document: %w", err)
 	}
+
 	document.Node = candidate.Node
 
-	return repository.Write(ctx, hostName, document, dryRun)
+	diff, err := repository.Write(ctx, hostName, document, dryRun)
+	if err != nil {
+		return "", fmt.Errorf("write host VM config candidate: %w", err)
+	}
+
+	return diff, nil
 }
 
 func (daemon *Daemon) writePresetCandidate(ctx context.Context, path, name string, data []byte, dryRun bool) (string, error) {
 	presetName, err := config.ParsePresetName(name)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("parse preset name %q: %w", name, err)
 	}
 
 	if slices.Contains(config.BuiltinPresetNames(), presetName) {
@@ -541,7 +584,7 @@ func (daemon *Daemon) writePresetCandidate(ctx context.Context, path, name strin
 
 	candidate, err := config.ParsePreset(path, data)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("parse preset config candidate: %w", err)
 	}
 
 	names, err := daemon.configHostNames()
@@ -557,14 +600,22 @@ func (daemon *Daemon) writePresetCandidate(ctx context.Context, path, name strin
 	}
 
 	repository := config.NewPresets(daemon.dirs.Config)
+
 	document, err := repository.Load(ctx, presetName)
 	if errors.Is(err, os.ErrNotExist) {
 		document, err = config.NewPresetDocument(path, candidate.Value)
 	}
+
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("load or create preset config document: %w", err)
 	}
+
 	document.Node = candidate.Node
 
-	return repository.Write(ctx, presetName, document, dryRun)
+	diff, err := repository.Write(ctx, presetName, document, dryRun)
+	if err != nil {
+		return "", fmt.Errorf("write preset config candidate: %w", err)
+	}
+
+	return diff, nil
 }

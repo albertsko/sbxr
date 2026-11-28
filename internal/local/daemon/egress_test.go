@@ -79,19 +79,24 @@ func TestRefusingResolver(t *testing.T) {
 }
 
 func TestPolicyDialerAllowsRealNonLoopbackServer(t *testing.T) {
+	t.Parallel()
+
 	address := firstNonLoopbackIPv4(t)
 
-	listener, err := net.Listen("tcp4", net.JoinHostPort(address.String(), "0"))
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", net.JoinHostPort(address.String(), "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = listener.Close() })
 
 	accepted := make(chan struct{})
+
 	go func() {
 		conn, err := listener.Accept()
 		if err == nil {
 			_ = conn.Close()
+
 			close(accepted)
 		}
 	}()
@@ -105,6 +110,7 @@ func TestPolicyDialerAllowsRealNonLoopbackServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	_ = conn.Close()
 
 	select {
@@ -158,5 +164,6 @@ func firstNonLoopbackIPv4(t *testing.T) netip.Addr {
 	}
 
 	t.Fatal("no non-loopback IPv4 address is available")
+
 	return netip.Addr{}
 }

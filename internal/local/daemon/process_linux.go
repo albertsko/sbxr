@@ -11,7 +11,10 @@ import (
 )
 
 func childProcessAttributes() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{Setpgid: true}
+	attributes := &syscall.SysProcAttr{}
+	attributes.Setpgid = true
+
+	return attributes
 }
 
 func processResidentMemory(pid int) (uint64, error) {
@@ -30,5 +33,7 @@ func processResidentMemory(pid int) (uint64, error) {
 		return 0, fmt.Errorf("parse process resident memory: %w", err)
 	}
 
-	return pages * uint64(os.Getpagesize()), nil
+	pageSize := uint64(os.Getpagesize()) //nolint:gosec // os.Getpagesize returns a positive int.
+
+	return pages * pageSize, nil
 }

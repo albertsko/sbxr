@@ -100,14 +100,14 @@ type socketService struct {
 }
 
 func startPlaceholderDockerEndpoint(ctx context.Context, opts DockerEndpointOptions) (io.Closer, error) {
-	return startSocketService(ctx, opts.SocketPath, opts.Logger, "placeholder Docker endpoint accepted a connection")
+	return startSocketService(ctx, opts.SocketPath, opts.Logger)
 }
 
 func startPlaceholderHostServer(ctx context.Context, opts HostServerOptions) (io.Closer, error) {
-	return startSocketService(ctx, opts.SocketPath, opts.Logger, "placeholder host server accepted a connection")
+	return startSocketService(ctx, opts.SocketPath, opts.Logger)
 }
 
-func startSocketService(ctx context.Context, path string, logger *slog.Logger, message string) (*socketService, error) {
+func startSocketService(ctx context.Context, path string, logger *slog.Logger) (*socketService, error) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("remove stale socket %s: %w", path, err)
 	}
@@ -137,7 +137,8 @@ func startSocketService(ctx context.Context, path string, logger *slog.Logger, m
 				return
 			}
 
-			logger.DebugContext(ctx, message, slog.String(logging.KeyPath, path))
+			logger.DebugContext(ctx, "placeholder socket accepted a connection", slog.String(logging.KeyPath, path))
+
 			_ = conn.Close()
 		}
 	}()
@@ -147,10 +148,15 @@ func startSocketService(ctx context.Context, path string, logger *slog.Logger, m
 
 func (service *socketService) Close() error {
 	var err error
+
 	service.close.Do(func() {
 		err = service.listener.Close()
 		<-service.done
 	})
 
-	return err
+	if err != nil {
+		return fmt.Errorf("close placeholder socket: %w", err)
+	}
+
+	return nil
 }

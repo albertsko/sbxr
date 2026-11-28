@@ -16,6 +16,7 @@ import (
 	"github.com/albertsko/sbxr/internal/local/paths"
 )
 
+//nolint:unused // The Stage 2 merge lane dispatches the hidden command from main.go.
 func runDaemon(args []string, stderr io.Writer) error {
 	if len(args) != 0 {
 		_, _ = fmt.Fprintln(stderr, "usage: sbxr __daemon")
@@ -26,7 +27,7 @@ func runDaemon(args []string, stderr io.Writer) error {
 
 	dirs, err := paths.Resolve()
 	if err != nil {
-		return err
+		return fmt.Errorf("resolve daemon directories: %w", err)
 	}
 
 	executable, err := os.Executable()
@@ -41,18 +42,22 @@ func runDaemon(args []string, stderr io.Writer) error {
 
 	image, err := layout.Find()
 	if err != nil {
-		return err
+		return fmt.Errorf("find daemon VM payloads: %w", err)
 	}
 
 	service, err := daemon.New(daemon.Options{
-		Dirs:       dirs,
-		Executable: executable,
-		Version:    buildVersion(),
-		Image:      image,
-		Logger:     logger,
+		Dirs:           dirs,
+		Executable:     executable,
+		Version:        buildVersion(),
+		Image:          image,
+		Logger:         logger,
+		Hooks:          daemon.Hooks{},
+		ReloadInterval: 0,
+		RestartBackoff: 0,
+		StopTimeout:    0,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("create daemon: %w", err)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

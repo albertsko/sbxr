@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math"
 	"net"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,7 +74,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	hostPaths, err := daemon.vms.EnsureHost(ctx, name)
 	if err != nil {
 		cancel()
-		return nil, err
+		return nil, fmt.Errorf("ensure host VM state directory: %w", err)
 	}
 
 	runtimeDir := daemon.vmRuntimeDir(name)
@@ -99,7 +98,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	} {
 		if err := paths.CheckSocketPath(socketPath); err != nil {
 			cancel()
-			return nil, err
+			return nil, fmt.Errorf("validate host VM socket path: %w", err)
 		}
 	}
 
@@ -118,6 +117,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		vm: state.VM{
 			Generation:     1,
 			DesiredRunning: false,
+			GuestBootID:    "",
 			Processes:      []state.ProcessIdentity{},
 		},
 		effective: nil,
@@ -137,6 +137,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	}
 
 	dockerPath := filepath.Join(dockerDir, guestapi.DockerSocketName)
+
 	docker, err := daemon.hooks.StartDockerEndpoint(hostCtx, DockerEndpointOptions{
 		Name:       name,
 		SocketPath: dockerPath,
@@ -147,6 +148,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		cancel()
 		return nil, fmt.Errorf("start Docker endpoint for host VM %q: %w", name, err)
 	}
+
 	actor.docker = docker
 
 	go actor.monitor()
@@ -226,6 +228,7 @@ func (actor *host) applyConfig(effective config.EffectiveHost) error {
 
 	effectiveCopy := effective
 	actor.effective = &effectiveCopy
+
 	actor.configError = ""
 	if pendingRestart && actor.lifecycle == api.HostStateRunning {
 		actor.configStatus = api.ConfigStatusPendingRestart
@@ -283,7 +286,7 @@ func (actor *host) start(ctx context.Context) error {
 	}
 
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
-		return err
+		return fmt.Errorf("persist desired running state: %w", err)
 	}
 
 	return actor.startLocked(ctx)
@@ -310,6 +313,7 @@ func (actor *host) startLocked(ctx context.Context) error {
 	if err != nil {
 		_ = keeperFile.Close()
 		_ = vmFile.Close()
+
 		return actor.failStartLocked(err)
 	}
 
@@ -322,6 +326,7 @@ func (actor *host) startLocked(ctx context.Context) error {
 	if err := waitForSocket(startCtx, keeperSocket); err != nil {
 		_ = vmFile.Close()
 		_ = terminatePID(keeper.PID)
+
 		return actor.failStartLocked(err)
 	}
 
@@ -329,6 +334,7 @@ func (actor *host) startLocked(ctx context.Context) error {
 	if err != nil {
 		_ = vmFile.Close()
 		_ = terminatePID(keeper.PID)
+
 		return actor.failStartLocked(fmt.Errorf("acquire network descriptor: %w", err))
 	}
 
@@ -337,34 +343,41 @@ func (actor *host) startLocked(ctx context.Context) error {
 		_ = vmFile.Close()
 		_ = lease.Close()
 		_ = terminatePID(keeper.PID)
+
 		return actor.failStartLocked(err)
 	}
 
 	vmProcess, err := actor.spawnVM(vmFile)
+
 	_ = vmFile.Close()
 	if err != nil {
 		_ = network.Close()
 		_ = terminatePID(keeper.PID)
+
 		return actor.failStartLocked(err)
 	}
 
 	actor.network = network
+
 	actor.vm.Processes = []state.ProcessIdentity{keeper, vmProcess}
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
 		_ = actor.closeNetworkLocked()
 		_ = actor.terminateProcessesLocked(ctx)
+
 		return actor.failStartLocked(err)
 	}
 
 	if err := actor.network.dialer.SetPolicy(*actor.effective); err != nil {
 		_ = actor.closeNetworkLocked()
 		_ = actor.terminateProcessesLocked(ctx)
+
 		return actor.failStartLocked(err)
 	}
 
 	if err := actor.network.endpoint.SetState(link.StateActive); err != nil {
 		_ = actor.closeNetworkLocked()
 		_ = actor.terminateProcessesLocked(ctx)
+
 		return actor.failStartLocked(fmt.Errorf("activate host VM network: %w", err))
 	}
 
@@ -428,7 +441,7 @@ func socketPair() (*os.File, *os.File, error) {
 }
 
 func (actor *host) spawnNetkeep(networkFile *os.File) (state.ProcessIdentity, error) {
-	command := exec.Command(actor.daemon.executable, "__netkeep", actor.keeperSocket(), "3")
+	command := exec.Command(actor.daemon.executable, "__netkeep", actor.keeperSocket(), "3") //nolint:noctx,gosec // The trusted child must survive daemon cancellation.
 	command.ExtraFiles = []*os.File{networkFile}
 	command.SysProcAttr = childProcessAttributes()
 	command.Stdout = io.Discard
@@ -442,6 +455,7 @@ func (actor *host) spawnNetkeep(networkFile *os.File) (state.ProcessIdentity, er
 	if err != nil {
 		_ = command.Process.Kill()
 		_ = command.Wait()
+
 		return state.ProcessIdentity{}, fmt.Errorf("capture network custodian identity: %w", err)
 	}
 
@@ -466,7 +480,7 @@ func (actor *host) spawnVM(networkFile *os.File) (state.ProcessIdentity, error) 
 		return state.ProcessIdentity{}, err
 	}
 
-	command := exec.Command(actor.daemon.executable, "__vm", configPath)
+	command := exec.Command(actor.daemon.executable, "__vm", configPath) //nolint:noctx,gosec // The trusted child must survive daemon cancellation.
 	command.ExtraFiles = []*os.File{networkFile}
 	command.SysProcAttr = childProcessAttributes()
 	command.Stdout = io.Discard
@@ -480,6 +494,7 @@ func (actor *host) spawnVM(networkFile *os.File) (state.ProcessIdentity, error) 
 	if err != nil {
 		_ = command.Process.Kill()
 		_ = command.Wait()
+
 		return state.ProcessIdentity{}, fmt.Errorf("capture libkrun VM identity: %w", err)
 	}
 
@@ -569,6 +584,7 @@ func writePrivateFile(path string, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("create private temporary file: %w", err)
 	}
+
 	tempPath := temp.Name()
 	defer func() { _ = os.Remove(tempPath) }()
 
@@ -599,35 +615,34 @@ func writePrivateFile(path string, data []byte) error {
 }
 
 func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*networkRuntime, error) {
-	endpoint, err := link.New(link.Options{LinkAddress: link.GatewayMAC})
+	endpoint, err := link.New(link.Options{LinkAddress: link.GatewayMAC, QueueDepth: 0})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create host VM network endpoint: %w", err)
 	}
 
 	if err := endpoint.AttachDescriptor(lease.File()); err != nil {
-		return nil, err
+		endpoint.Close()
+
+		return nil, fmt.Errorf("attach host VM network descriptor: %w", err)
 	}
 
-	loopback := make([]netip.Addr, 0, len(actor.daemon.loopback))
-	for _, address := range actor.daemon.loopback {
-		parsed, ok := netip.AddrFromSlice(address)
-		if ok {
-			loopback = append(loopback, parsed.Unmap())
-		}
-	}
-
-	dialer := newPolicyDialer(loopback, func(port uint16) bool {
+	dialer := newPolicyDialer(actor.daemon.loopback, func(port uint16) bool {
 		return actor.daemon.publishedByOtherHost(actor.name, port)
 	})
 
 	hostStack, err := networkstack.New(ctx, networkstack.Options{
-		Link:     endpoint,
-		Dialer:   dialer,
-		Resolver: refusingResolver{},
+		Link:            endpoint,
+		Dialer:          dialer,
+		Resolver:        refusingResolver{},
+		TCPMaxInFlight:  0,
+		DialTimeout:     0,
+		ResolverTimeout: 0,
+		UDPIdleTimeout:  0,
 	})
 	if err != nil {
 		endpoint.Close()
-		return nil, err
+
+		return nil, fmt.Errorf("create host VM network stack: %w", err)
 	}
 
 	publisher, err := actor.daemon.hooks.StartPublisher(ctx, PublisherOptions{
@@ -649,6 +664,7 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 	if err != nil {
 		_ = publisher.Close()
 		hostStack.Close()
+
 		return nil, fmt.Errorf("start guest host server: %w", err)
 	}
 
@@ -693,7 +709,8 @@ func (actor *host) adopt(ctx context.Context) error {
 		if err := state.VerifyProcess(process); err != nil {
 			actor.lifecycle = api.HostStateFailed
 			actor.failure = err.Error()
-			return err
+
+			return fmt.Errorf("verify persisted %s process: %w", process.Kind, err)
 		}
 	}
 
@@ -705,6 +722,7 @@ func (actor *host) adopt(ctx context.Context) error {
 	if err != nil {
 		actor.lifecycle = api.HostStateFailed
 		actor.failure = err.Error()
+
 		return fmt.Errorf("authenticate to network custodian: %w", err)
 	}
 
@@ -713,8 +731,10 @@ func (actor *host) adopt(ctx context.Context) error {
 		_ = lease.Close()
 		actor.lifecycle = api.HostStateFailed
 		actor.failure = err.Error()
+
 		return err
 	}
+
 	actor.network = network
 
 	if actor.effective != nil {
@@ -725,13 +745,13 @@ func (actor *host) adopt(ctx context.Context) error {
 
 		if err := network.endpoint.SetState(link.StateActive); err != nil {
 			_ = actor.closeNetworkLocked()
-			return err
+			return fmt.Errorf("activate adopted host VM network: %w", err)
 		}
 	}
 
 	actor.lifecycle = api.HostStateRunning
 	actor.failure = ""
-	actor.logger.InfoContext(ctx, "adopted running host VM", slog.Uint64("generation", actor.vm.Generation))
+	actor.logger.InfoContext(ctx, "adopted running host VM")
 
 	go actor.captureGuestBootID(actor.vm.Generation)
 
@@ -778,9 +798,10 @@ func (actor *host) stop(ctx context.Context) error {
 	}
 
 	actor.lifecycle = api.HostStateStopping
+
 	actor.vm.DesiredRunning = false
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
-		return err
+		return fmt.Errorf("persist desired stopped state: %w", err)
 	}
 
 	networkErr := actor.closeNetworkLocked()
@@ -801,10 +822,12 @@ func (actor *host) terminateProcessesLocked(ctx context.Context) error {
 
 	if vmProcess, ok := actor.process(state.ProcessVM); ok {
 		client := guestclient.New(actor.agentSocket())
+
 		shutdownCtx, cancel := context.WithTimeout(ctx, min(10*time.Second, actor.daemon.stopTimeout/2))
 		if err := client.Shutdown(shutdownCtx); err != nil {
 			errs = append(errs, fmt.Errorf("request guest shutdown: %w", err))
 		}
+
 		cancel()
 
 		if err := waitProcessExit(ctx, vmProcess, 5*time.Second); err != nil {
@@ -849,7 +872,7 @@ func (actor *host) process(kind state.ProcessKind) (state.ProcessIdentity, bool)
 
 func signalVerified(identity state.ProcessIdentity, signal syscall.Signal) error {
 	if err := state.VerifyProcess(identity); err != nil {
-		return err
+		return fmt.Errorf("verify %s process %d before signaling: %w", identity.Kind, identity.PID, err)
 	}
 
 	process, err := os.FindProcess(identity.PID)
@@ -867,10 +890,14 @@ func signalVerified(identity state.ProcessIdentity, signal syscall.Signal) error
 func terminatePID(pid int) error {
 	process, err := os.FindProcess(pid)
 	if err != nil {
-		return err
+		return fmt.Errorf("find process %d for forced termination: %w", pid, err)
 	}
 
-	return process.Signal(syscall.SIGKILL)
+	if err := process.Signal(syscall.SIGKILL); err != nil {
+		return fmt.Errorf("force process %d to terminate: %w", pid, err)
+	}
+
+	return nil
 }
 
 func waitProcessExit(ctx context.Context, identity state.ProcessIdentity, limit time.Duration) error {
@@ -888,7 +915,7 @@ func waitProcessExit(ctx context.Context, identity state.ProcessIdentity, limit 
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("wait for %s process %d: %w", identity.Kind, identity.PID, ctx.Err())
 		case <-timer.C:
 			return fmt.Errorf("%s process %d did not exit within %s", identity.Kind, identity.PID, limit)
 		case <-ticker.C:
@@ -970,7 +997,7 @@ func (actor *host) checkProcesses() {
 	actor.vm.Processes = []state.ProcessIdentity{}
 
 	if err := actor.daemon.vms.Write(actor.ctx, actor.name, actor.vm); err != nil {
-		actor.failStartLocked(err)
+		_ = actor.failStartLocked(err)
 		return
 	}
 
@@ -985,6 +1012,7 @@ func (actor *host) dialDocker(ctx context.Context) (net.Conn, error) {
 	}
 
 	socketPath := actor.guestDockerSocket()
+
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 

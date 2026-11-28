@@ -70,6 +70,7 @@ func (d *policyDialer) DialContext(ctx context.Context, network, address string)
 	if err != nil {
 		return nil, fmt.Errorf("egress destination must be an IP address: %q", host)
 	}
+
 	destination = destination.Unmap()
 
 	portValue, err := strconv.ParseUint(portText, 10, 16)
@@ -137,6 +138,7 @@ func compileEgressPolicy(effective config.EffectiveHost) (*egressPolicy, error) 
 	return &egressPolicy{allow: allow, deny: deny}, nil
 }
 
+//nolint:unparam // Keep the error result for Stage 3 domain-rule compilation.
 func ipPrefixes(rules []config.Attributed[config.EgressRule]) ([]netip.Prefix, error) {
 	prefixes := make([]netip.Prefix, 0, len(rules))
 	for _, attributed := range rules {
@@ -149,6 +151,7 @@ func ipPrefixes(rules []config.Attributed[config.EgressRule]) ([]netip.Prefix, e
 			}
 
 			prefixes = append(prefixes, netip.PrefixFrom(address.Unmap(), bits))
+
 			continue
 		}
 
@@ -178,6 +181,7 @@ func physicalLoopbackAddresses() ([]netip.Addr, error) {
 	}
 
 	var addresses []netip.Addr
+
 	for _, iface := range interfaces {
 		if iface.Flags&net.FlagLoopback == 0 {
 			continue

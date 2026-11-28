@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"sync"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/local/config"
@@ -72,6 +71,7 @@ func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) 
 			if err := writer.WriteError(request.ID, rpcError(callErr)); err != nil {
 				return
 			}
+
 			continue
 		}
 
@@ -86,7 +86,7 @@ func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) 
 	}
 }
 
-//nolint:cyclop // The switch is the protocol's auditable method allowlist.
+//nolint:cyclop,gocognit // The switch is the protocol's auditable method allowlist.
 func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (any, error) {
 	switch request.Method {
 	case api.MethodDaemonStatus:
@@ -94,6 +94,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if err := request.DecodeParams(&params); err != nil {
 			return nil, invalidParams(err)
 		}
+
 		return daemon.status(), nil
 
 	case api.MethodDaemonStop:
@@ -101,6 +102,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if err := request.DecodeParams(&params); err != nil {
 			return nil, invalidParams(err)
 		}
+
 		return api.DaemonStopResult{Accepted: true}, nil
 
 	case api.MethodHostCreate:
@@ -108,6 +110,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if err := request.DecodeParams(&params); err != nil {
 			return nil, invalidParams(err)
 		}
+
 		return daemon.createHost(ctx, params.Name)
 
 	case api.MethodHostList:
@@ -115,6 +118,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if err := request.DecodeParams(&params); err != nil {
 			return nil, invalidParams(err)
 		}
+
 		return api.HostListResult{Hosts: daemon.status().Hosts}, nil
 
 	case api.MethodHostStatus:
@@ -127,6 +131,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if !ok {
 			return nil, fmt.Errorf("%w: host VM %q", errNotFound, params.Name)
 		}
+
 		return api.HostStatusResult{Host: actor.status()}, nil
 
 	case api.MethodHostStart:
@@ -143,6 +148,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if err := actor.start(ctx); err != nil {
 			return nil, err
 		}
+
 		return api.HostStartResult{Host: actor.status()}, nil
 
 	case api.MethodHostStop:
@@ -159,6 +165,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if err := actor.stop(ctx); err != nil {
 			return nil, err
 		}
+
 		return api.HostStopResult{Host: actor.status()}, nil
 
 	case api.MethodHostRemove:
@@ -166,6 +173,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if err := request.DecodeParams(&params); err != nil {
 			return nil, invalidParams(err)
 		}
+
 		return daemon.removeHostVM(ctx, params.Name)
 
 	case api.MethodHostUse:
@@ -173,6 +181,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if err := request.DecodeParams(&params); err != nil {
 			return nil, invalidParams(err)
 		}
+
 		return daemon.useHost(ctx, params.Name)
 
 	case api.MethodConfigWrite:
@@ -180,6 +189,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if err := request.DecodeParams(&params); err != nil {
 			return nil, invalidParams(err)
 		}
+
 		return daemon.writeConfig(ctx, params)
 
 	case api.MethodConfigStatus:
@@ -187,7 +197,11 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 		if err := request.DecodeParams(&params); err != nil {
 			return nil, invalidParams(err)
 		}
+
 		return daemon.configStatus(), nil
+
+	case api.MethodHostShell:
+		return nil, errors.New("Host.Shell must use the streaming dispatcher")
 
 	default:
 		return nil, &jsonrpc.Error{
@@ -207,8 +221,7 @@ func invalidParams(err error) error {
 }
 
 func rpcError(err error) *jsonrpc.Error {
-	var existing *jsonrpc.Error
-	if errors.As(err, &existing) {
+	if existing, ok := errors.AsType[*jsonrpc.Error](err); ok {
 		return existing
 	}
 
@@ -241,16 +254,16 @@ func (daemon *Daemon) serveShell(
 ) error {
 	var params api.HostShellRequest
 	if err := request.DecodeParams(&params); err != nil {
-		return writer.WriteError(request.ID, rpcError(invalidParams(err)))
+		return writeShellError(writer, request.ID, invalidParams(err))
 	}
 
 	actor, ok := daemon.host(params.Name)
 	if !ok {
-		return writer.WriteError(request.ID, rpcError(fmt.Errorf("%w: host VM %q", errNotFound, params.Name)))
+		return writeShellError(writer, request.ID, fmt.Errorf("%w: host VM %q", errNotFound, params.Name))
 	}
 
 	if err := actor.start(ctx); err != nil {
-		return writer.WriteError(request.ID, rpcError(err))
+		return writeShellError(writer, request.ID, err)
 	}
 
 	shell, err := guestclient.New(actor.agentSocket()).OpenShell(ctx, guestapi.ShellResize{
@@ -258,14 +271,14 @@ func (daemon *Daemon) serveShell(
 		Columns: params.Columns,
 	})
 	if err != nil {
-		return writer.WriteError(request.ID, rpcError(err))
+		return writeShellError(writer, request.ID, err)
 	}
 	defer func() {
 		_ = shell.Close()
 	}()
 
 	if err := writer.WriteResult(request.ID, api.HostShellResult{}); err != nil {
-		return err
+		return fmt.Errorf("write Host.Shell success response: %w", err)
 	}
 
 	stop := context.AfterFunc(ctx, func() {
@@ -286,9 +299,15 @@ func (daemon *Daemon) serveShell(
 	return errors.Join(first, second)
 }
 
+func writeShellError(writer *jsonrpc.Writer, id jsonrpc.ID, err error) error {
+	if writeErr := writer.WriteError(id, rpcError(err)); writeErr != nil {
+		return fmt.Errorf("write Host.Shell error response: %w", writeErr)
+	}
+
+	return nil
+}
+
 func relay(done chan<- error, destination io.Writer, source io.Reader) {
 	_, err := io.Copy(destination, source)
 	done <- err
 }
-
-var _ = sync.Once{}

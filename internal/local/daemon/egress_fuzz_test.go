@@ -10,6 +10,7 @@ func FuzzCompileEgressPolicy(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, allow, deny string) {
 		effective := effectiveEgress([]string{allow}, []string{deny})
+
 		policy, err := compileEgressPolicy(effective)
 		if err != nil {
 			return

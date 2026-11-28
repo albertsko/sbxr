@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -11,11 +12,14 @@ import (
 )
 
 func childProcessAttributes() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{Setpgid: true}
+	attributes := &syscall.SysProcAttr{}
+	attributes.Setpgid = true
+
+	return attributes
 }
 
 func processResidentMemory(pid int) (uint64, error) {
-	output, err := exec.Command("/bin/ps", "-o", "rss=", "-p", strconv.Itoa(pid)).Output()
+	output, err := exec.CommandContext(context.Background(), "/bin/ps", "-o", "rss=", "-p", strconv.Itoa(pid)).Output() //nolint:gosec // /bin/ps and the decimal PID are trusted.
 	if err != nil {
 		return 0, fmt.Errorf("read process resident memory: %w", err)
 	}

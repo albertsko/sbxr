@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,7 +59,7 @@ type Daemon struct {
 	stopTimeout    time.Duration
 	started        time.Time
 	ownerUID       uint32
-	loopback       []net.IP
+	loopback       []netip.Addr
 
 	mu       sync.Mutex
 	hosts    map[string]*host
@@ -114,9 +116,9 @@ func New(opts Options) (*Daemon, error) {
 		return nil, err
 	}
 
-	loopback := make([]net.IP, 0, len(loopbackAddresses))
-	for _, address := range loopbackAddresses {
-		loopback = append(loopback, net.IP(address.AsSlice()))
+	uid := os.Getuid()
+	if uid < 0 || uint64(uid) > math.MaxUint32 {
+		return nil, fmt.Errorf("daemon UID %d does not fit uint32", uid)
 	}
 
 	return &Daemon{
@@ -131,8 +133,9 @@ func New(opts Options) (*Daemon, error) {
 		restartBackoff: opts.RestartBackoff,
 		stopTimeout:    opts.StopTimeout,
 		started:        time.Time{},
-		ownerUID:       uint32(os.Getuid()), // Supported targets use non-negative 32-bit UIDs.
-		loopback:       loopback,
+		ownerUID:       uint32(uid),
+		loopback:       loopbackAddresses,
+		mu:             sync.Mutex{},
 		hosts:          make(map[string]*host),
 		serving:        false,
 		stopping:       false,
@@ -152,6 +155,7 @@ func (daemon *Daemon) Serve(ctx context.Context) error {
 		daemon.mu.Unlock()
 		return errors.New("daemon is already serving")
 	}
+
 	daemon.serving = true
 	daemon.started = time.Now()
 	daemon.mu.Unlock()
@@ -211,7 +215,9 @@ func (daemon *Daemon) Serve(ctx context.Context) error {
 	if intentional {
 		stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), daemon.stopTimeout)
 		stopErr := daemon.stopAll(stopCtx)
+
 		stopCancel()
+
 		if stopErr != nil {
 			acceptErr = errors.Join(acceptErr, stopErr)
 		}
@@ -242,7 +248,7 @@ func (daemon *Daemon) ensureDirectories() error {
 	}
 
 	if err := paths.EnsureRuntime(daemon.dirs.Runtime); err != nil {
-		return err
+		return fmt.Errorf("ensure private runtime directory: %w", err)
 	}
 
 	return nil
@@ -272,7 +278,7 @@ func ensureDirectory(dir string) error {
 func (daemon *Daemon) listen() (*net.UnixListener, error) {
 	socketPath := daemon.SocketPath()
 	if err := paths.CheckSocketPath(socketPath); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("validate daemon socket path: %w", err)
 	}
 
 	if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -283,6 +289,7 @@ func (daemon *Daemon) listen() (*net.UnixListener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen on daemon socket %s: %w", socketPath, err)
 	}
+
 	listener.SetUnlinkOnClose(true)
 
 	if err := os.Chmod(socketPath, 0o600); err != nil {
@@ -316,6 +323,7 @@ func (daemon *Daemon) accept(ctx context.Context, listener *net.UnixListener) er
 func (daemon *Daemon) status() api.DaemonStatusResult {
 	daemon.mu.Lock()
 	started := daemon.started
+
 	hosts := make([]*host, 0, len(daemon.hosts))
 	for _, actor := range daemon.hosts {
 		hosts = append(hosts, actor)
@@ -368,6 +376,7 @@ func (daemon *Daemon) host(name string) (*host, bool) {
 	defer daemon.mu.Unlock()
 
 	actor, ok := daemon.hosts[name]
+
 	return actor, ok
 }
 
@@ -398,6 +407,7 @@ func (daemon *Daemon) removeHost(name string) {
 
 func (daemon *Daemon) stopAll(ctx context.Context) error {
 	daemon.mu.Lock()
+
 	hosts := make([]*host, 0, len(daemon.hosts))
 	for _, actor := range daemon.hosts {
 		hosts = append(hosts, actor)
@@ -405,6 +415,7 @@ func (daemon *Daemon) stopAll(ctx context.Context) error {
 	daemon.mu.Unlock()
 
 	var errs []error
+
 	for _, actor := range hosts {
 		if err := actor.stop(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("stop host VM %q: %w", actor.name, err))
@@ -420,6 +431,7 @@ func (daemon *Daemon) stopAll(ctx context.Context) error {
 
 func (daemon *Daemon) detachAll() {
 	daemon.mu.Lock()
+
 	hosts := make([]*host, 0, len(daemon.hosts))
 	for _, actor := range daemon.hosts {
 		hosts = append(hosts, actor)
@@ -433,6 +445,7 @@ func (daemon *Daemon) detachAll() {
 
 func (daemon *Daemon) publishedByOtherHost(name string, port uint16) bool {
 	daemon.mu.Lock()
+
 	hosts := make([]*host, 0, len(daemon.hosts))
 	for otherName, actor := range daemon.hosts {
 		if otherName != name {
@@ -454,6 +467,7 @@ func (daemon *Daemon) publishedByOtherHost(name string, port uint16) bool {
 
 func closeAll(closers ...io.Closer) error {
 	var errs []error
+
 	for _, closer := range closers {
 		if closer == nil {
 			continue
