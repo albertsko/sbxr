@@ -12,8 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -49,7 +48,17 @@ func TestVMDockerPublishedPortLifecycle(t *testing.T) { //nolint:paralleltest //
 		t.Fatalf("guest reports Docker is not ready: %#v", info)
 	}
 
-	importPortTestImage(t, environment.repository, vm.dockerSocket, workDir)
+	relaySocket := filepath.Join(workDir, "endpoint.sock")
+	startTestDockerRelay(t, relaySocket, vm.dockerSocket)
+	assertDockerHalfClose(t, relaySocket)
+
+	docker := testDockerCommand{
+		t:      t,
+		path:   requiredExecutable(t, "docker"),
+		socket: relaySocket,
+	}
+	artifacts := buildPortTestArtifacts(t, environment.repository, workDir)
+	importPortTestImage(docker, artifacts.rootFS)
 
 	output := runGuestShell(t, vm.agent, `
 set -eu
@@ -69,6 +78,8 @@ printf 'SBXR_RELEASED=%s\n' "$id"
 		"SBXR_HOST_PORT=",
 		"SBXR_RELEASED=",
 	)
+
+	testStreamedDockerWorkflows(t, docker, artifacts.buildDir)
 
 	shutdownProxyVM(t, vm)
 	hostAPI.stop()
@@ -123,6 +134,28 @@ type proxyVM struct {
 	dockerSocket string
 	done         chan error
 	stopped      bool
+}
+
+type portTestArtifacts struct {
+	buildDir string
+	rootFS   []byte
+}
+
+type testDockerCommand struct {
+	t      *testing.T
+	path   string
+	socket string
+}
+
+type testDockerRelay struct {
+	listener net.Listener
+	target   string
+	cancel   context.CancelFunc
+	done     chan error
+}
+
+type testRelayResult struct {
+	err error
 }
 
 func loadVMEnvironment(t *testing.T) vmEnvironment {
@@ -324,7 +357,7 @@ func createVMDataDisk(t *testing.T, workDir string) string {
 	return path
 }
 
-func importPortTestImage(t *testing.T, repository, dockerSocket, workDir string) {
+func buildPortTestArtifacts(t *testing.T, repository, workDir string) portTestArtifacts {
 	t.Helper()
 
 	buildDir := filepath.Join(workDir, "port-test-image")
@@ -355,74 +388,117 @@ func importPortTestImage(t *testing.T, repository, dockerSocket, workDir string)
 		t.Fatalf("build tiny HTTP server: %v\n%s", err, output)
 	}
 
-	rootFS := createRootFSTar(t, serverPath)
-	query := url.Values{
-		"changes": {"EXPOSE 80", `ENTRYPOINT ["/server"]`},
-		"fromSrc": {"-"},
-		"repo":    {"sbxr-port-test"},
-		"tag":     {"vm"},
+	dockerfile := []byte("FROM scratch\nCOPY server /server\nENTRYPOINT [\"/server\"]\n")
+	if err := os.WriteFile(filepath.Join(buildDir, "Dockerfile"), dockerfile, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		"http://docker/images/create?"+query.Encode(),
+	return portTestArtifacts{
+		buildDir: buildDir,
+		rootFS:   createRootFSTar(t, serverPath),
+	}
+}
+
+func importPortTestImage(docker testDockerCommand, rootFS []byte) {
+	docker.t.Helper()
+
+	docker.run(
 		bytes.NewReader(rootFS),
+		"image",
+		"import",
+		"--change",
+		"EXPOSE 80",
+		"--change",
+		`ENTRYPOINT ["/server"]`,
+		"-",
+		"sbxr-port-test:vm",
 	)
+}
+
+func testStreamedDockerWorkflows(
+	t *testing.T,
+	docker testDockerCommand,
+	buildDir string,
+) {
+	t.Helper()
+
+	const (
+		imageName     = "sbxr-port-stream:vm"
+		containerName = "sbxr-port-stream-vm"
+	)
+
+	docker.run(nil, "build", "--network=none", "--tag", imageName, buildDir)
+	defer func() { _ = docker.tryRun("image", "rm", "--force", imageName) }()
+
+	docker.run(
+		nil,
+		"run",
+		"--detach",
+		"--interactive",
+		"--name",
+		containerName,
+		"--network=none",
+		imageName,
+		"stream",
+	)
+	defer func() { _ = docker.tryRun("rm", "--force", containerName) }()
+
+	docker.run(nil, "exec", containerName, "/server", "mark")
+	docker.run(nil, "exec", containerName, "/server", "check")
+
+	output := docker.run(
+		strings.NewReader("payload\n"),
+		"attach",
+		"--sig-proxy=false",
+		containerName,
+	)
+	if !strings.Contains(output, "SBXR_GUESTPROXY_ATTACH:payload") {
+		t.Fatalf("docker attach output = %q, want attach marker", output)
+	}
+
+	docker.run(nil, "rm", containerName)
+}
+
+func (docker testDockerCommand) run(stdin io.Reader, arguments ...string) string {
+	docker.t.Helper()
+
+	ctx, cancel := context.WithTimeout(docker.t.Context(), vmCommandTimeout)
+	defer cancel()
+
+	output, err := docker.execute(ctx, stdin, arguments...)
 	if err != nil {
-		t.Fatal(err)
+		docker.t.Fatalf("docker %s: %v\n%s", strings.Join(arguments, " "), err, output)
 	}
 
-	request.Header.Set("Content-Type", "application/x-tar")
+	return string(output)
+}
 
-	transport := new(http.Transport)
-	transport.DisableCompression = true
-	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", dockerSocket)
-	}
-	t.Cleanup(transport.CloseIdleConnections)
+func (docker testDockerCommand) tryRun(arguments ...string) error {
+	ctx, cancel := context.WithTimeout(docker.t.Context(), 30*time.Second)
+	defer cancel()
 
-	response, err := (&http.Client{Transport: transport}).Do(request)
+	_, err := docker.execute(ctx, nil, arguments...)
+
+	return err
+}
+
+func (docker testDockerCommand) execute(
+	ctx context.Context,
+	stdin io.Reader,
+	arguments ...string,
+) ([]byte, error) {
+	fullArguments := append([]string{"--host", "unix://" + docker.socket}, arguments...)
+	command := exec.CommandContext(ctx, docker.path, fullArguments...)
+
+	command.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
+	command.Stdin = stdin
+
+	output, err := command.CombinedOutput()
 	if err != nil {
-		t.Fatalf("import scratch image through guest proxy: %v", err)
-	}
-	defer func() { _ = response.Body.Close() }()
-
-	const maxImportResponse = 1 << 20
-
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxImportResponse+1))
-	if err != nil {
-		t.Fatal(err)
+		return output, fmt.Errorf("run Docker CLI: %w", err)
 	}
 
-	if len(body) > maxImportResponse {
-		t.Fatal("Docker image import response exceeds 1 MiB")
-	}
-
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		t.Fatalf("Docker image import returned %s:\n%s", response.Status, body)
-	}
-
-	for line := range bytes.Lines(body) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
-			continue
-		}
-
-		var message struct {
-			Error       string `json:"error"`
-			ErrorDetail struct {
-				Message string `json:"message"`
-			} `json:"errorDetail"`
-		}
-		if err := json.Unmarshal(line, &message); err != nil {
-			t.Fatalf("decode Docker image import response: %v\n%s", err, body)
-		}
-
-		if message.Error != "" || message.ErrorDetail.Message != "" {
-			t.Fatalf("Docker image import failed: %s%s", message.Error, message.ErrorDetail.Message)
-		}
-	}
+	return output, nil
 }
 
 func createRootFSTar(t *testing.T, serverPath string) []byte {
@@ -465,6 +541,202 @@ func createRootFSTar(t *testing.T, serverPath string) []byte {
 	return rootFS.Bytes()
 }
 
+func startTestDockerRelay(t *testing.T, socketPath, target string) {
+	t.Helper()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	relay := &testDockerRelay{
+		listener: listener,
+		target:   target,
+		cancel:   cancel,
+		done:     make(chan error, 1),
+	}
+
+	go func() {
+		relay.done <- relay.serve(ctx)
+	}()
+
+	t.Cleanup(func() {
+		relay.cancel()
+		_ = relay.listener.Close()
+
+		if err := <-relay.done; err != nil {
+			t.Errorf("Docker test relay: %v", err)
+		}
+	})
+}
+
+func assertDockerHalfClose(t *testing.T, socketPath string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	var dialer net.Dialer
+
+	connection, err := dialer.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close() }()
+
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := connection.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := io.WriteString(
+		connection,
+		"GET /_ping HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	writer, ok := connection.(interface{ CloseWrite() error })
+	if !ok {
+		t.Fatal("Docker test relay connection does not support CloseWrite")
+	}
+
+	if err := writer.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	response, err := io.ReadAll(connection)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Contains(response, []byte("\r\n\r\nOK")) {
+		t.Fatalf("Docker ping response after client CloseWrite = %q, want OK", response)
+	}
+}
+
+func (relay *testDockerRelay) serve(ctx context.Context) error {
+	var connections sync.WaitGroup
+
+	var (
+		errorsMu sync.Mutex
+		serveErr error
+	)
+
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = relay.listener.Close()
+	})
+	defer stopClose()
+
+	for {
+		client, err := relay.listener.Accept()
+		if err != nil {
+			if ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+				errorsMu.Lock()
+				serveErr = errors.Join(serveErr, fmt.Errorf("accept Docker test connection: %w", err))
+				errorsMu.Unlock()
+			}
+
+			break
+		}
+
+		connections.Go(func() {
+			if err := relay.serveConnection(ctx, client); err != nil && ctx.Err() == nil {
+				errorsMu.Lock()
+				serveErr = errors.Join(serveErr, err)
+				errorsMu.Unlock()
+			}
+		})
+	}
+
+	connections.Wait()
+
+	return serveErr
+}
+
+func (relay *testDockerRelay) serveConnection(ctx context.Context, client net.Conn) error {
+	defer func() { _ = client.Close() }()
+
+	var dialer net.Dialer
+
+	backend, err := dialer.DialContext(ctx, "unix", relay.target)
+	if err != nil {
+		return fmt.Errorf("dial mapped Docker socket: %w", err)
+	}
+	defer func() { _ = backend.Close() }()
+
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = client.Close()
+		_ = backend.Close()
+	})
+	defer stopClose()
+
+	return relayTestDockerConnections(client, backend)
+}
+
+func relayTestDockerConnections(client, backend net.Conn) error {
+	results := make(chan testRelayResult, 2)
+
+	// Do not forward client CloseWrite: libkrun resets the mapped guest stream instead of half-closing it.
+	go copyTestDockerStream(results, "client to mapped socket", backend, client, false)
+	go copyTestDockerStream(results, "mapped socket to client", client, backend, true)
+
+	first := <-results
+	if first.err != nil {
+		_ = client.Close()
+		_ = backend.Close()
+	}
+
+	second := <-results
+
+	return errors.Join(first.err, second.err)
+}
+
+func copyTestDockerStream(
+	results chan<- testRelayResult,
+	direction string,
+	destination net.Conn,
+	source net.Conn,
+	closeDestinationWrite bool,
+) {
+	_, copyErr := io.Copy(destination, source)
+
+	var err error
+	if copyErr != nil &&
+		!errors.Is(copyErr, net.ErrClosed) &&
+		!errors.Is(copyErr, syscall.EPIPE) &&
+		!errors.Is(copyErr, syscall.ECONNRESET) {
+		err = fmt.Errorf("relay %s: %w", direction, copyErr)
+	}
+
+	if closeDestinationWrite {
+		closeErr := closeTestDockerWrite(destination)
+		if closeErr != nil &&
+			!errors.Is(closeErr, net.ErrClosed) &&
+			!errors.Is(closeErr, syscall.ENOTCONN) &&
+			!errors.Is(closeErr, syscall.EPIPE) {
+			err = errors.Join(err, fmt.Errorf("half-close %s: %w", direction, closeErr))
+		}
+	}
+
+	results <- testRelayResult{err: err}
+}
+
+func closeTestDockerWrite(conn net.Conn) error {
+	writer, ok := conn.(interface{ CloseWrite() error })
+	if !ok {
+		return errors.New("Docker test connection does not support CloseWrite")
+	}
+
+	if err := writer.CloseWrite(); err != nil {
+		return fmt.Errorf("close Docker test write side: %w", err)
+	}
+
+	return nil
+}
+
 func shortVMDirectory(t *testing.T) string {
 	t.Helper()
 
@@ -493,6 +765,17 @@ func requiredVMPath(t *testing.T, name string) string {
 	path, err := filepath.Abs(value)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	return path
+}
+
+func requiredExecutable(t *testing.T, name string) string {
+	t.Helper()
+
+	path, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatalf("find required executable %s: %v", name, err)
 	}
 
 	return path
