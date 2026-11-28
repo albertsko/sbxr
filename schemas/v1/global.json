@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.sbxr.dev/v1/global.json",
+  "$defs": {
+    "CATrustConfig": {
+      "properties": {
+        "inject": {
+          "type": "boolean",
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Defaults": {
+      "properties": {
+        "cpus": {
+          "type": "integer",
+          "maximum": 255,
+          "minimum": 1,
+          "x-sbxr-apply": "restart"
+        },
+        "memory": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(KiB|MiB|GiB|TiB)$",
+          "x-sbxr-apply": "restart"
+        },
+        "disk_cap": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(KiB|MiB|GiB|TiB)$",
+          "x-sbxr-apply": "restart"
+        },
+        "idle_timeout": {
+          "type": "string",
+          "x-sbxr-apply": "live"
+        },
+        "registry_mirrors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-sbxr-apply": "restart"
+        },
+        "ca_trust": {
+          "$ref": "#/$defs/CATrustConfig",
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    }
+  },
+  "properties": {
+    "version": {
+      "type": "integer",
+      "enum": [
+        1
+      ],
+      "x-sbxr-apply": "control"
+    },
+    "default_host": {
+      "type": "string",
+      "x-sbxr-apply": "live"
+    },
+    "defaults": {
+      "$ref": "#/$defs/Defaults",
+      "x-sbxr-apply": "mixed"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "version"
+  ],
+  "title": "sbxr global config"
+}

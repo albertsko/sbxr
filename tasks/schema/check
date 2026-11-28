@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Check that generated config JSON Schemas are current"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+
+output="$(mktemp -d)"
+trap 'rm -rf -- "$output"' EXIT
+
+go run ./internal/local/config/schema/cmd "$output"
+diff -ru -- schemas "$output"
