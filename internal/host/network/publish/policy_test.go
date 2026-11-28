@@ -122,6 +122,50 @@ func FuzzParsePortRange(f *testing.F) {
 	})
 }
 
+func FuzzPolicyDenyPrecedence(f *testing.F) {
+	f.Add(uint16(1500), uint16(1000), uint16(2000), uint16(1400), uint16(1600))
+	f.Add(uint16(80), uint16(1), uint16(1023), uint16(443), uint16(443))
+	f.Add(uint16(0), uint16(1), uint16(65535), uint16(1), uint16(1))
+
+	f.Fuzz(func(t *testing.T, port, allowFirst, allowLast, denyFirst, denyLast uint16) {
+		allowFirst, allowLast = normalizeFuzzRange(allowFirst, allowLast)
+		denyFirst, denyLast = normalizeFuzzRange(denyFirst, denyLast)
+
+		allow := mustRange(t, allowFirst, allowLast)
+		deny := mustRange(t, denyFirst, denyLast)
+		policy := publish.NewPolicy([]publish.PortRange{allow}, []publish.PortRange{deny})
+
+		want := port >= allowFirst && port <= allowLast &&
+			(port < denyFirst || port > denyLast)
+		if got := policy.Allows(port); got != want {
+			t.Fatalf(
+				"Policy.Allows(%d) = %t, want %t for allow %s and deny %s",
+				port,
+				got,
+				want,
+				allow,
+				deny,
+			)
+		}
+	})
+}
+
+func normalizeFuzzRange(first, last uint16) (uint16, uint16) {
+	if first == 0 {
+		first = 1
+	}
+
+	if last == 0 {
+		last = 1
+	}
+
+	if first > last {
+		first, last = last, first
+	}
+
+	return first, last
+}
+
 func mustRange(t *testing.T, first, last uint16) publish.PortRange {
 	t.Helper()
 
