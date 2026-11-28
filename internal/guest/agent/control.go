@@ -1,0 +1,123 @@
+package agent
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os/exec"
+
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
+)
+
+const (
+	errorInvalidRequest = "invalid_request"
+	errorUnknownMethod  = "unknown_method"
+	errorInternal       = "internal"
+)
+
+func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
+	for {
+		var request guestapi.Request
+		if err := guestapi.ReadFrame(conn, &request); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+
+			return fmt.Errorf("read guestapi request: %w", err)
+		}
+
+		response := s.dispatch(ctx, request)
+		if err := guestapi.WriteFrame(conn, response); err != nil {
+			return fmt.Errorf("write guestapi response: %w", err)
+		}
+	}
+}
+
+func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestapi.Response {
+	if request.ID == 0 {
+		return errorResponse(request.ID, errorInvalidRequest, "request ID must be nonzero")
+	}
+
+	switch request.Method {
+	case guestapi.MethodPing:
+		var params guestapi.PingRequest
+		if err := decodeParams(request.Params, &params); err != nil {
+			return errorResponse(request.ID, errorInvalidRequest, err.Error())
+		}
+
+		return resultResponse(request.ID, guestapi.PingResponse{Message: "pong"})
+	case guestapi.MethodInfo:
+		var params guestapi.InfoRequest
+		if err := decodeParams(request.Params, &params); err != nil {
+			return errorResponse(request.ID, errorInvalidRequest, err.Error())
+		}
+
+		info, err := s.info(ctx)
+		if err != nil {
+			return errorResponse(request.ID, errorInternal, err.Error())
+		}
+
+		return resultResponse(request.ID, info)
+	case guestapi.MethodShutdown:
+		var params guestapi.ShutdownRequest
+		if err := decodeParams(request.Params, &params); err != nil {
+			return errorResponse(request.ID, errorInvalidRequest, err.Error())
+		}
+
+		if err := s.shutdown(ctx); err != nil {
+			return errorResponse(request.ID, errorInternal, err.Error())
+		}
+
+		return resultResponse(request.ID, guestapi.ShutdownResponse{Accepted: true})
+	default:
+		return errorResponse(request.ID, errorUnknownMethod, fmt.Sprintf("unknown method %q", request.Method))
+	}
+}
+
+func decodeParams(encoded []byte, params any) error {
+	if err := json.Unmarshal(encoded, params, json.RejectUnknownMembers(true)); err != nil {
+		return fmt.Errorf("decode request parameters: %w", err)
+	}
+
+	return nil
+}
+
+func resultResponse(id uint64, result any) guestapi.Response {
+	encoded, err := encodeResult(result)
+	if err != nil {
+		return errorResponse(id, errorInternal, err.Error())
+	}
+
+	return guestapi.Response{
+		ID:     id,
+		Result: encoded,
+		Error:  nil,
+	}
+}
+
+func errorResponse(id uint64, code, message string) guestapi.Response {
+	return guestapi.Response{
+		ID:     id,
+		Result: nil,
+		Error: &guestapi.ResponseError{
+			Code:    code,
+			Message: message,
+		},
+	}
+}
+
+func (s *Server) shutdown(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, s.config.InformationWait)
+	defer cancel()
+
+	// #nosec G204 -- Systemctl is trusted startup configuration, never protocol input.
+	command := exec.CommandContext(ctx, s.config.Systemctl, "--no-block", "poweroff")
+	if output, err := command.CombinedOutput(); err != nil {
+		return fmt.Errorf("request systemd poweroff: %w: %s", err, output)
+	}
+
+	return nil
+}

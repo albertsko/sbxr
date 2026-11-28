@@ -4,6 +4,8 @@ go 1.27
 
 tool github.com/dmarkham/enumer
 
+require golang.org/x/sys v0.50.0
+
 require (
 	github.com/dmarkham/enumer v1.7.2 // indirect
 	github.com/pascaldekloe/name v1.0.0 // indirect
