@@ -8,9 +8,11 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -93,24 +95,36 @@ func (manager *Manager) stop(ctx context.Context) error {
 
 func (manager *Manager) status(ctx context.Context) (Status, error) {
 	_, statErr := os.Stat(manager.Path())
+
 	installed := statErr == nil
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return Status{}, fmt.Errorf("inspect launchd user agent: %w", statErr)
 	}
 
-	output, err := exec.CommandContext(ctx, "/bin/launchctl", "print", manager.service()).CombinedOutput()
+	output, err := exec.CommandContext(ctx, "/bin/launchctl", "print", manager.service()).CombinedOutput() //nolint:gosec // The path is fixed and service validates the UID and label.
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return Status{Installed: installed}, nil
+		if _, ok := errors.AsType[*exec.ExitError](err); ok {
+			return Status{
+				Installed: installed,
+				Loaded:    false,
+				Running:   false,
+				PID:       0,
+			}, nil
 		}
 
 		return Status{}, fmt.Errorf("inspect launchd user agent: %w", err)
 	}
 
-	status := Status{Installed: installed, Loaded: true}
+	status := Status{
+		Installed: installed,
+		Loaded:    true,
+		Running:   false,
+		PID:       0,
+	}
+
 	for line := range strings.Lines(string(output)) {
 		line = strings.TrimSpace(line)
+
 		value, ok := strings.CutPrefix(line, "pid = ")
 		if !ok {
 			continue
@@ -169,6 +183,17 @@ func (manager *Manager) launchdPlist() []byte {
 	output.WriteString("<key>ThrottleInterval</key>\n<integer>1</integer>\n")
 	output.WriteString("<key>ProcessType</key>\n<string>Background</string>\n")
 	output.WriteString("<key>Umask</key>\n<integer>63</integer>\n")
+
+	if len(manager.environment) != 0 {
+		output.WriteString("<key>EnvironmentVariables</key>\n<dict>\n")
+
+		for _, name := range slices.Sorted(maps.Keys(manager.environment)) {
+			writePlistString(&output, name, manager.environment[name])
+		}
+
+		output.WriteString("</dict>\n")
+	}
+
 	writePlistString(&output, "StandardOutPath", manager.logPath())
 	writePlistString(&output, "StandardErrorPath", manager.logPath())
 	output.WriteString("</dict>\n</plist>\n")

@@ -6,14 +6,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 func (manager *Manager) install(ctx context.Context) error {
+	if err := os.MkdirAll(filepath.Dir(manager.logPath()), 0o700); err != nil {
+		return fmt.Errorf("create daemon log directory: %w", err)
+	}
+
 	if err := writeUnit(manager.Path(), manager.systemdUnit()); err != nil {
 		return err
 	}
@@ -22,7 +28,7 @@ func (manager *Manager) install(ctx context.Context) error {
 		return err
 	}
 
-	return manager.systemctl(ctx, "enable", "--now", defaultSystemdName)
+	return manager.systemctl(ctx, "enable", "--now", manager.systemdName())
 }
 
 func (manager *Manager) uninstall(ctx context.Context) error {
@@ -32,7 +38,7 @@ func (manager *Manager) uninstall(ctx context.Context) error {
 	}
 
 	if status.Loaded {
-		if err := manager.systemctl(ctx, "disable", "--now", defaultSystemdName); err != nil {
+		if err := manager.systemctl(ctx, "disable", "--now", manager.systemdName()); err != nil {
 			return err
 		}
 	}
@@ -45,20 +51,22 @@ func (manager *Manager) uninstall(ctx context.Context) error {
 }
 
 func (manager *Manager) start(ctx context.Context) error {
-	return manager.systemctl(ctx, "start", defaultSystemdName)
+	return manager.systemctl(ctx, "start", manager.systemdName())
 }
 
 func (manager *Manager) stop(ctx context.Context) error {
-	return manager.systemctl(ctx, "stop", defaultSystemdName)
+	return manager.systemctl(ctx, "stop", manager.systemdName())
 }
 
 func (manager *Manager) status(ctx context.Context) (Status, error) {
 	_, statErr := os.Stat(manager.Path())
+
 	installed := statErr == nil
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return Status{}, fmt.Errorf("inspect systemd user unit: %w", statErr)
 	}
 
+	//nolint:gosec // The systemctl command is fixed and systemdName validates the configured unit label.
 	output, err := exec.CommandContext(
 		ctx,
 		"systemctl",
@@ -67,18 +75,23 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 		"--property=LoadState",
 		"--property=ActiveState",
 		"--property=MainPID",
-		defaultSystemdName,
+		manager.systemdName(),
 	).CombinedOutput()
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return Status{Installed: installed}, nil
+		if _, ok := errors.AsType[*exec.ExitError](err); ok {
+			return Status{
+				Installed: installed,
+				Loaded:    false,
+				Running:   false,
+				PID:       0,
+			}, nil
 		}
 
 		return Status{}, fmt.Errorf("inspect systemd user unit: %w", err)
 	}
 
 	values := make(map[string]string, 3)
+
 	for line := range strings.Lines(string(output)) {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if ok {
@@ -101,6 +114,7 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 
 func (manager *Manager) systemctl(ctx context.Context, args ...string) error {
 	commandArgs := append([]string{"--user"}, args...)
+
 	output, err := exec.CommandContext(ctx, "systemctl", commandArgs...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("systemctl %s: %w: %s", strings.Join(commandArgs, " "), err, strings.TrimSpace(string(output)))
@@ -113,26 +127,45 @@ func (manager *Manager) systemdUnit() []byte {
 	logPath := filepath.ToSlash(manager.logPath())
 	executable := systemdQuote(manager.executable)
 
-	content := `[Unit]
+	var content strings.Builder
+
+	content.WriteString(`[Unit]
 Description=sbxr per-user daemon
 
 [Service]
 Type=exec
-ExecStart=` + executable + ` __daemon
+ExecStart=`)
+	content.WriteString(executable)
+	content.WriteString(` __daemon
 Restart=on-failure
 RestartSec=1s
 KillMode=process
-TimeoutStopSec=` + strconv.Itoa(defaultStopSeconds) + `s
+TimeoutStopSec=`)
+	content.WriteString(strconv.Itoa(defaultStopSeconds))
+	content.WriteString(`s
 UMask=0077
 SyslogIdentifier=sbxr
-StandardOutput=append:` + systemdQuote(logPath) + `
-StandardError=append:` + systemdQuote(logPath) + `
+`)
+
+	for _, name := range slices.Sorted(maps.Keys(manager.environment)) {
+		content.WriteString("Environment=")
+		content.WriteString(systemdQuote(name + "=" + manager.environment[name]))
+		content.WriteByte('\n')
+	}
+
+	content.WriteString(`
+StandardOutput=append:`)
+	content.WriteString(systemdQuote(logPath))
+	content.WriteString(`
+StandardError=append:`)
+	content.WriteString(systemdQuote(logPath))
+	content.WriteString(`
 
 [Install]
 WantedBy=default.target
-`
+`)
 
-	return []byte(content)
+	return []byte(content.String())
 }
 
 func systemdQuote(value string) string {

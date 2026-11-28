@@ -21,12 +21,13 @@ const (
 
 // Options configures one user unit installation.
 type Options struct {
-	Executable string
-	Home       string
-	ConfigHome string
-	StateHome  string
-	Label      string
-	Logger     *slog.Logger
+	Executable  string
+	Home        string
+	ConfigHome  string
+	StateHome   string
+	Label       string
+	Environment map[string]string
+	Logger      *slog.Logger
 }
 
 // Status describes the installed user unit.
@@ -39,13 +40,14 @@ type Status struct {
 
 // Manager installs and controls the native user unit.
 type Manager struct {
-	executable string
-	home       string
-	configHome string
-	stateHome  string
-	label      string
-	logger     *slog.Logger
-	goos       string
+	executable  string
+	home        string
+	configHome  string
+	stateHome   string
+	label       string
+	environment map[string]string
+	logger      *slog.Logger
+	goos        string
 }
 
 // New returns a native user unit manager.
@@ -90,18 +92,28 @@ func New(opts Options) (*Manager, error) {
 		return nil, err
 	}
 
+	environment := make(map[string]string, len(opts.Environment))
+	for name, value := range opts.Environment {
+		if err := validateEnvironment(name, value); err != nil {
+			return nil, err
+		}
+
+		environment[name] = value
+	}
+
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
 	}
 
 	return &Manager{
-		executable: executable,
-		home:       opts.Home,
-		configHome: opts.ConfigHome,
-		stateHome:  opts.StateHome,
-		label:      opts.Label,
-		logger:     opts.Logger,
-		goos:       runtime.GOOS,
+		executable:  executable,
+		home:        opts.Home,
+		configHome:  opts.ConfigHome,
+		stateHome:   opts.StateHome,
+		label:       opts.Label,
+		environment: environment,
+		logger:      opts.Logger,
+		goos:        runtime.GOOS,
 	}, nil
 }
 
@@ -136,7 +148,7 @@ func (manager *Manager) Path() string {
 	case "darwin":
 		return filepath.Join(manager.home, "Library", "LaunchAgents", manager.label+".plist")
 	case "linux":
-		return filepath.Join(manager.configHome, "systemd", "user", defaultSystemdName)
+		return filepath.Join(manager.configHome, "systemd", "user", manager.systemdName())
 	default:
 		return ""
 	}
@@ -146,9 +158,37 @@ func (manager *Manager) logPath() string {
 	return filepath.Join(manager.stateHome, "sbxr", "daemon.log")
 }
 
+func (manager *Manager) systemdName() string {
+	if manager.label == defaultLabel {
+		return defaultSystemdName
+	}
+
+	return manager.label + ".service"
+}
+
 func validateLabel(label string) error {
 	if label == "" || strings.ContainsAny(label, `/\`) || strings.ContainsRune(label, '\x00') {
 		return fmt.Errorf("unit label is invalid: %q", label)
+	}
+
+	return nil
+}
+
+func validateEnvironment(name, value string) error {
+	if name == "" || strings.ContainsAny(name, "=\x00") {
+		return fmt.Errorf("unit environment name is invalid: %q", name)
+	}
+
+	for _, character := range name {
+		if character >= 'A' && character <= 'Z' || character >= '0' && character <= '9' || character == '_' {
+			continue
+		}
+
+		return fmt.Errorf("unit environment name is invalid: %q", name)
+	}
+
+	if strings.ContainsRune(value, '\x00') || strings.ContainsRune(value, '\n') {
+		return fmt.Errorf("unit environment value for %s contains an invalid character", name)
 	}
 
 	return nil
@@ -164,6 +204,7 @@ func writeUnit(path string, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("create temporary user unit: %w", err)
 	}
+
 	tempPath := temp.Name()
 	defer func() { _ = os.Remove(tempPath) }()
 

@@ -3,7 +3,6 @@
 package unit
 
 import (
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -18,6 +17,7 @@ func TestSystemdUnitLifetimeSettings(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.WriteFile(executable, []byte("binary"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +27,7 @@ func TestSystemdUnitLifetimeSettings(t *testing.T) {
 		Home:       t.TempDir(),
 		ConfigHome: filepath.Join(t.TempDir(), "config"),
 		StateHome:  filepath.Join(t.TempDir(), "state"),
-		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger:     slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatal(err)
