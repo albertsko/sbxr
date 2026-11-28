@@ -3,7 +3,7 @@ on:
   workflow_call:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "stage1/**"]
 permissions:
   contents: read
 concurrency:

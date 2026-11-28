@@ -1,7 +1,7 @@
 name: libkrun
 on:
   push:
-    branches: [main]
+    branches: [main, "stage1/**"]
     tags: ["libkrun-v*"]
     paths: &paths
       - mise.toml
