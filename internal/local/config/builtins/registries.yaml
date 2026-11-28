@@ -1,0 +1,15 @@
+version: 1
+egress:
+  allow:
+    - auth.docker.io
+    - registry-1.docker.io
+    - production.cloudflare.docker.com
+    - ghcr.io
+    - pkg-containers.githubusercontent.com
+    - quay.io
+    - cdn.quay.io
+    - gcr.io
+    - storage.googleapis.com
+    - mcr.microsoft.com
+    - mcr-0001.mcr-msedge.net
+    - public.ecr.aws

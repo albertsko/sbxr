@@ -1,0 +1,5 @@
+version: 1
+egress:
+  allow:
+    - pypi.org
+    - files.pythonhosted.org
