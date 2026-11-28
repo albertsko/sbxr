@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -16,7 +17,7 @@ const (
 
 func main() {
 	if len(os.Args) < 2 {
-		fail("usage: vm-probe <payload|connect|traffic> [address]")
+		fail("usage: vm-probe <payload|connect|listen|traffic> [address]")
 	}
 
 	switch os.Args[1] {
@@ -29,6 +30,13 @@ func main() {
 		if err := connect(os.Args[2]); err != nil {
 			fail("%v", err)
 		}
+	case "listen":
+		if len(os.Args) != 3 {
+			fail("usage: vm-probe listen <address>")
+		}
+		if err := listen(os.Args[2]); err != nil {
+			fail("%v", err)
+		}
 	case "traffic":
 		if len(os.Args) != 3 {
 			fail("usage: vm-probe traffic <address>")
@@ -39,6 +47,28 @@ func main() {
 		}
 	default:
 		fail("unknown command %q", os.Args[1])
+	}
+}
+
+func listen(address string) error {
+	var listenConfig net.ListenConfig
+
+	listener, err := listenConfig.Listen(context.Background(), "tcp", address)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", address, err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return fmt.Errorf("accept on %s: %w", address, err)
+		}
+
+		go func() {
+			defer conn.Close()
+			_, _ = io.Copy(conn, conn)
+		}()
 	}
 }
 

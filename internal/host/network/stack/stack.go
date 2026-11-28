@@ -295,6 +295,53 @@ func (s *Stack) Netstack() *gvstack.Stack {
 	return s.netstack
 }
 
+// DialGuest opens a connection through this stack to the guest IPv4 address.
+func (s *Stack) DialGuest(ctx context.Context, network string, port uint16) (net.Conn, error) {
+	if ctx == nil {
+		return nil, errors.New("context is required")
+	}
+
+	if port == 0 {
+		return nil, errors.New("guest port must be between 1 and 65535")
+	}
+
+	remote := tcpip.FullAddress{
+		NIC:      nicID,
+		Addr:     addressFromNetip(GuestIPv4),
+		Port:     port,
+		LinkAddr: "",
+	}
+
+	switch network {
+	case "tcp":
+		conn, err := gonet.DialContextTCP(ctx, s.netstack, remote, ipv4.ProtocolNumber)
+		if err != nil {
+			return nil, fmt.Errorf("dial guest TCP port %d: %w", port, err)
+		}
+
+		return conn, nil
+	case "udp":
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("dial guest UDP port %d: %w", port, err)
+		}
+
+		conn, err := gonet.DialUDP(s.netstack, nil, &remote, ipv4.ProtocolNumber)
+		if err != nil {
+			return nil, fmt.Errorf("dial guest UDP port %d: %w", port, err)
+		}
+
+		if err := ctx.Err(); err != nil {
+			_ = conn.Close()
+
+			return nil, fmt.Errorf("dial guest UDP port %d: %w", port, err)
+		}
+
+		return conn, nil
+	default:
+		return nil, fmt.Errorf("guest network %q is unsupported: use tcp or udp", network)
+	}
+}
+
 func (s *Stack) beginFlow() bool {
 	s.flowMu.Lock()
 	defer s.flowMu.Unlock()

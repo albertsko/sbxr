@@ -106,10 +106,11 @@ type testEnvironment struct {
 }
 
 type vmOptions struct {
-	name     string
-	dataPath string
-	cmdline  string
-	netFile  *os.File
+	name       string
+	dataPath   string
+	cmdline    string
+	netFile    *os.File
+	hostSocket string
 }
 
 type bootInspection struct {
@@ -240,6 +241,17 @@ func startVM(t *testing.T, env testEnvironment, opts vmOptions) *runningVM {
 		extraFiles = []*os.File{opts.netFile}
 	}
 
+	vsockPorts := []vmm.VsockPort{
+		{Port: guestapi.AgentPort, Path: agentSocket, Listen: true},
+	}
+	if opts.hostSocket != "" {
+		vsockPorts = append(vsockPorts, vmm.VsockPort{
+			Port:   guestapi.HostPort,
+			Path:   opts.hostSocket,
+			Listen: false,
+		})
+	}
+
 	cfg := vmm.Config{
 		LibDir:       env.libDir,
 		Kernel:       filepath.Join(env.imageDir, "kernel"),
@@ -252,11 +264,9 @@ func startVM(t *testing.T, env testEnvironment, opts vmOptions) *runningVM {
 			{ID: vmm.RootBlockID, Path: filepath.Join(env.imageDir, "root.ext4"), ReadOnly: true},
 			{ID: vmm.DataBlockID, Path: opts.dataPath, ReadOnly: false},
 		},
-		NetFD: netFD,
-		MAC:   mac,
-		VsockPorts: []vmm.VsockPort{
-			{Port: guestapi.AgentPort, Path: agentSocket, Listen: true},
-		},
+		NetFD:       netFD,
+		MAC:         mac,
+		VsockPorts:  vsockPorts,
 		ConsolePath: consolePath,
 	}
 
