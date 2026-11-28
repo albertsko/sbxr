@@ -44,6 +44,7 @@ func (proxy *Proxy) watchEvents(ctx context.Context) {
 
 		hadEvent, err := proxy.watchEventsOnce(ctx, &since)
 		reconnecting = true
+
 		if ctx.Err() != nil {
 			return
 		}
@@ -76,6 +77,7 @@ func (proxy *Proxy) reconcilePorts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = response.Body.Close() }()
 
 	body, err := readBoundedResponse(response, maxMetadataBody)
 	if err != nil {

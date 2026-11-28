@@ -208,7 +208,7 @@ func noArgs(_ *cobra.Command, args []string) error {
 
 // registerHiddenCommand lets another cmd/sbxr file add a hidden process entry
 // without changing the public command tree.
-func registerHiddenCommand(name string, runner hiddenRunner) { //nolint:unused // cmd/sbxr/daemon.go registers __daemon after the lane merge.
+func registerHiddenCommand(name string, runner hiddenRunner) {
 	if name == "" || runner == nil {
 		panic("register hidden command: name and runner are required")
 	}

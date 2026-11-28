@@ -36,7 +36,11 @@ func (installer *unitInstaller) Install(ctx context.Context) error {
 		return err
 	}
 
-	return manager.Install(ctx)
+	if err := manager.Install(ctx); err != nil {
+		return fmt.Errorf("install daemon user unit: %w", err)
+	}
+
+	return nil
 }
 
 func (installer *unitInstaller) Status(ctx context.Context) (localcli.UnitStatus, error) {
@@ -47,7 +51,7 @@ func (installer *unitInstaller) Status(ctx context.Context) (localcli.UnitStatus
 
 	status, err := manager.Status(ctx)
 	if err != nil {
-		return localcli.UnitStatus{}, err
+		return localcli.UnitStatus{}, fmt.Errorf("get daemon user unit status: %w", err)
 	}
 
 	return localcli.UnitStatus{
@@ -65,14 +69,18 @@ func (installer *unitInstaller) Stop(ctx context.Context) error {
 
 	status, err := manager.Status(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("get daemon user unit status before stop: %w", err)
 	}
 
 	if !status.Installed && !status.Loaded {
 		return nil
 	}
 
-	return manager.Stop(ctx)
+	if err := manager.Stop(ctx); err != nil {
+		return fmt.Errorf("stop daemon user unit: %w", err)
+	}
+
+	return nil
 }
 
 func (installer *unitInstaller) Uninstall(ctx context.Context) error {
@@ -81,7 +89,11 @@ func (installer *unitInstaller) Uninstall(ctx context.Context) error {
 		return err
 	}
 
-	return manager.Uninstall(ctx)
+	if err := manager.Uninstall(ctx); err != nil {
+		return fmt.Errorf("uninstall daemon user unit: %w", err)
+	}
+
+	return nil
 }
 
 func (installer *unitInstaller) unitManager() (*unit.Manager, error) {

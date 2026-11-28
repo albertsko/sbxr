@@ -2,71 +2,52 @@ package dockerproxy
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/guest/hostclient"
-	"github.com/albertsko/sbxr/internal/host/hostapi"
-	"github.com/albertsko/sbxr/internal/host/network/publish"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
 func TestServeReconcilesPortsOnStartAndEventReconnect(t *testing.T) {
 	t.Parallel()
 
-	publisher := publish.New(publish.Options{
-		DialGuest: func(context.Context, string, uint16) (net.Conn, error) {
-			return nil, errors.New("guest dialing is not used")
-		},
-	})
-	t.Cleanup(func() { _ = publisher.Close() })
-
-	commitTestAdmission(t, publisher, "keep-request", "keep-container")
-	commitTestAdmission(t, publisher, "stale-request", "stale-container")
-
-	socketDir, err := os.MkdirTemp("", "sx-watch-")
+	hostListener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	t.Cleanup(func() { _ = hostListener.Close() })
+
+	reconciled := make(chan []string, 2)
+	hostDone := make(chan error, 1)
+
+	go serveReconciles(hostListener, reconciled, hostDone, 2)
+
+	socketDir, err := os.MkdirTemp("", "sx-watch-") //nolint:usetesting // t.TempDir can exceed the Unix socket limit.
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 
-	hostSocket := filepath.Join(socketDir, "host.sock")
-	hostServer, err := hostapi.New(hostapi.Options{
-		SocketPath: hostSocket,
-		Publisher:  publisher,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostDone := make(chan error, 1)
-	go func() {
-		hostDone <- hostServer.Serve(t.Context())
-	}()
-	t.Cleanup(func() {
-		if err := hostServer.Close(); err != nil {
-			t.Error(err)
-		}
-		if err := <-hostDone; err != nil {
-			t.Error(err)
-		}
-	})
-
 	dockerSocket := filepath.Join(socketDir, "docker.sock")
-	dockerListener, err := net.Listen("unix", dockerSocket)
+
+	dockerListener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", dockerSocket)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var requestsMu sync.Mutex
-	containerLists := 0
 	dockerServer := &http.Server{
 		ReadHeaderTimeout: time.Second,
 		Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -74,12 +55,9 @@ func TestServeReconcilesPortsOnStartAndEventReconnect(t *testing.T) {
 			case "/containers/json":
 				if request.URL.Query().Get("all") != "1" {
 					http.Error(writer, "all containers were not requested", http.StatusBadRequest)
+
 					return
 				}
-
-				requestsMu.Lock()
-				containerLists++
-				requestsMu.Unlock()
 
 				writer.Header().Set("Content-Type", "application/json")
 				_, _ = writer.Write([]byte(`[{"Id":"keep-container"}]`))
@@ -91,14 +69,18 @@ func TestServeReconcilesPortsOnStartAndEventReconnect(t *testing.T) {
 			}
 		}),
 	}
+
 	dockerDone := make(chan error, 1)
+
 	go func() {
 		dockerDone <- dockerServer.Serve(dockerListener)
 	}()
+
 	t.Cleanup(func() {
 		if err := dockerServer.Close(); err != nil {
 			t.Error(err)
 		}
+
 		if err := <-dockerDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
 			t.Error(err)
 		}
@@ -106,9 +88,10 @@ func TestServeReconcilesPortsOnStartAndEventReconnect(t *testing.T) {
 
 	client := hostclient.New(hostclient.Options{
 		Dial: func(ctx context.Context) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", hostSocket)
+			return (&net.Dialer{}).DialContext(ctx, "tcp", hostListener.Addr().String())
 		},
 	})
+
 	proxy, err := New(Options{
 		DockerSocket: dockerSocket,
 		HostClient:   client,
@@ -125,72 +108,101 @@ func TestServeReconcilesPortsOnStartAndEventReconnect(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	proxyDone := make(chan error, 1)
+
 	go func() {
 		proxyDone <- proxy.Serve(ctx, proxyListener)
 	}()
 
-	waitForContainerIDs(t, publisher, []string{"keep-container"})
-
-	commitTestAdmission(t, publisher, "second-stale-request", "second-stale-container")
-	waitForContainerIDs(t, publisher, []string{"keep-container"})
-
-	requestsMu.Lock()
-	gotContainerLists := containerLists
-	requestsMu.Unlock()
-	if gotContainerLists < 2 {
-		t.Fatalf("Docker container list calls = %d, want at least startup and reconnect calls", gotContainerLists)
+	for range 2 {
+		select {
+		case containerIDs := <-reconciled:
+			if !slices.Equal(containerIDs, []string{"keep-container"}) {
+				t.Fatalf("reconciled container IDs = %v, want keep-container", containerIDs)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for port reconciliation")
+		}
 	}
 
 	cancel()
+
 	if err := <-proxyDone; err != nil {
 		t.Fatal(err)
 	}
+
+	if err := <-hostDone; err != nil {
+		t.Fatal(err)
+	}
 }
 
-func commitTestAdmission(
-	t *testing.T,
-	publisher *publish.Publisher,
-	requestID, containerID string,
+func serveReconciles(
+	listener net.Listener,
+	reconciled chan<- []string,
+	done chan<- error,
+	count int,
 ) {
-	t.Helper()
+	for range count {
+		connection, err := listener.Accept()
+		if err != nil {
+			done <- err
 
-	if _, err := publisher.Admit(t.Context(), requestID, []guestapi.PortRequest{{
-		Protocol:          guestapi.PortProtocolTCP,
-		ContainerPort:     8080,
-		RequestedHostPort: 0,
-	}}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := publisher.Commit(requestID, containerID); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func waitForContainerIDs(t *testing.T, publisher *publish.Publisher, want []string) {
-	t.Helper()
-
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		active := publisher.Active()
-		got := make([]string, 0, len(active))
-		for _, binding := range active {
-			got = append(got, binding.ContainerID)
-		}
-		slices.Sort(got)
-
-		if slices.Equal(got, want) {
 			return
 		}
 
-		select {
-		case <-timer.C:
-			t.Fatalf("active container IDs = %v, want %v", got, want)
-		case <-ticker.C:
+		var request guestapi.Request
+		if err := guestapi.ReadFrame(connection, &request); err != nil {
+			_ = connection.Close()
+
+			done <- err
+
+			return
+		}
+
+		if request.Method != guestapi.MethodPortsReconcile {
+			_ = connection.Close()
+
+			done <- fmt.Errorf("method = %q, want %q", request.Method, guestapi.MethodPortsReconcile)
+
+			return
+		}
+
+		var params guestapi.PortsReconcileRequest
+		if err := json.Unmarshal(request.Params, &params); err != nil {
+			_ = connection.Close()
+
+			done <- fmt.Errorf("decode reconcile request: %w", err)
+
+			return
+		}
+
+		reconciled <- params.ContainerIDs
+
+		result, err := json.Marshal(guestapi.PortsReconcileResponse{})
+		if err != nil {
+			_ = connection.Close()
+
+			done <- fmt.Errorf("encode reconcile response: %w", err)
+
+			return
+		}
+
+		if err := guestapi.WriteFrame(connection, guestapi.Response{
+			ID:     request.ID,
+			Result: jsontext.Value(result),
+		}); err != nil {
+			_ = connection.Close()
+
+			done <- err
+
+			return
+		}
+
+		if err := connection.Close(); err != nil {
+			done <- err
+
+			return
 		}
 	}
+
+	done <- nil
 }

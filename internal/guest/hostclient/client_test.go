@@ -16,7 +16,10 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
-const testRequestID = "request-1"
+const (
+	testRequestID   = "request-1"
+	testContainerID = "container-1"
+)
 
 func TestClientPortLifecycleReconnects(t *testing.T) {
 	t.Parallel()
@@ -62,13 +65,13 @@ func TestClientPortLifecycleReconnects(t *testing.T) {
 
 	if err := client.Commit(t.Context(), guestapi.PortsCommitRequest{
 		RequestID:   testRequestID,
-		ContainerID: "container-1",
+		ContainerID: testContainerID,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := client.Release(t.Context(), guestapi.PortsReleaseRequest{
-		ContainerID: "container-1",
+		ContainerID: testContainerID,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +83,7 @@ func TestClientPortLifecycleReconnects(t *testing.T) {
 	}
 
 	if err := client.Reconcile(t.Context(), guestapi.PortsReconcileRequest{
-		ContainerIDs: []string{"container-1"},
+		ContainerIDs: []string{testContainerID},
 	}); err != nil {
 		t.Fatal(err)
 	}

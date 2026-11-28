@@ -72,11 +72,13 @@ func TestReconcileReleasesAbsentContainersAndKeepsPending(t *testing.T) {
 	})
 
 	admitOne(t, publisher, "keep-request", guestapi.PortProtocolTCP, 0)
+
 	if err := publisher.Commit("keep-request", "keep-container"); err != nil {
 		t.Fatal(err)
 	}
 
 	admitOne(t, publisher, "drop-request", guestapi.PortProtocolTCP, 0)
+
 	if err := publisher.Commit("drop-request", "drop-container"); err != nil {
 		t.Fatal(err)
 	}

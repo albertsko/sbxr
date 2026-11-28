@@ -30,6 +30,7 @@ func tunnelClientFullyClosed(conn net.Conn) (bool, error) {
 	}
 
 	var sendErr error
+
 	if err := rawConn.Control(func(fd uintptr) {
 		if fd > uintptr(^uint(0)>>1) {
 			sendErr = errors.New("upgraded Docker client file descriptor exceeds int range")

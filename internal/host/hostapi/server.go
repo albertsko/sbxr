@@ -348,26 +348,9 @@ func (s *Server) call(
 
 		return guestapi.PortsReleaseResponse{}, nil
 	case guestapi.MethodPortsReconcile:
-		var request guestapi.PortsReconcileRequest
-		if err := decodeParams(params, &request); err != nil {
+		if err := s.reconcile(params); err != nil {
 			return nil, err
 		}
-
-		if len(request.ContainerIDs) > maxReconcileContainers {
-			return nil, invalidRequest(
-				"container reconciliation count %d exceeds %d",
-				len(request.ContainerIDs),
-				maxReconcileContainers,
-			)
-		}
-
-		for _, containerID := range request.ContainerIDs {
-			if err := validateIdentifier("container ID", containerID); err != nil {
-				return nil, err
-			}
-		}
-
-		s.publisher.Reconcile(request.ContainerIDs)
 
 		return guestapi.PortsReconcileResponse{}, nil
 	case guestapi.MethodPing, guestapi.MethodInfo, guestapi.MethodShutdown:
@@ -375,6 +358,31 @@ func (s *Server) call(
 	default:
 		return nil, invalidRequest("method %q is unsupported", method)
 	}
+}
+
+func (s *Server) reconcile(params jsontext.Value) error {
+	var request guestapi.PortsReconcileRequest
+	if err := decodeParams(params, &request); err != nil {
+		return err
+	}
+
+	if len(request.ContainerIDs) > maxReconcileContainers {
+		return invalidRequest(
+			"container reconciliation count %d exceeds %d",
+			len(request.ContainerIDs),
+			maxReconcileContainers,
+		)
+	}
+
+	for _, containerID := range request.ContainerIDs {
+		if err := validateIdentifier("container ID", containerID); err != nil {
+			return err
+		}
+	}
+
+	s.publisher.Reconcile(request.ContainerIDs)
+
+	return nil
 }
 
 func relayPublisherError(err error) error {

@@ -107,6 +107,7 @@ func (proxy *Proxy) relayTunnel(
 	if first.clientToUpstream && first.err == nil {
 		closed, err := tunnelClientFullyClosed(tunnel.client)
 		first.err = errors.Join(first.err, err)
+
 		if closed {
 			_ = tunnel.close()
 		}

@@ -89,6 +89,7 @@ func TestPortsCallsUseRealUnixAndLoopbackListeners(t *testing.T) {
 		guestapi.MethodPortsReconcile,
 		guestapi.PortsReconcileRequest{ContainerIDs: []string{testContainerID}},
 	)
+
 	if got := publisher.Active(); len(got) != 1 {
 		t.Fatalf("Active() after retaining reconciliation = %+v, want one binding", got)
 	}

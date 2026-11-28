@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -129,6 +130,7 @@ func TestTunnelClientFullCloseDiffersFromHalfClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 
 	listener, err := net.ListenUnix(
@@ -138,18 +140,21 @@ func TestTunnelClientFullCloseDiffersFromHalfClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = listener.Close() })
 
 	client, err := net.DialUnix("unix", nil, listener.Addr().(*net.UnixAddr))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = client.Close() })
 
 	server, err := listener.AcceptUnix()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = server.Close() })
 
 	if err := client.CloseWrite(); err != nil {
@@ -157,7 +162,7 @@ func TestTunnelClientFullCloseDiffersFromHalfClose(t *testing.T) {
 	}
 
 	var one [1]byte
-	if _, err := server.Read(one[:]); err != io.EOF {
+	if _, err := server.Read(one[:]); !errors.Is(err, io.EOF) {
 		t.Fatalf("read after half-close = %v, want EOF", err)
 	}
 
@@ -165,6 +170,7 @@ func TestTunnelClientFullCloseDiffersFromHalfClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if closed {
 		t.Fatal("client write half-close was classified as a full close")
 	}
@@ -177,6 +183,7 @@ func TestTunnelClientFullCloseDiffersFromHalfClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !closed {
 		t.Fatal("client full close was classified as a half-close")
 	}

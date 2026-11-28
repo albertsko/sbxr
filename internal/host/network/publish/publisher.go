@@ -292,14 +292,17 @@ func (p *Publisher) Reconcile(containerIDs []string) {
 		live[containerID] = struct{}{}
 	}
 
-	p.mu.Lock()
 	var removed []*admission
+
+	p.mu.Lock()
+
 	for containerID, admissions := range p.containers {
 		if _, ok := live[containerID]; ok {
 			continue
 		}
 
 		removed = append(removed, admissions...)
+
 		delete(p.containers, containerID)
 	}
 	p.mu.Unlock()

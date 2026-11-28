@@ -25,10 +25,12 @@ func TestFullClientDisconnectCancelsStreamedUpstreamRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 
 	dockerSocket := filepath.Join(socketDir, "docker.sock")
-	dockerListener, err := net.Listen("unix", dockerSocket)
+
+	dockerListener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", dockerSocket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,22 +41,28 @@ func TestFullClientDisconnectCancelsStreamedUpstreamRequests(t *testing.T) {
 		Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			writer.WriteHeader(http.StatusOK)
 			_, _ = writer.Write([]byte("stream-ready"))
+
 			if err := http.NewResponseController(writer).Flush(); err != nil {
 				return
 			}
 
 			<-request.Context().Done()
+
 			canceled <- request.URL.Path
 		}),
 	}
+
 	dockerDone := make(chan error, 1)
+
 	go func() {
 		dockerDone <- dockerServer.Serve(dockerListener)
 	}()
+
 	t.Cleanup(func() {
 		if err := dockerServer.Close(); err != nil {
 			t.Error(err)
 		}
+
 		if err := <-dockerDone; err != nil && !errors.Is(err, http.ErrServerClosed) {
 			t.Error(err)
 		}
@@ -65,6 +73,7 @@ func TestFullClientDisconnectCancelsStreamedUpstreamRequests(t *testing.T) {
 			return nil, errors.New("unexpected host API call")
 		},
 	})
+
 	proxy, err := New(Options{
 		DockerSocket: dockerSocket,
 		HostClient:   host,
@@ -113,28 +122,35 @@ func disconnectHTTPStream(t *testing.T, address, path string) {
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := connection.SetDeadline(deadline); err != nil {
 			_ = connection.Close()
+
 			t.Fatal(err)
 		}
 	}
 
 	if _, err := fmt.Fprintf(connection, "GET %s HTTP/1.1\r\nHost: docker\r\n\r\n", path); err != nil {
 		_ = connection.Close()
+
 		t.Fatal(err)
 	}
 
 	response, err := http.ReadResponse(bufio.NewReader(connection), nil)
 	if err != nil {
 		_ = connection.Close()
+
 		t.Fatal(err)
 	}
 
 	var first [1]byte
 	if _, err := io.ReadFull(response.Body, first[:]); err != nil {
 		_ = connection.Close()
+		_ = response.Body.Close()
+
 		t.Fatal(err)
 	}
 
 	if err := connection.Close(); err != nil {
 		t.Fatal(err)
 	}
+
+	_ = response.Body.Close()
 }
