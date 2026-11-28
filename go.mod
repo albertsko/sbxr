@@ -7,7 +7,7 @@ tool github.com/dmarkham/enumer
 require (
 	github.com/invopop/jsonschema v0.14.0
 	go.yaml.in/yaml/v4 v4.0.0
-	golang.org/x/sys v0.46.0
+	golang.org/x/sys v0.50.0
 	gvisor.dev/gvisor v0.0.0-20261008000517-3b87f090dbda
 )
 
