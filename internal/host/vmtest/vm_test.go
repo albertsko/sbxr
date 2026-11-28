@@ -83,11 +83,10 @@ func TestGuestPoweroffExitsVM(t *testing.T) { //nolint:paralleltest // One VM te
 	info := waitForGuest(t, vm)
 	assertGuestInfo(t, info)
 
-	requireGuestCommand(
-		t,
-		vm,
-		"systemd-run --quiet --unit=sbxr-vm-test-poweroff --on-active=1s /usr/bin/systemctl --no-block poweroff",
-	)
+	result := runGuestCommand(t, vm, "poweroff")
+	if result.err == nil && result.status != 0 {
+		t.Fatalf("guest poweroff exited %d; output:\n%s", result.status, result.output)
+	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
