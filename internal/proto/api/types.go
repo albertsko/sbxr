@@ -102,7 +102,11 @@ type HostShellResult struct{}
 type ConfigWriteRequest struct {
 	File    string `json:"file"`
 	Content string `json:"content"`
-	DryRun  bool   `json:"dry_run"`
+	// ExpectedSHA256 is the hex SHA-256 of the file the edit started from.
+	// When set, the daemon writes only if the current file still matches it.
+	// An empty value means the file must not exist yet.
+	ExpectedSHA256 string `json:"expected_sha256"`
+	DryRun         bool   `json:"dry_run"`
 }
 
 // ConfigWriteResult contains the canonical unified diff for a config write.
