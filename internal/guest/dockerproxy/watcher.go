@@ -1,0 +1,152 @@
+package dockerproxy
+
+import (
+	"bufio"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
+)
+
+const (
+	eventReconnectStart = 100 * time.Millisecond
+	eventReconnectMax   = 5 * time.Second
+	maxEventSize        = 1 << 20
+)
+
+type dockerEvent struct {
+	Type     string `json:"Type"`
+	Action   string `json:"Action"`
+	Status   string `json:"status"`
+	ID       string `json:"id"`
+	Time     int64  `json:"time"`
+	TimeNano int64  `json:"timeNano"`
+}
+
+func (proxy *Proxy) watchEvents(ctx context.Context) {
+	since := ""
+	backoff := eventReconnectStart
+
+	for ctx.Err() == nil {
+		hadEvent, err := proxy.watchEventsOnce(ctx, &since)
+		if ctx.Err() != nil {
+			return
+		}
+
+		if err != nil {
+			proxy.logger.DebugContext(ctx, "watch Docker destroy events", logKeyError, err)
+		}
+
+		if hadEvent {
+			backoff = eventReconnectStart
+		}
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+
+			return
+		case <-timer.C:
+		}
+
+		backoff = min(backoff*2, eventReconnectMax)
+	}
+}
+
+func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, error) {
+	filters, err := json.Marshal(map[string][]string{
+		"type":  {"container"},
+		"event": {"destroy"},
+	})
+	if err != nil {
+		return false, fmt.Errorf("marshal Docker event filters: %w", err)
+	}
+
+	query := url.Values{"filters": {string(filters)}}
+	if *since != "" {
+		query.Set("since", *since)
+	}
+
+	response, err := proxy.internalGet(ctx, "/events", query)
+	if err != nil {
+		return false, err
+	}
+
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		body, readErr := readBoundedResponse(response, maxMetadataBody)
+		if readErr != nil {
+			return false, fmt.Errorf("read Docker events error: %w", readErr)
+		}
+
+		return false, dockerResponseError(response.StatusCode, body)
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	hadEvent := false
+	scanner := bufio.NewScanner(response.Body)
+	scanner.Buffer(make([]byte, 64<<10), maxEventSize)
+
+	for scanner.Scan() {
+		if len(scanner.Bytes()) == 0 {
+			continue
+		}
+
+		var event dockerEvent
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			return hadEvent, fmt.Errorf("decode Docker event: %w", err)
+		}
+
+		action := event.Action
+		if action == "" {
+			action = event.Status
+		}
+
+		if event.Type == "container" && action == "destroy" && event.ID != "" {
+			releaseCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+			err := proxy.hostClient.Release(releaseCtx, guestapi.PortsReleaseRequest{
+				ContainerID: event.ID,
+			})
+
+			cancel()
+
+			if err != nil {
+				return hadEvent, fmt.Errorf("release destroyed container %s: %w", event.ID, err)
+			}
+		}
+
+		*since = eventTimestamp(event)
+		hadEvent = true
+	}
+
+	if err := scanner.Err(); err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return hadEvent, nil
+		}
+
+		return hadEvent, fmt.Errorf("read Docker event stream: %w", err)
+	}
+
+	return hadEvent, io.EOF
+}
+
+func eventTimestamp(event dockerEvent) string {
+	if event.TimeNano > 0 {
+		return time.Unix(0, event.TimeNano).UTC().Format(time.RFC3339Nano)
+	}
+
+	if event.Time > 0 {
+		return strconv.FormatInt(event.Time, 10)
+	}
+
+	return ""
+}

@@ -1,0 +1,173 @@
+package dockerproxy
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/albertsko/sbxr/internal/guest/hostclient"
+)
+
+func TestUpgradeWithBodyAndBufferedProtocolBytes(t *testing.T) {
+	t.Parallel()
+
+	const (
+		requestBody    = `{"Detach":false}`
+		clientProtocol = "client protocol bytes"
+		serverProtocol = "server protocol bytes"
+	)
+
+	socketDir, err := os.MkdirTemp("", "sbxr-upgrade-") //nolint:usetesting // t.TempDir can exceed the Unix socket limit.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+
+	dockerSocket := filepath.Join(socketDir, "docker.sock")
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", dockerSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = listener.Close() })
+
+	upstreamDone := make(chan error, 1)
+	go func() {
+		upstreamDone <- serveUpgradeTestConnection(
+			listener,
+			requestBody,
+			clientProtocol,
+			serverProtocol,
+		)
+	}()
+
+	host := hostclient.New(hostclient.Options{
+		Dial: func(context.Context) (net.Conn, error) {
+			return nil, fmt.Errorf("unexpected host API call")
+		},
+	})
+
+	proxy, err := New(Options{
+		DockerSocket: dockerSocket,
+		HostClient:   host,
+		Logger:       slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+
+	client, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	request := fmt.Sprintf(
+		"POST /exec/start HTTP/1.1\r\n"+
+			"Host: docker\r\n"+
+			"Connection: Upgrade\r\n"+
+			"Upgrade: tcp\r\n"+
+			"Content-Length: %d\r\n\r\n%s%s",
+		len(requestBody),
+		requestBody,
+		clientProtocol,
+	)
+	if _, err := io.WriteString(client, request); err != nil {
+		t.Fatal(err)
+	}
+
+	reader := bufio.NewReader(client)
+
+	response, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = response.Body.Close() }()
+
+	if response.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusSwitchingProtocols)
+	}
+
+	gotProtocol := make([]byte, len(serverProtocol))
+	if _, err := io.ReadFull(reader, gotProtocol); err != nil {
+		t.Fatal(err)
+	}
+
+	if string(gotProtocol) != serverProtocol {
+		t.Fatalf("server protocol bytes = %q, want %q", gotProtocol, serverProtocol)
+	}
+
+	if err := <-upstreamDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func serveUpgradeTestConnection(
+	listener net.Listener,
+	wantBody string,
+	wantProtocol string,
+	responseProtocol string,
+) error {
+	connection, err := listener.Accept()
+	if err != nil {
+		return fmt.Errorf("accept upstream connection: %w", err)
+	}
+	defer func() { _ = connection.Close() }()
+
+	reader := bufio.NewReader(connection)
+
+	request, err := http.ReadRequest(reader)
+	if err != nil {
+		return fmt.Errorf("read upstream request: %w", err)
+	}
+
+	defer func() { _ = request.Body.Close() }()
+
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		return fmt.Errorf("read upstream request body: %w", err)
+	}
+
+	if !bytes.Equal(body, []byte(wantBody)) {
+		return fmt.Errorf("upstream request body = %q, want %q", body, wantBody)
+	}
+
+	protocol := make([]byte, len(wantProtocol))
+	if _, err := io.ReadFull(reader, protocol); err != nil {
+		return fmt.Errorf("read upstream protocol bytes: %w", err)
+	}
+
+	if !bytes.Equal(protocol, []byte(wantProtocol)) {
+		return fmt.Errorf("upstream protocol bytes = %q, want %q", protocol, wantProtocol)
+	}
+
+	if _, err := fmt.Fprintf(
+		connection,
+		"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n%s",
+		responseProtocol,
+	); err != nil {
+		return fmt.Errorf("write upstream response: %w", err)
+	}
+
+	return nil
+}
