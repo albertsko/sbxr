@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -13,7 +14,7 @@ import (
 
 // ListenVSock listens on port for connections from the physical host.
 func ListenVSock(port uint32) (net.Listener, error) {
-	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("create vsock listener: %w", err)
 	}
@@ -24,6 +25,7 @@ func ListenVSock(port uint32) (net.Listener, error) {
 			CID:  unix.VMADDR_CID_ANY,
 			Port: port,
 		},
+		fdMu:      sync.Mutex{},
 		closed:    atomic.Bool{},
 		closeOnce: sync.Once{},
 		closeErr:  nil,
@@ -50,6 +52,7 @@ func ListenVSock(port uint32) (net.Listener, error) {
 type vsockListener struct {
 	fd        int
 	addr      vsockAddr
+	fdMu      sync.Mutex
 	closed    atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
@@ -57,7 +60,30 @@ type vsockListener struct {
 
 func (l *vsockListener) Accept() (net.Conn, error) {
 	for {
+		if l.closed.Load() {
+			return nil, net.ErrClosed
+		}
+
+		l.fdMu.Lock()
+
 		fd, remote, err := unix.Accept4(l.fd, unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK)
+		if errors.Is(err, unix.EAGAIN) {
+			// Linux file descriptors use signed 32-bit integers.
+			_, pollErr := unix.Poll([]unix.PollFd{{
+				Fd:      int32(l.fd), // #nosec G115
+				Events:  unix.POLLIN,
+				Revents: 0,
+			}}, 100)
+			l.fdMu.Unlock()
+
+			if pollErr != nil && !errors.Is(pollErr, unix.EINTR) {
+				return nil, fmt.Errorf("poll vsock listener: %w", pollErr)
+			}
+
+			continue
+		}
+		l.fdMu.Unlock()
+
 		if err != nil {
 			if l.closed.Load() {
 				return nil, net.ErrClosed
@@ -102,6 +128,9 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 func (l *vsockListener) Close() error {
 	l.closeOnce.Do(func() {
 		l.closed.Store(true)
+		l.fdMu.Lock()
+		defer l.fdMu.Unlock()
+
 		l.closeErr = unix.Close(l.fd)
 	})
 
