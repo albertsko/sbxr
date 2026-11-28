@@ -18,6 +18,7 @@ import (
 
 const (
 	defaultAdmissionTimeout = 30 * time.Second
+	defaultGuestDialTimeout = 30 * time.Second
 	defaultUDPIdleTimeout   = 2 * time.Minute
 	defaultMaxUDPSessions   = 1024
 	ephemeralAttempts       = 32
@@ -72,6 +73,7 @@ type Options struct {
 	DialGuest        func(ctx context.Context, network string, port uint16) (net.Conn, error)
 	Logger           *slog.Logger
 	AdmissionTimeout time.Duration
+	GuestDialTimeout time.Duration
 	UDPIdleTimeout   time.Duration
 	MaxUDPSessions   int
 }
@@ -90,6 +92,7 @@ type Publisher struct {
 	dialGuest        func(context.Context, string, uint16) (net.Conn, error)
 	logger           *slog.Logger
 	admissionTimeout time.Duration
+	guestDialTimeout time.Duration
 	udpIdleTimeout   time.Duration
 	maxUDPSessions   int
 
@@ -115,6 +118,10 @@ func New(opts Options) *Publisher {
 		opts.UDPIdleTimeout = defaultUDPIdleTimeout
 	}
 
+	if opts.GuestDialTimeout <= 0 {
+		opts.GuestDialTimeout = defaultGuestDialTimeout
+	}
+
 	if opts.MaxUDPSessions <= 0 {
 		opts.MaxUDPSessions = defaultMaxUDPSessions
 	}
@@ -123,6 +130,7 @@ func New(opts Options) *Publisher {
 		dialGuest:        opts.DialGuest,
 		logger:           logger,
 		admissionTimeout: opts.AdmissionTimeout,
+		guestDialTimeout: opts.GuestDialTimeout,
 		udpIdleTimeout:   opts.UDPIdleTimeout,
 		maxUDPSessions:   opts.MaxUDPSessions,
 		policy:           NewPolicy(opts.Allow, opts.Deny),

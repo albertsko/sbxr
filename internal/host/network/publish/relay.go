@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"context"
 	"io"
 	"net"
 	"sync"
@@ -48,7 +49,11 @@ func (b *bindingState) serveTCP(relay *tcpRelay) {
 		b.mu.Unlock()
 	}()
 
-	guest, err := b.publisher.dialGuest(b.ctx, "tcp", b.containerPort)
+	dialCtx, cancel := context.WithTimeout(b.ctx, b.publisher.guestDialTimeout)
+	guest, err := b.publisher.dialGuest(dialCtx, "tcp", b.containerPort)
+
+	cancel()
+
 	if err != nil {
 		b.publisher.logger.Debug(
 			"dial published guest TCP port",
@@ -158,7 +163,11 @@ func (b *bindingState) sessionFor(
 	}
 	b.mu.Unlock()
 
-	guest, err := b.publisher.dialGuest(b.ctx, "udp", b.containerPort)
+	dialCtx, cancel := context.WithTimeout(b.ctx, b.publisher.guestDialTimeout)
+	guest, err := b.publisher.dialGuest(dialCtx, "udp", b.containerPort)
+
+	cancel()
+
 	if err != nil {
 		return nil, err
 	}
