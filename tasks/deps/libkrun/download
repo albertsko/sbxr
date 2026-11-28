@@ -34,8 +34,6 @@ checksum_var="LIBKRUN_SHA256_$(tr '[:lower:]-' '[:upper:]_' <<<"$target")"
 want="${!checksum_var:-}"
 cache_root="$(libkrun_cache_root)"
 download_file=""
-stage_dir=""
-lock_dir=""
 
 cleanup() {
 	[[ -z "$download_file" ]] || rm -f -- "$download_file"

@@ -20,8 +20,6 @@ target="$(host_target)"
 cache_root="$(libkrun_cache_root)"
 mkdir -p "$cache_root"
 build_dir="$(mktemp -d "$cache_root/.local-build-$target.XXXXXX")"
-stage_dir=""
-lock_dir=""
 
 cleanup() {
 	rm -rf -- "$build_dir"

@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+stage_dir=""
+lock_dir=""
+lock_held=false
+
 libkrun_cache_root() {
 	printf '%s/sbxr/deps/libkrun\n' "${XDG_CACHE_HOME:-$HOME/.cache}"
 }
