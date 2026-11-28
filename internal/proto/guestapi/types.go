@@ -42,6 +42,13 @@ const (
 	MethodShutdown Method = "Shutdown"
 )
 
+const (
+	MethodPortsAdmit   = "Ports.Admit"
+	MethodPortsCommit  = "Ports.Commit"
+	MethodPortsAbort   = "Ports.Abort"
+	MethodPortsRelease = "Ports.Release"
+)
+
 // Request is one control call.
 type Request struct {
 	ID     uint64         `json:"id"`
@@ -82,3 +89,61 @@ type ShutdownRequest struct{}
 type ShutdownResponse struct {
 	Accepted bool `json:"accepted"`
 }
+
+// PortProtocol identifies a Docker port binding's transport protocol.
+type PortProtocol string
+
+const (
+	PortProtocolTCP PortProtocol = "tcp"
+	PortProtocolUDP PortProtocol = "udp"
+)
+
+// PortRequest describes one requested Docker port binding.
+type PortRequest struct {
+	Protocol          PortProtocol `json:"protocol"`
+	ContainerPort     uint16       `json:"container_port"`
+	RequestedHostPort uint16       `json:"requested_host_port"`
+}
+
+// AdmittedPort describes one port bound by the physical-host daemon.
+type AdmittedPort struct {
+	Protocol      PortProtocol `json:"protocol"`
+	ContainerPort uint16       `json:"container_port"`
+	HostPort      uint16       `json:"host_port"`
+}
+
+// PortsAdmitRequest requests transactional physical-host port bindings.
+type PortsAdmitRequest struct {
+	RequestID string        `json:"request_id"`
+	Ports     []PortRequest `json:"ports"`
+}
+
+// PortsAdmitResponse contains every admitted physical-host port.
+type PortsAdmitResponse struct {
+	Ports []AdmittedPort `json:"ports"`
+}
+
+// PortsCommitRequest assigns an admitted transaction to a Docker container.
+type PortsCommitRequest struct {
+	RequestID   string `json:"request_id"`
+	ContainerID string `json:"container_id"`
+}
+
+// PortsCommitResponse acknowledges a committed port admission.
+type PortsCommitResponse struct{}
+
+// PortsAbortRequest releases an uncommitted port admission.
+type PortsAbortRequest struct {
+	RequestID string `json:"request_id"`
+}
+
+// PortsAbortResponse acknowledges an aborted port admission.
+type PortsAbortResponse struct{}
+
+// PortsReleaseRequest releases every admission owned by a Docker container.
+type PortsReleaseRequest struct {
+	ContainerID string `json:"container_id"`
+}
+
+// PortsReleaseResponse acknowledges released port admissions.
+type PortsReleaseResponse struct{}
