@@ -7,6 +7,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 hk validate --deny-warnings
 tasks/fmt --check
 tasks/schema/check
+tasks/vet
 tasks/lint
 tasks/test
 tasks/build

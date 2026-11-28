@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Run end-to-end workflows against real sbxr host VMs"
+#MISE alias="test:e2e"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+artifact_dir="${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/e2e}"
+rm -rf -- "$artifact_dir"
+mkdir -p "$artifact_dir"
+
+timeout 60m mise run build
+image_cache="$(timeout 20m tasks/test-e2e-images)"
+
+SBXR_E2E_ARTIFACT_DIR="$artifact_dir" \
+	SBXR_E2E_BINARY="$PWD/bin/sbxr" \
+	SBXR_E2E_IMAGE_CACHE="$image_cache" \
+	CGO_ENABLED=0 \
+	timeout 90m go -C e2e test -timeout 85m -count=1 -v "$@" ./... \
+	2>&1 | tee "$artifact_dir/test.log"
