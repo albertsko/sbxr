@@ -1,0 +1,17 @@
+[Match]
+MACAddress=5a:94:ef:e4:0c:ee
+
+[Link]
+MTUBytes=1500
+RequiredForOnline=no
+
+[Network]
+DHCP=no
+IPv6AcceptRA=no
+LinkLocalAddressing=no
+Address=10.200.0.2/24
+Address=fd00:5b58::2/64
+Gateway=10.200.0.1
+Gateway=fd00:5b58::1
+DNS=10.200.0.1
+DNS=fd00:5b58::1
