@@ -57,6 +57,13 @@ func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Reque
 	outgoing.URL.Host = ""
 
 	outgoing.Host = request.Host
+	outgoing.Close = false
+
+	// Zero-length upgrades carry subsequent protocol bytes outside the HTTP body.
+	if outgoing.ContentLength == 0 {
+		outgoing.Body = nil
+	}
+
 	if err := outgoing.Write(upstream); err != nil {
 		proxy.logger.DebugContext(request.Context(), "write upgraded Docker request", logKeyError, err)
 

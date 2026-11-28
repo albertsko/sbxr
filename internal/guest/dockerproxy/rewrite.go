@@ -163,7 +163,7 @@ func (request *createRequest) addBinding(portKey string, object rawObject) error
 			return fmt.Errorf("HostIp %q is not an IP address: %w", hostIP, err)
 		}
 
-		if !address.IsLoopback() {
+		if !address.Unmap().IsLoopback() {
 			request.warnings = appendUnique(
 				request.warnings,
 				fmt.Sprintf("sbxr rewrote host IP %q to physical-host loopback", hostIP),

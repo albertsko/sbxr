@@ -32,6 +32,8 @@ const (
 	idleTimeout          = 2 * time.Minute
 	dockerDialTimeout    = 10 * time.Second
 	logKeyError          = "err"
+	logKeyMethod         = "method"
+	logKeyPath           = "path"
 	dockerURLScheme      = "http"
 	dockerURLHost        = "docker"
 )
@@ -446,7 +448,17 @@ func (proxy *Proxy) roundTrip(request *http.Request, body []byte) (*http.Respons
 	return response, nil
 }
 
-func (proxy *Proxy) reverseProxyError(writer http.ResponseWriter, _ *http.Request, err error) {
+func (proxy *Proxy) reverseProxyError(writer http.ResponseWriter, request *http.Request, err error) {
+	proxy.logger.ErrorContext(
+		request.Context(),
+		"proxy Docker request",
+		logKeyMethod,
+		request.Method,
+		logKeyPath,
+		request.URL.Path,
+		logKeyError,
+		err,
+	)
 	writeDockerError(writer, http.StatusBadGateway, "Docker Engine proxy: "+err.Error())
 }
 

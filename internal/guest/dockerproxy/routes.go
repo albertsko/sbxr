@@ -40,8 +40,11 @@ func createRoute(request *http.Request) (string, bool) {
 	}
 
 	version, path, ok := splitAPIVersion(request.URL.Path)
+	if !ok || path != containerCreatePath {
+		return "", false
+	}
 
-	return version, ok && path == containerCreatePath
+	return version, true
 }
 
 func deleteRoute(request *http.Request) (string, string, bool) {
