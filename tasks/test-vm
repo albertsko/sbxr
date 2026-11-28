@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+#MISE description="Boot the real VM twice and verify read-only root and persistent data"
+#MISE alias="test:vm"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+case "$(uname -m)" in
+arm64 | aarch64) arch="arm64" ;;
+x86_64 | amd64) arch="amd64" ;;
+*)
+	printf 'unsupported architecture: %s\n' "$(uname -m)" >&2
+	exit 1
+	;;
+esac
+os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+target="$os-$arch"
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-test-vm.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+
+archive="dist/libkrun/$target/libkrun-v${LIBKRUN_VERSION}-${LIBKRUN_REVISION}-${target}.tar.gz"
+if [[ ! -f "$archive" ]]; then
+	timeout 45m mise run libkrun:build
+fi
+mkdir -p "$work/lib"
+tar -xzf "$archive" -C "$work/lib"
+
+guest_root="$work/guest-root"
+mkdir -p "$guest_root/usr/libexec/sbxr" "$guest_root/usr/lib/systemd/system"
+cat >"$guest_root/usr/libexec/sbxr/vm-test" <<'EOF'
+#!/bin/sh
+set -eu
+
+echo SBXR_SYSTEMD_BOOT >/dev/hvc0
+if touch /usr/sbxr-root-write-test 2>/dev/null; then
+	echo SBXR_ROOT_RW >/dev/hvc0
+	exit 1
+fi
+echo SBXR_ROOT_RO >/dev/hvc0
+
+if test -e /sbxr/data/vmm-test; then
+	test "$(cat /sbxr/data/vmm-test)" = persisted
+	echo SBXR_DATA_PERSISTED >/dev/hvc0
+	exit 0
+fi
+
+printf persisted >/sbxr/data/vmm-test
+sync
+echo SBXR_DATA_WRITTEN >/dev/hvc0
+EOF
+chmod 0755 "$guest_root/usr/libexec/sbxr/vm-test"
+cat >"$guest_root/usr/lib/systemd/system/sbxr-vm-test.service" <<'EOF'
+[Unit]
+Description=sbxr real-VM test
+After=local-fs.target
+SuccessAction=poweroff
+FailureAction=poweroff
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/sbxr/vm-test
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+export SBXR_GUEST_ROOT="$guest_root"
+export SBXR_GUEST_UNITS="sbxr-vm-test.service"
+timeout 45m mise run image:build --arch "$arch"
+image_dir="$(mise run image:build --arch "$arch" --print-dir)"
+
+CGO_ENABLED=0 go build -o "$work/sbxr" ./cmd/sbxr
+if [[ "$os" == "darwin" ]]; then
+	cat >"$work/hypervisor.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
+EOF
+	codesign --force --sign - --entitlements "$work/hypervisor.plist" "$work/sbxr"
+fi
+
+SBXR_VM_BINARY="$work/sbxr" \
+	SBXR_IMAGE_DIR="$image_dir" \
+	SBXR_LIB_DIR="$work/lib" \
+	CGO_ENABLED=0 \
+	timeout 10m go test -tags=vm -run '^TestRealVMBootAndPersistentData$' -v ./internal/host/vmm
