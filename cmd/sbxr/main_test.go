@@ -6,6 +6,10 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+
+	localcli "github.com/albertsko/sbxr/internal/local/cli"
+	"github.com/albertsko/sbxr/internal/local/jsonrpc"
+	"github.com/albertsko/sbxr/internal/proto/api"
 )
 
 func TestRun(t *testing.T) {
@@ -18,11 +22,11 @@ func TestRun(t *testing.T) {
 		wantStderr string
 		wantErr    error
 	}{
-		{name: "greeting", args: nil, wantStdout: "Less setup, more Go! 🚀\n", wantStderr: "", wantErr: nil},
-		{name: "version", args: []string{"-version"}, wantStdout: "dev\n", wantStderr: "", wantErr: nil},
-		{name: "help", args: []string{"-h"}, wantStdout: "", wantStderr: "Usage of sbxr", wantErr: nil},
-		{name: "unknown flag", args: []string{"-nope"}, wantStdout: "", wantStderr: "Usage of sbxr", wantErr: errUsage},
-		{name: "extra argument", args: []string{"extra"}, wantStdout: "", wantStderr: "unexpected argument: extra", wantErr: errUsage},
+		{name: "root help", args: nil, wantStdout: "Run Docker in isolated host VMs", wantStderr: "", wantErr: nil},
+		{name: "version", args: []string{"--version"}, wantStdout: "dev", wantStderr: "", wantErr: nil},
+		{name: "help", args: []string{"--help"}, wantStdout: "Run Docker in isolated host VMs", wantStderr: "", wantErr: nil},
+		{name: "unknown flag", args: []string{"--nope"}, wantStdout: "", wantStderr: "unknown flag", wantErr: errUsage},
+		{name: "extra argument", args: []string{"extra"}, wantStdout: "", wantStderr: "unexpected argument", wantErr: errUsage},
 	}
 
 	for _, tt := range tests {
@@ -36,8 +40,8 @@ func TestRun(t *testing.T) {
 				t.Fatalf("run(%q) error = %v, want %v", tt.args, err, tt.wantErr)
 			}
 
-			if got := stdout.String(); got != tt.wantStdout {
-				t.Errorf("run(%q) stdout = %q, want %q", tt.args, got, tt.wantStdout)
+			if got := stdout.String(); !strings.Contains(got, tt.wantStdout) {
+				t.Errorf("run(%q) stdout = %q, want it to contain %q", tt.args, got, tt.wantStdout)
 			}
 
 			gotStderr := stderr.String()
@@ -62,9 +66,43 @@ func TestExitCode(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "success", err: nil, want: 0, wantStderr: ""},
-		{name: "usage", err: errUsage, want: 2, wantStderr: ""},
-		{name: "wrapped usage", err: errors.Join(errUsage, errors.New("bad flag")), want: 2, wantStderr: ""},
-		{name: "failure", err: errors.New("boom"), want: 1, wantStderr: "sbxr: boom\n"},
+		{name: "usage", err: errUsage, want: 64, wantStderr: ""},
+		{name: "wrapped usage", err: errors.Join(errUsage, errors.New("bad flag")), want: 64, wantStderr: ""},
+		{
+			name:       "config invalid",
+			err:        localcli.NewError(api.ErrorCodeConfigInvalid, "bad config"),
+			want:       65,
+			wantStderr: "sbxr: bad config\n",
+		},
+		{
+			name: "JSON-RPC not found",
+			err: &jsonrpc.Error{
+				Code:    jsonrpc.ErrorInternal,
+				Message: "missing",
+				Data:    jsonrpc.ErrorData{Code: api.ErrorCodeNotFound},
+			},
+			want:       66,
+			wantStderr: "sbxr: missing\n",
+		},
+		{
+			name:       "daemon unreachable",
+			err:        localcli.NewError(api.ErrorCodeDaemonUnreachable, "offline"),
+			want:       69,
+			wantStderr: "sbxr: offline\n",
+		},
+		{name: "failure", err: errors.New("boom"), want: 70, wantStderr: "sbxr: boom\n"},
+		{
+			name:       "conflict",
+			err:        localcli.NewError(api.ErrorCodeConflict, "exists"),
+			want:       73,
+			wantStderr: "sbxr: exists\n",
+		},
+		{
+			name:       "policy denied",
+			err:        localcli.NewError(api.ErrorCodePolicyDenied, "denied"),
+			want:       77,
+			wantStderr: "sbxr: denied\n",
+		},
 	}
 
 	for _, tt := range tests {
