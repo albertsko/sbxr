@@ -53,6 +53,13 @@ sync
 echo SBXR_DATA_WRITTEN >/dev/hvc0
 EOF
 chmod 0755 "$guest_root/usr/libexec/sbxr/vm-test"
+cat >"$guest_root/usr/libexec/sbxr/vm-ready" <<'EOF'
+#!/bin/sh
+set -eu
+
+echo SBXR_SYSTEMD_READY >/dev/hvc0
+EOF
+chmod 0755 "$guest_root/usr/libexec/sbxr/vm-ready"
 cat >"$guest_root/usr/lib/systemd/system/sbxr-vm-test.service" <<'EOF'
 [Unit]
 Description=sbxr real-VM test
@@ -62,9 +69,19 @@ After=local-fs.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/libexec/sbxr/vm-test
+ExecStartPost=/usr/bin/systemctl --no-block start sbxr-vm-ready.service
 
 [Install]
 WantedBy=multi-user.target
+EOF
+cat >"$guest_root/usr/lib/systemd/system/sbxr-vm-ready.service" <<'EOF'
+[Unit]
+Description=wait for the sbxr real-VM test boot to settle
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/sbxr/vm-ready
 EOF
 
 export SBXR_GUEST_ROOT="$guest_root"

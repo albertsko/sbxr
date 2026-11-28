@@ -42,7 +42,7 @@ func TestRealVMBootAndPersistentData(t *testing.T) { //nolint:paralleltest // On
 		t.Fatal(err)
 	}
 
-	first := bootVM(t, vmBinary, imageDir, libDir, dataPath, workDir, "first", "sbxr.data_init=blank", "SBXR_DATA_WRITTEN")
+	first := bootVM(t, vmBinary, imageDir, libDir, dataPath, workDir, "first", "sbxr.data_init=blank", "SBXR_SYSTEMD_READY")
 	assertConsole(t, first.console, "systemd", "SBXR_SYSTEMD_BOOT", "SBXR_ROOT_RO", "SBXR_DATA_WRITTEN")
 	assertGuestInfo(t, first.info)
 
@@ -50,7 +50,7 @@ func TestRealVMBootAndPersistentData(t *testing.T) { //nolint:paralleltest // On
 		t.Fatal("first boot wrote to the read-only root")
 	}
 
-	second := bootVM(t, vmBinary, imageDir, libDir, dataPath, workDir, "second", "", "SBXR_DATA_PERSISTED")
+	second := bootVM(t, vmBinary, imageDir, libDir, dataPath, workDir, "second", "", "SBXR_SYSTEMD_READY")
 	assertConsole(t, second.console, "systemd", "SBXR_SYSTEMD_BOOT", "SBXR_DATA_PERSISTED")
 	assertGuestInfo(t, second.info)
 
@@ -111,7 +111,7 @@ func bootVM(
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
 
 	command := exec.CommandContext(ctx, vmBinary, "__vm", configPath)
@@ -190,9 +190,29 @@ func inspectVM(
 		}
 	}
 
-	info, err := client.Info(ctx)
-	if err != nil {
-		return guestapi.InfoResponse{}, fmt.Errorf("get guest info: %w", err)
+	var (
+		info        guestapi.InfoResponse
+		lastInfoErr error
+	)
+
+	for {
+		info, lastInfoErr = client.Info(ctx)
+		if lastInfoErr == nil && info.SystemdState != "initializing" && info.SystemdState != "starting" {
+			break
+		}
+
+		select {
+		case <-ctx.Done():
+			if lastInfoErr != nil {
+				return guestapi.InfoResponse{}, fmt.Errorf(
+					"wait for guest Info and settled systemd state: %w",
+					errors.Join(ctx.Err(), fmt.Errorf("last Info call: %w", lastInfoErr)),
+				)
+			}
+
+			return guestapi.InfoResponse{}, fmt.Errorf("wait for settled systemd state: %w", ctx.Err())
+		case <-ticker.C:
+		}
 	}
 
 	if err := client.Shutdown(ctx); err != nil {
