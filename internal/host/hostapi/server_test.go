@@ -139,6 +139,19 @@ func TestRejectsUntrustedRequests(t *testing.T) {
 			},
 			text: "outside 1-128",
 		},
+		{
+			name:   "host port out of range",
+			method: guestapi.MethodPortsAdmit,
+			params: map[string]any{
+				"request_id": "out-of-range",
+				"ports": []map[string]any{{
+					"protocol":            "tcp",
+					"container_port":      80,
+					"requested_host_port": 70000,
+				}},
+			},
+			text: "70000",
+		},
 	}
 
 	for _, tt := range tests {
