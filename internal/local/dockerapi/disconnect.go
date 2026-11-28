@@ -8,73 +8,87 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 )
 
-const disconnectPollMilliseconds = 25
-
 func watchDisconnect(conn net.Conn, cancel context.CancelFunc) func() {
-	stop := make(chan struct{})
+	fd, err := duplicateConnFD(conn)
+	if err != nil || fd > math.MaxInt32 {
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+
+		return func() {}
+	}
+
+	stopReader, stopWriter, err := os.Pipe()
+	if err != nil {
+		_ = unix.Close(fd)
+
+		return func() {}
+	}
+
 	done := make(chan struct{})
-
-	go func() {
-		defer close(done)
-
-		fd, err := duplicateConnFD(conn)
-		if err != nil {
-			return
-		}
-
-		if fd > math.MaxInt32 {
-			_ = unix.Close(fd)
-
-			return
-		}
-		defer func() {
-			_ = unix.Close(fd)
-		}()
-
-		poll := []unix.PollFd{{
-			Fd:      int32(fd), //nolint:gosec // The range check above proves the descriptor fits.
-			Events:  unix.POLLHUP | unix.POLLERR,
-			Revents: 0,
-		}}
-
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-
-			poll[0].Revents = 0
-
-			_, err := unix.Poll(poll, disconnectPollMilliseconds)
-			if err != nil {
-				if err == unix.EINTR {
-					continue
-				}
-
-				return
-			}
-
-			if poll[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
-				if pendingData(fd) {
-					return
-				}
-
-				cancel()
-
-				return
-			}
-		}
-	}()
+	go pollDisconnect(fd, stopReader, cancel, done)
 
 	return func() {
-		close(stop)
+		_ = stopWriter.Close()
+
 		<-done
+	}
+}
+
+func pollDisconnect(fd int, stopReader *os.File, cancel context.CancelFunc, done chan<- struct{}) {
+	defer close(done)
+	defer func() {
+		_ = unix.Close(fd)
+		_ = stopReader.Close()
+	}()
+
+	stopFD := stopReader.Fd()
+	if stopFD > math.MaxInt32 {
+		return
+	}
+
+	poll := []unix.PollFd{
+		{
+			Fd:      int32(fd), //nolint:gosec // watchDisconnect proves the descriptor fits.
+			Events:  unix.POLLHUP | unix.POLLERR,
+			Revents: 0,
+		},
+		{
+			Fd:      int32(stopFD),
+			Events:  unix.POLLIN | unix.POLLHUP | unix.POLLERR,
+			Revents: 0,
+		},
+	}
+
+	for {
+		_, err := unix.Poll(poll, -1)
+		if err != nil {
+			if err == unix.EINTR {
+				continue
+			}
+
+			return
+		}
+
+		if poll[1].Revents != 0 {
+			return
+		}
+
+		if poll[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0 {
+			if pendingData(fd) {
+				return
+			}
+
+			cancel()
+
+			return
+		}
 	}
 }
 
