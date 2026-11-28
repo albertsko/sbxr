@@ -1,6 +1,6 @@
 # 0001: Stage 1 implementation plan
 
-Status: accepted for Stage 0. Open decisions are listed at the end.
+Status: accepted. The user approved all recommendations on 2026-11-28 (see Decisions).
 
 `PROMPT.md` is the specification. This record fixes the technical choices that the specification leaves open, the order of work, and the gates that must pass before dependent work starts.
 
@@ -76,13 +76,15 @@ Phase A memory and wake baseline, then root image stripping with measured effect
 - **G4** installed units: G3 through the real launchd and systemd units, plus intentional stop and uninstall leave no processes.
 - **G5** hosted KVM: a real boot on GitHub `ubuntu-latest`.
 
-## Open decisions
+## Decisions
 
-- **Q1** Approve the custodian process (Choices, Crash recovery). Recommended: yes.
-- **Q2** Patched libkrun artifacts get an immutable build revision tag, for example `libkrun-v1.19.8-sbxr.1`. Recommended: yes.
-- **Q3** Credential recipients are trusted services that do not echo tokens back. sbxr guarantees that it never places real secrets or private CA keys in the guest. Recommended: confirm this threat model.
-- **Q4** Backup exclusion covers Time Machine and named Linux tools. Other tools are documented. Recommended: yes.
-- **Q5** Config writes: replace "refuse to write when the file changed since sbxr read it" with revalidation of path, identity, and content just before the atomic rename, and document that a concurrent external editor can still race the final rename. Path security is unchanged. Recommended: yes.
-- **Q6** Fixed deny "ports that other host VMs publish" means those loopback endpoints and their local aliases. Recommended: yes.
-- **Q7** Runners for macOS arm64 and Linux arm64 e2e.
-- **Q8** Filing the upstream libkrun issue that the patch links to.
+The user approved these on 2026-11-28.
+
+- **Q1** The per-host-VM custodian process is allowed. It holds only the network descriptor, no policy or secrets.
+- **Q2** Patched libkrun artifacts use immutable build revision tags. The first release is `libkrun-v1.19.8-sbxr.1`. A published tag is never overwritten.
+- **Q3** Credential recipients are trusted services that do not echo tokens back. sbxr guarantees that it never places real secrets or private CA keys in the guest, in guest-visible errors, or in its logs.
+- **Q4** CA key backup exclusion covers Time Machine and named Linux tools. The docs describe how to exclude the state directory from other tools.
+- **Q5** Config writes revalidate the path chain, file identity, and content just before the atomic rename, and refuse on any change. The docs state that a concurrent external editor can still race the final rename. Path security rules are unchanged.
+- **Q6** The fixed deny for "ports that other host VMs publish" covers those loopback endpoints and their local aliases.
+- **Q7** Real-VM tests run on GitHub hosted `ubuntu-latest` (Linux amd64 with KVM), on this Mac (macOS arm64), and in one Lima VM with nested virtualization (Linux arm64 KVM). At most one Lima instance runs at a time.
+- **Q8** sbxr files no external issues. Each libkrun patch links to a decision record in `docs/decisions/` instead of an upstream issue.
