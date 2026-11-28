@@ -1,0 +1,935 @@
+package e2e
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/albertsko/sbxr/e2e/internal/registry"
+	"github.com/google/go-containerregistry/pkg/crane"
+)
+
+const (
+	compileOnlyPattern = "XXX_NONE"
+	commandTimeout     = 5 * time.Minute
+	cleanupTimeout     = 30 * time.Second
+)
+
+var (
+	e2eSuite     *suite
+	executedTest atomic.Int32
+)
+
+type suite struct {
+	repoRoot       string
+	artifactDir    string
+	root           string
+	binary         string
+	env            []string
+	hostIP         string
+	registryAddr   string
+	registryURL    string
+	registry       *registry.Server
+	images         map[string]string
+	hosts          []string
+	removedHosts   map[string]bool
+	initialized    bool
+	primaryHost    string
+	secondaryHost  string
+	commandRecords bytes.Buffer
+}
+
+type commandResult struct {
+	stdout string
+	stderr string
+}
+
+type imageLock struct {
+	repository string
+	tag        string
+	digest     string
+}
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+
+	if compileOnlyRun() {
+		os.Exit(m.Run()) //nolint:forbidigo // TestMain must return the test process status.
+	}
+
+	var err error
+
+	e2eSuite, err = newSuite()
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "e2e setup: %v\n", err)
+
+		os.Exit(1) //nolint:forbidigo // TestMain must fail when package setup fails.
+	}
+
+	code := m.Run()
+
+	if executedTest.Load() == 0 {
+		_, _ = fmt.Fprintln(os.Stderr, "e2e: test selection was empty")
+		code = 1
+	}
+
+	if code != 0 {
+		if err := e2eSuite.collectArtifacts(); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "e2e artifact collection: %v\n", err)
+		}
+	}
+
+	if err := e2eSuite.cleanup(); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "e2e cleanup: %v\n", err)
+		code = 1
+	}
+
+	os.Exit(code) //nolint:forbidigo // TestMain must return the combined test and cleanup status.
+}
+
+func compileOnlyRun() bool {
+	runFlag := flag.Lookup("test.run")
+	return runFlag != nil && runFlag.Value.String() == compileOnlyPattern
+}
+
+func newSuite() (*suite, error) {
+	repoRoot, err := filepath.Abs("..")
+	if err != nil {
+		return nil, fmt.Errorf("resolve repository root: %w", err)
+	}
+
+	artifactDir := os.Getenv("SBXR_E2E_ARTIFACT_DIR")
+	if artifactDir == "" {
+		artifactDir = filepath.Join(repoRoot, "artifacts", "e2e")
+	}
+
+	if err := os.MkdirAll(artifactDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create artifact directory: %w", err)
+	}
+
+	root, err := os.MkdirTemp("/tmp", "sx-")
+	if err != nil {
+		return nil, fmt.Errorf("create short e2e root: %w", err)
+	}
+
+	if err := os.Chmod(root, 0o700); err != nil {
+		return nil, fmt.Errorf("secure e2e root: %w", err)
+	}
+
+	s := &suite{
+		repoRoot:      repoRoot,
+		artifactDir:   artifactDir,
+		root:          root,
+		images:        make(map[string]string),
+		removedHosts:  make(map[string]bool),
+		primaryHost:   fmt.Sprintf("e2e-%x", os.Getpid()),
+		secondaryHost: fmt.Sprintf("e2e-%x-b", os.Getpid()),
+	}
+	s.hosts = []string{s.primaryHost, s.secondaryHost}
+
+	ready := false
+	defer func() {
+		if ready {
+			return
+		}
+
+		if s.registry != nil {
+			_ = s.registry.Close(context.Background())
+		}
+
+		_ = os.RemoveAll(s.root)
+	}()
+
+	if err := s.makeEnvironment(); err != nil {
+		return nil, err
+	}
+
+	if err := s.locateBinary(); err != nil {
+		return nil, err
+	}
+
+	if err := s.startRegistry(); err != nil {
+		return nil, err
+	}
+
+	if err := s.preloadImages(); err != nil {
+		return nil, err
+	}
+
+	ready = true
+
+	return s, nil
+}
+
+func (s *suite) makeEnvironment() error {
+	directories := map[string]string{
+		"HOME":            filepath.Join(s.root, "h"),
+		"XDG_CONFIG_HOME": filepath.Join(s.root, "c"),
+		"XDG_STATE_HOME":  filepath.Join(s.root, "s"),
+		"XDG_CACHE_HOME":  filepath.Join(s.root, "k"),
+		"XDG_RUNTIME_DIR": filepath.Join(s.root, "r"),
+		"DOCKER_CONFIG":   filepath.Join(s.root, "d"),
+	}
+	for _, directory := range directories {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			return fmt.Errorf("create isolated directory %s: %w", directory, err)
+		}
+	}
+
+	values := environmentMap(os.Environ())
+	delete(values, "DOCKER_CONTEXT")
+	delete(values, "DOCKER_HOST")
+
+	maps.Copy(values, directories)
+
+	values["CI"] = "1"
+	values["NO_COLOR"] = "1"
+	values["TERM"] = "dumb"
+	s.env = sortedEnvironment(values)
+
+	longestSocket := filepath.Join(directories["XDG_RUNTIME_DIR"], "sbxr", "hosts", s.secondaryHost, "docker.sock")
+	if len(longestSocket)+1 > 104 {
+		return fmt.Errorf("isolated runtime socket path has %d bytes, limit is 104: %s", len(longestSocket)+1, longestSocket)
+	}
+
+	return nil
+}
+
+func (s *suite) locateBinary() error {
+	binary := os.Getenv("SBXR_E2E_BINARY")
+	if binary == "" {
+		binary = filepath.Join(s.repoRoot, "bin", "sbxr")
+	}
+
+	if !filepath.IsAbs(binary) {
+		binary = filepath.Join(s.repoRoot, binary)
+	}
+
+	if _, err := os.Stat(binary); errors.Is(err, os.ErrNotExist) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, "mise", "run", "build")
+		cmd.Dir = s.repoRoot
+		cmd.Stdout = os.Stderr
+
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("build real sbxr binary: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("stat sbxr binary: %w", err)
+	}
+
+	resolved, err := filepath.EvalSymlinks(binary)
+	if err != nil {
+		return fmt.Errorf("resolve sbxr binary: %w", err)
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return fmt.Errorf("stat resolved sbxr binary: %w", err)
+	}
+
+	if info.Mode()&0o111 == 0 {
+		return fmt.Errorf("sbxr binary is not executable: %s", resolved)
+	}
+
+	libexec := filepath.Clean(filepath.Join(filepath.Dir(resolved), "..", "libexec", "sbxr"))
+	for _, name := range []string{"kernel", "initramfs.cpio", "root.ext4", "manifest.json"} {
+		if _, err := os.Stat(filepath.Join(libexec, name)); err != nil {
+			return fmt.Errorf("release layout is incomplete, missing libexec/sbxr/%s: %w", name, err)
+		}
+	}
+
+	s.binary = resolved
+
+	return nil
+}
+
+func (s *suite) startRegistry() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	hostIP, err := physicalHostIP(ctx)
+	if err != nil {
+		return err
+	}
+
+	listenConfig := net.ListenConfig{}
+
+	listener, err := listenConfig.Listen(ctx, "tcp4", net.JoinHostPort(hostIP, "0"))
+	if err != nil {
+		return fmt.Errorf("listen for registry on physical host address %s: %w", hostIP, err)
+	}
+
+	s.hostIP = hostIP
+	s.registryAddr = listener.Addr().String()
+	s.registryURL = "http://" + s.registryAddr
+	s.registry = registry.Start(listener)
+
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, s.registryURL+"/v2/", nil)
+	if err != nil {
+		return fmt.Errorf("create registry readiness request: %w", err)
+	}
+
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("reach registry on %s: %w", s.registryAddr, err)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("registry readiness returned %s", response.Status)
+	}
+
+	return nil
+}
+
+func (s *suite) preloadImages() error {
+	locks, err := readImageLocks(filepath.Join(s.repoRoot, "e2e", "images.lock"))
+	if err != nil {
+		return err
+	}
+
+	cache := os.Getenv("SBXR_E2E_IMAGE_CACHE")
+	if cache == "" {
+		userCache, cacheErr := os.UserCacheDir()
+		if cacheErr != nil {
+			return fmt.Errorf("resolve image cache: %w", cacheErr)
+		}
+
+		cache = filepath.Join(userCache, "sbxr", "e2e", "images", "linux-"+runtime.GOARCH)
+	}
+
+	for _, locked := range locks {
+		archive := filepath.Join(cache, strings.TrimPrefix(locked.digest, "sha256:")+".tar")
+		if err := verifyArchiveChecksum(archive); err != nil {
+			return fmt.Errorf("verify cached image %s: %w", archive, err)
+		}
+
+		image, loadErr := crane.Load(archive)
+		if loadErr != nil {
+			return fmt.Errorf("load cached image %s: %w", archive, loadErr)
+		}
+
+		repository := strings.TrimPrefix(locked.repository, "docker.io/")
+		destination := s.registryAddr + "/" + repository + ":" + locked.tag
+		ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+		pushErr := crane.Push(image, destination, crane.Insecure, crane.WithContext(ctx))
+
+		cancel()
+
+		if pushErr != nil {
+			return fmt.Errorf("preload %s from %s: %w", destination, archive, pushErr)
+		}
+
+		s.images[repository] = locked.repository + ":" + locked.tag
+	}
+
+	return nil
+}
+
+func verifyArchiveChecksum(path string) error {
+	expectedData, err := os.ReadFile(path + ".sha256")
+	if err != nil {
+		return fmt.Errorf("read checksum: %w", err)
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open archive: %w", err)
+	}
+	defer file.Close()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return fmt.Errorf("hash archive: %w", err)
+	}
+
+	expected := strings.TrimSpace(string(expectedData))
+	actual := fmt.Sprintf("%x", hash.Sum(nil))
+
+	if actual != expected {
+		return fmt.Errorf("checksum is %s, want %s", actual, expected)
+	}
+
+	return nil
+}
+
+func readImageLocks(path string) ([]imageLock, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open image lock: %w", err)
+	}
+	defer file.Close()
+
+	var locks []imageLock
+
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		fields := strings.Fields(line)
+		if len(fields) != 4 {
+			return nil, fmt.Errorf("invalid image lock line %q", line)
+		}
+
+		digest := fields[2]
+		if runtime.GOARCH == "arm64" {
+			digest = fields[3]
+		}
+
+		if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+			return nil, fmt.Errorf("unsupported e2e architecture %s", runtime.GOARCH)
+		}
+
+		locks = append(locks, imageLock{
+			repository: fields[0],
+			tag:        fields[1],
+			digest:     digest,
+		})
+	}
+
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read image lock: %w", err)
+	}
+
+	return locks, nil
+}
+
+func physicalHostIP(ctx context.Context) (string, error) {
+	dialer := net.Dialer{}
+
+	connection, err := dialer.DialContext(ctx, "udp4", "192.0.2.1:80")
+	if err == nil {
+		defer connection.Close()
+
+		address, ok := connection.LocalAddr().(*net.UDPAddr)
+		if ok && address.IP.IsPrivate() && !address.IP.IsLoopback() {
+			return address.IP.String(), nil
+		}
+	}
+
+	addresses, interfacesErr := net.InterfaceAddrs()
+	if interfacesErr != nil {
+		return "", fmt.Errorf("list physical host addresses: %w", interfacesErr)
+	}
+
+	for _, address := range addresses {
+		ip, _, parseErr := net.ParseCIDR(address.String())
+		if parseErr == nil && ip.To4() != nil && ip.IsPrivate() && !ip.IsLoopback() {
+			return ip.String(), nil
+		}
+	}
+
+	return "", errors.New("no non-loopback private IPv4 address found for the registry")
+}
+
+func (s *suite) run(t *testing.T, timeout time.Duration, executable string, args ...string) commandResult {
+	t.Helper()
+
+	result, err := s.execute(t.Context(), timeout, nil, executable, args...)
+	if err != nil {
+		t.Fatalf("%s %s failed: %v\nstdout:\n%s\nstderr:\n%s", executable, strings.Join(args, " "), err, result.stdout, result.stderr)
+	}
+
+	return result
+}
+
+func (s *suite) runFailure(t *testing.T, executable string, args ...string) commandResult {
+	t.Helper()
+
+	result, err := s.execute(t.Context(), commandTimeout, nil, executable, args...)
+	if err == nil {
+		t.Fatalf("%s %s unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s", executable, strings.Join(args, " "), result.stdout, result.stderr)
+	}
+
+	return result
+}
+
+func (s *suite) execute(
+	parent context.Context,
+	timeout time.Duration,
+	input io.Reader,
+	executable string,
+	args ...string,
+) (commandResult, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Dir = s.repoRoot
+	cmd.Env = s.env
+	cmd.Stdin = input
+
+	var (
+		stdout bytes.Buffer
+		stderr bytes.Buffer
+	)
+
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+
+	record := fmt.Sprintf("$ %s %s\n%s%s", executable, strings.Join(args, " "), stdout.String(), stderr.String())
+	s.commandRecords.WriteString(record)
+
+	result := commandResult{stdout: stdout.String(), stderr: stderr.String()}
+	if ctx.Err() != nil {
+		return result, fmt.Errorf("command timed out after %s: %w", timeout, ctx.Err())
+	}
+
+	if err != nil {
+		return result, fmt.Errorf("run command: %w", err)
+	}
+
+	return result, nil
+}
+
+func (s *suite) cli(t *testing.T, args ...string) commandResult {
+	t.Helper()
+	return s.run(t, commandTimeout, s.binary, args...)
+}
+
+func (s *suite) docker(t *testing.T, host string, args ...string) commandResult {
+	t.Helper()
+
+	contextArgs := make([]string, 0, 2+len(args))
+	contextArgs = append(contextArgs, "--context", "sbxr-"+host)
+
+	return s.run(t, commandTimeout, "docker", append(contextArgs, args...)...)
+}
+
+func (s *suite) dockerFailure(t *testing.T, host string, args ...string) commandResult {
+	t.Helper()
+
+	contextArgs := make([]string, 0, 2+len(args))
+	contextArgs = append(contextArgs, "--context", "sbxr-"+host)
+
+	return s.runFailure(t, "docker", append(contextArgs, args...)...)
+}
+
+func (s *suite) writeHostConfig(t *testing.T, host string) {
+	t.Helper()
+
+	path := filepath.Join(environmentValue(s.env, "XDG_CONFIG_HOME"), "sbxr", "hosts", host+".yaml")
+
+	content := fmt.Sprintf(`# yaml-language-server: $schema=https://schemas.sbxr.dev/v1/host.json
+version: 1
+idle_timeout: 1h
+registry_mirrors:
+  - %s
+egress:
+  allow:
+    - %s/32
+ports:
+  allow:
+    - 20000-65535
+`, s.registryURL, s.hostIP)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write host config %s: %v", path, err)
+	}
+}
+
+func requireJSON(t *testing.T, value string) {
+	t.Helper()
+
+	var decoded any
+	if err := json.Unmarshal([]byte(value), &decoded); err != nil {
+		t.Fatalf("output is not JSON: %v\n%s", err, value)
+	}
+}
+
+func environmentMap(environment []string) map[string]string {
+	values := make(map[string]string, len(environment))
+	for _, entry := range environment {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok {
+			values[key] = value
+		}
+	}
+
+	return values
+}
+
+func sortedEnvironment(values map[string]string) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+
+	slices.Sort(keys)
+
+	environment := make([]string, 0, len(keys))
+	for _, key := range keys {
+		environment = append(environment, key+"="+values[key])
+	}
+
+	return environment
+}
+
+func environmentValue(environment []string, key string) string {
+	prefix := key + "="
+	for _, entry := range environment {
+		if value, ok := strings.CutPrefix(entry, prefix); ok {
+			return value
+		}
+	}
+
+	return ""
+}
+
+func (s *suite) collectArtifacts() error {
+	if err := os.MkdirAll(s.artifactDir, 0o755); err != nil {
+		return fmt.Errorf("create artifact directory: %w", err)
+	}
+
+	var collectionErr error
+	if err := os.WriteFile(filepath.Join(s.artifactDir, "commands.log"), s.commandRecords.Bytes(), 0o600); err != nil {
+		collectionErr = errors.Join(collectionErr, err)
+	}
+
+	for _, host := range s.hosts {
+		result, err := s.execute(context.Background(), cleanupTimeout, nil, s.binary, "host", "status", host, "--json")
+		if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-status.log"), result, err); writeErr != nil {
+			collectionErr = errors.Join(collectionErr, writeErr)
+		}
+
+		result, err = s.execute(
+			context.Background(),
+			cleanupTimeout,
+			strings.NewReader("journalctl --no-pager -o short-precise\nexit\n"),
+			s.binary,
+			"host",
+			"shell",
+			host,
+		)
+		if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-journal.log"), result, err); writeErr != nil {
+			collectionErr = errors.Join(collectionErr, writeErr)
+		}
+	}
+
+	result, err := executePlain(context.Background(), cleanupTimeout, s.env, s.repoRoot, "ps", "-axo", "pid=,command=")
+	if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, "processes.log"), result, err); writeErr != nil {
+		collectionErr = errors.Join(collectionErr, writeErr)
+	}
+
+	stateRoot := environmentValue(s.env, "XDG_STATE_HOME")
+	if err := copyDiagnosticFiles(stateRoot, filepath.Join(s.artifactDir, "state")); err != nil {
+		collectionErr = errors.Join(collectionErr, err)
+	}
+
+	return collectionErr
+}
+
+func writeCommandArtifact(path string, result commandResult, commandErr error) error {
+	var content strings.Builder
+	if commandErr != nil {
+		_, _ = fmt.Fprintf(&content, "error: %v\n", commandErr)
+	}
+
+	content.WriteString("stdout:\n")
+	content.WriteString(result.stdout)
+	content.WriteString("\nstderr:\n")
+	content.WriteString(result.stderr)
+
+	if err := os.WriteFile(path, []byte(content.String()), 0o600); err != nil {
+		return fmt.Errorf("write artifact %s: %w", path, err)
+	}
+
+	return nil
+}
+
+func copyDiagnosticFiles(sourceRoot, destinationRoot string) error {
+	err := filepath.WalkDir(sourceRoot, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+
+			return fmt.Errorf("walk diagnostic path %s: %w", path, walkErr)
+		}
+
+		if entry.IsDir() {
+			return nil
+		}
+
+		name := strings.ToLower(entry.Name())
+		if !strings.Contains(name, "log") && !strings.Contains(name, "console") && !strings.Contains(name, "journal") && !strings.Contains(name, "audit") {
+			return nil
+		}
+
+		relative, err := filepath.Rel(sourceRoot, path)
+		if err != nil {
+			return fmt.Errorf("resolve diagnostic path %s: %w", path, err)
+		}
+
+		destination := filepath.Join(destinationRoot, relative)
+		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+			return fmt.Errorf("create diagnostic directory for %s: %w", destination, err)
+		}
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read diagnostic file %s: %w", path, err)
+		}
+
+		if err := os.WriteFile(destination, data, 0o600); err != nil {
+			return fmt.Errorf("write diagnostic file %s: %w", destination, err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("copy diagnostic files: %w", err)
+	}
+
+	return nil
+}
+
+func (s *suite) cleanup() error {
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+
+	var cleanupErr error
+
+	for _, host := range slices.Backward(s.hosts) {
+		if s.removedHosts[host] || !s.initialized {
+			continue
+		}
+
+		_, err := s.execute(ctx, cleanupTimeout, nil, s.binary, "host", "remove", host, "--yes", "--json")
+		if err != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove host %s: %w", host, err))
+		}
+	}
+
+	processes, err := s.sbxrProcesses(ctx)
+	if err != nil {
+		cleanupErr = errors.Join(cleanupErr, err)
+	}
+
+	for _, process := range processes {
+		if strings.Contains(process.command, "__vm") || strings.Contains(process.command, "__netkeep") {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("host process survived removal: %d %s", process.pid, process.command))
+		}
+
+		if signalErr := syscall.Kill(process.pid, syscall.SIGTERM); signalErr != nil && !errors.Is(signalErr, syscall.ESRCH) {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("stop sbxr process %d: %w", process.pid, signalErr))
+		}
+	}
+
+	if s.registry != nil {
+		if err := s.registry.Close(ctx); err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+		}
+	}
+
+	if err := s.waitForNoProcesses(ctx); err != nil {
+		cleanupErr = errors.Join(cleanupErr, err)
+	}
+
+	if err := s.checkNoSockets(); err != nil {
+		cleanupErr = errors.Join(cleanupErr, err)
+	}
+
+	if err := s.checkNoContexts(ctx); err != nil {
+		cleanupErr = errors.Join(cleanupErr, err)
+	}
+
+	for _, host := range s.hosts {
+		for _, path := range []string{
+			filepath.Join(environmentValue(s.env, "XDG_CONFIG_HOME"), "sbxr", "hosts", host+".yaml"),
+			filepath.Join(environmentValue(s.env, "XDG_STATE_HOME"), "sbxr", "hosts", host),
+			filepath.Join(environmentValue(s.env, "XDG_RUNTIME_DIR"), "sbxr", "hosts", host),
+		} {
+			if _, err := os.Lstat(path); err == nil {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("host path remains: %s", path))
+			} else if !errors.Is(err, os.ErrNotExist) {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("inspect host path %s: %w", path, err))
+			}
+		}
+	}
+
+	if err := os.RemoveAll(s.root); err != nil {
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove e2e root: %w", err))
+	}
+
+	return cleanupErr
+}
+
+type processInfo struct {
+	pid     int
+	command string
+}
+
+func (s *suite) sbxrProcesses(ctx context.Context) ([]processInfo, error) {
+	result, err := executePlain(ctx, cleanupTimeout, s.env, s.repoRoot, "ps", "-axo", "pid=,command=")
+	if err != nil {
+		return nil, err
+	}
+
+	var processes []processInfo
+
+	for line := range strings.Lines(result.stdout) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || (!strings.Contains(line, s.binary) && !strings.Contains(line, s.root)) {
+			continue
+		}
+
+		pid, parseErr := strconv.Atoi(fields[0])
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse process line %q: %w", line, parseErr)
+		}
+
+		processes = append(processes, processInfo{pid: pid, command: strings.TrimSpace(strings.TrimPrefix(line, fields[0]))})
+	}
+
+	return processes, nil
+}
+
+func (s *suite) waitForNoProcesses(ctx context.Context) error {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		processes, err := s.sbxrProcesses(ctx)
+		if err != nil {
+			return err
+		}
+
+		if len(processes) == 0 {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("sbxr processes remain: %v: %w", processes, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *suite) checkNoSockets() error {
+	var sockets []string
+
+	err := filepath.WalkDir(s.root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+
+		info, err := entry.Info()
+		if err != nil {
+			return fmt.Errorf("inspect possible socket %s: %w", path, err)
+		}
+
+		if info.Mode()&os.ModeSocket != 0 {
+			sockets = append(sockets, path)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("scan e2e sockets: %w", err)
+	}
+
+	if len(sockets) != 0 {
+		return fmt.Errorf("unix sockets remain: %s", strings.Join(sockets, ", "))
+	}
+
+	return nil
+}
+
+func (s *suite) checkNoContexts(ctx context.Context) error {
+	result, err := executePlain(
+		ctx,
+		cleanupTimeout,
+		s.env,
+		s.repoRoot,
+		"docker",
+		"context",
+		"ls",
+		"--format",
+		"{{.Name}}",
+	)
+	if err != nil {
+		return err
+	}
+
+	var contexts []string
+
+	for line := range strings.Lines(result.stdout) {
+		name := strings.TrimSpace(line)
+		if strings.HasPrefix(name, "sbxr-") {
+			contexts = append(contexts, name)
+		}
+	}
+
+	if len(contexts) != 0 {
+		return fmt.Errorf("Docker contexts remain: %s", strings.Join(contexts, ", "))
+	}
+
+	return nil
+}
+
+func executePlain(
+	parent context.Context,
+	timeout time.Duration,
+	environment []string,
+	directory string,
+	executable string,
+	args ...string,
+) (commandResult, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Dir = directory
+	cmd.Env = environment
+
+	var (
+		stdout bytes.Buffer
+		stderr bytes.Buffer
+	)
+
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+
+	result := commandResult{stdout: stdout.String(), stderr: stderr.String()}
+	if ctx.Err() != nil {
+		return result, fmt.Errorf("execute %s: %w", executable, ctx.Err())
+	}
+
+	if err != nil {
+		return result, fmt.Errorf("%s %s: %w", executable, strings.Join(args, " "), err)
+	}
+
+	return result, nil
+}

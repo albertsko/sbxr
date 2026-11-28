@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+#MISE description="Cache pinned e2e images as digest-named Docker archives"
+#MISE alias="test:e2e:images"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+case "$(uname -m)" in
+arm64 | aarch64) arch="arm64" ;;
+x86_64 | amd64) arch="amd64" ;;
+*)
+	printf 'unsupported architecture: %s\n' "$(uname -m)" >&2
+	exit 1
+	;;
+esac
+
+cache="${SBXR_E2E_IMAGE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/e2e/images/linux-$arch}"
+mkdir -p "$cache"
+
+if ! timeout 10s docker info >/dev/null 2>&1; then
+	lima_socket="$HOME/.lima/sbxr-linux/sock/docker.sock"
+	if [[ "$(uname -s)" == "Darwin" && -S "$lima_socket" ]]; then
+		export DOCKER_HOST="unix://$lima_socket"
+	else
+		printf 'a working Docker daemon is required to cache e2e images\n' >&2
+		exit 1
+	fi
+fi
+
+while read -r image tag amd64_digest arm64_digest; do
+	[[ -n "$image" && "${image:0:1}" != "#" ]] || continue
+	case "$arch" in
+	amd64) digest="$amd64_digest" ;;
+	arm64) digest="$arm64_digest" ;;
+	esac
+
+	archive="$cache/${digest#sha256:}.tar"
+	checksum="$archive.sha256"
+	if [[ -s "$archive" && -s "$checksum" ]] &&
+		tar -tf "$archive" manifest.json >/dev/null 2>&1 &&
+		[[ "$(shasum -a 256 "$archive" | awk '{print $1}')" == "$(<"$checksum")" ]]; then
+		continue
+	fi
+
+	source_ref="$image@$digest"
+	tagged_ref="$image:$tag"
+	tmp="$archive.tmp.$$"
+	checksum_tmp="$checksum.tmp.$$"
+	trap 'rm -f -- "$tmp" "$checksum_tmp"' EXIT
+
+	timeout 5m docker pull --platform "linux/$arch" "$source_ref" >&2
+	docker tag "$source_ref" "$tagged_ref"
+	timeout 5m docker image save --output "$tmp" "$tagged_ref"
+	tar -tf "$tmp" manifest.json >/dev/null
+	mv -- "$tmp" "$archive"
+	shasum -a 256 "$archive" | awk '{print $1}' >"$checksum_tmp"
+	mv -- "$checksum_tmp" "$checksum"
+	trap - EXIT
+done <e2e/images.lock
+
+printf '%s\n' "$cache"
