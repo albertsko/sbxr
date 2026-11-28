@@ -177,6 +177,7 @@ func (c *vsockConn) shutdown(how int) error {
 	}
 
 	var shutdownErr error
+
 	if err := rawConn.Control(func(fd uintptr) {
 		shutdownErr = unix.Shutdown(int(fd), how) // #nosec G115 -- Linux file descriptors are signed 32-bit integers.
 	}); err != nil {
