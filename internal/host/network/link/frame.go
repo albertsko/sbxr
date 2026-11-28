@@ -4,11 +4,13 @@ package link
 import (
 	"encoding/binary"
 	"errors"
+
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
 const (
 	// IPMTU is the maximum IPv4 or IPv6 packet size carried by the link.
-	IPMTU = 1500
+	IPMTU = guestapi.NetworkMTU
 	// MaxFrameSize is the IP MTU plus an untagged Ethernet header.
 	MaxFrameSize = IPMTU + ethernetHeaderSize
 

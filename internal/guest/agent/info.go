@@ -59,16 +59,17 @@ func (s *Server) info(ctx context.Context) (guestapi.InfoResponse, error) {
 		return guestapi.InfoResponse{}, err
 	}
 
-	systemdState, err := s.systemdState(ctx)
+	systemdState, systemdFailures, err := s.systemdState(ctx)
 	if err != nil {
 		return guestapi.InfoResponse{}, err
 	}
 
 	return guestapi.InfoResponse{
-		BootID:        bootID,
-		KernelRelease: release,
-		SystemdState:  systemdState,
-		DockerReady:   s.dockerReady(ctx),
+		BootID:          bootID,
+		KernelRelease:   release,
+		SystemdState:    systemdState,
+		SystemdFailures: systemdFailures,
+		DockerReady:     s.dockerReady(ctx),
 	}, nil
 }
 
@@ -86,7 +87,7 @@ func readBootID(path string) (string, error) {
 	return bootID, nil
 }
 
-func (s *Server) systemdState(ctx context.Context) (string, error) {
+func (s *Server) systemdState(ctx context.Context) (string, []string, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.config.InformationWait)
 	defer cancel()
 
@@ -95,15 +96,39 @@ func (s *Server) systemdState(ctx context.Context) (string, error) {
 	output, err := command.Output()
 
 	state := strings.TrimSpace(string(output))
-	if state != "" {
-		return state, nil
+	if state == "" {
+		if err != nil {
+			return "", nil, fmt.Errorf("read systemd state: %w", err)
+		}
+
+		return "", nil, errors.New("systemctl returned an empty system state")
 	}
 
+	if state != "degraded" {
+		return state, nil, nil
+	}
+
+	// #nosec G204 -- Systemctl is trusted startup configuration, never protocol input.
+	command = exec.CommandContext(ctx, s.config.Systemctl, "--failed", "--no-legend", "--plain", "--no-pager")
+
+	output, err = command.Output()
 	if err != nil {
-		return "", fmt.Errorf("read systemd state: %w", err)
+		return "", nil, fmt.Errorf("list failed systemd units: %w", err)
 	}
 
-	return "", errors.New("systemctl returned an empty system state")
+	var failures []string
+
+	for line := range strings.Lines(string(output)) {
+		if failure := strings.TrimSpace(line); failure != "" {
+			failures = append(failures, failure)
+		}
+	}
+
+	if len(failures) == 0 {
+		return "", nil, errors.New("systemd is degraded but reported no failed units")
+	}
+
+	return state, failures, nil
 }
 
 func (s *Server) dockerReady(ctx context.Context) bool {

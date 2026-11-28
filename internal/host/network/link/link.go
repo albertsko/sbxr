@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -18,11 +19,11 @@ import (
 
 const defaultQueueDepth = 128
 
-const (
+var (
 	// GuestMAC is the C2 guest Ethernet address.
-	GuestMAC tcpip.LinkAddress = "\x5a\x94\xef\xe4\x0c\xee"
+	GuestMAC = mustParseLinkAddress(guestapi.GuestMAC)
 	// GatewayMAC is the C2 gateway Ethernet address.
-	GatewayMAC tcpip.LinkAddress = "\x5a\x94\xef\xe4\x0c\x01"
+	GatewayMAC = mustParseLinkAddress(guestapi.GatewayMAC)
 )
 
 var (
@@ -79,6 +80,15 @@ type Endpoint struct {
 }
 
 var _ gvstack.LinkEndpoint = (*Endpoint)(nil)
+
+func mustParseLinkAddress(value string) tcpip.LinkAddress {
+	address, err := net.ParseMAC(value)
+	if err != nil {
+		panic(fmt.Sprintf("parse fixed link address %q: %v", value, err))
+	}
+
+	return tcpip.LinkAddress(address)
+}
 
 // New creates a closed endpoint without a descriptor.
 func New(opts Options) (*Endpoint, error) {

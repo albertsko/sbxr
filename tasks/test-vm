@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Boot the real VM twice and verify read-only root and persistent data"
+#MISE description="Boot the real guest twice and verify Info, read-only root, and persistent data"
 #MISE alias="test:vm"
 set -euo pipefail
 
@@ -26,8 +26,11 @@ fi
 mkdir -p "$work/lib"
 tar -xzf "$archive" -C "$work/lib"
 
-guest_root="$work/guest-root"
-mkdir -p "$guest_root/usr/libexec/sbxr" "$guest_root/usr/lib/systemd/system"
+guest_stage="$work/guest"
+timeout 5m mise run guest:build --arch "$arch" --out "$guest_stage"
+guest_root="$guest_stage/linux-$arch/root"
+
+# Add the test service to a staged copy of the production guest tree.
 cat >"$guest_root/usr/libexec/sbxr/vm-test" <<'EOF'
 #!/bin/sh
 set -eu
@@ -54,11 +57,10 @@ cat >"$guest_root/usr/lib/systemd/system/sbxr-vm-test.service" <<'EOF'
 [Unit]
 Description=sbxr real-VM test
 After=local-fs.target
-SuccessAction=poweroff
-FailureAction=poweroff
 
 [Service]
 Type=oneshot
+RemainAfterExit=yes
 ExecStart=/usr/libexec/sbxr/vm-test
 
 [Install]

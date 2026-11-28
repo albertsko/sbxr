@@ -70,10 +70,11 @@ type PingResponse struct {
 type InfoRequest struct{}
 
 type InfoResponse struct {
-	BootID        string `json:"boot_id"`
-	KernelRelease string `json:"kernel_release"`
-	SystemdState  string `json:"systemd_state"`
-	DockerReady   bool   `json:"docker_ready"`
+	BootID          string   `json:"boot_id"`
+	KernelRelease   string   `json:"kernel_release"`
+	SystemdState    string   `json:"systemd_state"`
+	SystemdFailures []string `json:"systemd_failures,omitzero"`
+	DockerReady     bool     `json:"docker_ready"`
 }
 
 type ShutdownRequest struct{}

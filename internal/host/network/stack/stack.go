@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/network/link"
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -38,13 +39,13 @@ const (
 
 var (
 	// GatewayIPv4 is the C3 IPv4 gateway and resolver address.
-	GatewayIPv4 = netip.MustParseAddr("10.200.0.1")
+	GatewayIPv4 = netip.MustParseAddr(guestapi.GatewayIPv4)
 	// GuestIPv4 is the C3 guest IPv4 address.
-	GuestIPv4 = netip.MustParseAddr("10.200.0.2")
+	GuestIPv4 = netip.MustParsePrefix(guestapi.GuestIPv4Prefix).Addr()
 	// GatewayIPv6 is the C3 IPv6 gateway and resolver address.
-	GatewayIPv6 = netip.MustParseAddr("fd00:5b58::1")
+	GatewayIPv6 = netip.MustParseAddr(guestapi.GatewayIPv6)
 	// GuestIPv6 is the C3 guest IPv6 address.
-	GuestIPv6 = netip.MustParseAddr("fd00:5b58::2")
+	GuestIPv6 = netip.MustParsePrefix(guestapi.GuestIPv6Prefix).Addr()
 )
 
 // Dialer is the only interface through which the stack opens physical sockets.

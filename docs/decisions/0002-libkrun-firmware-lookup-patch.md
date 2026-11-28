@@ -32,6 +32,10 @@ Apply [`patches/libkrun/0001-disable-implicit-libkrunfw-lookup.patch`](../../pat
 
 The user chose not to file an upstream libkrun issue for this patch. The patch header links to this record instead of an issue. Related upstream changes, for context: [libkrun#256](https://github.com/libkrun/libkrun/pull/256) added optional dynamic firmware loading, and [libkrun#283](https://github.com/libkrun/libkrun/pull/283) made a missing libkrunfw a non-fatal `None`.
 
+## Reproducibility
+
+The branch CI run and the tag run produced different tarball hashes, so libkrun artifacts are not byte-reproducible across runs. Published tags are immutable and attested. `mise.toml` pins the released artifact hashes.
+
 ## Rejected options
 
 - Preload libkrunfw by absolute path: sbxr does not ship libkrunfw, and the bare-name lookup still runs when the preload is absent.

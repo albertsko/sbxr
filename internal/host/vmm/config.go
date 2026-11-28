@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
 const (
@@ -18,7 +20,7 @@ const (
 	// DataBlockID is the virtio-blk serial of the persistent data image.
 	DataBlockID = "sbxr-data"
 	// GuestMAC is the MAC address assigned by the Stage 1 network contract.
-	GuestMAC = "5a:94:ef:e4:0c:ee"
+	GuestMAC = guestapi.GuestMAC
 
 	kernelFormatRaw = 0
 	kernelFormatELF = 1
@@ -61,9 +63,9 @@ type vsockContract struct {
 }
 
 var allowedVsockPorts = map[uint32]vsockContract{
-	1024: {listen: true, socket: "agent.sock"},
-	1025: {listen: false, socket: "host.sock"},
-	2375: {listen: true, socket: "docker.sock"},
+	guestapi.AgentPort:  {listen: true, socket: guestapi.AgentSocketName},
+	guestapi.HostPort:   {listen: false, socket: guestapi.HostSocketName},
+	guestapi.DockerPort: {listen: true, socket: guestapi.DockerSocketName},
 }
 
 // LoadConfig decodes the JSON representation of Config.
