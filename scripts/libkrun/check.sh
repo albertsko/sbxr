@@ -94,10 +94,12 @@ check_linux() {
 	! grep -qE '\((RPATH|RUNPATH)\)' <<<"$dynamic" || die "library has an RPATH or RUNPATH"
 	pass "SONAME $soname, no RPATH or RUNPATH"
 
-	local deps
-	deps="$(sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' <<<"$dynamic")"
-	only_allowed "dependency" "$deps" "libc.so.6
+	# glibc on x86-64 links the dynamic loader as a dependency for __tls_get_addr.
+	local deps allowed="libc.so.6
 libgcc_s.so.1"
+	[[ "$target" == linux-amd64 ]] && allowed+=$'\nld-linux-x86-64.so.2'
+	deps="$(sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' <<<"$dynamic")"
+	only_allowed "dependency" "$deps" "$allowed"
 	pass "dependencies: $(tr '\n' ' ' <<<"$deps")"
 
 	local newest
