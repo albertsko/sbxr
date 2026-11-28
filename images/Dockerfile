@@ -1,0 +1,232 @@
+# check=skip=InvalidDefaultArgInFrom
+# Built by tasks/image/build, which passes every pin from mise.toml as a build argument.
+# The task also sets BUILDKIT_SYNTAX to the pinned Dockerfile frontend.
+
+ARG UBUNTU_IMAGE
+
+# The CA bundle only lets apt verify TLS to snapshot.ubuntu.com before the image has ca-certificates.
+# It is mounted into apt steps and never copied into an output.
+FROM scratch AS bootstrap
+ARG CA_BUNDLE_URL
+ARG CA_BUNDLE_SHA256
+ADD --chmod=0644 --checksum=sha256:${CA_BUNDLE_SHA256} ${CA_BUNDLE_URL} /ca.pem
+
+FROM scratch AS docker-debs
+ARG TARGETARCH
+ARG DOCKER_CE_VERSION
+ARG DOCKER_CE_SHA256
+ARG DOCKER_CE_CLI_VERSION
+ARG DOCKER_CE_CLI_SHA256
+ARG CONTAINERD_IO_VERSION
+ARG CONTAINERD_IO_SHA256
+ARG DOCKER_BUILDX_PLUGIN_VERSION
+ARG DOCKER_BUILDX_PLUGIN_SHA256
+ARG DOCKER_COMPOSE_PLUGIN_VERSION
+ARG DOCKER_COMPOSE_PLUGIN_SHA256
+ADD --chmod=0644 --checksum=sha256:${DOCKER_CE_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/docker-ce_${DOCKER_CE_VERSION}_${TARGETARCH}.deb /docker-ce.deb
+ADD --chmod=0644 --checksum=sha256:${DOCKER_CE_CLI_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/docker-ce-cli_${DOCKER_CE_CLI_VERSION}_${TARGETARCH}.deb /docker-ce-cli.deb
+ADD --chmod=0644 --checksum=sha256:${CONTAINERD_IO_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/containerd.io_${CONTAINERD_IO_VERSION}_${TARGETARCH}.deb /containerd.io.deb
+ADD --chmod=0644 --checksum=sha256:${DOCKER_BUILDX_PLUGIN_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/docker-buildx-plugin_${DOCKER_BUILDX_PLUGIN_VERSION}_${TARGETARCH}.deb /docker-buildx-plugin.deb
+ADD --chmod=0644 --checksum=sha256:${DOCKER_COMPOSE_PLUGIN_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/docker-compose-plugin_${DOCKER_COMPOSE_PLUGIN_VERSION}_${TARGETARCH}.deb /docker-compose-plugin.deb
+
+# Shared by every stage: snapshot package lists and the apt options that keep TLS verification on.
+FROM ${UBUNTU_IMAGE} AS base
+ARG UBUNTU_SNAPSHOT
+ARG SOURCE_DATE_EPOCH
+ENV DEBIAN_FRONTEND=noninteractive \
+    LC_ALL=C.UTF-8 \
+    PERL_HASH_SEED=0 \
+    PERL_PERTURB_KEYS=0
+RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap <<EOF
+set -eux
+apt-get \
+    -o Acquire::https::snapshot.ubuntu.com::CAInfo=/run/sbxr-bootstrap/ca.pem \
+    -o APT::Update::Error-Mode=any \
+    update --snapshot "$UBUNTU_SNAPSHOT"
+EOF
+
+# Build-only tools. Nothing from this stage reaches the root image.
+FROM base AS tools
+ARG UBUNTU_SNAPSHOT
+ARG E2FSPROGS_VERSION
+RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap <<EOF
+set -eux
+apt-get \
+    -o Acquire::https::snapshot.ubuntu.com::CAInfo=/run/sbxr-bootstrap/ca.pem \
+    install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends \
+    "e2fsprogs=$E2FSPROGS_VERSION" libarchive13t64 busybox-static python3 zstd
+# mke2fs loads libarchive with dlopen, so a missing library only shows up as a failed tar import.
+test -e "/usr/lib/$(uname -m)-linux-gnu/libarchive.so.13"
+EOF
+
+FROM base AS rootfs
+ARG UBUNTU_SNAPSHOT
+ARG KERNEL_RELEASE
+ARG UBUNTU_KERNEL_VERSION
+ARG DOCKER_CE_VERSION
+ARG DOCKER_CE_CLI_VERSION
+ARG CONTAINERD_IO_VERSION
+ARG DOCKER_BUILDX_PLUGIN_VERSION
+ARG DOCKER_COMPOSE_PLUGIN_VERSION
+RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap \
+    --mount=type=bind,from=docker-debs,target=/run/sbxr-debs <<EOF
+set -eux
+arch=$(dpkg --print-architecture)
+
+check_deb() {
+    deb=/run/sbxr-debs/$1.deb
+    test "$(dpkg-deb -f "$deb" Package)" = "$1"
+    test "$(dpkg-deb -f "$deb" Version | sed 's/^[0-9]*://')" = "$2"
+    test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
+}
+check_deb docker-ce "$DOCKER_CE_VERSION"
+check_deb docker-ce-cli "$DOCKER_CE_CLI_VERSION"
+check_deb containerd.io "$CONTAINERD_IO_VERSION"
+check_deb docker-buildx-plugin "$DOCKER_BUILDX_PLUGIN_VERSION"
+check_deb docker-compose-plugin "$DOCKER_COMPOSE_PLUGIN_VERSION"
+
+apt-get \
+    -o Acquire::https::snapshot.ubuntu.com::CAInfo=/run/sbxr-bootstrap/ca.pem \
+    install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends \
+    systemd systemd-sysv kmod nftables iptables ca-certificates e2fsprogs \
+    udev dbus apparmor procps \
+    qemu-user qemu-user-binfmt \
+    "linux-modules-$KERNEL_RELEASE=$UBUNTU_KERNEL_VERSION" \
+    /run/sbxr-debs/docker-ce.deb \
+    /run/sbxr-debs/docker-ce-cli.deb \
+    /run/sbxr-debs/containerd.io.deb \
+    /run/sbxr-debs/docker-buildx-plugin.deb \
+    /run/sbxr-debs/docker-compose-plugin.deb
+
+# Foreign-architecture containers need static emulators registered with the F flag.
+# F makes the kernel open the emulator at registration, so it works inside any container mount namespace.
+for conf in /usr/lib/binfmt.d/qemu-*.conf; do
+    grep -q ':[A-Z]*F[A-Z]*$' "$conf"
+done
+case "$arch" in
+amd64) emulator=/usr/bin/qemu-aarch64 ;;
+arm64) emulator=/usr/bin/qemu-x86_64 ;;
+esac
+test -e /usr/lib/binfmt.d/"$(basename "$emulator")".conf
+ldd "$emulator" 2>&1 | grep -E -q 'not a dynamic executable|statically linked'
+
+systemctl set-default multi-user.target
+mkdir -p /sbxr/data
+
+rm -f /usr/sbin/policy-rc.d /etc/apt/apt.conf.d/docker-*
+rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*-old /var/lib/dpkg/*-old \
+    /var/cache/ldconfig/aux-cache /var/log/apt /var/log/dpkg.log /var/log/alternatives.log \
+    /tmp/* /var/tmp/*
+rm -f /var/lib/dbus/machine-id
+: >/etc/machine-id
+EOF
+
+RUN <<EOF
+set -eux
+# The root is read-only, so home directories live on the persistent /var overlay, as in Fedora CoreOS.
+mv /root /var/roothome
+ln -s var/roothome /root
+mv /home /var/home
+ln -s var/home /home
+# Overrides systemd's home.conf, whose "Q /home" fails on the symlink.
+cat >/etc/tmpfiles.d/home.conf <<'CONF'
+d /var/home 0755 root root -
+q /srv 0755 - - -
+CONF
+
+# mke2fs -d <tar> imports only the security.capability xattr, so it would drop this directory's POSIX ACLs.
+# systemd-tmpfiles sets them again at boot on the /var overlay. images/rootfs/verify.py fails on any other dropped xattr.
+journal=/var/log/journal
+mode=$(stat -c %a "$journal")
+owner=$(stat -c %u:%g "$journal")
+rmdir "$journal"
+mkdir "$journal"
+chown "$owner" "$journal"
+chmod "$mode" "$journal"
+EOF
+
+# Stage 1 hook: tasks/image/build passes the directory in SBXR_GUEST_ROOT as the `guest` build context.
+# Its tree is copied onto / (for example usr/libexec/sbxr/sbxr-guest and usr/lib/systemd/system/sbxr-guest.service).
+# GUEST_UNITS names the units to enable. Both are empty until the guest agent exists.
+ARG GUEST_UNITS=""
+COPY --from=guest / /
+RUN <<EOF
+set -eux
+for unit in $GUEST_UNITS; do
+    systemctl enable "$unit"
+done
+EOF
+
+FROM tools AS kernel
+ARG UBUNTU_SNAPSHOT
+ARG KERNEL_RELEASE
+ARG UBUNTU_KERNEL_VERSION
+ARG TARGETARCH
+RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap \
+    --mount=type=bind,source=kernel,target=/run/sbxr-src <<EOF
+set -eux
+mkdir -p /work /out
+cd /work
+apt-get \
+    -o Acquire::https::snapshot.ubuntu.com::CAInfo=/run/sbxr-bootstrap/ca.pem \
+    download --snapshot "$UBUNTU_SNAPSHOT" "linux-image-$KERNEL_RELEASE=$UBUNTU_KERNEL_VERSION"
+dpkg-deb -x linux-image-*.deb pkg
+python3 -I /run/sbxr-src/extract.py "$TARGETARCH" "pkg/boot/vmlinuz-$KERNEL_RELEASE" /out/kernel
+EOF
+
+FROM tools AS initramfs
+ARG KERNEL_RELEASE
+ARG SOURCE_DATE_EPOCH
+RUN --mount=type=bind,from=rootfs,source=/usr/lib/modules,target=/run/sbxr-modules \
+    --mount=type=bind,source=initramfs,target=/run/sbxr-src <<EOF
+set -eux
+mkdir -p /out
+python3 -I /run/sbxr-src/build.py \
+    --modules "/run/sbxr-modules/$KERNEL_RELEASE" \
+    --busybox /usr/bin/busybox \
+    --init /run/sbxr-src/init \
+    --load overlay \
+    --epoch "$SOURCE_DATE_EPOCH" \
+    --out /out/initramfs.cpio
+EOF
+
+FROM tools AS manifest
+ARG KERNEL_RELEASE
+RUN --mount=type=bind,from=rootfs,target=/run/sbxr-rootfs <<EOF
+set -eux
+mkdir -p /out
+dpkg-query --admindir=/run/sbxr-rootfs/var/lib/dpkg -W -f '${Package}\t${Version}\t${Architecture}\n' |
+    LC_ALL=C sort >/out/packages.tsv
+cp "/run/sbxr-rootfs/usr/lib/modules/$KERNEL_RELEASE/modules.builtin" /out/kernel.modules.builtin
+EOF
+
+# Exported with the local exporter: kernel, initramfs, and the package list.
+FROM scratch AS boot
+COPY --from=kernel /out/ /
+COPY --from=initramfs /out/ /
+COPY --from=manifest /out/ /
+
+# Converts the exported rootfs tar (named context `rootfs-tar`) into the read-only root disk.
+FROM tools AS root-ext4-build
+ARG SOURCE_DATE_EPOCH
+ARG ROOT_UUID
+ARG ROOT_HASH_SEED
+RUN --mount=type=bind,from=rootfs-tar,target=/run/sbxr-in \
+    --mount=type=bind,source=rootfs,target=/run/sbxr-src <<EOF
+set -eux
+mkdir -p /out
+tar_bytes=$(stat -c %s /run/sbxr-in/rootfs.tar)
+# Headroom for ext4 metadata. Round to whole MiB so the size is a pure function of the tar size.
+mib=$(( (tar_bytes + tar_bytes / 4) / 1048576 + 128 ))
+truncate -s "${mib}M" /out/root.ext4
+E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" mke2fs -q -F -t ext4 \
+    -O ^has_journal -m 0 -b 4096 -L sbxr-root \
+    -U "$ROOT_UUID" \
+    -E "hash_seed=$ROOT_HASH_SEED,lazy_itable_init=0,nodiscard" \
+    -d /run/sbxr-in/rootfs.tar /out/root.ext4
+e2fsck -fn /out/root.ext4
+python3 -I /run/sbxr-src/verify.py /run/sbxr-in/rootfs.tar /out/root.ext4
+EOF
+
+FROM scratch AS root-ext4
+COPY --from=root-ext4-build /out/ /
