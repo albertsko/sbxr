@@ -25,6 +25,30 @@ func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Reque
 
 	controller := http.NewResponseController(writer)
 
+	// Do not close the tunnel from request cancellation: a valid client half-close triggers it.
+	outgoing := request.Clone(request.Context())
+	outgoing.RequestURI = ""
+	outgoing.URL.Scheme = ""
+	outgoing.URL.Host = ""
+
+	outgoing.Host = request.Host
+	outgoing.Close = false
+
+	// Zero-length upgrades carry subsequent protocol bytes outside the HTTP body.
+	if outgoing.ContentLength == 0 {
+		outgoing.Body = nil
+	}
+
+	// Consume the HTTP body before hijacking. Reading the original body after Hijack is invalid.
+	if err := outgoing.Write(upstream); err != nil {
+		_ = upstream.Close()
+
+		proxy.logger.DebugContext(request.Context(), "write upgraded Docker request", logKeyError, err)
+		writeDockerError(writer, http.StatusBadGateway, "write upgraded Docker request: "+err.Error())
+
+		return
+	}
+
 	client, buffered, err := controller.Hijack()
 	if err != nil {
 		_ = upstream.Close()
@@ -45,26 +69,6 @@ func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Reque
 	}
 	defer proxy.removeTunnel(tunnel)
 	defer func() { _ = tunnel.close() }()
-
-	// Do not close the tunnel from request cancellation: a valid client half-close triggers it.
-	outgoing := request.Clone(request.Context())
-	outgoing.RequestURI = ""
-	outgoing.URL.Scheme = ""
-	outgoing.URL.Host = ""
-
-	outgoing.Host = request.Host
-	outgoing.Close = false
-
-	// Zero-length upgrades carry subsequent protocol bytes outside the HTTP body.
-	if outgoing.ContentLength == 0 {
-		outgoing.Body = nil
-	}
-
-	if err := outgoing.Write(upstream); err != nil {
-		proxy.logger.DebugContext(request.Context(), "write upgraded Docker request", logKeyError, err)
-
-		return
-	}
 
 	if err := buffered.Flush(); err != nil {
 		proxy.logger.DebugContext(request.Context(), "flush upgraded Docker client", logKeyError, err)
@@ -111,7 +115,7 @@ func relayHalf(destination net.Conn, source io.Reader, sourceConn net.Conn) erro
 	if writer, ok := destination.(interface{ CloseWrite() error }); ok {
 		closeErr = errors.Join(closeErr, writer.CloseWrite())
 	} else {
-		// The guest vsock connection has no CloseWrite, so Close is its only EOF signal.
+		// A connection without half-close support needs a full close to signal EOF.
 		closeErr = errors.Join(closeErr, destination.Close())
 	}
 

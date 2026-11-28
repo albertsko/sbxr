@@ -162,6 +162,34 @@ func (c *vsockConn) Close() error {
 	return c.file.Close()
 }
 
+func (c *vsockConn) CloseRead() error {
+	return c.shutdown(unix.SHUT_RD)
+}
+
+func (c *vsockConn) CloseWrite() error {
+	return c.shutdown(unix.SHUT_WR)
+}
+
+func (c *vsockConn) shutdown(how int) error {
+	rawConn, err := c.file.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("access vsock connection: %w", err)
+	}
+
+	var shutdownErr error
+	if err := rawConn.Control(func(fd uintptr) {
+		shutdownErr = unix.Shutdown(int(fd), how) // #nosec G115 -- Linux file descriptors are signed 32-bit integers.
+	}); err != nil {
+		return fmt.Errorf("access vsock connection: %w", err)
+	}
+
+	if shutdownErr != nil {
+		return fmt.Errorf("shut down vsock connection: %w", shutdownErr)
+	}
+
+	return nil
+}
+
 func (c *vsockConn) LocalAddr() net.Addr {
 	return c.local
 }
