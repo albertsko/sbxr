@@ -173,6 +173,14 @@ func newRootCommand(deps *commandDeps) (*cobra.Command, *globalFlags) {
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return localcli.WrapError(api.ErrorCodeUsage, "parse flags", err)
 	})
+	root.AddCommand(
+		newInitCommand(deps, flags),
+		newHostCommand(deps, flags),
+		newEnvCommand(deps, flags),
+		newConfigCommand(deps, flags),
+		newDaemonCommand(deps, flags),
+		newDoctorCommand(deps, flags),
+	)
 
 	return root, flags
 }
@@ -202,7 +210,7 @@ func registerHiddenCommand(name string, runner hiddenRunner) { //nolint:unused /
 	registeredHiddenCommands[name] = runner
 }
 
-func (deps *commandDeps) directories() (paths.Dirs, error) { //nolint:unused // Public commands added in the next Stage 2 CLI change use this.
+func (deps *commandDeps) directories() (paths.Dirs, error) {
 	if deps.dirs != nil {
 		return *deps.dirs, nil
 	}
@@ -220,7 +228,7 @@ func (deps *commandDeps) directories() (paths.Dirs, error) { //nolint:unused // 
 	return dirs, nil
 }
 
-func (deps *commandDeps) daemonClient() (*localcli.Client, error) { //nolint:unused // Public commands added in the next Stage 2 CLI change use this.
+func (deps *commandDeps) daemonClient() (*localcli.Client, error) {
 	if deps.client != nil {
 		return deps.client, nil
 	}
