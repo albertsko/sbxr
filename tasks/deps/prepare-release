@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+#MISE description="Prepare verified payloads for all release archives"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+
+[[ $# -eq 0 ]] || die "usage: mise run deps:prepare-release"
+
+version="$LIBKRUN_VERSION-$LIBKRUN_REVISION"
+cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps/libkrun/$version"
+payloads=bin/release-payloads
+
+for target in darwin-arm64 linux-amd64 linux-arm64; do
+	tasks/deps/libkrun/download --target "$target"
+done
+tasks/image/build --arch all
+
+rm -rf -- "$payloads"
+for target in darwin-arm64 linux-amd64 linux-arm64; do
+	arch="${target##*-}"
+	image_dir="$(tasks/image/build --arch "$arch" --print-dir)"
+	dest="$payloads/$target/libexec/sbxr"
+	mkdir -p "$dest"
+
+	case "$target" in
+	darwin-*) lib=libkrun.1.dylib ;;
+	linux-*) lib=libkrun.so.1 ;;
+	esac
+	cp "$cache_root/$target/$lib" "$dest/"
+	cp "$image_dir/kernel" "$image_dir/initramfs.cpio" "$image_dir/root.ext4" "$image_dir/manifest.json" "$dest/"
+done
+
+printf 'release payloads: %s\n' "$payloads"

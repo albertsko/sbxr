@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#MISE description="Build a local libkrun checkout into the shared cache"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+# shellcheck disable=SC1091
+source scripts/libkrun/_lib.sh
+# shellcheck disable=SC1091
+source tasks/deps/libkrun/_lib.sh
+
+[[ $# -eq 0 ]] || die "usage: mise run deps:libkrun:local"
+require_env LIBKRUN_SRC
+
+source_dir="$(cd -- "$LIBKRUN_SRC" && pwd)"
+commit="$(git -C "$source_dir" rev-parse --short=12 HEAD)"
+version="local-$commit"
+target="$(host_target)"
+cache_root="$(libkrun_cache_root)"
+mkdir -p "$cache_root"
+build_dir="$(mktemp -d "$cache_root/.local-build-$target.XXXXXX")"
+stage_dir=""
+lock_dir=""
+
+cleanup() {
+	rm -rf -- "$build_dir"
+	cleanup_libkrun_cache
+}
+trap cleanup EXIT
+
+scripts/libkrun/build.sh --src "$LIBKRUN_SRC" --out "$build_dir"
+
+archive_name="libkrun-$version-$target.tar.gz"
+archive="$build_dir/$target/$archive_name"
+[[ -f "$archive" ]] || die "local libkrun build did not produce $archive"
+want="$(sha256_of "$archive")"
+grep -qxF "$want  $archive_name" "$build_dir/$target/SHA256SUMS" ||
+	die "$archive does not match its local SHA256SUMS"
+
+install_libkrun_archive "$version" "$target" "$archive" "$want" "local checkout $source_dir at $commit"

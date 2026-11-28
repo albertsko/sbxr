@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-#MISE description="Build bin/sbxr"
+#MISE description="Build the host binary and install-shaped payload links"
+#MISE depends=["deps"]
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -10,4 +11,43 @@ name="$(_name_of "$(go list -m)")"
 
 mkdir -p bin
 
-go build -o "bin/$name" "./cmd/$name"
+CGO_ENABLED=0 go build -o "bin/$name" "./cmd/$name"
+
+if [[ "$(go env GOOS)" == darwin ]]; then
+	codesign --force --sign - --entitlements packaging/entitlements.plist "bin/$name"
+	codesign --verify --strict "bin/$name"
+fi
+
+target="$(go env GOOS)-$(go env GOARCH)"
+arch="${target##*-}"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps"
+lib_source="$cache/libkrun/current/$target"
+image_source="$(tasks/image/build --arch "$arch" --print-dir)"
+
+rm -rf -- libexec/sbxr
+case "$target" in
+darwin-arm64) lib=libkrun.1.dylib ;;
+linux-amd64 | linux-arm64) lib=libkrun.so.1 ;;
+*) die "unsupported target: $target" ;;
+esac
+
+required=(
+	"$lib_source/$lib"
+	"$image_source/kernel"
+	"$image_source/initramfs.cpio"
+	"$image_source/root.ext4"
+	"$image_source/manifest.json"
+)
+for file in "${required[@]}"; do
+	if [[ ! -f "$file" ]]; then
+		rmdir libexec 2>/dev/null || true
+		printf 'VM payloads are not cached; built bin/%s without libexec. Run: mise run deps\n' "$name" >&2
+		exit 0
+	fi
+done
+
+mkdir -p libexec/sbxr
+ln -s "$lib_source/$lib" "libexec/sbxr/$lib"
+for file in kernel initramfs.cpio root.ext4 manifest.json; do
+	ln -s "$image_source/$file" "libexec/sbxr/$file"
+done

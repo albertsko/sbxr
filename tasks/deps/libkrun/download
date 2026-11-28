@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+#MISE description="Download and verify the pinned libkrun for one target"
+#USAGE flag "--target <target>" help="darwin-arm64, linux-amd64, or linux-arm64"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+# shellcheck disable=SC1091
+source scripts/libkrun/_lib.sh
+# shellcheck disable=SC1091
+source tasks/deps/libkrun/_lib.sh
+
+target=""
+while (($# > 0)); do
+	case "$1" in
+	--target)
+		[[ $# -ge 2 && -n "$2" ]] || die "--target needs a value"
+		target="$2"
+		shift 2
+		;;
+	*) die "usage: $0 [--target <target>]" ;;
+	esac
+done
+
+target="${target:-$(host_target)}"
+require_libkrun_target "$target"
+require_env LIBKRUN_VERSION LIBKRUN_REVISION
+
+version="$LIBKRUN_VERSION-$LIBKRUN_REVISION"
+release_version="v$version"
+archive_name="libkrun-$release_version-$target.tar.gz"
+checksum_var="LIBKRUN_SHA256_$(tr '[:lower:]-' '[:upper:]_' <<<"$target")"
+want="${!checksum_var:-}"
+cache_root="$(libkrun_cache_root)"
+download_file=""
+stage_dir=""
+lock_dir=""
+
+cleanup() {
+	[[ -z "$download_file" ]] || rm -f -- "$download_file"
+	cleanup_libkrun_cache
+}
+trap cleanup EXIT
+
+[[ -n "$want" ]] || die "$checksum_var is not set in mise.toml"
+[[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "$checksum_var must be a lowercase SHA-256 digest"
+dest="$cache_root/$version/$target"
+if cache_matches "$dest" "$want"; then
+	select_libkrun "$cache_root" "$version" "$target"
+	printf 'libkrun: source: verified cache for the pinned GitHub release\n' >&2
+	printf '%s\n' "$dest"
+	exit 0
+fi
+
+module="$(go list -m)"
+repo="${module#github.com/}"
+[[ "$repo" != "$module" && "$repo" == */* ]] || die "Go module $module is not hosted on GitHub"
+tag="libkrun-$release_version"
+url="https://github.com/$repo/releases/download/$tag/$archive_name"
+
+mkdir -p "$cache_root"
+download_file="$(mktemp "$cache_root/.download-$target.XXXXXX")"
+download "$url" "$download_file"
+install_libkrun_archive "$version" "$target" "$download_file" "$want" "GitHub release $tag"
