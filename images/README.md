@@ -72,11 +72,12 @@ The VMM boots `kernel` with `initramfs.cpio` and attaches two virtio-blk disks. 
 Kernel command line:
 
 ```text
-console=hvc0 rdinit=/init panic=-1 [sbxr.root=<serial>] [sbxr.data=<serial>] [sbxr.data_init=blank]
+console=hvc0 rdinit=/init panic=-1 [reboot=k] [sbxr.root=<serial>] [sbxr.data=<serial>] [sbxr.data_init=blank]
 ```
 
 - `console=hvc0`: the virtio console carries the boot log.
 - `panic=-1`: a kernel panic reboots at once, which ends the libkrun VM.
+- `reboot=k`: AMD64 only. It forces reboot through libkrun's emulated i8042 reset device.
 - `sbxr.root`, `sbxr.data`: override the default serials.
 - `sbxr.data_init=blank`: allows formatting the data disk. Pass it only for a data disk that the host has just created. The initramfs formats the disk only when this parameter is set **and** the disk is blank: no ext4 superblock, and its first and last MiB are all zero bytes. It never formats an ext4 disk, a disk with other content, or a corrupt disk. Passing the parameter for an existing ext4 disk is harmless.
 
@@ -90,7 +91,9 @@ Boot steps in `images/initramfs/init`:
 6. Bind `/sbxr/data/docker` to `/var/lib/docker` and `/sbxr/data/containerd` to `/var/lib/containerd`, so both stores are on ext4 and not on the overlay.
 7. Move `/dev`, `/proc`, and `/sys` into the new root and `switch_root` to `/sbin/init` (systemd).
 
-On any error the initramfs prints `sbxr-init: error: <reason>` on the console and powers the VM off.
+On any error the initramfs prints `sbxr-init: error: <reason>` on the console and stops the VM. AMD64 reboots through i8042 because libkrun does not expose an ACPI power-off device. Other architectures power off.
+
+The AMD64 guest root also installs `sbxr-poweroff-reset` as a systemd shutdown hook. After systemd completes a clean power-off transaction and unmounts the filesystems, the hook converts the unsupported platform power-off into an i8042 reboot so the host VMM process exits.
 
 Data disk layout (version 1):
 

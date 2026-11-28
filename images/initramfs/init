@@ -12,10 +12,17 @@ log() {
 	echo "sbxr-init: $*"
 }
 
+stop_vm() {
+	case "$(uname -m)" in
+	x86_64) reboot -f ;;
+	*) poweroff -f ;;
+	esac
+}
+
 fail() {
 	echo "sbxr-init: error: $*"
 	sync
-	poweroff -f
+	stop_vm
 	sleep 1000000
 }
 

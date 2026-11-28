@@ -117,5 +117,5 @@ SBXR_VM_BINARY="$work/sbxr" \
 	SBXR_VM_ARTIFACT_DIR="$artifact_dir" \
 	CGO_ENABLED=0 \
 	timeout "$test_shell_timeout" go test -timeout "$test_timeout" -tags=vm \
-	-run '^(TestDockerOnBoot|TestNetworkRecovery)$' -v ./internal/host/vmtest \
+	-run '^(TestDockerOnBoot|TestGuestPoweroffExitsVM|TestNetworkRecovery)$' -v ./internal/host/vmtest \
 	2>&1 | tee "$artifact_dir/test.log"

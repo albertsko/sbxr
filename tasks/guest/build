@@ -54,6 +54,9 @@ for target_arch in "${arches[@]}"; do
 	stage="$(mktemp -d "$parent/.root.XXXXXX")"
 
 	cp -a images/guest/. "$stage/"
+	if [[ "$target_arch" == amd64 ]]; then
+		cp -a images/guest-amd64/. "$stage/"
+	fi
 	mkdir -p "$stage/usr/libexec/sbxr"
 	CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" \
 		go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" \

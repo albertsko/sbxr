@@ -70,6 +70,35 @@ func TestDockerOnBoot(t *testing.T) { //nolint:paralleltest // One VM test owns 
 	}
 }
 
+func TestGuestPoweroffExitsVM(t *testing.T) { //nolint:paralleltest // One VM test owns the host virtualization resources.
+	env := loadEnvironment(t)
+	workDir := shortVMTempDir(t)
+	dataPath := createDataDisk(t, workDir, "poweroff-data.ext4")
+
+	vm := startVM(t, env, vmOptions{
+		name:     "guest-poweroff",
+		dataPath: dataPath,
+		cmdline:  dataInitCmdline,
+	})
+	info := waitForGuest(t, vm)
+	assertGuestInfo(t, info)
+
+	requireGuestCommand(
+		t,
+		vm,
+		"systemd-run --quiet --unit=sbxr-vm-test-poweroff --on-active=1s /usr/bin/systemctl --no-block poweroff",
+	)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	waitForVMExit(ctx, t, vm)
+
+	console := readConsole(t, vm)
+	assertConsole(t, console, "SBXR_SYSTEMD_BOOT", "SBXR_ROOT_RO", "SBXR_DATA_WRITTEN")
+	assertCleanShutdown(t, console)
+}
+
 type testEnvironment struct {
 	vmBinary    string
 	imageDir    string
@@ -341,6 +370,12 @@ func shutdownVM(t *testing.T, vm *runningVM) {
 	if err := vm.client.Shutdown(ctx); err != nil {
 		t.Fatalf("shut down %s: %v", vm.name, err)
 	}
+
+	waitForVMExit(ctx, t, vm)
+}
+
+func waitForVMExit(ctx context.Context, t *testing.T, vm *runningVM) {
+	t.Helper()
 
 	select {
 	case result := <-vm.done:
