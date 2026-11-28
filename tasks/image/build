@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+#MISE description="Build the root image, kernel, and initramfs into the cache"
+#USAGE flag "--arch <arch>" default="all" help="arm64, amd64, or all"
+#USAGE flag "--no-cache" help="Build in a fresh BuildKit instance and ignore cached outputs"
+#USAGE flag "--out <dir>" help="Write to <dir>/linux-<arch> instead of the cache and keep rootfs.tar"
+#USAGE flag "--print-dir" help="Print the output directory of each architecture and exit"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+
+# Fixed so that the ext4 image is a pure function of the rootfs tar. Changing them changes the image.
+ROOT_UUID=b656cc13-6b73-4080-ae13-5d40c3557bed
+ROOT_HASH_SEED=b7f7c968-3cd6-41b3-8e39-3cc0dca34e82
+
+PINS=(
+	UBUNTU_IMAGE UBUNTU_SNAPSHOT UBUNTU_KERNEL_VERSION UBUNTU_KERNEL_FLAVOUR E2FSPROGS_VERSION
+	BUILDKIT_IMAGE DOCKERFILE_SYNTAX CA_BUNDLE_URL CA_BUNDLE_SHA256
+	DOCKER_CE_VERSION DOCKER_CE_CLI_VERSION CONTAINERD_IO_VERSION
+	DOCKER_BUILDX_PLUGIN_VERSION DOCKER_COMPOSE_PLUGIN_VERSION
+)
+DEBS=(DOCKER_CE DOCKER_CE_CLI CONTAINERD_IO DOCKER_BUILDX_PLUGIN DOCKER_COMPOSE_PLUGIN)
+
+arch=all
+no_cache=false
+out=""
+print_dir=false
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--arch) arch="${2:?--arch needs a value}" && shift ;;
+	--arch=*) arch="${1#*=}" ;;
+	--no-cache) no_cache=true ;;
+	--out) out="${2:?--out needs a value}" && shift ;;
+	--out=*) out="${1#*=}" ;;
+	--print-dir) print_dir=true ;;
+	*) die "unknown argument: $1" ;;
+	esac
+	shift
+done
+
+case "$arch" in
+all) arches=(arm64 amd64) ;;
+arm64 | amd64) arches=("$arch") ;;
+*) die "--arch must be arm64, amd64, or all" ;;
+esac
+
+for pin in "${PINS[@]}"; do
+	[[ -n "${!pin:-}" ]] || die "$pin is not set. Run this task with: mise run image:build"
+done
+
+guest_root="${SBXR_GUEST_ROOT:-}"
+[[ -z "$guest_root" || -d "$guest_root" ]] || die "SBXR_GUEST_ROOT is not a directory: $guest_root"
+guest_units="${SBXR_GUEST_UNITS:-}"
+
+kernel_release="${UBUNTU_KERNEL_VERSION%.*}-$UBUNTU_KERNEL_FLAVOUR"
+
+snapshot_epoch() {
+	local s="$UBUNTU_SNAPSHOT"
+	local iso="${s:0:4}-${s:4:2}-${s:6:2}T${s:9:2}:${s:11:2}:${s:13:2}Z"
+
+	date -u -d "$iso" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$iso" +%s
+}
+epoch="$(snapshot_epoch)" || die "UBUNTU_SNAPSHOT is not a YYYYMMDDTHHMMSSZ timestamp: $UBUNTU_SNAPSHOT"
+
+sha256_of() {
+	sha256sum "$1" | cut -d ' ' -f 1
+}
+
+# Lists every file under a directory with its type, executable bit, and content or link hash, in a stable order.
+tree_digest() {
+	local root="$1" path
+
+	[[ -n "$root" ]] || return 0
+	(cd "$root" && find . \( -type f -o -type l \) -print | LC_ALL=C sort) | while IFS= read -r path; do
+		if [[ -L "$root/$path" ]]; then
+			printf 'link %s %s\n' "$path" "$(readlink "$root/$path")"
+		elif [[ -x "$root/$path" ]]; then
+			printf 'exec %s %s\n' "$path" "$(sha256_of "$root/$path")"
+		else
+			printf 'file %s %s\n' "$path" "$(sha256_of "$root/$path")"
+		fi
+	done
+}
+
+# The cache key covers every input of the build: sources, this task, pins, guest files, and architecture.
+input_key() {
+	local target_arch="$1" pin
+
+	{
+		printf 'arch %s\n' "$target_arch"
+		for pin in "${PINS[@]}"; do
+			printf 'pin %s=%s\n' "$pin" "${!pin}"
+		done
+		for deb in "${DEBS[@]}"; do
+			pin="${deb}_SHA256_LINUX_${target_arch^^}"
+			printf 'pin %s=%s\n' "$pin" "${!pin:?$pin is not set}"
+		done
+		printf 'units %s\n' "$guest_units"
+		tree_digest images | sed 's/^/images /'
+		printf 'task %s\n' "$(sha256_of tasks/image/build)"
+		tree_digest "$guest_root" | sed 's/^/guest /'
+	} | sha256sum | cut -c 1-32
+}
+
+output_dir() {
+	local target_arch="$1"
+
+	if [[ -n "$out" ]]; then
+		printf '%s/linux-%s\n' "$out" "$target_arch"
+		return
+	fi
+	printf '%s/sbxr/deps/image/%s/linux-%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}" "$(input_key "$target_arch")" "$target_arch"
+}
+
+if [[ "$print_dir" == true ]]; then
+	for target_arch in "${arches[@]}"; do
+		output_dir "$target_arch"
+	done
+	exit 0
+fi
+
+command -v docker >/dev/null || die "docker is not installed"
+docker buildx version >/dev/null || die "docker buildx is not available"
+
+# A fresh builder per --no-cache run makes the build independent of any earlier BuildKit state.
+# A builder in BUILDX_BUILDER (for example a standalone buildkitd) is used as is, with --no-cache.
+builder_args=()
+temp_builder=""
+cleanup() {
+	[[ -z "$temp_builder" ]] || docker buildx rm --force "$temp_builder" >/dev/null 2>&1 || true
+	[[ -z "${work:-}" ]] || rm -rf "$work"
+	[[ -n "$guest_root" || -z "${guest:-}" ]] || rm -rf "$guest"
+}
+trap cleanup EXIT
+
+if [[ -n "${BUILDX_BUILDER:-}" ]]; then
+	builder="$BUILDX_BUILDER"
+	[[ "$no_cache" == false ]] || builder_args=(--no-cache)
+elif [[ "$no_cache" == true ]]; then
+	temp_builder="sbxr-image-nocache-$$"
+	builder="$temp_builder"
+	docker buildx create --name "$builder" --driver docker-container \
+		--driver-opt "image=$BUILDKIT_IMAGE" >/dev/null
+else
+	builder=sbxr-image
+	builder_info="$(docker buildx inspect "$builder" 2>/dev/null || true)"
+	if [[ "$builder_info" != *"image=\"$BUILDKIT_IMAGE\""* ]]; then
+		docker buildx rm --force "$builder" >/dev/null 2>&1 || true
+		docker buildx create --name "$builder" --driver docker-container \
+			--driver-opt "image=$BUILDKIT_IMAGE" >/dev/null
+	fi
+fi
+
+build_arch() {
+	local target_arch="$1" dest="$2"
+	local build=() deb pin
+
+	build=(
+		docker buildx build "${builder_args[@]}"
+		--builder "$builder"
+		--platform "linux/$target_arch"
+		--file images/Dockerfile
+		--progress "${BUILDKIT_PROGRESS:-quiet}"
+		--provenance false
+		--build-context "guest=$guest"
+		--build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX"
+		--build-arg "SOURCE_DATE_EPOCH=$epoch"
+		--build-arg "KERNEL_RELEASE=$kernel_release"
+		--build-arg "GUEST_UNITS=$guest_units"
+		--build-arg "ROOT_UUID=$ROOT_UUID"
+		--build-arg "ROOT_HASH_SEED=$ROOT_HASH_SEED"
+	)
+	for pin in "${PINS[@]}"; do
+		build+=(--build-arg "$pin=${!pin}")
+	done
+	for deb in "${DEBS[@]}"; do
+		pin="${deb}_SHA256_LINUX_${target_arch^^}"
+		build+=(--build-arg "${deb}_SHA256=${!pin}")
+	done
+
+	mkdir -p "$work/rootfs" "$work/boot" "$work/ext4" "$dest"
+
+	printf 'image: %s: rootfs tar\n' "$target_arch" >&2
+	"${build[@]}" --target rootfs --output "type=tar,dest=$work/rootfs/rootfs.tar" images >&2
+
+	printf 'image: %s: rootfs OCI layout with rewrite-timestamp\n' "$target_arch" >&2
+	"${build[@]}" --target rootfs --output "type=oci,dest=$work/rootfs.oci.tar,rewrite-timestamp=true" images >&2
+	local oci_digest
+	oci_digest="$(tar -xOf "$work/rootfs.oci.tar" index.json | grep -o '"digest":"sha256:[0-9a-f]*"' | head -n 1 | cut -d '"' -f 4)"
+	rm -f "$work/rootfs.oci.tar"
+
+	printf 'image: %s: kernel and initramfs\n' "$target_arch" >&2
+	"${build[@]}" --target boot --output "type=local,dest=$work/boot" images >&2
+
+	printf 'image: %s: ext4 root image\n' "$target_arch" >&2
+	"${build[@]}" --target root-ext4 --build-context "rootfs-tar=$work/rootfs" \
+		--output "type=local,dest=$work/ext4" images >&2
+
+	local kernel_format=raw
+	[[ "$target_arch" == arm64 ]] || kernel_format=elf
+
+	mv "$work/boot/kernel" "$work/boot/initramfs.cpio" "$work/boot/packages.tsv" "$dest/"
+	mv "$work/boot/kernel.modules.builtin" "$dest/kernel.modules.builtin"
+	mv "$work/ext4/root.ext4" "$dest/"
+	cat >"$dest/manifest.json" <<-EOF
+		{
+		  "arch": "$target_arch",
+		  "kernel_release": "$kernel_release",
+		  "kernel_format": "$kernel_format",
+		  "root_uuid": "$ROOT_UUID",
+		  "source_date_epoch": $epoch,
+		  "ubuntu_image": "$UBUNTU_IMAGE",
+		  "ubuntu_snapshot": "$UBUNTU_SNAPSHOT",
+		  "rootfs_tar_sha256": "$(sha256_of "$work/rootfs/rootfs.tar")",
+		  "rootfs_oci_digest": "$oci_digest"
+		}
+	EOF
+	if [[ -n "$out" ]]; then
+		mv "$work/rootfs/rootfs.tar" "$dest/"
+	fi
+	(cd "$dest" && sha256sum kernel initramfs.cpio root.ext4 packages.tsv kernel.modules.builtin manifest.json >SHA256SUMS)
+}
+
+if [[ -n "$guest_root" ]]; then
+	guest="$(cd "$guest_root" && pwd)"
+else
+	guest="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-guest.XXXXXX")"
+fi
+
+for target_arch in "${arches[@]}"; do
+	dest="$(output_dir "$target_arch")"
+
+	if [[ "$no_cache" == false && -z "$out" && -f "$dest/SHA256SUMS" ]]; then
+		if (cd "$dest" && sha256sum --check --quiet SHA256SUMS); then
+			printf 'image: %s: cached\n' "$target_arch" >&2
+			printf '%s\n' "$dest"
+			continue
+		fi
+		printf 'image: %s: cached outputs fail SHA256SUMS, rebuilding\n' "$target_arch" >&2
+	fi
+
+	parent="$(dirname "$dest")"
+	mkdir -p "$parent"
+	work="$(mktemp -d "$parent/.build.XXXXXX")"
+	build_arch "$target_arch" "$work/out"
+	rm -rf "$dest"
+	mv "$work/out" "$dest"
+	rm -rf "$work"
+	work=""
+	printf '%s\n' "$dest"
+done
