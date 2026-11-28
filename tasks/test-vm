@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Boot the real guest twice and verify Info, read-only root, and persistent data"
+#MISE description="Run the real-VM Docker boot and network recovery gates"
 #MISE alias="test:vm"
 set -euo pipefail
 
@@ -18,13 +18,19 @@ target="$os-$arch"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-test-vm.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
+artifact_dir="${SBXR_VM_ARTIFACT_DIR:-$PWD/artifacts/vm}"
+test_timeout="${SBXR_VM_TEST_TIMEOUT:-60m}"
+test_shell_timeout="${SBXR_VM_TEST_SHELL_TIMEOUT:-65m}"
+rm -rf -- "$artifact_dir"
+mkdir -p "$artifact_dir"
 
-archive="dist/libkrun/$target/libkrun-v${LIBKRUN_VERSION}-${LIBKRUN_REVISION}-${target}.tar.gz"
-if [[ ! -f "$archive" ]]; then
-	timeout 45m mise run libkrun:build
-fi
+timeout 5m mise run deps:libkrun:download --target "$target" >/dev/null
 mkdir -p "$work/lib"
-tar -xzf "$archive" -C "$work/lib"
+lib_cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps/libkrun/current/$target"
+case "$os" in
+darwin) cp "$lib_cache/libkrun.1.dylib" "$work/lib/" ;;
+linux) cp "$lib_cache/libkrun.so.1" "$work/lib/" ;;
+esac
 
 guest_stage="$work/guest"
 timeout 5m mise run guest:build --arch "$arch" --out "$guest_stage"
@@ -60,6 +66,8 @@ set -eu
 echo SBXR_SYSTEMD_READY >/dev/hvc0
 EOF
 chmod 0755 "$guest_root/usr/libexec/sbxr/vm-ready"
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' \
+	-o "$guest_root/usr/libexec/sbxr/vm-probe" ./internal/host/vmtest/testdata/probe
 cat >"$guest_root/usr/lib/systemd/system/sbxr-vm-test.service" <<'EOF'
 [Unit]
 Description=sbxr real-VM test
@@ -77,7 +85,8 @@ EOF
 cat >"$guest_root/usr/lib/systemd/system/sbxr-vm-ready.service" <<'EOF'
 [Unit]
 Description=wait for the sbxr real-VM test boot to settle
-After=multi-user.target
+After=multi-user.target docker.service
+Wants=docker.service
 
 [Service]
 Type=oneshot
@@ -99,8 +108,14 @@ EOF
 	codesign --force --sign - --entitlements "$work/hypervisor.plist" "$work/sbxr"
 fi
 
+timeout 5m go vet -tags=vm ./internal/host/vmtest
+timeout 5m golangci-lint run --build-tags=vm ./internal/host/vmtest/...
+
 SBXR_VM_BINARY="$work/sbxr" \
 	SBXR_IMAGE_DIR="$image_dir" \
 	SBXR_LIB_DIR="$work/lib" \
+	SBXR_VM_ARTIFACT_DIR="$artifact_dir" \
 	CGO_ENABLED=0 \
-	timeout 10m go test -tags=vm -run '^TestRealVMBootAndPersistentData$' -v ./internal/host/vmm
+	timeout "$test_shell_timeout" go test -timeout "$test_timeout" -tags=vm \
+	-run '^(TestDockerOnBoot|TestNetworkRecovery)$' -v ./internal/host/vmtest \
+	2>&1 | tee "$artifact_dir/test.log"

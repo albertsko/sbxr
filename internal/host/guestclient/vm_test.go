@@ -18,16 +18,20 @@ func TestVMInfo(t *testing.T) {
 	}
 
 	client := guestclient.New(socketPath)
+
 	info, err := client.Info(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if info.BootID == "" || info.KernelRelease == "" || info.SystemdState == "" {
 		t.Fatalf("incomplete guest info: %#v", info)
 	}
+
 	if !info.DockerReady {
 		t.Fatalf("Docker is not ready: %#v", info)
 	}
+
 	if err := client.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
