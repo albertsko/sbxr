@@ -46,11 +46,7 @@ func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Reque
 	defer proxy.removeTunnel(tunnel)
 	defer func() { _ = tunnel.close() }()
 
-	stopClose := context.AfterFunc(request.Context(), func() {
-		_ = tunnel.close()
-	})
-	defer stopClose()
-
+	// Do not close the tunnel from request cancellation: a valid client half-close triggers it.
 	outgoing := request.Clone(request.Context())
 	outgoing.RequestURI = ""
 	outgoing.URL.Scheme = ""
@@ -114,6 +110,9 @@ func relayHalf(destination net.Conn, source io.Reader, sourceConn net.Conn) erro
 	var closeErr error
 	if writer, ok := destination.(interface{ CloseWrite() error }); ok {
 		closeErr = errors.Join(closeErr, writer.CloseWrite())
+	} else {
+		// The guest vsock connection has no CloseWrite, so Close is its only EOF signal.
+		closeErr = errors.Join(closeErr, destination.Close())
 	}
 
 	if reader, ok := sourceConn.(interface{ CloseRead() error }); ok {
