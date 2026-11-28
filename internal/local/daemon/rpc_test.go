@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -106,6 +107,53 @@ func TestJSONRPCHostLifecycleWithoutStart(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("daemon did not stop")
 	}
+}
+
+func TestHostCreatePreservesPreexistingConfig(t *testing.T) {
+	t.Parallel()
+
+	service, done := startTestDaemon(t)
+	dirs := testDirs(t, service)
+
+	hostDir := filepath.Join(dirs.Config, "hosts")
+	if err := os.MkdirAll(hostDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	hostPath := filepath.Join(hostDir, testHostName+".yaml")
+
+	content := []byte(`# e2e preseed
+version: 1
+registry_mirrors:
+  - http://192.0.2.10:5000
+egress:
+  allow:
+    - 192.0.2.10
+`)
+	if err := os.WriteFile(hostPath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var create api.HostCreateResult
+	callRPC(t, service.SocketPath(), 1, api.MethodHostCreate, api.HostCreateRequest{Name: testHostName}, &create)
+
+	if create.Host.Name != testHostName || create.Host.State != api.HostStateStopped {
+		t.Fatalf("Host.Create result = %+v", create)
+	}
+
+	after, err := os.ReadFile(hostPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(after, content) {
+		t.Fatalf("preexisting host config changed:\n%s", after)
+	}
+
+	var remove api.HostRemoveResult
+	callRPC(t, service.SocketPath(), 2, api.MethodHostRemove, api.HostRemoveRequest{Name: testHostName}, &remove)
+
+	stopTestDaemon(t, service, done)
 }
 
 func TestDaemonSocketAndSingleInstanceLock(t *testing.T) {

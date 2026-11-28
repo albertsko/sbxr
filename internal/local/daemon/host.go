@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -531,12 +532,17 @@ func (actor *host) vmmConfig() (vmm.Config, error) {
 		return vmm.Config{}, fmt.Errorf("host VM memory %s does not fit VMM MiB range", actor.effective.Memory.Value)
 	}
 
+	cmdline, err := guestKernelCmdline(actor.effective.RegistryMirrors.Value)
+	if err != nil {
+		return vmm.Config{}, err
+	}
+
 	return vmm.Config{
 		LibDir:       actor.daemon.image.LibDir,
 		Kernel:       actor.daemon.image.Kernel,
 		KernelFormat: actor.daemon.image.KernelFormat,
 		Initramfs:    actor.daemon.image.Initramfs,
-		Cmdline:      "sbxr.data_init=blank",
+		Cmdline:      cmdline,
 		CPUs:         uint8(actor.effective.CPUs.Value),
 		MemoryMiB:    uint32(memoryMiB),
 		Disks: []vmm.Disk{
@@ -552,6 +558,27 @@ func (actor *host) vmmConfig() (vmm.Config, error) {
 		},
 		ConsolePath: actor.paths.Console,
 	}, nil
+}
+
+func guestKernelCmdline(registryMirrors []string) (string, error) {
+	arguments := make([]string, 0, 2)
+	arguments = append(arguments, "sbxr.data_init=blank")
+
+	if len(registryMirrors) == 0 {
+		return strings.Join(arguments, " "), nil
+	}
+
+	data, err := json.Marshal(registryMirrors)
+	if err != nil {
+		return "", fmt.Errorf("encode guest registry mirrors: %w", err)
+	}
+
+	arguments = append(
+		arguments,
+		guestapi.RegistryMirrorsKernelArgument+"="+base64.RawURLEncoding.EncodeToString(data),
+	)
+
+	return strings.Join(arguments, " "), nil
 }
 
 func parseByteSize(value config.ByteSize) (uint64, error) {

@@ -201,34 +201,23 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 	}
 
 	hostPath := filepath.Join(daemon.dirs.Config, "hosts", name+".yaml")
-	if _, err := os.Lstat(hostPath); err == nil {
+	if _, err := daemon.vms.Load(ctx, name); err == nil {
 		return api.HostCreateResult{}, fmt.Errorf("%w: host VM %q already exists", errConflict, name)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return api.HostCreateResult{}, fmt.Errorf("inspect host VM config: %w", err)
-	}
-
-	hostDocument, err := config.NewHostDocument(hostPath, config.HostConfig{
-		Version:         config.CurrentVersion,
-		CPUs:            nil,
-		Memory:          nil,
-		Disk:            nil,
-		IdleTimeout:     nil,
-		Shares:          nil,
-		RegistryMirrors: nil,
-		Presets:         nil,
-		Egress:          nil,
-		Ports:           nil,
-		Credentials:     nil,
-		CAKeyStore:      nil,
-		CATrust:         nil,
-	})
-	if err != nil {
-		return api.HostCreateResult{}, fmt.Errorf("create host VM config document: %w", err)
+	} else if !errors.Is(err, state.ErrNotFound) {
+		return api.HostCreateResult{}, fmt.Errorf("inspect host VM state: %w", err)
 	}
 
 	hostRepository := config.NewHosts(daemon.dirs.Config, daemon.dirs.State)
-	if _, err := hostRepository.Write(ctx, hostName, hostDocument, false); err != nil {
-		return api.HostCreateResult{}, fmt.Errorf("write host VM config: %w", err)
+
+	hostDocument, hostCreated, err := loadOrCreateHostDocument(ctx, hostRepository, hostName, hostPath)
+	if err != nil {
+		return api.HostCreateResult{}, err
+	}
+
+	removeCreatedHostConfig := func() {
+		if hostCreated {
+			_ = os.Remove(hostPath)
+		}
 	}
 
 	globalRepository := config.NewGlobal(daemon.dirs.Config)
@@ -245,34 +234,34 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 	}
 
 	if err != nil {
-		_ = os.Remove(hostPath)
+		removeCreatedHostConfig()
 		return api.HostCreateResult{}, fmt.Errorf("load or create global config: %w", err)
 	}
 
 	if !globalCreated && global.Value.DefaultHost == nil {
 		global, err = config.EditGlobal(global, config.Edit{Path: "/default_host", Value: hostName, Delete: false})
 		if err != nil {
-			_ = os.Remove(hostPath)
+			removeCreatedHostConfig()
 			return api.HostCreateResult{}, fmt.Errorf("set default host VM: %w", err)
 		}
 	}
 
 	if globalCreated || global.Value.DefaultHost != nil && *global.Value.DefaultHost == hostName {
 		if _, err := globalRepository.Write(ctx, global, false); err != nil {
-			_ = os.Remove(hostPath)
+			removeCreatedHostConfig()
 			return api.HostCreateResult{}, fmt.Errorf("write global config: %w", err)
 		}
 	}
 
 	effective, err := daemon.loadEffective(ctx, name, global, hostDocument, nil)
 	if err != nil {
-		_ = os.Remove(hostPath)
+		removeCreatedHostConfig()
 		return api.HostCreateResult{}, err
 	}
 
 	diskCap, err := parseByteSize(effective.Disk.Value)
 	if err != nil || diskCap > math.MaxInt64 {
-		_ = os.Remove(hostPath)
+		removeCreatedHostConfig()
 
 		if err == nil {
 			err = fmt.Errorf("data disk cap %s exceeds int64", effective.Disk.Value)
@@ -282,7 +271,7 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 	}
 
 	if _, err := daemon.vms.CreateDataDisk(ctx, name, int64(diskCap)); err != nil {
-		_ = os.Remove(hostPath)
+		removeCreatedHostConfig()
 		return api.HostCreateResult{}, fmt.Errorf("create host VM data disk: %w", err)
 	}
 
@@ -293,7 +282,8 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		Processes:      []state.ProcessIdentity{},
 	}); err != nil {
 		_ = daemon.vms.Remove(ctx, name)
-		_ = os.Remove(hostPath)
+
+		removeCreatedHostConfig()
 
 		return api.HostCreateResult{}, fmt.Errorf("write initial host VM state: %w", err)
 	}
@@ -301,7 +291,8 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 	actor, err := daemon.ensureHost(ctx, name)
 	if err != nil {
 		_ = daemon.vms.Remove(ctx, name)
-		_ = os.Remove(hostPath)
+
+		removeCreatedHostConfig()
 
 		return api.HostCreateResult{}, err
 	}
@@ -316,7 +307,8 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 
 		daemon.removeHost(name)
 		_ = daemon.vms.Remove(ctx, name)
-		_ = os.Remove(hostPath)
+
+		removeCreatedHostConfig()
 
 		return api.HostCreateResult{}, fmt.Errorf("create Docker context: %w", err)
 	}
@@ -325,6 +317,47 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		Host:          actor.status(),
 		DockerContext: "sbxr-" + name,
 	}, nil
+}
+
+func loadOrCreateHostDocument(
+	ctx context.Context,
+	repository config.Hosts,
+	hostName config.HostName,
+	hostPath string,
+) (*config.Document[config.HostConfig], bool, error) {
+	hostDocument, err := repository.Load(ctx, hostName)
+	if err == nil {
+		return hostDocument, false, nil
+	}
+
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, false, fmt.Errorf("load preexisting host VM config: %w", err)
+	}
+
+	hostDocument, err = config.NewHostDocument(hostPath, config.HostConfig{
+		Version:         config.CurrentVersion,
+		CPUs:            nil,
+		Memory:          nil,
+		Disk:            nil,
+		IdleTimeout:     nil,
+		Shares:          nil,
+		RegistryMirrors: nil,
+		Presets:         nil,
+		Egress:          nil,
+		Ports:           nil,
+		Credentials:     nil,
+		CAKeyStore:      nil,
+		CATrust:         nil,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("create host VM config document: %w", err)
+	}
+
+	if _, err := repository.Write(ctx, hostName, hostDocument, false); err != nil {
+		return nil, false, fmt.Errorf("write host VM config: %w", err)
+	}
+
+	return hostDocument, true, nil
 }
 
 func (daemon *Daemon) removeHostVM(ctx context.Context, name string) (api.HostRemoveResult, error) {
@@ -345,8 +378,6 @@ func (daemon *Daemon) removeHostVM(ctx context.Context, name string) (api.HostRe
 		return api.HostRemoveResult{}, err
 	}
 
-	daemon.removeHost(name)
-
 	if err := os.Remove(filepath.Join(daemon.dirs.Config, "hosts", name+".yaml")); err != nil &&
 		!errors.Is(err, os.ErrNotExist) {
 		return api.HostRemoveResult{}, fmt.Errorf("remove host VM config: %w", err)
@@ -363,6 +394,8 @@ func (daemon *Daemon) removeHostVM(ctx context.Context, name string) (api.HostRe
 	if err := os.RemoveAll(daemon.dockerRuntimeDir(name)); err != nil {
 		return api.HostRemoveResult{}, fmt.Errorf("remove Docker runtime: %w", err)
 	}
+
+	daemon.removeHost(name)
 
 	return api.HostRemoveResult{Name: name}, nil
 }

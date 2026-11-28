@@ -19,6 +19,7 @@ import (
 const (
 	logKeyError      = "error"
 	proxyCommand     = "proxy"
+	dockerdCommand   = "dockerd"
 	dockerSocketPath = "/var/run/docker.sock"
 	dockerGroup      = "docker"
 )
@@ -37,12 +38,17 @@ func main() {
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
-	if len(os.Args) == 2 && os.Args[1] == proxyCommand {
-		return runProxy(ctx, logger)
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case proxyCommand:
+			return runProxy(ctx, logger)
+		case dockerdCommand:
+			return runDockerd()
+		}
 	}
 
 	if len(os.Args) != 1 {
-		return fmt.Errorf("usage: %s [%s]", os.Args[0], proxyCommand)
+		return fmt.Errorf("usage: %s [%s|%s]", os.Args[0], proxyCommand, dockerdCommand)
 	}
 
 	return runAgent(ctx, logger)

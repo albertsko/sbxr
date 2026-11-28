@@ -21,4 +21,6 @@ const (
 	AgentSocketName         = "agent.sock"
 	HostSocketName          = "host.sock"
 	DockerSocketName        = "docker.sock"
+
+	RegistryMirrorsKernelArgument = "sbxr.registry_mirrors"
 )

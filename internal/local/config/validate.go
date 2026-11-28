@@ -243,12 +243,38 @@ func validateRegistryMirrors(mirrors []string) error {
 
 	for _, mirror := range mirrors {
 		parsed, err := url.Parse(mirror)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-			errs = append(errs, fmt.Errorf("registry mirror %q must be an https URL without user information", mirror))
+		if err != nil || parsed.Host == "" || parsed.User != nil {
+			errs = append(errs, invalidRegistryMirror(mirror))
+			continue
+		}
+
+		switch parsed.Scheme {
+		case "https":
+		case "http":
+			address, addressErr := netip.ParseAddr(parsed.Hostname())
+
+			port, portErr := strconv.ParseUint(parsed.Port(), 10, 16)
+			if addressErr != nil ||
+				address.IsLoopback() ||
+				address.IsUnspecified() ||
+				address.Zone() != "" ||
+				portErr != nil ||
+				port == 0 {
+				errs = append(errs, invalidRegistryMirror(mirror))
+			}
+		default:
+			errs = append(errs, invalidRegistryMirror(mirror))
 		}
 	}
 
 	return errors.Join(errs...)
+}
+
+func invalidRegistryMirror(mirror string) error {
+	return fmt.Errorf(
+		"registry mirror %q must be an https URL or an http URL with a non-loopback IP address and explicit port, without user information",
+		mirror,
+	)
 }
 
 func validatePresetNames(names []PresetName) error {

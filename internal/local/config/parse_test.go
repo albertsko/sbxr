@@ -7,6 +7,40 @@ import (
 	"testing"
 )
 
+func TestValidateRegistryMirrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		mirror  string
+		wantErr bool
+	}{
+		{name: "HTTPS domain", mirror: "https://mirror.example.com"},
+		{name: "HTTP IPv4", mirror: "http://192.0.2.10:5000"},
+		{name: "HTTP IPv6", mirror: "http://[2001:db8::10]:5000"},
+		{name: "HTTP domain", mirror: "http://mirror.example.com:5000", wantErr: true},
+		{name: "HTTP loopback", mirror: "http://127.0.0.1:5000", wantErr: true},
+		{name: "HTTP IPv6 loopback", mirror: "http://[::1]:5000", wantErr: true},
+		{name: "HTTP unspecified", mirror: "http://0.0.0.0:5000", wantErr: true},
+		{name: "HTTP missing port", mirror: "http://192.0.2.10", wantErr: true},
+		{name: "HTTP zero port", mirror: "http://192.0.2.10:0", wantErr: true},
+		{name: "HTTP oversized port", mirror: "http://192.0.2.10:65536", wantErr: true},
+		{name: "HTTPS credentials", mirror: "https://user@mirror.example.com", wantErr: true},
+		{name: "unsupported scheme", mirror: "ftp://192.0.2.10:5000", wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := validateRegistryMirrors([]string{test.mirror})
+			if got := err != nil; got != test.wantErr {
+				t.Fatalf("validateRegistryMirrors(%q) error = %v, wantErr %t", test.mirror, err, test.wantErr)
+			}
+		})
+	}
+}
+
 const validHostYAML = `version: 1
 cpus: 4
 memory: 4GiB
