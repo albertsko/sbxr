@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -145,6 +146,124 @@ func TestTCPAndUDPForwardersUseRealSockets(t *testing.T) {
 
 	if stats.TCPFlows != 1 || stats.UDPFlows != 1 {
 		t.Fatalf("flow counts = TCP %d, UDP %d, want 1 each", stats.TCPFlows, stats.UDPFlows)
+	}
+}
+
+func TestDialGuestUsesOnlyTheGuestStack(t *testing.T) {
+	t.Parallel()
+
+	dns := startDNSServer(t)
+	fixture := newFixture(t, nil, dns.resolver())
+
+	const (
+		tcpPort = 19100
+		udpPort = 19101
+	)
+
+	tcpListener, err := gonet.ListenTCP(fixture.guest, tcpip.FullAddress{
+		NIC:      1,
+		Addr:     addressFromNetip(networkstack.GuestIPv4),
+		Port:     tcpPort,
+		LinkAddr: "",
+	}, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = tcpListener.Close()
+	})
+
+	tcpServerDone := make(chan error, 1)
+
+	go func() {
+		conn, err := tcpListener.Accept()
+		if err != nil {
+			tcpServerDone <- err
+			return
+		}
+		defer conn.Close()
+
+		_, err = io.Copy(conn, conn)
+		tcpServerDone <- err
+	}()
+
+	tcpConn, err := fixture.host.DialGuest(t.Context(), "tcp", tcpPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertEcho(t, tcpConn, []byte("host-to-guest-tcp"))
+
+	if err := tcpConn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-tcpServerDone; err != nil {
+		t.Fatal(err)
+	}
+
+	udpServer, err := gonet.DialUDP(fixture.guest, &tcpip.FullAddress{
+		NIC:      1,
+		Addr:     addressFromNetip(networkstack.GuestIPv4),
+		Port:     udpPort,
+		LinkAddr: "",
+	}, nil, ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = udpServer.Close()
+	})
+
+	udpServerDone := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 256)
+
+		n, peer, err := udpServer.ReadFrom(buf)
+		if err == nil {
+			_, err = udpServer.WriteTo(buf[:n], peer)
+		}
+
+		udpServerDone <- err
+	}()
+
+	udpConn, err := fixture.host.DialGuest(t.Context(), "udp", udpPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertEcho(t, udpConn, []byte("host-to-guest-udp"))
+
+	if err := udpConn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-udpServerDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDialGuestValidatesTarget(t *testing.T) {
+	t.Parallel()
+
+	dns := startDNSServer(t)
+	fixture := newFixture(t, nil, dns.resolver())
+
+	if _, err := fixture.host.DialGuest(t.Context(), "sctp", 80); err == nil {
+		t.Fatal("DialGuest() accepted an unsupported network")
+	}
+
+	if _, err := fixture.host.DialGuest(t.Context(), "tcp", 0); err == nil {
+		t.Fatal("DialGuest() accepted port zero")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := fixture.host.DialGuest(ctx, "udp", 80); !errors.Is(err, context.Canceled) {
+		t.Fatalf("DialGuest() error = %v, want context cancellation", err)
 	}
 }
 
