@@ -14,6 +14,7 @@ func TestVMsWriteLoadAndRemove(t *testing.T) {
 	t.Parallel()
 
 	repository := NewVMs(t.TempDir())
+
 	identity, err := CaptureProcess(os.Getpid(), ProcessVM, 3)
 	if err != nil {
 		t.Fatal(err)
@@ -86,8 +87,9 @@ func TestVMsWriteLoadAndRemove(t *testing.T) {
 func TestCreateDataDiskIsSparseAndExclusive(t *testing.T) {
 	t.Parallel()
 
-	repository := NewVMs(t.TempDir())
 	const capBytes = int64(8 << 30)
+
+	repository := NewVMs(t.TempDir())
 
 	path, err := repository.CreateDataDisk(t.Context(), "disk", capBytes)
 	if err != nil {
@@ -112,6 +114,7 @@ func TestLoadRejectsCorruptState(t *testing.T) {
 	t.Parallel()
 
 	repository := NewVMs(t.TempDir())
+
 	paths, err := repository.EnsureHost(t.Context(), "corrupt")
 	if err != nil {
 		t.Fatal(err)

@@ -25,7 +25,14 @@ func inspectProcess(pid int) (uint64, string, string, error) {
 		return 0, "", "", fmt.Errorf("read process start time: PID %d does not exist", pid)
 	}
 
-	startTime := uint64(info.Proc.P_starttime.Sec)*1_000_000 + uint64(info.Proc.P_starttime.Usec)
+	seconds := info.Proc.P_starttime.Sec
+	microseconds := info.Proc.P_starttime.Usec
+
+	if seconds < 0 || microseconds < 0 || microseconds >= 1_000_000 {
+		return 0, "", "", fmt.Errorf("read process start time: invalid value %d.%06d", seconds, microseconds)
+	}
+
+	startTime := uint64(seconds)*1_000_000 + uint64(microseconds)
 	if startTime == 0 {
 		return 0, "", "", fmt.Errorf("read process start time: value is zero")
 	}

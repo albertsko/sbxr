@@ -15,7 +15,7 @@ func inspectProcess(pid int) (uint64, string, string, error) {
 		return 0, "", "", fmt.Errorf("process PID must be positive, got %d", pid)
 	}
 
-	procDir := filepath.Join("/proc", strconv.Itoa(pid))
+	procDir := filepath.Join(string(filepath.Separator), "proc", strconv.Itoa(pid))
 
 	stat, err := os.ReadFile(filepath.Join(procDir, "stat"))
 	if err != nil {
@@ -51,13 +51,15 @@ func inspectProcess(pid int) (uint64, string, string, error) {
 }
 
 func parseLinuxStartTime(stat string) (uint64, error) {
+	const startTimeIndexAfterCommand = 19
+
 	closingName := strings.LastIndexByte(stat, ')')
 	if closingName < 0 || closingName+2 >= len(stat) {
 		return 0, fmt.Errorf("parse process stat: missing command name")
 	}
 
 	fields := strings.Fields(stat[closingName+2:])
-	const startTimeIndexAfterCommand = 19
+
 	if len(fields) <= startTimeIndexAfterCommand {
 		return 0, fmt.Errorf("parse process stat: got %d fields after command, want at least %d", len(fields), startTimeIndexAfterCommand+1)
 	}

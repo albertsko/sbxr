@@ -184,6 +184,7 @@ func (repository VMs) Load(ctx context.Context, name string) (VM, error) {
 	if err != nil {
 		return VM{}, fmt.Errorf("open host VM state %s: %w", paths.State, err)
 	}
+
 	defer func() {
 		_ = file.Close()
 	}()
@@ -457,12 +458,12 @@ func validateName(name string) error {
 
 func ensurePrivateDirectory(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
-		return err
+		return fmt.Errorf("create private directory %s: %w", path, err)
 	}
 
 	info, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("inspect private directory %s: %w", path, err)
 	}
 
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -486,6 +487,7 @@ func atomicWrite(path string, data []byte) error {
 
 	tempPath := temp.Name()
 	removeTemp := true
+
 	defer func() {
 		if removeTemp {
 			_ = os.Remove(tempPath)
@@ -514,6 +516,7 @@ func atomicWrite(path string, data []byte) error {
 	if err := os.Rename(tempPath, path); err != nil {
 		return fmt.Errorf("replace state file: %w", err)
 	}
+
 	removeTemp = false
 
 	if err := syncDirectory(dir); err != nil {
@@ -543,7 +546,7 @@ func writeFull(writer io.Writer, data []byte) error {
 func syncDirectory(path string) error {
 	dir, err := os.Open(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("open directory for sync: %w", err)
 	}
 
 	syncErr := dir.Sync()
