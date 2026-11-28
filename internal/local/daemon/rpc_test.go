@@ -1,0 +1,276 @@
+package daemon
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/albertsko/sbxr/internal/local/jsonrpc"
+	"github.com/albertsko/sbxr/internal/local/paths"
+	"github.com/albertsko/sbxr/internal/proto/api"
+)
+
+func TestJSONRPCHostLifecycleWithoutStart(t *testing.T) {
+	service, done := startTestDaemon(t)
+
+	var create api.HostCreateResult
+	callRPC(t, service.SocketPath(), 1, api.MethodHostCreate, api.HostCreateRequest{Name: "dev"}, &create)
+	if create.Host.Name != "dev" || create.Host.State != api.HostStateStopped {
+		t.Fatalf("Host.Create result = %+v", create)
+	}
+
+	var list api.HostListResult
+	callRPC(t, service.SocketPath(), 2, api.MethodHostList, api.HostListRequest{}, &list)
+	if len(list.Hosts) != 1 || list.Hosts[0].Name != "dev" {
+		t.Fatalf("Host.List result = %+v", list)
+	}
+
+	var status api.DaemonStatusResult
+	callRPC(t, service.SocketPath(), 3, api.MethodDaemonStatus, api.DaemonStatusRequest{}, &status)
+	if status.PID != os.Getpid() || status.Version != "test" || len(status.Hosts) != 1 {
+		t.Fatalf("Daemon.Status result = %+v", status)
+	}
+
+	var use api.HostUseResult
+	callRPC(t, service.SocketPath(), 4, api.MethodHostUse, api.HostUseRequest{Name: "dev"}, &use)
+	if use.Name != "dev" {
+		t.Fatalf("Host.Use result = %+v", use)
+	}
+
+	hostPath := filepath.Join(testDirs(t, service).Config, "hosts", "dev.yaml")
+	before, err := os.ReadFile(hostPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(before)
+
+	var write api.ConfigWriteResult
+	callRPC(t, service.SocketPath(), 5, api.MethodConfigWrite, api.ConfigWriteRequest{
+		File:           "hosts/dev.yaml",
+		Content:        "version: 1\negress:\n  allow:\n    - 192.0.2.0/24\n",
+		ExpectedSHA256: hex.EncodeToString(digest[:]),
+		DryRun:         true,
+	}, &write)
+	if !write.Changed || write.Diff == "" {
+		t.Fatalf("Config.Write dry-run result = %+v", write)
+	}
+
+	var configStatus api.ConfigStatusResult
+	callRPC(t, service.SocketPath(), 6, api.MethodConfigStatus, api.ConfigStatusRequest{}, &configStatus)
+	if len(configStatus.Hosts) != 1 || configStatus.Hosts[0].Status != api.ConfigStatusApplied {
+		t.Fatalf("Config.Status result = %+v", configStatus)
+	}
+
+	var remove api.HostRemoveResult
+	callRPC(t, service.SocketPath(), 7, api.MethodHostRemove, api.HostRemoveRequest{Name: "dev"}, &remove)
+	if remove.Name != "dev" {
+		t.Fatalf("Host.Remove result = %+v", remove)
+	}
+
+	var stop api.DaemonStopResult
+	callRPC(t, service.SocketPath(), 8, api.MethodDaemonStop, api.DaemonStopRequest{}, &stop)
+	if !stop.Accepted {
+		t.Fatal("Daemon.Stop was not accepted")
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon did not stop")
+	}
+}
+
+func TestDaemonSocketAndSingleInstanceLock(t *testing.T) {
+	first, firstDone := startTestDaemon(t)
+
+	info, err := os.Stat(first.SocketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("daemon socket mode = %04o, want 0600", info.Mode().Perm())
+	}
+
+	dirs := testDirs(t, first)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := New(Options{
+		Dirs:       dirs,
+		Executable: executable,
+		Version:    "test",
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = second.Serve(t.Context())
+	if !errors.Is(err, errDaemonRunning) {
+		t.Fatalf("second Serve() error = %v, want errDaemonRunning", err)
+	}
+
+	first.requestStop()
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first daemon did not stop")
+	}
+}
+
+func TestExternalInvalidConfigIsRejected(t *testing.T) {
+	service, done := startTestDaemon(t)
+
+	var create api.HostCreateResult
+	callRPC(t, service.SocketPath(), 1, api.MethodHostCreate, api.HostCreateRequest{Name: "reload"}, &create)
+
+	dirs := testDirs(t, service)
+	hostPath := filepath.Join(dirs.Config, "hosts", "reload.yaml")
+	if err := os.WriteFile(hostPath, []byte("version: 1\nunknown: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var result api.ConfigStatusResult
+		callRPC(t, service.SocketPath(), 2, api.MethodConfigStatus, api.ConfigStatusRequest{}, &result)
+		if len(result.Hosts) == 1 && result.Hosts[0].Status == api.ConfigStatusRejected {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("Config.Status did not reject invalid external config: %+v", result)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	service.requestStop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon did not stop")
+	}
+}
+
+func startTestDaemon(t *testing.T) (*Daemon, <-chan error) {
+	t.Helper()
+
+	root, err := os.MkdirTemp("", "sbxr-d-") //nolint:usetesting // t.TempDir can exceed the macOS Unix socket limit.
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Errorf("remove daemon test directory: %v", err)
+		}
+	})
+
+	dirs := paths.Dirs{
+		Config:  filepath.Join(root, "config"),
+		State:   filepath.Join(root, "state"),
+		Cache:   filepath.Join(root, "cache"),
+		Runtime: filepath.Join(root, "run"),
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service, err := New(Options{
+		Dirs:           dirs,
+		Executable:     executable,
+		Version:        "test",
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ReloadInterval: 10 * time.Millisecond,
+		RestartBackoff: 10 * time.Millisecond,
+		StopTimeout:    time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- service.Serve(context.Background())
+	}()
+
+	waitForDaemonSocket(t, service.SocketPath(), done)
+	t.Cleanup(func() {
+		service.requestStop()
+		select {
+		case <-done:
+		default:
+		}
+	})
+
+	return service, done
+}
+
+func testDirs(t *testing.T, service *Daemon) paths.Dirs {
+	t.Helper()
+	return service.dirs
+}
+
+func waitForDaemonSocket(t *testing.T, socketPath string, done <-chan error) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		conn, err := net.Dial("unix", socketPath)
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+
+		select {
+		case serveErr := <-done:
+			t.Fatalf("daemon exited before readiness: %v", serveErr)
+		default:
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("wait for daemon socket: %v", err)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func callRPC(t *testing.T, socketPath string, id jsonrpc.ID, method api.Method, params, result any) {
+	t.Helper()
+
+	conn, err := net.Dial("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if err := jsonrpc.NewWriter(conn).WriteRequest(id, method, params); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := jsonrpc.NewReader(conn).ReadResponse(id, result); err != nil {
+		t.Fatal(err)
+	}
+}
