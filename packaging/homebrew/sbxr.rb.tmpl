@@ -1,0 +1,15 @@
+class Sbxr < Formula
+  desc "Run untrusted Docker workloads in isolated libkrun VMs"
+  homepage "https://github.com/albertsko/sbxr"
+  version "{{ .Version }}"
+  url "https://github.com/albertsko/sbxr/releases/download/v{{ .Version }}/sbxr_{{ .Version }}_darwin_arm64.tar.gz"
+  sha256 "{{ .DarwinArm64SHA256 }}"
+
+  def install
+    prefix.install "bin", "libexec"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/sbxr -version")
+  end
+end

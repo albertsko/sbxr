@@ -17,6 +17,16 @@ go = "latest"
 "github:mvdan/sh" = { version = "3.14.1", rename_exe = "shfmt" }
 "github:oxc-project/oxc" = { version = "0.78.0", version_prefix = "oxfmt_v", bin = "oxfmt" }
 
+[tools."github:indygreg/apple-platform-rs"]
+version = "0.29.0"
+version_prefix = "apple-codesign/"
+filter_bins = ["rcodesign"]
+
+[tools."github:indygreg/apple-platform-rs".platforms]
+linux-x64 = { asset_pattern = "apple-codesign-*-x86_64-unknown-linux-musl.tar.gz" }
+linux-arm64 = { asset_pattern = "apple-codesign-*-aarch64-unknown-linux-musl.tar.gz" }
+macos-arm64 = { asset_pattern = "apple-codesign-*-aarch64-apple-darwin.tar.gz" }
+
 [env]
 # libkrun
 LIBKRUN_VERSION = "1.19.8"
@@ -25,6 +35,9 @@ LIBKRUN_COMMIT = "c4d283c233bc0ae1993c289ec2a1b4da2242f1f8"
 LIBKRUN_RUST_VERSION = "1.100.0"
 LIBKRUN_MACOS_MIN = "14.0"
 LIBKRUN_GLIBC_FLOOR = "2.35"
+LIBKRUN_SHA256_DARWIN_ARM64 = "bd54ca618b7ed126e24f692e7910429480351ff65b4e99f1f012e8eaeef4b310"
+LIBKRUN_SHA256_LINUX_AMD64 = "05946eaa5da838e48ad85c28ba9ee3144cb5af702e1e3c77c001175126f220fa"
+LIBKRUN_SHA256_LINUX_ARM64 = "17bbced78678792744a6b313d9312382ad1f3ab7a6d26c80cff45bb5342dd789"
 LIBKRUN_LINUX_BUILDER = "docker.io/library/ubuntu:jammy-20261110@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde"
 LIBKRUN_LINUX_APT_SNAPSHOT = "20261115T000000Z"
 LIBKRUN_RUSTUP_VERSION = "1.29.3"
