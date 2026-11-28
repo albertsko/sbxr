@@ -1,0 +1,228 @@
+package state
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestVMsWriteLoadAndRemove(t *testing.T) {
+	t.Parallel()
+
+	repository := NewVMs(t.TempDir())
+
+	identity, err := CaptureProcess(os.Getpid(), ProcessVM, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := VM{
+		Generation:     3,
+		DesiredRunning: true,
+		GuestBootID:    "guest-boot",
+		Processes:      []ProcessIdentity{identity},
+	}
+
+	if err := repository.Write(t.Context(), "dev-1", want); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := repository.Load(t.Context(), "dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gotJSON, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatalf("Load() = %s, want %s", gotJSON, wantJSON)
+	}
+
+	paths, err := repository.Paths("dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{paths.Dir, paths.CADirectory} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if info.Mode().Perm() != 0o700 {
+			t.Fatalf("%s mode = %04o, want 0700", path, info.Mode().Perm())
+		}
+	}
+
+	info, err := os.Stat(paths.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("%s mode = %04o, want 0600", paths.State, info.Mode().Perm())
+	}
+
+	if err := repository.Remove(t.Context(), "dev-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(paths.Dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed state still exists: %v", err)
+	}
+}
+
+func TestCreateDataDiskIsSparseAndExclusive(t *testing.T) {
+	t.Parallel()
+
+	const capBytes = int64(8 << 30)
+
+	repository := NewVMs(t.TempDir())
+
+	path, err := repository.CreateDataDisk(t.Context(), "disk", capBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if info.Size() != capBytes {
+		t.Fatalf("data disk size = %d, want %d", info.Size(), capBytes)
+	}
+
+	if _, err := repository.CreateDataDisk(t.Context(), "disk", capBytes); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("second CreateDataDisk() error = %v, want os.ErrExist", err)
+	}
+}
+
+func TestLoadRejectsCorruptState(t *testing.T) {
+	t.Parallel()
+
+	repository := NewVMs(t.TempDir())
+
+	paths, err := repository.EnsureHost(t.Context(), "corrupt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []string{
+		"{",
+		`{"generation":1,"desired_running":true,"processes":[],"unknown":1}`,
+		`{"generation":0,"desired_running":true,"processes":[]}`,
+		`{"generation":1,"desired_running":true,"processes":[{"kind":"vm","pid":1,"start_time":1,"executable":"relative","generation":1,"boot_session":"boot"}]}`,
+	}
+
+	for _, data := range cases {
+		if err := os.WriteFile(paths.State, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := repository.Load(t.Context(), "corrupt"); err == nil {
+			t.Fatalf("Load() accepted corrupt state %q", data)
+		}
+	}
+}
+
+func TestNamesSortsAndValidates(t *testing.T) {
+	t.Parallel()
+
+	repository := NewVMs(t.TempDir())
+	for _, name := range []string{"z-host", "a-host"} {
+		if _, err := repository.EnsureHost(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	names, err := repository.Names(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(names) != 2 || names[0] != "a-host" || names[1] != "z-host" {
+		t.Fatalf("Names() = %v, want [a-host z-host]", names)
+	}
+}
+
+func TestVerifyProcess(t *testing.T) {
+	t.Parallel()
+
+	identity, err := CaptureProcess(os.Getpid(), ProcessVM, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := VerifyProcess(identity); err != nil {
+		t.Fatal(err)
+	}
+
+	identity.StartTime++
+	if err := VerifyProcess(identity); !errors.Is(err, ErrProcessChanged) {
+		t.Fatalf("VerifyProcess() error = %v, want ErrProcessChanged", err)
+	}
+}
+
+func TestCanceledOperations(t *testing.T) {
+	t.Parallel()
+
+	repository := NewVMs(t.TempDir())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := repository.EnsureHost(ctx, "dev"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("EnsureHost() error = %v, want context.Canceled", err)
+	}
+
+	if err := repository.Write(ctx, "dev", VM{Generation: 1}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Write() error = %v, want context.Canceled", err)
+	}
+}
+
+func TestPathsRejectsUnsafeNames(t *testing.T) {
+	t.Parallel()
+
+	repository := NewVMs(t.TempDir())
+	for _, name := range []string{"", ".", "..", "../vm", "vm/name", "UPPER", "-vm", "vm-"} {
+		if _, err := repository.Paths(name); err == nil {
+			t.Errorf("Paths(%q) succeeded", name)
+		}
+	}
+}
+
+func TestEnsureHostRejectsSymlink(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix-only repository")
+	}
+
+	stateDir := t.TempDir()
+	repository := NewVMs(stateDir)
+
+	if err := os.Mkdir(filepath.Join(stateDir, "hosts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(stateDir, "hosts", "linked")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := repository.EnsureHost(t.Context(), "linked"); err == nil {
+		t.Fatal("EnsureHost() followed a symlink")
+	}
+}

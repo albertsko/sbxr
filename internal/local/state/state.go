@@ -1,0 +1,556 @@
+// Package state stores daemon-owned host VM state.
+package state
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+const (
+	vmStateName      = "vm.json"
+	dataDiskName     = "data.img"
+	consoleName      = "console.log"
+	journalName      = "journal.log"
+	caDirectoryName  = "ca"
+	maxVMStateBytes  = 1 << 20
+	maxDataDiskBytes = 1 << 50
+)
+
+var (
+	// ErrNotFound means a host VM has no persisted state.
+	ErrNotFound = errors.New("host VM state not found")
+	// ErrProcessChanged means a persisted process identity no longer names the same process.
+	ErrProcessChanged = errors.New("host VM process identity changed")
+)
+
+// ProcessKind identifies a supervised host VM process.
+type ProcessKind string
+
+const (
+	// ProcessVM is the libkrun worker.
+	ProcessVM ProcessKind = "vm"
+	// ProcessNetkeep is the network descriptor custodian.
+	ProcessNetkeep ProcessKind = "netkeep"
+)
+
+// ProcessIdentity identifies one process without trusting its PID alone.
+type ProcessIdentity struct {
+	Kind        ProcessKind `json:"kind"`
+	PID         int         `json:"pid"`
+	StartTime   uint64      `json:"start_time"`
+	Executable  string      `json:"executable"`
+	Generation  uint64      `json:"generation"`
+	BootSession string      `json:"boot_session"`
+}
+
+// VM is the durable lifecycle state for one host VM.
+type VM struct {
+	Generation     uint64            `json:"generation"`
+	DesiredRunning bool              `json:"desired_running"`
+	GuestBootID    string            `json:"guest_boot_id,omitempty"`
+	Processes      []ProcessIdentity `json:"processes"`
+}
+
+// Paths are the private files and directories for one host VM.
+type Paths struct {
+	Dir         string
+	State       string
+	DataDisk    string
+	Console     string
+	Journal     string
+	CADirectory string
+}
+
+// VMs stores host VM state below <state>/hosts.
+type VMs struct {
+	dir string
+}
+
+// NewVMs returns a host VM state repository below stateDir.
+func NewVMs(stateDir string) VMs {
+	return VMs{dir: filepath.Join(stateDir, "hosts")}
+}
+
+// Paths returns the paths for name after validating the host name.
+func (repository VMs) Paths(name string) (Paths, error) {
+	if err := validateName(name); err != nil {
+		return Paths{}, err
+	}
+
+	dir := filepath.Join(repository.dir, name)
+
+	return Paths{
+		Dir:         dir,
+		State:       filepath.Join(dir, vmStateName),
+		DataDisk:    filepath.Join(dir, dataDiskName),
+		Console:     filepath.Join(dir, consoleName),
+		Journal:     filepath.Join(dir, journalName),
+		CADirectory: filepath.Join(dir, caDirectoryName),
+	}, nil
+}
+
+// EnsureHost creates private state and CA directories for name.
+func (repository VMs) EnsureHost(ctx context.Context, name string) (Paths, error) {
+	if err := ctx.Err(); err != nil {
+		return Paths{}, fmt.Errorf("create host VM state: %w", err)
+	}
+
+	paths, err := repository.Paths(name)
+	if err != nil {
+		return Paths{}, err
+	}
+
+	if err := ensurePrivateDirectory(repository.dir); err != nil {
+		return Paths{}, fmt.Errorf("create host VM state root: %w", err)
+	}
+
+	if err := ensurePrivateDirectory(paths.Dir); err != nil {
+		return Paths{}, fmt.Errorf("create state for host VM %q: %w", name, err)
+	}
+
+	if err := ensurePrivateDirectory(paths.CADirectory); err != nil {
+		return Paths{}, fmt.Errorf("create CA directory for host VM %q: %w", name, err)
+	}
+
+	return paths, nil
+}
+
+// CreateDataDisk creates a sparse data disk whose virtual size is capBytes.
+func (repository VMs) CreateDataDisk(ctx context.Context, name string, capBytes int64) (string, error) {
+	if capBytes <= 0 || capBytes > maxDataDiskBytes {
+		return "", fmt.Errorf("data disk cap must be between 1 and %d bytes, got %d", maxDataDiskBytes, capBytes)
+	}
+
+	paths, err := repository.EnsureHost(ctx, name)
+	if err != nil {
+		return "", err
+	}
+
+	file, err := os.OpenFile(paths.DataDisk, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create data disk for host VM %q: %w", name, err)
+	}
+
+	if err := file.Truncate(capBytes); err != nil {
+		closeErr := file.Close()
+		removeErr := os.Remove(paths.DataDisk)
+
+		return "", errors.Join(fmt.Errorf("set data disk cap for host VM %q: %w", name, err), closeErr, removeErr)
+	}
+
+	if err := file.Sync(); err != nil {
+		closeErr := file.Close()
+		removeErr := os.Remove(paths.DataDisk)
+
+		return "", errors.Join(fmt.Errorf("sync data disk for host VM %q: %w", name, err), closeErr, removeErr)
+	}
+
+	if err := file.Close(); err != nil {
+		_ = os.Remove(paths.DataDisk)
+		return "", fmt.Errorf("close data disk for host VM %q: %w", name, err)
+	}
+
+	if err := syncDirectory(paths.Dir); err != nil {
+		return "", fmt.Errorf("sync data disk directory for host VM %q: %w", name, err)
+	}
+
+	return paths.DataDisk, nil
+}
+
+// Load reads and validates one host VM's durable state.
+func (repository VMs) Load(ctx context.Context, name string) (VM, error) {
+	if err := ctx.Err(); err != nil {
+		return VM{}, fmt.Errorf("load host VM state: %w", err)
+	}
+
+	paths, err := repository.Paths(name)
+	if err != nil {
+		return VM{}, err
+	}
+
+	file, err := os.Open(paths.State)
+	if errors.Is(err, os.ErrNotExist) {
+		return VM{}, fmt.Errorf("%w: %s", ErrNotFound, paths.State)
+	}
+
+	if err != nil {
+		return VM{}, fmt.Errorf("open host VM state %s: %w", paths.State, err)
+	}
+
+	defer func() {
+		_ = file.Close()
+	}()
+
+	data, err := io.ReadAll(io.LimitReader(file, maxVMStateBytes+1))
+	if err != nil {
+		return VM{}, fmt.Errorf("read host VM state %s: %w", paths.State, err)
+	}
+
+	if len(data) > maxVMStateBytes {
+		return VM{}, fmt.Errorf("parse host VM state %s: state exceeds the %d-byte limit", paths.State, maxVMStateBytes)
+	}
+
+	vm, err := parseVM(data)
+	if err != nil {
+		return VM{}, fmt.Errorf("parse host VM state %s: %w", paths.State, err)
+	}
+
+	return vm, nil
+}
+
+// Write atomically replaces one host VM's durable state.
+func (repository VMs) Write(ctx context.Context, name string, vm VM) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("write host VM state: %w", err)
+	}
+
+	if err := validateVM(vm); err != nil {
+		return fmt.Errorf("write host VM state for %q: %w", name, err)
+	}
+
+	paths, err := repository.EnsureHost(ctx, name)
+	if err != nil {
+		return err
+	}
+
+	data, err := json.Marshal(vm)
+	if err != nil {
+		return fmt.Errorf("encode host VM state for %q: %w", name, err)
+	}
+
+	data = append(data, '\n')
+	if err := atomicWrite(paths.State, data); err != nil {
+		return fmt.Errorf("write host VM state for %q: %w", name, err)
+	}
+
+	return nil
+}
+
+// Names returns host names that have private state directories.
+func (repository VMs) Names(ctx context.Context) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("list host VM state: %w", err)
+	}
+
+	entries, err := os.ReadDir(repository.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return []string{}, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("list host VM state: %w", err)
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+
+		if err := validateName(entry.Name()); err != nil {
+			return nil, fmt.Errorf("invalid host VM state directory %q: %w", entry.Name(), err)
+		}
+
+		names = append(names, entry.Name())
+	}
+
+	slices.Sort(names)
+
+	return names, nil
+}
+
+// Remove permanently removes one private host VM state directory.
+func (repository VMs) Remove(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("remove host VM state: %w", err)
+	}
+
+	paths, err := repository.Paths(name)
+	if err != nil {
+		return err
+	}
+
+	info, err := os.Lstat(paths.Dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%w: %s", ErrNotFound, paths.Dir)
+	}
+
+	if err != nil {
+		return fmt.Errorf("inspect host VM state %s: %w", paths.Dir, err)
+	}
+
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("host VM state path %s is not a directory", paths.Dir)
+	}
+
+	if err := os.RemoveAll(paths.Dir); err != nil {
+		return fmt.Errorf("remove host VM state %s: %w", paths.Dir, err)
+	}
+
+	if err := syncDirectory(repository.dir); err != nil {
+		return fmt.Errorf("sync host VM state root: %w", err)
+	}
+
+	return nil
+}
+
+// CaptureProcess records the current identity of pid for a supervisor generation.
+func CaptureProcess(pid int, kind ProcessKind, generation uint64) (ProcessIdentity, error) {
+	if err := validateProcessKind(kind); err != nil {
+		return ProcessIdentity{}, err
+	}
+
+	if generation == 0 {
+		return ProcessIdentity{}, errors.New("process generation must be positive")
+	}
+
+	startTime, executable, bootSession, err := inspectProcess(pid)
+	if err != nil {
+		return ProcessIdentity{}, err
+	}
+
+	return ProcessIdentity{
+		Kind:        kind,
+		PID:         pid,
+		StartTime:   startTime,
+		Executable:  executable,
+		Generation:  generation,
+		BootSession: bootSession,
+	}, nil
+}
+
+// VerifyProcess checks that identity still names the same process in the same host boot.
+func VerifyProcess(identity ProcessIdentity) error {
+	if err := validateProcess(identity); err != nil {
+		return fmt.Errorf("%w: %w", ErrProcessChanged, err)
+	}
+
+	startTime, executable, bootSession, err := inspectProcess(identity.PID)
+	if err != nil {
+		return fmt.Errorf("%w: inspect PID %d: %w", ErrProcessChanged, identity.PID, err)
+	}
+
+	if startTime != identity.StartTime {
+		return fmt.Errorf("%w: PID %d start time changed", ErrProcessChanged, identity.PID)
+	}
+
+	if executable != identity.Executable {
+		return fmt.Errorf("%w: PID %d executable changed from %q to %q", ErrProcessChanged, identity.PID, identity.Executable, executable)
+	}
+
+	if bootSession != identity.BootSession {
+		return fmt.Errorf("%w: host boot session changed", ErrProcessChanged)
+	}
+
+	return nil
+}
+
+func parseVM(data []byte) (VM, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return VM{}, errors.New("state is empty")
+	}
+
+	var vm VM
+	if err := json.Unmarshal(data, &vm, json.RejectUnknownMembers(true)); err != nil {
+		return VM{}, fmt.Errorf("decode JSON: %w", err)
+	}
+
+	if err := validateVM(vm); err != nil {
+		return VM{}, err
+	}
+
+	return vm, nil
+}
+
+func validateVM(vm VM) error {
+	if vm.Generation == 0 {
+		return errors.New("generation must be positive")
+	}
+
+	seen := make(map[ProcessKind]struct{}, len(vm.Processes))
+	for index, process := range vm.Processes {
+		if err := validateProcess(process); err != nil {
+			return fmt.Errorf("process %d: %w", index, err)
+		}
+
+		if process.Generation != vm.Generation {
+			return fmt.Errorf("process %d generation %d does not match VM generation %d", index, process.Generation, vm.Generation)
+		}
+
+		if _, ok := seen[process.Kind]; ok {
+			return fmt.Errorf("duplicate process kind %q", process.Kind)
+		}
+
+		seen[process.Kind] = struct{}{}
+	}
+
+	return nil
+}
+
+func validateProcess(process ProcessIdentity) error {
+	if err := validateProcessKind(process.Kind); err != nil {
+		return err
+	}
+
+	if process.PID <= 0 {
+		return fmt.Errorf("PID must be positive, got %d", process.PID)
+	}
+
+	if process.StartTime == 0 {
+		return errors.New("process start time must be positive")
+	}
+
+	if !filepath.IsAbs(process.Executable) {
+		return fmt.Errorf("process executable must be absolute: %q", process.Executable)
+	}
+
+	if process.Generation == 0 {
+		return errors.New("process generation must be positive")
+	}
+
+	if process.BootSession == "" {
+		return errors.New("process boot session is empty")
+	}
+
+	return nil
+}
+
+func validateProcessKind(kind ProcessKind) error {
+	switch kind {
+	case ProcessVM, ProcessNetkeep:
+		return nil
+	default:
+		return fmt.Errorf("unknown process kind %q", kind)
+	}
+}
+
+func validateName(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("invalid host VM name %q", name)
+	}
+
+	if strings.ContainsAny(name, `/\`) || strings.ContainsRune(name, '\x00') {
+		return fmt.Errorf("invalid host VM name %q", name)
+	}
+
+	for _, character := range name {
+		if character >= 'a' && character <= 'z' || character >= '0' && character <= '9' || character == '-' {
+			continue
+		}
+
+		return fmt.Errorf("invalid host VM name %q", name)
+	}
+
+	if name[0] == '-' || name[len(name)-1] == '-' {
+		return fmt.Errorf("invalid host VM name %q", name)
+	}
+
+	return nil
+}
+
+func ensurePrivateDirectory(path string) error {
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return fmt.Errorf("create private directory %s: %w", path, err)
+	}
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("inspect private directory %s: %w", path, err)
+	}
+
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("path must be a directory, not a symlink")
+	}
+
+	if info.Mode().Perm() != 0o700 {
+		return fmt.Errorf("directory %s has mode %04o, want 0700", path, info.Mode().Perm())
+	}
+
+	return nil
+}
+
+func atomicWrite(path string, data []byte) error {
+	dir := filepath.Dir(path)
+
+	temp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temporary state file: %w", err)
+	}
+
+	tempPath := temp.Name()
+	removeTemp := true
+
+	defer func() {
+		if removeTemp {
+			_ = os.Remove(tempPath)
+		}
+	}()
+
+	if err := temp.Chmod(0o600); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("set temporary state file mode: %w", err)
+	}
+
+	if err := writeFull(temp, data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("sync temporary state file: %w", err)
+	}
+
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("close temporary state file: %w", err)
+	}
+
+	if err := os.Rename(tempPath, path); err != nil {
+		return fmt.Errorf("replace state file: %w", err)
+	}
+
+	removeTemp = false
+
+	if err := syncDirectory(dir); err != nil {
+		return fmt.Errorf("sync state directory: %w", err)
+	}
+
+	return nil
+}
+
+func writeFull(writer io.Writer, data []byte) error {
+	for len(data) != 0 {
+		written, err := writer.Write(data)
+		if err != nil {
+			return fmt.Errorf("write state file: %w", err)
+		}
+
+		if written <= 0 || written > len(data) {
+			return io.ErrShortWrite
+		}
+
+		data = data[written:]
+	}
+
+	return nil
+}
+
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open directory for sync: %w", err)
+	}
+
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+
+	return errors.Join(syncErr, closeErr)
+}
