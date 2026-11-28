@@ -12,7 +12,7 @@ import (
 func TestHostsWriteThroughSymlinkPreservesLinkAndBackup(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	configDir := filepath.Join(root, "config")
 	hostsDir := filepath.Join(configDir, "hosts")
 	targetDir := filepath.Join(root, "dotfiles")
@@ -76,7 +76,7 @@ func TestHostsWriteThroughSymlinkPreservesLinkAndBackup(t *testing.T) {
 func TestHostsWriteDetectsConcurrentChange(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	configDir := filepath.Join(root, "config")
 	hostsDir := filepath.Join(configDir, "hosts")
 	mkdirPrivate(t, hostsDir)
@@ -107,7 +107,7 @@ func TestHostsWriteDetectsConcurrentChange(t *testing.T) {
 func TestHostsSerializeCooperatingWriters(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	configDir := filepath.Join(root, "config")
 	hostsDir := filepath.Join(configDir, "hosts")
 	mkdirPrivate(t, hostsDir)
@@ -149,7 +149,7 @@ func TestHostsSerializeCooperatingWriters(t *testing.T) {
 func TestHostsRejectUnsafePermissions(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	configDir := filepath.Join(root, "config")
 	hostsDir := filepath.Join(configDir, "hosts")
 	mkdirPrivate(t, hostsDir)
@@ -174,7 +174,7 @@ func TestHostsRejectUnsafePermissions(t *testing.T) {
 func TestHostsRejectBackupSymlink(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	configDir := filepath.Join(root, "config")
 	hostsDir := filepath.Join(configDir, "hosts")
 	mkdirPrivate(t, hostsDir)
@@ -206,7 +206,7 @@ func TestHostsRejectBackupSymlink(t *testing.T) {
 func TestHostsRejectUnsafeParent(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	configDir := filepath.Join(root, "config")
 	hostsDir := filepath.Join(configDir, "hosts")
 	mkdirPrivate(t, hostsDir)
@@ -229,7 +229,7 @@ func TestHostsRejectUnsafeParent(t *testing.T) {
 func TestHostsDryRunDoesNotWrite(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	configDir := filepath.Join(root, "config")
 	hostsDir := filepath.Join(configDir, "hosts")
 	mkdirPrivate(t, hostsDir)
@@ -271,7 +271,7 @@ func TestHostsDryRunDoesNotWrite(t *testing.T) {
 func TestHostsWriteRevalidatesEditedNode(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	configDir := filepath.Join(root, "config")
 	hostsDir := filepath.Join(configDir, "hosts")
 	mkdirPrivate(t, hostsDir)
@@ -311,7 +311,7 @@ func TestHostsWriteRevalidatesEditedNode(t *testing.T) {
 func TestHostsWriteNewDocument(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	configDir := filepath.Join(root, "config")
 	hostsDir := filepath.Join(configDir, "hosts")
 	mkdirPrivate(t, hostsDir)
@@ -339,7 +339,7 @@ func TestHostsWriteNewDocument(t *testing.T) {
 func TestPresetsRejectBuiltinCollision(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	presetDir := filepath.Join(root, "presets")
 	mkdirPrivate(t, presetDir)
 	writePrivate(t, filepath.Join(presetDir, "npm.yaml"), []byte("version: 1\negress:\n  allow: [example.com]\n"))
@@ -357,7 +357,7 @@ func TestPresetsRejectBuiltinCollision(t *testing.T) {
 func TestValidateShareExclusions(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := privateTestRoot(t)
 	protected := filepath.Join(root, "config")
 	mkdirPrivate(t, protected)
 
@@ -365,6 +365,28 @@ func TestValidateShareExclusions(t *testing.T) {
 	if err == nil {
 		t.Fatal("ValidateShareExclusions() succeeded, want overlap error")
 	}
+}
+
+func privateTestRoot(t *testing.T) string {
+	t.Helper()
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.MkdirTemp(home, ".sbxr-config-test-") //nolint:usetesting // t.TempDir may be below world-writable /tmp.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Errorf("remove config test root: %v", err)
+		}
+	})
+
+	return root
 }
 
 func mkdirPrivate(t *testing.T, path string) {

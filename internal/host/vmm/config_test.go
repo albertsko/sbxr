@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -223,10 +224,15 @@ func validConfig(t *testing.T) Config {
 
 	dir := t.TempDir()
 
+	kernelFormat, ok := kernelFormatForArchitecture(runtime.GOARCH)
+	if !ok {
+		t.Fatalf("unsupported test architecture %s", runtime.GOARCH)
+	}
+
 	return Config{
 		LibDir:       filepath.Join(dir, "lib"),
 		Kernel:       filepath.Join(dir, "kernel"),
-		KernelFormat: kernelFormatRaw,
+		KernelFormat: kernelFormat,
 		Initramfs:    filepath.Join(dir, "initramfs.cpio"),
 		Cmdline:      "sbxr.data_init=blank",
 		CPUs:         2,
