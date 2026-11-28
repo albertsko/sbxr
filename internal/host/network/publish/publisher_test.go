@@ -82,9 +82,25 @@ func TestUDPRelayKeepsClientsSeparate(t *testing.T) {
 	first := listenUDPClient(t)
 	second := listenUDPClient(t)
 
-	assertUDPEcho(t, first, server, []byte("first-client"))
-	assertUDPEcho(t, second, server, []byte("second-client"))
-	assertUDPEcho(t, first, server, []byte("first-client-again"))
+	assertUDPEcho(t, first, "udp4", server, []byte("first-client"))
+	assertUDPEcho(t, second, "udp4", server, []byte("second-client"))
+	assertUDPEcho(t, first, "udp4", server, []byte("first-client-again"))
+
+	if publisher.Active()[0].IPv6 {
+		var listenConfig net.ListenConfig
+
+		ipv6Client, err := listenConfig.ListenPacket(t.Context(), "udp6", "[::1]:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			_ = ipv6Client.Close()
+		})
+
+		ipv6Server := net.JoinHostPort("::1", strconv.Itoa(int(admitted.HostPort)))
+		assertUDPEcho(t, ipv6Client, "udp6", ipv6Server, []byte("ipv6-client"))
+	}
 }
 
 func TestReleaseClosesActiveTCPRelay(t *testing.T) {
@@ -520,10 +536,10 @@ func assertTCPDialFails(t *testing.T, host string, port uint16) {
 	}
 }
 
-func assertUDPEcho(t *testing.T, client net.PacketConn, server string, payload []byte) {
+func assertUDPEcho(t *testing.T, client net.PacketConn, network, server string, payload []byte) {
 	t.Helper()
 
-	serverAddr, err := net.ResolveUDPAddr("udp4", server)
+	serverAddr, err := net.ResolveUDPAddr(network, server)
 	if err != nil {
 		t.Fatal(err)
 	}
