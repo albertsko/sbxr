@@ -112,7 +112,7 @@ func (r Renderer) Table(headers []string, rows [][]string) error {
 		Rows(rows...).
 		Border(lipgloss.ASCIIBorder()).
 		BorderRow(false).
-		BorderColumn(false).
+		BorderColumn(true).
 		StyleFunc(func(row, _ int) lipgloss.Style {
 			if row == table.HeaderRow && r.style {
 				return r.headerStyle

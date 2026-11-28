@@ -6,6 +6,10 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+
+	localcli "github.com/albertsko/sbxr/internal/local/cli"
+	"github.com/albertsko/sbxr/internal/local/jsonrpc"
+	"github.com/albertsko/sbxr/internal/proto/api"
 )
 
 func TestRun(t *testing.T) {
@@ -64,7 +68,41 @@ func TestExitCode(t *testing.T) {
 		{name: "success", err: nil, want: 0, wantStderr: ""},
 		{name: "usage", err: errUsage, want: 64, wantStderr: ""},
 		{name: "wrapped usage", err: errors.Join(errUsage, errors.New("bad flag")), want: 64, wantStderr: ""},
+		{
+			name:       "config invalid",
+			err:        localcli.NewError(api.ErrorCodeConfigInvalid, "bad config"),
+			want:       65,
+			wantStderr: "sbxr: bad config\n",
+		},
+		{
+			name: "JSON-RPC not found",
+			err: &jsonrpc.Error{
+				Code:    jsonrpc.ErrorInternal,
+				Message: "missing",
+				Data:    jsonrpc.ErrorData{Code: api.ErrorCodeNotFound},
+			},
+			want:       66,
+			wantStderr: "sbxr: missing\n",
+		},
+		{
+			name:       "daemon unreachable",
+			err:        localcli.NewError(api.ErrorCodeDaemonUnreachable, "offline"),
+			want:       69,
+			wantStderr: "sbxr: offline\n",
+		},
 		{name: "failure", err: errors.New("boom"), want: 70, wantStderr: "sbxr: boom\n"},
+		{
+			name:       "conflict",
+			err:        localcli.NewError(api.ErrorCodeConflict, "exists"),
+			want:       73,
+			wantStderr: "sbxr: exists\n",
+		},
+		{
+			name:       "policy denied",
+			err:        localcli.NewError(api.ErrorCodePolicyDenied, "denied"),
+			want:       77,
+			wantStderr: "sbxr: denied\n",
+		},
 	}
 
 	for _, tt := range tests {

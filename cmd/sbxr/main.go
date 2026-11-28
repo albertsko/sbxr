@@ -133,7 +133,7 @@ func runCommand(ctx context.Context, args []string, deps *commandDeps) error {
 
 	if _, _, err := root.Find(args); err != nil {
 		err = localcli.WrapError(api.ErrorCodeUsage, "find command", err)
-		localcli.WriteError(deps.errorOutput, flags.json, deps.environ, err)
+		localcli.WriteError(deps.errorOutput, jsonRequested(args), deps.environ, err)
 
 		return &reportedError{err: err}
 	}
@@ -146,6 +146,16 @@ func runCommand(ctx context.Context, args []string, deps *commandDeps) error {
 	}
 
 	return nil
+}
+
+func jsonRequested(args []string) bool {
+	for _, argument := range args {
+		if argument == "--json" || argument == "--json=true" {
+			return true
+		}
+	}
+
+	return false
 }
 
 func newRootCommand(deps *commandDeps) (*cobra.Command, *globalFlags) {
