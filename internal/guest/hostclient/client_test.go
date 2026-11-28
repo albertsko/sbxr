@@ -28,10 +28,10 @@ func TestClientPortLifecycleReconnects(t *testing.T) {
 
 	t.Cleanup(func() { _ = listener.Close() })
 
-	requests := make(chan guestapi.Request, 4)
+	requests := make(chan guestapi.Request, 5)
 	serverDone := make(chan error, 1)
 
-	go serveCalls(listener, requests, serverDone, 4)
+	go serveCalls(listener, requests, serverDone, 5)
 
 	var dials atomic.Int64
 
@@ -79,8 +79,14 @@ func TestClientPortLifecycleReconnects(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := dials.Load(); got != 4 {
-		t.Fatalf("dial count = %d, want 4", got)
+	if err := client.Reconcile(t.Context(), guestapi.PortsReconcileRequest{
+		ContainerIDs: []string{"container-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := dials.Load(); got != 5 {
+		t.Fatalf("dial count = %d, want 5", got)
 	}
 
 	wantMethods := []guestapi.Method{
@@ -88,6 +94,7 @@ func TestClientPortLifecycleReconnects(t *testing.T) {
 		guestapi.MethodPortsCommit,
 		guestapi.MethodPortsRelease,
 		guestapi.MethodPortsAbort,
+		guestapi.MethodPortsReconcile,
 	}
 	for index, want := range wantMethods {
 		request := <-requests
@@ -272,6 +279,8 @@ func responseFor(request guestapi.Request) (jsontext.Value, error) {
 		result = guestapi.PortsAbortResponse{}
 	case guestapi.MethodPortsRelease:
 		result = guestapi.PortsReleaseResponse{}
+	case guestapi.MethodPortsReconcile:
+		result = guestapi.PortsReconcileResponse{}
 	case guestapi.MethodPing, guestapi.MethodInfo, guestapi.MethodShutdown:
 		return nil, errors.New("unexpected agent method")
 	default:

@@ -83,11 +83,21 @@ func TestPortsCallsUseRealUnixAndLoopbackListeners(t *testing.T) {
 
 	assertTCPEcho(t, admit.Ports[0].HostPort, []byte("host-api-published-port"))
 
-	callHost[guestapi.PortsReleaseResponse](
+	callHost[guestapi.PortsReconcileResponse](
 		t,
 		socketPath,
-		guestapi.MethodPortsRelease,
-		guestapi.PortsReleaseRequest{ContainerID: testContainerID},
+		guestapi.MethodPortsReconcile,
+		guestapi.PortsReconcileRequest{ContainerIDs: []string{testContainerID}},
+	)
+	if got := publisher.Active(); len(got) != 1 {
+		t.Fatalf("Active() after retaining reconciliation = %+v, want one binding", got)
+	}
+
+	callHost[guestapi.PortsReconcileResponse](
+		t,
+		socketPath,
+		guestapi.MethodPortsReconcile,
+		guestapi.PortsReconcileRequest{ContainerIDs: []string{}},
 	)
 	assertTCPDialFails(t, admit.Ports[0].HostPort)
 

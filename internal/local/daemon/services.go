@@ -48,6 +48,7 @@ type Publisher interface {
 	Commit(string, string) error
 	Abort(string)
 	Release(string)
+	Reconcile([]string)
 	Ports() []api.PublishedPort
 	SetPolicy([]config.PortRange, []config.PortRange) error
 }
@@ -116,6 +117,8 @@ func (emptyPublisher) Commit(string, string) error {
 func (emptyPublisher) Abort(string) {}
 
 func (emptyPublisher) Release(string) {}
+
+func (emptyPublisher) Reconcile([]string) {}
 
 func (emptyPublisher) SetPolicy([]config.PortRange, []config.PortRange) error {
 	return nil

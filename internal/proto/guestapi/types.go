@@ -43,10 +43,11 @@ const (
 )
 
 const (
-	MethodPortsAdmit   = "Ports.Admit"
-	MethodPortsCommit  = "Ports.Commit"
-	MethodPortsAbort   = "Ports.Abort"
-	MethodPortsRelease = "Ports.Release"
+	MethodPortsAdmit     = "Ports.Admit"
+	MethodPortsCommit    = "Ports.Commit"
+	MethodPortsAbort     = "Ports.Abort"
+	MethodPortsRelease   = "Ports.Release"
+	MethodPortsReconcile = "Ports.Reconcile"
 )
 
 // Request is one control call.
@@ -147,3 +148,11 @@ type PortsReleaseRequest struct {
 
 // PortsReleaseResponse acknowledges released port admissions.
 type PortsReleaseResponse struct{}
+
+// PortsReconcileRequest identifies every container that still exists in dockerd.
+type PortsReconcileRequest struct {
+	ContainerIDs []string `json:"container_ids"`
+}
+
+// PortsReconcileResponse acknowledges admission reconciliation.
+type PortsReconcileResponse struct{}

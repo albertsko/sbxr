@@ -116,6 +116,10 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	if err := proxy.reconcilePorts(serveCtx); err != nil {
+		proxy.logger.DebugContext(serveCtx, "reconcile published ports on Docker proxy start", logKeyError, err)
+	}
+
 	baseCtx := context.WithValue(serveCtx, serverContextKey{}, serveCtx)
 	servers := make([]*http.Server, 0, len(listeners))
 	results := make(chan error, len(listeners))

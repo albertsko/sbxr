@@ -21,11 +21,12 @@ import (
 )
 
 const (
-	defaultMaxConnections = 32
-	defaultMaxRequests    = 64
-	defaultIOTimeout      = 30 * time.Second
-	maxPortsPerAdmission  = 128
-	maxIdentifierBytes    = 128
+	defaultMaxConnections  = 32
+	defaultMaxRequests     = 64
+	defaultIOTimeout       = 30 * time.Second
+	maxPortsPerAdmission   = 128
+	maxReconcileContainers = 4096
+	maxIdentifierBytes     = 128
 
 	errorCodeInternal = "internal"
 	logKeyError       = "error"
@@ -47,6 +48,7 @@ type Publisher interface {
 	Commit(string, string) error
 	Abort(string)
 	Release(string)
+	Reconcile([]string)
 }
 
 // Server owns one host.sock listener.
@@ -345,6 +347,29 @@ func (s *Server) call(
 		s.publisher.Release(request.ContainerID)
 
 		return guestapi.PortsReleaseResponse{}, nil
+	case guestapi.MethodPortsReconcile:
+		var request guestapi.PortsReconcileRequest
+		if err := decodeParams(params, &request); err != nil {
+			return nil, err
+		}
+
+		if len(request.ContainerIDs) > maxReconcileContainers {
+			return nil, invalidRequest(
+				"container reconciliation count %d exceeds %d",
+				len(request.ContainerIDs),
+				maxReconcileContainers,
+			)
+		}
+
+		for _, containerID := range request.ContainerIDs {
+			if err := validateIdentifier("container ID", containerID); err != nil {
+				return nil, err
+			}
+		}
+
+		s.publisher.Reconcile(request.ContainerIDs)
+
+		return guestapi.PortsReconcileResponse{}, nil
 	case guestapi.MethodPing, guestapi.MethodInfo, guestapi.MethodShutdown:
 		return nil, invalidRequest("method %q is unsupported", method)
 	default:

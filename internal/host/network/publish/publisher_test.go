@@ -64,6 +64,42 @@ func TestTCPAdmissionCommitRelayAndRelease(t *testing.T) {
 	assertTCPDialFails(t, "127.0.0.1", admitted.HostPort)
 }
 
+func TestReconcileReleasesAbsentContainersAndKeepsPending(t *testing.T) {
+	t.Parallel()
+
+	publisher := newPublisher(t, func(context.Context, string, uint16) (net.Conn, error) {
+		return nil, errors.New("guest dialing is not used")
+	})
+
+	admitOne(t, publisher, "keep-request", guestapi.PortProtocolTCP, 0)
+	if err := publisher.Commit("keep-request", "keep-container"); err != nil {
+		t.Fatal(err)
+	}
+
+	admitOne(t, publisher, "drop-request", guestapi.PortProtocolTCP, 0)
+	if err := publisher.Commit("drop-request", "drop-container"); err != nil {
+		t.Fatal(err)
+	}
+
+	admitOne(t, publisher, "pending-request", guestapi.PortProtocolTCP, 0)
+
+	publisher.Reconcile([]string{"keep-container"})
+
+	active := publisher.Active()
+	if len(active) != 1 || active[0].ContainerID != "keep-container" {
+		t.Fatalf("Active() after Reconcile() = %+v, want only keep-container", active)
+	}
+
+	if err := publisher.Commit("pending-request", "new-container"); err != nil {
+		t.Fatalf("Commit() pending admission after Reconcile(): %v", err)
+	}
+
+	active = publisher.Active()
+	if len(active) != 2 {
+		t.Fatalf("Active() after pending Commit() = %+v, want two containers", active)
+	}
+}
+
 func TestUDPRelayKeepsClientsSeparate(t *testing.T) {
 	t.Parallel()
 

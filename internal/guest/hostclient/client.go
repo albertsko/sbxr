@@ -91,6 +91,13 @@ func (c *Client) Release(ctx context.Context, request guestapi.PortsReleaseReque
 	return c.call(ctx, guestapi.MethodPortsRelease, request, &response)
 }
 
+// Reconcile releases admissions for containers absent from dockerd.
+func (c *Client) Reconcile(ctx context.Context, request guestapi.PortsReconcileRequest) error {
+	var response guestapi.PortsReconcileResponse
+
+	return c.call(ctx, guestapi.MethodPortsReconcile, request, &response)
+}
+
 func (c *Client) call(ctx context.Context, method guestapi.Method, params, result any) error {
 	ctx, cancel := context.WithTimeout(ctx, c.callTimeout)
 	defer cancel()

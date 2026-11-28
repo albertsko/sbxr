@@ -284,6 +284,31 @@ func (p *Publisher) Release(containerID string) {
 	}
 }
 
+// Reconcile releases committed admissions for containers that no longer exist.
+// Pending admissions are unchanged because ContainerCreate may still be in flight.
+func (p *Publisher) Reconcile(containerIDs []string) {
+	live := make(map[string]struct{}, len(containerIDs))
+	for _, containerID := range containerIDs {
+		live[containerID] = struct{}{}
+	}
+
+	p.mu.Lock()
+	var removed []*admission
+	for containerID, admissions := range p.containers {
+		if _, ok := live[containerID]; ok {
+			continue
+		}
+
+		removed = append(removed, admissions...)
+		delete(p.containers, containerID)
+	}
+	p.mu.Unlock()
+
+	for _, admission := range removed {
+		admission.close()
+	}
+}
+
 // Active returns a stable snapshot of committed bindings.
 func (p *Publisher) Active() []Binding {
 	p.mu.Lock()

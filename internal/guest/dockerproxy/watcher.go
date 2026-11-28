@@ -33,9 +33,17 @@ type dockerEvent struct {
 func (proxy *Proxy) watchEvents(ctx context.Context) {
 	since := ""
 	backoff := eventReconnectStart
+	reconnecting := false
 
 	for ctx.Err() == nil {
+		if reconnecting {
+			if err := proxy.reconcilePorts(ctx); err != nil {
+				proxy.logger.DebugContext(ctx, "reconcile published ports after Docker event reconnect", logKeyError, err)
+			}
+		}
+
 		hadEvent, err := proxy.watchEventsOnce(ctx, &since)
+		reconnecting = true
 		if ctx.Err() != nil {
 			return
 		}
@@ -61,6 +69,47 @@ func (proxy *Proxy) watchEvents(ctx context.Context) {
 
 		backoff = min(backoff*2, eventReconnectMax)
 	}
+}
+
+func (proxy *Proxy) reconcilePorts(ctx context.Context) error {
+	response, err := proxy.internalGet(ctx, "/containers/json", url.Values{"all": {"1"}})
+	if err != nil {
+		return err
+	}
+
+	body, err := readBoundedResponse(response, maxMetadataBody)
+	if err != nil {
+		return fmt.Errorf("read Docker container list: %w", err)
+	}
+
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return dockerResponseError(response.StatusCode, body)
+	}
+
+	var containers []struct {
+		ID string `json:"Id"`
+	}
+	if err := json.Unmarshal(body, &containers); err != nil {
+		return fmt.Errorf("decode Docker container list: %w", err)
+	}
+
+	containerIDs := make([]string, 0, len(containers))
+	for _, container := range containers {
+		if container.ID != "" {
+			containerIDs = append(containerIDs, container.ID)
+		}
+	}
+
+	reconcileCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+
+	if err := proxy.hostClient.Reconcile(reconcileCtx, guestapi.PortsReconcileRequest{
+		ContainerIDs: containerIDs,
+	}); err != nil {
+		return fmt.Errorf("reconcile published ports: %w", err)
+	}
+
+	return nil
 }
 
 func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, error) {
