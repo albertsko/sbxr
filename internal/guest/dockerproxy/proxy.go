@@ -1,0 +1,567 @@
+// Package dockerproxy proxies Docker Engine API requests inside an sbxr guest.
+package dockerproxy
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/albertsko/sbxr/internal/guest/hostclient"
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
+)
+
+const (
+	defaultDockerSocket  = "/run/sbxr/dockerd.sock"
+	defaultMaxCreateBody = 4 << 20
+	maxMetadataBody      = 4 << 20
+	maxCreateResponse    = 1 << 20
+	cleanupTimeout       = 10 * time.Second
+	readHeaderTimeout    = 10 * time.Second
+	idleTimeout          = 2 * time.Minute
+	dockerDialTimeout    = 10 * time.Second
+	logKeyError          = "err"
+	dockerURLScheme      = "http"
+	dockerURLHost        = "docker"
+)
+
+// Options contains plain Docker proxy runtime options.
+type Options struct {
+	DockerSocket  string
+	HostClient    *hostclient.Client
+	Logger        *slog.Logger
+	MaxCreateBody int64
+}
+
+// Proxy forwards Docker Engine API requests and mediates published ports.
+type Proxy struct {
+	dockerSocket  string
+	hostClient    *hostclient.Client
+	logger        *slog.Logger
+	maxCreateBody int64
+	transport     *http.Transport
+	reverse       *httputil.ReverseProxy
+
+	tunnelsMu sync.Mutex
+	closing   bool
+	tunnels   map[*proxyTunnel]struct{}
+	tunnelsWG sync.WaitGroup
+}
+
+// New returns a Docker API proxy.
+func New(options Options) (*Proxy, error) {
+	if options.DockerSocket == "" {
+		options.DockerSocket = defaultDockerSocket
+	}
+
+	if options.HostClient == nil {
+		return nil, errors.New("docker proxy needs a physical-host guest API client")
+	}
+
+	if options.Logger == nil {
+		options.Logger = slog.New(slog.DiscardHandler)
+	}
+
+	if options.MaxCreateBody <= 0 {
+		options.MaxCreateBody = defaultMaxCreateBody
+	}
+
+	proxy := &Proxy{
+		dockerSocket:  options.DockerSocket,
+		hostClient:    options.HostClient,
+		logger:        options.Logger,
+		maxCreateBody: options.MaxCreateBody,
+		transport:     nil,
+		reverse:       nil,
+		tunnelsMu:     sync.Mutex{},
+		closing:       false,
+		tunnels:       make(map[*proxyTunnel]struct{}),
+		tunnelsWG:     sync.WaitGroup{},
+	}
+	proxy.transport = proxy.newTransport()
+	proxy.reverse = new(httputil.ReverseProxy)
+	proxy.reverse.Rewrite = func(request *httputil.ProxyRequest) {
+		request.Out.URL.Scheme = dockerURLScheme
+		request.Out.URL.Host = dockerURLHost
+		request.Out.Host = request.In.Host
+	}
+	proxy.reverse.Transport = proxy.transport
+	proxy.reverse.FlushInterval = -1
+	proxy.reverse.ErrorHandler = proxy.reverseProxyError
+
+	return proxy, nil
+}
+
+// Serve serves all listeners until ctx ends or one listener fails.
+func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error {
+	if len(listeners) == 0 {
+		return errors.New("docker proxy needs at least one listener")
+	}
+
+	serveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	servers := make([]*http.Server, 0, len(listeners))
+	results := make(chan error, len(listeners))
+
+	var serversWG sync.WaitGroup
+
+	for _, listener := range listeners {
+		server := new(http.Server)
+		server.Handler = proxy
+		server.ReadHeaderTimeout = readHeaderTimeout
+		server.IdleTimeout = idleTimeout
+		server.MaxHeaderBytes = 1 << 20
+		server.BaseContext = func(net.Listener) context.Context {
+			return serveCtx
+		}
+		servers = append(servers, server)
+
+		serversWG.Go(func() {
+			results <- server.Serve(listener)
+		})
+	}
+
+	var watcherWG sync.WaitGroup
+	watcherWG.Go(func() {
+		proxy.watchEvents(serveCtx)
+	})
+
+	var firstError error
+	select {
+	case <-ctx.Done():
+	case firstError = <-results:
+	}
+
+	cancel()
+	proxy.beginTunnelShutdown()
+
+	for _, server := range servers {
+		if err := server.Close(); err != nil {
+			firstError = errors.Join(firstError, fmt.Errorf("close Docker proxy server: %w", err))
+		}
+	}
+
+	serversWG.Wait()
+	watcherWG.Wait()
+	proxy.tunnelsWG.Wait()
+	proxy.transport.CloseIdleConnections()
+
+	close(results)
+
+	for err := range results {
+		if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+			continue
+		}
+
+		firstError = errors.Join(firstError, err)
+	}
+
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	if firstError != nil {
+		return fmt.Errorf("serve Docker proxy: %w", firstError)
+	}
+
+	return nil
+}
+
+// ServeHTTP forwards one Docker Engine API request.
+func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if isUpgradeRequest(request) {
+		proxy.serveUpgrade(writer, request)
+
+		return
+	}
+
+	if version, ok := createRoute(request); ok {
+		proxy.serveCreate(writer, request, version)
+
+		return
+	}
+
+	if version, container, ok := deleteRoute(request); ok {
+		proxy.serveDelete(writer, request, version, container)
+
+		return
+	}
+
+	proxy.reverse.ServeHTTP(writer, request)
+}
+
+func (proxy *Proxy) serveCreate(
+	writer http.ResponseWriter,
+	request *http.Request,
+	version string,
+) {
+	request.Body = http.MaxBytesReader(writer, request.Body, proxy.maxCreateBody)
+
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			writeDockerError(writer, http.StatusRequestEntityTooLarge, "ContainerCreate request body is too large")
+
+			return
+		}
+
+		writeDockerError(writer, http.StatusBadRequest, "read ContainerCreate request: "+err.Error())
+
+		return
+	}
+
+	create, err := decodeCreateRequest(body)
+	if err != nil {
+		writeDockerError(writer, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
+	if create.publishAll {
+		imagePorts, err := proxy.inspectImagePorts(request.Context(), version, create.image)
+		if err != nil {
+			writeDockerCallError(writer, err)
+
+			return
+		}
+
+		if err := create.expandPublishedPorts(imagePorts); err != nil {
+			writeDockerError(writer, http.StatusBadRequest, err.Error())
+
+			return
+		}
+	}
+
+	portRequests := create.portRequests()
+	requestID := ""
+	admissionOpen := false
+
+	var admitted []guestapi.AdmittedPort
+
+	if len(portRequests) > 0 {
+		requestID, err = newRequestID()
+		if err != nil {
+			writeDockerError(writer, http.StatusInternalServerError, err.Error())
+
+			return
+		}
+
+		response, err := proxy.hostClient.Admit(request.Context(), guestapi.PortsAdmitRequest{
+			RequestID: requestID,
+			Ports:     portRequests,
+		})
+		if err != nil {
+			writeAdmissionError(writer, err)
+
+			return
+		}
+
+		admitted = response.Ports
+		admissionOpen = true
+	}
+
+	defer func() {
+		if admissionOpen {
+			proxy.abortAdmission(request.Context(), requestID)
+		}
+	}()
+
+	rewritten, err := create.marshal(admitted)
+	if err != nil {
+		writeDockerError(writer, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
+	response, err := proxy.roundTrip(request, rewritten)
+	if err != nil {
+		writeDockerError(writer, http.StatusBadGateway, "forward ContainerCreate: "+err.Error())
+
+		return
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		if admissionOpen {
+			proxy.abortAdmission(request.Context(), requestID)
+
+			admissionOpen = false
+		}
+
+		proxy.copyResponse(writer, request, response)
+
+		return
+	}
+
+	if !admissionOpen && len(create.warnings) == 0 {
+		proxy.copyResponse(writer, request, response)
+
+		return
+	}
+
+	responseBody, err := readBoundedResponse(response, maxCreateResponse)
+	if err != nil {
+		writeDockerError(writer, http.StatusBadGateway, "read ContainerCreate response: "+err.Error())
+
+		return
+	}
+
+	containerID, responseBody, err := addCreateWarnings(responseBody, create.warnings)
+	if err != nil {
+		writeDockerError(writer, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
+	if admissionOpen {
+		cleanupCtx, cancel := detachedTimeout(request.Context())
+		err = proxy.hostClient.Commit(cleanupCtx, guestapi.PortsCommitRequest{
+			RequestID:   requestID,
+			ContainerID: containerID,
+		})
+
+		cancel()
+
+		if err != nil {
+			writeDockerError(writer, http.StatusBadGateway, "commit published ports: "+err.Error())
+
+			return
+		}
+
+		admissionOpen = false
+	}
+
+	writeBufferedResponse(writer, response, responseBody)
+}
+
+func (proxy *Proxy) serveDelete(
+	writer http.ResponseWriter,
+	request *http.Request,
+	version string,
+	container string,
+) {
+	containerID, err := proxy.inspectContainerID(request.Context(), version, container)
+	if err != nil {
+		writeDockerCallError(writer, err)
+
+		return
+	}
+
+	response, err := proxy.roundTrip(request, nil)
+	if err != nil {
+		writeDockerError(writer, http.StatusBadGateway, "forward ContainerDelete: "+err.Error())
+
+		return
+	}
+
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		proxy.copyResponse(writer, request, response)
+
+		return
+	}
+
+	if containerID == "" {
+		containerID = container
+	}
+
+	cleanupCtx, cancel := detachedTimeout(request.Context())
+	err = proxy.hostClient.Release(cleanupCtx, guestapi.PortsReleaseRequest{
+		ContainerID: containerID,
+	})
+
+	cancel()
+
+	if err != nil {
+		_ = response.Body.Close()
+
+		writeDockerError(writer, http.StatusBadGateway, "release published ports: "+err.Error())
+
+		return
+	}
+
+	proxy.copyResponse(writer, request, response)
+}
+
+func (proxy *Proxy) newTransport() *http.Transport {
+	transport := new(http.Transport)
+	transport.DialContext = proxy.dialDocker
+	transport.ForceAttemptHTTP2 = false
+	transport.DisableCompression = true
+	transport.MaxIdleConns = 100
+	transport.MaxIdleConnsPerHost = 100
+	transport.IdleConnTimeout = 90 * time.Second
+	transport.TLSHandshakeTimeout = 0
+	transport.ResponseHeaderTimeout = 0
+	transport.ExpectContinueTimeout = time.Second
+
+	return transport
+}
+
+func (proxy *Proxy) dialDocker(ctx context.Context, _, _ string) (net.Conn, error) {
+	dialer := new(net.Dialer)
+	dialer.Timeout = dockerDialTimeout
+
+	conn, err := dialer.DialContext(ctx, "unix", proxy.dockerSocket)
+	if err != nil {
+		return nil, fmt.Errorf("dial private Docker socket: %w", err)
+	}
+
+	return conn, nil
+}
+
+func (proxy *Proxy) roundTrip(request *http.Request, body []byte) (*http.Response, error) {
+	outgoing := request.Clone(request.Context())
+	outgoing.RequestURI = ""
+	outgoing.URL.Scheme = dockerURLScheme
+	outgoing.URL.Host = dockerURLHost
+	outgoing.Host = request.Host
+	outgoing.Header = request.Header.Clone()
+	removeHopHeaders(outgoing.Header)
+
+	if body != nil {
+		outgoing.Body = io.NopCloser(bytes.NewReader(body))
+		outgoing.ContentLength = int64(len(body))
+		outgoing.TransferEncoding = nil
+		outgoing.Header.Del("Transfer-Encoding")
+		outgoing.Header.Set("Content-Length", fmt.Sprintf("%d", len(body)))
+	}
+
+	response, err := proxy.transport.RoundTrip(outgoing)
+	if err != nil {
+		return nil, fmt.Errorf("call Docker Engine: %w", err)
+	}
+
+	return response, nil
+}
+
+func (proxy *Proxy) reverseProxyError(writer http.ResponseWriter, _ *http.Request, err error) {
+	writeDockerError(writer, http.StatusBadGateway, "Docker Engine proxy: "+err.Error())
+}
+
+func (proxy *Proxy) abortAdmission(parent context.Context, requestID string) {
+	ctx, cancel := detachedTimeout(parent)
+	defer cancel()
+
+	if err := proxy.hostClient.Abort(ctx, guestapi.PortsAbortRequest{RequestID: requestID}); err != nil {
+		proxy.logger.ErrorContext(ctx, "abort published-port admission", logKeyError, err)
+	}
+}
+
+func detachedTimeout(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(parent), cleanupTimeout)
+}
+
+func newRequestID() (string, error) {
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", fmt.Errorf("create port admission request ID: %w", err)
+	}
+
+	return hex.EncodeToString(random[:]), nil
+}
+
+func addCreateWarnings(body []byte, warnings []string) (string, []byte, error) {
+	response, err := decodeObject(body, "ContainerCreate response")
+	if err != nil {
+		return "", nil, err
+	}
+
+	containerID, err := optionalString(response, "Id")
+	if err != nil {
+		return "", nil, fmt.Errorf("ContainerCreate response Id: %w", err)
+	}
+
+	if containerID == "" {
+		return "", nil, errors.New("ContainerCreate response has no container ID")
+	}
+
+	var existing []string
+
+	if raw, ok := response["Warnings"]; ok && !isNull(raw) {
+		if err := json.Unmarshal(raw, &existing); err != nil {
+			return "", nil, fmt.Errorf("ContainerCreate response Warnings must be strings: %w", err)
+		}
+	}
+
+	for _, warning := range warnings {
+		existing = appendUnique(existing, warning)
+	}
+
+	if len(existing) > 0 {
+		response["Warnings"] = mustMarshal(existing)
+	}
+
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		return "", nil, fmt.Errorf("marshal ContainerCreate response: %w", err)
+	}
+
+	return containerID, encoded, nil
+}
+
+func writeAdmissionError(writer http.ResponseWriter, err error) {
+	if remote, ok := errors.AsType[*hostclient.RemoteError](err); ok {
+		switch remote.Code {
+		case "conflict":
+			writeDockerError(writer, http.StatusConflict, remote.Message)
+
+			return
+		case "policy_denied":
+			writeDockerError(writer, http.StatusForbidden, remote.Message)
+
+			return
+		}
+	}
+
+	writeDockerError(writer, http.StatusBadGateway, "admit published ports: "+err.Error())
+}
+
+type dockerErrorBody struct {
+	Message string `json:"message"`
+}
+
+func writeDockerError(writer http.ResponseWriter, status int, message string) {
+	body, err := json.Marshal(dockerErrorBody{Message: message})
+	if err != nil {
+		http.Error(writer, http.StatusText(status), status)
+
+		return
+	}
+
+	writer.Header().Set("Content-Type", "application/json")
+	writer.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
+	writer.WriteHeader(status)
+	_, _ = writer.Write(body)
+}
+
+func removeHopHeaders(header http.Header) {
+	for token := range strings.SplitSeq(header.Get("Connection"), ",") {
+		header.Del(strings.TrimSpace(token))
+	}
+
+	for _, name := range []string{
+		"Connection",
+		"Proxy-Connection",
+		"Keep-Alive",
+		"Proxy-Authenticate",
+		"Proxy-Authorization",
+		"Te",
+		"Trailer",
+		"Transfer-Encoding",
+		"Upgrade",
+	} {
+		header.Del(name)
+	}
+}

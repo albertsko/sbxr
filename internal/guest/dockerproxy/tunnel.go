@@ -1,0 +1,170 @@
+package dockerproxy
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+)
+
+type proxyTunnel struct {
+	client   net.Conn
+	upstream net.Conn
+}
+
+func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Request) {
+	upstream, err := proxy.dialDocker(request.Context(), "", "")
+	if err != nil {
+		writeDockerError(writer, http.StatusBadGateway, err.Error())
+
+		return
+	}
+
+	controller := http.NewResponseController(writer)
+
+	client, buffered, err := controller.Hijack()
+	if err != nil {
+		_ = upstream.Close()
+
+		writeDockerError(writer, http.StatusInternalServerError, "hijack Docker connection: "+err.Error())
+
+		return
+	}
+
+	tunnel := &proxyTunnel{
+		client:   client,
+		upstream: upstream,
+	}
+	if !proxy.addTunnel(tunnel) {
+		_ = tunnel.close()
+
+		return
+	}
+	defer proxy.removeTunnel(tunnel)
+	defer func() { _ = tunnel.close() }()
+
+	stopClose := context.AfterFunc(request.Context(), func() {
+		_ = tunnel.close()
+	})
+	defer stopClose()
+
+	outgoing := request.Clone(request.Context())
+	outgoing.RequestURI = ""
+	outgoing.URL.Scheme = ""
+	outgoing.URL.Host = ""
+
+	outgoing.Host = request.Host
+	if err := outgoing.Write(upstream); err != nil {
+		proxy.logger.DebugContext(request.Context(), "write upgraded Docker request", logKeyError, err)
+
+		return
+	}
+
+	if err := buffered.Flush(); err != nil {
+		proxy.logger.DebugContext(request.Context(), "flush upgraded Docker client", logKeyError, err)
+
+		return
+	}
+
+	proxy.relayTunnel(request.Context(), tunnel, buffered.Reader)
+}
+
+func (proxy *Proxy) relayTunnel(
+	ctx context.Context,
+	tunnel *proxyTunnel,
+	clientReader *bufio.Reader,
+) {
+	results := make(chan error, 2)
+	go func() {
+		results <- relayHalf(tunnel.upstream, clientReader, tunnel.client)
+	}()
+	go func() {
+		results <- relayHalf(tunnel.client, tunnel.upstream, tunnel.upstream)
+	}()
+
+	first := <-results
+	if first != nil {
+		_ = tunnel.close()
+	}
+
+	second := <-results
+
+	for _, err := range []error{first, second} {
+		if err == nil || errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
+			continue
+		}
+
+		proxy.logger.DebugContext(ctx, "relay upgraded Docker connection", logKeyError, err)
+	}
+}
+
+func relayHalf(destination net.Conn, source io.Reader, sourceConn net.Conn) error {
+	_, copyErr := io.Copy(destination, source)
+
+	var closeErr error
+	if writer, ok := destination.(interface{ CloseWrite() error }); ok {
+		closeErr = errors.Join(closeErr, writer.CloseWrite())
+	}
+
+	if reader, ok := sourceConn.(interface{ CloseRead() error }); ok {
+		closeErr = errors.Join(closeErr, reader.CloseRead())
+	}
+
+	if copyErr != nil {
+		return fmt.Errorf("copy tunnel bytes: %w", copyErr)
+	}
+
+	if closeErr != nil {
+		return fmt.Errorf("half-close tunnel: %w", closeErr)
+	}
+
+	return nil
+}
+
+func (proxy *Proxy) addTunnel(tunnel *proxyTunnel) bool {
+	proxy.tunnelsMu.Lock()
+	defer proxy.tunnelsMu.Unlock()
+
+	if proxy.closing {
+		return false
+	}
+
+	proxy.tunnels[tunnel] = struct{}{}
+	proxy.tunnelsWG.Add(1)
+
+	return true
+}
+
+func (proxy *Proxy) removeTunnel(tunnel *proxyTunnel) {
+	proxy.tunnelsMu.Lock()
+	defer proxy.tunnelsMu.Unlock()
+
+	if _, ok := proxy.tunnels[tunnel]; !ok {
+		return
+	}
+
+	delete(proxy.tunnels, tunnel)
+	proxy.tunnelsWG.Done()
+}
+
+func (proxy *Proxy) beginTunnelShutdown() {
+	proxy.tunnelsMu.Lock()
+	proxy.closing = true
+
+	tunnels := make([]*proxyTunnel, 0, len(proxy.tunnels))
+	for tunnel := range proxy.tunnels {
+		tunnels = append(tunnels, tunnel)
+	}
+	proxy.tunnelsMu.Unlock()
+
+	for _, tunnel := range tunnels {
+		_ = tunnel.close()
+	}
+}
+
+func (tunnel *proxyTunnel) close() error {
+	return errors.Join(tunnel.client.Close(), tunnel.upstream.Close())
+}
