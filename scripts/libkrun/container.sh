@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Builds libkrun for Linux inside the pinned builder image through Docker.
+# The Docker server's architecture selects the target. DOCKER_HOST may point
+# to a remote daemon or a VM, because files move with docker cp, not mounts.
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+# shellcheck disable=SC1091
+source scripts/libkrun/_lib.sh
+
+require_env LIBKRUN_LINUX_BUILDER
+command -v docker >/dev/null || die "docker is required"
+out="dist/libkrun"
+mkdir -p "$out"
+
+env_args=()
+while read -r name; do
+	env_args+=(--env "$name")
+done < <(compgen -e | grep '^LIBKRUN_')
+
+tmp="$(mktemp -d)"
+container="sbxr-libkrun-build-$$"
+trap 'docker rm --force "$container" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
+
+mkdir -p "$tmp/sbxr/scripts" "$tmp/sbxr/patches" "$tmp/sbxr/docs"
+cp scripts/_lib.sh "$tmp/sbxr/scripts/"
+cp -R scripts/libkrun "$tmp/sbxr/scripts/"
+cp -R patches/libkrun "$tmp/sbxr/patches/"
+cp -R docs/decisions "$tmp/sbxr/docs/"
+
+docker create --name "$container" "${env_args[@]}" --workdir /sbxr "$LIBKRUN_LINUX_BUILDER" \
+	bash -c 'scripts/libkrun/linux-deps.sh && PATH="$HOME/.cargo/bin:$PATH" scripts/libkrun/build.sh --out /out' >/dev/null
+docker cp "$tmp/sbxr/." "$container:/sbxr"
+docker start --attach "$container" || die "the build failed in the container"
+
+docker cp "$container:/out/." "$tmp/out"
+for dir in "$tmp"/out/*/; do
+	target="$(basename -- "$dir")"
+	rm -rf "${out:?}/$target"
+	mv "$dir" "$out/$target"
+	printf 'Copied %s to %s\n' "$target" "$out/$target"
+done
