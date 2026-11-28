@@ -1,0 +1,108 @@
+name: libkrun
+on:
+  push:
+    branches: [main]
+    tags: ["libkrun-v*"]
+    paths: &paths
+      - mise.toml
+      - patches/libkrun/**
+      - scripts/_lib.sh
+      - scripts/libkrun/**
+      - tasks/libkrun/**
+      - .github/workflows/libkrun.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: libkrun-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.changes.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ "$EVENT" == workflow_dispatch || "$GITHUB_REF" == refs/tags/* ]]; then
+            build=true
+          else
+            build="$(scripts/libkrun/changed.sh "$BASE")"
+          fi
+          printf 'build=%s\n' "$build" >>"$GITHUB_OUTPUT"
+  build:
+    name: build (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-15
+          - target: linux-amd64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          minimum_release_age: 7d
+          install: false
+          cache: false
+      - run: mise run libkrun:build
+      - if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/libkrun/${{ matrix.target }}/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libkrun-${{ matrix.target }}
+          path: dist/libkrun/${{ matrix.target }}/
+          if-no-files-found: error
+  release:
+    name: release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/libkrun-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          minimum_release_age: 7d
+          install: false
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: libkrun-*
+          path: dist/libkrun
+      - run: mise exec -- scripts/libkrun/release.sh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

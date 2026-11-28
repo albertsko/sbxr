@@ -1,7 +1,7 @@
 name: Release
 on:
   push:
-    tags: ["v[0-9]*"]
+    tags: ["v[0-9]*", "!libkrun-v*"]
 permissions:
   contents: read
 concurrency:
