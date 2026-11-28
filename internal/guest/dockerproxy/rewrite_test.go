@@ -1,7 +1,6 @@
 package dockerproxy
 
 import (
-	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"net/http"
@@ -10,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
@@ -92,38 +90,6 @@ func TestUpgradeRequest(t *testing.T) {
 				t.Fatalf("isUpgradeRequest() = %t, want %t", got, test.want)
 			}
 		})
-	}
-}
-
-func TestDetachClientCancellation(t *testing.T) {
-	t.Parallel()
-
-	serverCtx, cancelServer := context.WithCancel(t.Context())
-	clientCtx, cancelClient := context.WithCancel(
-		context.WithValue(t.Context(), serverContextKey{}, serverCtx),
-	)
-	request := httptest.NewRequestWithContext(clientCtx, http.MethodGet, "/events", nil)
-
-	detached, finish := detachClientCancellation(request)
-	defer finish()
-
-	cancelClient()
-
-	select {
-	case <-detached.Context().Done():
-		t.Fatal("client cancellation reached detached Docker request")
-	default:
-	}
-
-	cancelServer()
-
-	waitCtx, cancelWait := context.WithTimeout(t.Context(), time.Second)
-	defer cancelWait()
-
-	select {
-	case <-detached.Context().Done():
-	case <-waitCtx.Done():
-		t.Fatalf("server cancellation did not reach detached Docker request: %v", waitCtx.Err())
 	}
 }
 

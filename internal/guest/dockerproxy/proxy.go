@@ -61,8 +61,6 @@ type Proxy struct {
 	tunnelsWG sync.WaitGroup
 }
 
-type serverContextKey struct{}
-
 // New returns a Docker API proxy.
 func New(options Options) (*Proxy, error) {
 	if options.DockerSocket == "" {
@@ -120,7 +118,6 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 		proxy.logger.DebugContext(serveCtx, "reconcile published ports on Docker proxy start", logKeyError, err)
 	}
 
-	baseCtx := context.WithValue(serveCtx, serverContextKey{}, serveCtx)
 	servers := make([]*http.Server, 0, len(listeners))
 	results := make(chan error, len(listeners))
 
@@ -133,7 +130,7 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 		server.IdleTimeout = idleTimeout
 		server.MaxHeaderBytes = 1 << 20
 		server.BaseContext = func(net.Listener) context.Context {
-			return baseCtx
+			return serveCtx
 		}
 		servers = append(servers, server)
 
@@ -195,10 +192,6 @@ func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 
 		return
 	}
-
-	// A valid Docker client half-close cancels the HTTP request before its streamed reply finishes.
-	request, finish := detachClientCancellation(request)
-	defer finish()
 
 	if version, ok := createRoute(request); ok {
 		proxy.serveCreate(writer, request, version)
@@ -484,20 +477,6 @@ func (proxy *Proxy) abortAdmission(parent context.Context, requestID string) {
 
 func detachedTimeout(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(parent), cleanupTimeout)
-}
-
-func detachClientCancellation(request *http.Request) (*http.Request, func()) {
-	ctx, cancel := context.WithCancel(context.WithoutCancel(request.Context()))
-
-	stopServerCancel := func() bool { return true }
-	if serverCtx, ok := request.Context().Value(serverContextKey{}).(context.Context); ok {
-		stopServerCancel = context.AfterFunc(serverCtx, cancel)
-	}
-
-	return request.WithContext(ctx), func() {
-		stopServerCancel()
-		cancel()
-	}
 }
 
 func newRequestID() (string, error) {

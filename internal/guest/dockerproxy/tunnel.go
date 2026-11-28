@@ -15,6 +15,11 @@ type proxyTunnel struct {
 	upstream net.Conn
 }
 
+type tunnelResult struct {
+	err              error
+	clientToUpstream bool
+}
+
 func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Request) {
 	upstream, err := proxy.dialDocker(request.Context(), "", "")
 	if err != nil {
@@ -84,27 +89,41 @@ func (proxy *Proxy) relayTunnel(
 	tunnel *proxyTunnel,
 	clientReader *bufio.Reader,
 ) {
-	results := make(chan error, 2)
+	results := make(chan tunnelResult, 2)
 	go func() {
-		results <- relayHalf(tunnel.upstream, clientReader, tunnel.client)
+		results <- tunnelResult{
+			err:              relayHalf(tunnel.upstream, clientReader, tunnel.client),
+			clientToUpstream: true,
+		}
 	}()
 	go func() {
-		results <- relayHalf(tunnel.client, tunnel.upstream, tunnel.upstream)
+		results <- tunnelResult{
+			err:              relayHalf(tunnel.client, tunnel.upstream, tunnel.upstream),
+			clientToUpstream: false,
+		}
 	}()
 
 	first := <-results
-	if first != nil {
+	if first.clientToUpstream && first.err == nil {
+		closed, err := tunnelClientFullyClosed(tunnel.client)
+		first.err = errors.Join(first.err, err)
+		if closed {
+			_ = tunnel.close()
+		}
+	}
+
+	if first.err != nil {
 		_ = tunnel.close()
 	}
 
 	second := <-results
 
-	for _, err := range []error{first, second} {
-		if err == nil || errors.Is(err, net.ErrClosed) || ctx.Err() != nil {
+	for _, result := range []tunnelResult{first, second} {
+		if result.err == nil || errors.Is(result.err, net.ErrClosed) || ctx.Err() != nil {
 			continue
 		}
 
-		proxy.logger.DebugContext(ctx, "relay upgraded Docker connection", logKeyError, err)
+		proxy.logger.DebugContext(ctx, "relay upgraded Docker connection", logKeyError, result.err)
 	}
 }
 
