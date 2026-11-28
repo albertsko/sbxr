@@ -64,6 +64,15 @@ func setupCrashFile(logger *slog.Logger) *os.File {
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "__vm":
+			return runVM(args[1:], stderr)
+		case "__netkeep":
+			return runNetkeep(args[1:], stderr)
+		}
+	}
+
 	fs := flag.NewFlagSet("sbxr", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	showVersion := fs.Bool("version", false, "print the version and exit")

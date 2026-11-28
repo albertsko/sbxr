@@ -1,0 +1,34 @@
+package fdkeeper
+
+import (
+	"fmt"
+	"net"
+
+	"golang.org/x/sys/unix"
+)
+
+const unixSocketPathLimit = 108
+
+func peerUID(conn *net.UnixConn) (uint32, error) {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return 0, fmt.Errorf("access owner connection: %w", err)
+	}
+
+	var uid uint32
+	var credentialErr error
+	if err := raw.Control(func(fd uintptr) {
+		credential, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		if err != nil {
+			credentialErr = err
+			return
+		}
+		uid = credential.Uid
+	}); err != nil {
+		return 0, fmt.Errorf("inspect owner connection: %w", err)
+	}
+	if credentialErr != nil {
+		return 0, fmt.Errorf("read owner credentials: %w", credentialErr)
+	}
+	return uid, nil
+}

@@ -5,6 +5,7 @@ go 1.27
 tool github.com/dmarkham/enumer
 
 require (
+	github.com/ebitengine/purego v0.11.3
 	github.com/invopop/jsonschema v0.14.0
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/sys v0.50.0
