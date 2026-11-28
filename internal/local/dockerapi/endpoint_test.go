@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+const unixNetwork = "unix"
+
 func TestEndpointRelaysHTTPHijackAndHalfClose(t *testing.T) {
 	t.Parallel()
 
@@ -55,7 +57,7 @@ func TestEndpointRelaysHTTPHijackAndHalfClose(t *testing.T) {
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			var dialer net.Dialer
 
-			return dialer.DialContext(ctx, "unix", targetPath)
+			return dialer.DialContext(ctx, unixNetwork, targetPath)
 		},
 		Logger: testLogger(t),
 	})
@@ -70,7 +72,7 @@ func TestEndpointRelaysHTTPHijackAndHalfClose(t *testing.T) {
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
 
-			return dialer.DialContext(ctx, "unix", endpointPath)
+			return dialer.DialContext(ctx, unixNetwork, endpointPath)
 		},
 	}
 	t.Cleanup(transport.CloseIdleConnections)
@@ -110,7 +112,7 @@ func TestEndpointRelaysHTTPHijackAndHalfClose(t *testing.T) {
 			"Host: docker\r\n"+
 			"Connection: Upgrade\r\n"+
 			"Upgrade: sbxr-test\r\n\r\n"+
-			"payload"); err != nil {
+			"payload\n"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -147,8 +149,8 @@ func TestEndpointRelaysHTTPHijackAndHalfClose(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if string(echo) != "after-eof:payload" {
-		t.Fatalf("hijack response = %q, want %q", echo, "after-eof:payload")
+	if string(echo) != "backend-open:payload" {
+		t.Fatalf("hijack response = %q, want %q", echo, "backend-open:payload")
 	}
 
 	waitForActiveConnections(t, endpoint, 0)
@@ -191,6 +193,65 @@ func TestEndpointCancelsDialWhenClientDisconnects(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Dial context was not canceled after the client disconnected")
+	}
+
+	waitForActiveConnections(t, endpoint, 0)
+}
+
+func TestEndpointFullClientCloseClosesIdleBackend(t *testing.T) {
+	t.Parallel()
+
+	dir := shortSocketDir(t)
+	backendPath := filepath.Join(dir, "backend.sock")
+
+	backendListener, err := net.ListenUnix(
+		unixNetwork,
+		&net.UnixAddr{Name: backendPath, Net: unixNetwork},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = backendListener.Close() }()
+
+	endpoint, err := New(Options{
+		SocketPath: filepath.Join(dir, "docker.sock"),
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			var dialer net.Dialer
+
+			return dialer.DialContext(ctx, unixNetwork, backendPath)
+		},
+		Logger: testLogger(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serveEndpoint(t, endpoint)
+
+	client := dialUnix(t, endpoint.socketPath)
+
+	backend, err := backendListener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = backend.Close() }()
+
+	waitForActiveConnections(t, endpoint, 1)
+
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := backend.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	buffer := make([]byte, 1)
+
+	count, err := backend.Read(buffer)
+	if count != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("backend Read() = %d, %v, want 0, EOF", count, err)
 	}
 
 	waitForActiveConnections(t, endpoint, 0)
@@ -365,12 +426,32 @@ func hijackEcho(response http.ResponseWriter, _ *http.Request) {
 		return
 	}
 
-	payload, err := io.ReadAll(buffered)
+	payload, err := buffered.ReadString('\n')
 	if err != nil {
 		return
 	}
 
-	if _, err := buffered.WriteString("after-eof:" + string(payload)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		return
+	}
+
+	state := "unexpected-data"
+
+	_, readErr := buffered.ReadByte()
+	if errors.Is(readErr, io.EOF) {
+		state = "backend-eof"
+	} else {
+		var netErr net.Error
+		if errors.As(readErr, &netErr) && netErr.Timeout() {
+			state = "backend-open"
+		}
+	}
+
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		return
+	}
+
+	if _, err := buffered.WriteString(state + ":" + strings.TrimSuffix(payload, "\n")); err != nil {
 		return
 	}
 
@@ -429,7 +510,7 @@ func unusedDial(context.Context) (net.Conn, error) {
 func listenUnix(t *testing.T, path string) *net.UnixListener {
 	t.Helper()
 
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	listener, err := net.ListenUnix(unixNetwork, &net.UnixAddr{Name: path, Net: unixNetwork})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +521,7 @@ func listenUnix(t *testing.T, path string) *net.UnixListener {
 func dialUnix(t *testing.T, path string) *net.UnixConn {
 	t.Helper()
 
-	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
+	conn, err := net.DialUnix(unixNetwork, nil, &net.UnixAddr{Name: path, Net: unixNetwork})
 	if err != nil {
 		t.Fatal(err)
 	}

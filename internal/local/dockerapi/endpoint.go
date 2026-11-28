@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/local/paths"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -314,17 +315,19 @@ func (endpoint *Endpoint) relay(ctx context.Context, active *connection) error {
 }
 
 type relayResult struct {
-	err error
+	err        error
+	peerClosed bool
 }
 
 func relayConnections(client, backend net.Conn) error {
 	results := make(chan relayResult, 2)
 
-	go copyHalf(results, "client to backend", backend, client)
-	go copyHalf(results, "backend to client", client, backend)
+	// libkrun maps SHUT_WR on its host Unix socket to a full guest-stream reset.
+	go copyStream(results, "client to backend", backend, client, false, true)
+	go copyStream(results, "backend to client", client, backend, true, false)
 
 	first := <-results
-	if first.err != nil {
+	if first.err != nil || first.peerClosed {
 		_ = client.Close()
 		_ = backend.Close()
 	}
@@ -334,23 +337,73 @@ func relayConnections(client, backend net.Conn) error {
 	return errors.Join(first.err, second.err)
 }
 
-func copyHalf(results chan<- relayResult, direction string, destination, source net.Conn) {
+func copyStream(
+	results chan<- relayResult,
+	direction string,
+	destination net.Conn,
+	source net.Conn,
+	closeDestinationWrite bool,
+	detectPeerClose bool,
+) {
 	_, copyErr := io.Copy(destination, source)
-	closeErr := closeWrite(destination)
 
 	var err error
 	if copyErr != nil && !errors.Is(copyErr, net.ErrClosed) {
 		err = fmt.Errorf("relay %s: %w", direction, copyErr)
 	}
 
-	if closeErr != nil &&
-		!errors.Is(closeErr, net.ErrClosed) &&
-		!errors.Is(closeErr, syscall.ENOTCONN) &&
-		!errors.Is(closeErr, syscall.EPIPE) {
-		err = errors.Join(err, fmt.Errorf("half-close %s: %w", direction, closeErr))
+	if closeDestinationWrite {
+		closeErr := closeWrite(destination)
+		if closeErr != nil &&
+			!errors.Is(closeErr, net.ErrClosed) &&
+			!errors.Is(closeErr, syscall.ENOTCONN) &&
+			!errors.Is(closeErr, syscall.EPIPE) {
+			err = errors.Join(err, fmt.Errorf("half-close %s: %w", direction, closeErr))
+		}
 	}
 
-	results <- relayResult{err: err}
+	peerClosed := false
+	if detectPeerClose && err == nil {
+		peerClosed, err = peerReadClosed(source)
+	}
+
+	results <- relayResult{err: err, peerClosed: peerClosed}
+}
+
+func peerReadClosed(conn net.Conn) (bool, error) {
+	syscallConn, ok := conn.(syscall.Conn)
+	if !ok {
+		return false, nil
+	}
+
+	rawConn, err := syscallConn.SyscallConn()
+	if err != nil {
+		return false, fmt.Errorf("inspect Docker API client: %w", err)
+	}
+
+	var sendErr error
+
+	if err := rawConn.Control(func(fd uintptr) {
+		if fd > uintptr(^uint(0)>>1) {
+			sendErr = errors.New("docker API client file descriptor exceeds int range")
+
+			return
+		}
+
+		_, sendErr = unix.SendmsgN(int(fd), nil, nil, nil, unix.MSG_NOSIGNAL)
+	}); err != nil {
+		return false, fmt.Errorf("inspect Docker API client: %w", err)
+	}
+
+	if errors.Is(sendErr, syscall.EPIPE) || errors.Is(sendErr, syscall.ECONNRESET) {
+		return true, nil
+	}
+
+	if sendErr != nil {
+		return false, fmt.Errorf("inspect Docker API client read side: %w", sendErr)
+	}
+
+	return false, nil
 }
 
 func closeWrite(conn net.Conn) error {
