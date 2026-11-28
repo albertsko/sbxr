@@ -3,9 +3,9 @@
 package dockerapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -35,6 +35,7 @@ const (
 	vmRunName        = "sbxr-dockerapi-vm-run"
 	vmLogsName       = "sbxr-dockerapi-vm-logs"
 	vmContainerName  = "sbxr-dockerapi-vm-test"
+	vmDisconnectName = "sbxr-dockerapi-vm-disconnect"
 	vmContextName    = "sbxr-dockerapi-vm"
 )
 
@@ -43,7 +44,7 @@ func TestDockerEndpointRealVM(t *testing.T) { //nolint:paralleltest // One VM te
 	workDir := shortVMWorkDir(t)
 	vm := startDockerVM(t, environment, workDir)
 	waitForDockerGuest(t, vm)
-	ensureDockerVsock(t, vm, workDir)
+	waitForDockerProxy(t, vm)
 
 	probeCtx, probeCancel := context.WithTimeout(t.Context(), 2*time.Second)
 	probeErr := probeDockerHalfClose(probeCtx, vm.dockerSocket)
@@ -163,7 +164,205 @@ func TestDockerEndpointRealVM(t *testing.T) { //nolint:paralleltest // One VM te
 	}
 
 	docker.run(nil, "rm", vmContainerName)
+
+	docker.run(
+		nil,
+		"run",
+		"--detach",
+		"--interactive",
+		"--name",
+		vmDisconnectName,
+		"--network=none",
+		vmImageName,
+		"stream",
+	)
+	t.Cleanup(func() {
+		_ = docker.tryRun("rm", "--force", vmDisconnectName)
+	})
+
+	testDisconnectedDockerStreams(t, endpointPath, endpoint, vm, vmDisconnectName)
+	docker.run(nil, "rm", "--force", vmDisconnectName)
+
 	waitForActiveConnections(t, endpoint, 0)
+}
+
+func testDisconnectedDockerStreams(
+	t *testing.T,
+	socketPath string,
+	endpoint *Endpoint,
+	vm *dockerVM,
+	containerName string,
+) {
+	t.Helper()
+
+	waitForActiveConnections(t, endpoint, 0)
+	baseline := guestProxyProcessUsage(t, vm)
+
+	streams := []struct {
+		name     string
+		request  string
+		status   int
+		readBody bool
+	}{
+		{
+			name: "logs follow",
+			request: "GET /containers/" + containerName +
+				"/logs?follow=1&stdout=1&stderr=1 HTTP/1.1\r\nHost: docker\r\n\r\n",
+			status:   http.StatusOK,
+			readBody: true,
+		},
+		{
+			name:     "events",
+			request:  "GET /events HTTP/1.1\r\nHost: docker\r\n\r\n",
+			status:   http.StatusOK,
+			readBody: false,
+		},
+		{
+			name: "attach",
+			request: "POST /containers/" + containerName +
+				"/attach?logs=0&stream=1&stdin=1&stdout=1&stderr=1 HTTP/1.1\r\n" +
+				"Host: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n",
+			status:   http.StatusSwitchingProtocols,
+			readBody: false,
+		},
+	}
+
+	for _, stream := range streams {
+		t.Run(stream.name, func(t *testing.T) {
+			disconnectDockerStream(t, socketPath, stream.request, stream.status, stream.readBody)
+			waitForActiveConnections(t, endpoint, 0)
+			waitGuestProxyUsage(t, vm, baseline)
+		})
+	}
+}
+
+type proxyProcessUsage struct {
+	fileDescriptors int
+	threads         int
+}
+
+func guestProxyProcessUsage(t *testing.T, vm *dockerVM) proxyProcessUsage {
+	t.Helper()
+
+	output := runGuestCommand(t, vm, `
+set -eu
+pid=$(systemctl show --property=MainPID --value sbxr-docker-proxy.service)
+test "$pid" -gt 1
+printf 'SBXR_PROXY_FDS=%s\n' "$(find "/proc/$pid/fd" -mindepth 1 -maxdepth 1 | wc -l)"
+printf 'SBXR_PROXY_THREADS=%s\n' "$(find "/proc/$pid/task" -mindepth 1 -maxdepth 1 | wc -l)"
+`)
+
+	fileDescriptors, err := strconv.Atoi(markerValue(t, output, "SBXR_PROXY_FDS="))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	threads, err := strconv.Atoi(markerValue(t, output, "SBXR_PROXY_THREADS="))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return proxyProcessUsage{fileDescriptors: fileDescriptors, threads: threads}
+}
+
+func disconnectDockerStream(
+	t *testing.T,
+	socketPath, request string,
+	wantStatus int,
+	readBody bool,
+) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	connection, err := (&net.Dialer{}).DialContext(ctx, unixNetwork, socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := connection.SetDeadline(deadline); err != nil {
+			_ = connection.Close()
+
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := io.WriteString(connection, request); err != nil {
+		_ = connection.Close()
+
+		t.Fatal(err)
+	}
+
+	response, err := http.ReadResponse(bufio.NewReader(connection), nil)
+	if err != nil {
+		_ = connection.Close()
+
+		t.Fatal(err)
+	}
+
+	if response.StatusCode != wantStatus {
+		_ = response.Body.Close()
+		_ = connection.Close()
+
+		t.Fatalf("Docker stream status = %d, want %d", response.StatusCode, wantStatus)
+	}
+
+	if readBody {
+		var first [1]byte
+		if _, err := io.ReadFull(response.Body, first[:]); err != nil {
+			_ = response.Body.Close()
+			_ = connection.Close()
+
+			t.Fatal(err)
+		}
+	}
+
+	_ = response.Body.Close()
+	_ = connection.Close()
+}
+
+func waitGuestProxyUsage(
+	t *testing.T,
+	vm *dockerVM,
+	baseline proxyProcessUsage,
+) {
+	t.Helper()
+
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		current := guestProxyProcessUsage(t, vm)
+		if current.fileDescriptors <= baseline.fileDescriptors &&
+			current.threads <= baseline.threads+1 {
+			return
+		}
+
+		select {
+		case <-timer.C:
+			t.Fatalf("guest proxy usage = %+v, want no growth beyond %+v", current, baseline)
+		case <-ticker.C:
+		}
+	}
+}
+
+func markerValue(t *testing.T, output, marker string) string {
+	t.Helper()
+
+	for line := range strings.Lines(output) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), marker); ok {
+			return value
+		}
+	}
+
+	t.Fatalf("guest output lacks marker %q:\n%s", marker, output)
+
+	return ""
 }
 
 type vmEnvironment struct {
@@ -345,30 +544,8 @@ func waitForDockerGuest(t *testing.T, vm *dockerVM) {
 	}
 }
 
-func ensureDockerVsock(t *testing.T, vm *dockerVM, workDir string) {
+func waitForDockerProxy(t *testing.T, vm *dockerVM) {
 	t.Helper()
-
-	// The test relay isolates this package from the guest proxy while keeping a real dockerd backend.
-	runGuestCommand(t, vm, "systemctl stop sbxr-docker-proxy.service 2>/dev/null || true")
-
-	root := moduleRoot(t)
-	relayPath := filepath.Join(workDir, "vsock-relay")
-	build := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-o", relayPath,
-		"./internal/local/dockerapi/testdata/vsockrelay")
-	build.Dir = root
-
-	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
-
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build guest vsock relay: %v; output:\n%s", err, output)
-	}
-
-	binary, err := os.ReadFile(relayPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	installGuestRelay(t, vm, binary)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -392,61 +569,14 @@ func ensureDockerVsock(t *testing.T, vm *dockerVM, workDir string) {
 
 		select {
 		case <-ctx.Done():
-			logOutput := runGuestCommand(t, vm, "cat /run/sbxr-dockerapi-test/vsock-relay.log")
-			t.Fatalf("wait for guest Docker vsock relay: %v; last error: %v; log:\n%s",
-				ctx.Err(), lastErr, logOutput)
+			t.Fatalf(
+				"wait for production guest Docker proxy: %v; last error: %v; console:\n%s",
+				ctx.Err(),
+				lastErr,
+				readVMConsole(t, vm),
+			)
 		case <-ticker.C:
 		}
-	}
-}
-
-func installGuestRelay(t *testing.T, vm *dockerVM, binary []byte) {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(t.Context(), vmCommandTimeout)
-	defer cancel()
-
-	shell, err := vm.client.OpenShell(ctx, guestapi.ShellResize{Rows: 40, Columns: 160})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = shell.Close() }()
-
-	prefix := "stty -echo\n" +
-		"set -eu\n" +
-		"install -d -m 0700 /run/sbxr-dockerapi-test\n" +
-		"base64 -d >/run/sbxr-dockerapi-test/vsock-relay\n"
-	if err := writeFull(shell, []byte(prefix)); err != nil {
-		t.Fatal(err)
-	}
-
-	encoded := base64.StdEncoding.EncodeToString(binary)
-	for len(encoded) > 0 {
-		lineLength := min(76, len(encoded))
-		if err := writeFull(shell, []byte(encoded[:lineLength]+"\n")); err != nil {
-			t.Fatal(err)
-		}
-
-		encoded = encoded[lineLength:]
-	}
-
-	suffix := "\x04" +
-		"chmod 0700 /run/sbxr-dockerapi-test/vsock-relay\n" +
-		"nohup /run/sbxr-dockerapi-test/vsock-relay >/run/sbxr-dockerapi-test/vsock-relay.log 2>&1 &\n" +
-		"echo __SBXR_DOCKERAPI_RELAY_STARTED__\n" +
-		"exit\n"
-	if err := writeFull(shell, []byte(suffix)); err != nil {
-		t.Fatal(err)
-	}
-
-	output, err := io.ReadAll(shell)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	text := strings.ReplaceAll(string(output), "\r", "")
-	if !strings.Contains(text, "__SBXR_DOCKERAPI_RELAY_STARTED__") {
-		t.Fatalf("guest relay installation did not finish:\n%s", text)
 	}
 }
 

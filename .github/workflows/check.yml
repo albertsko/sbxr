@@ -35,6 +35,8 @@ jobs:
           key: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go }}-${{ github.sha }}
           restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go }}-
       - run: mise run ci
+      - name: Exercise Linux Docker socket disconnect handling
+        run: go test -race -count=100 -run '^TestPeerReadClosedLinux$' ./internal/local/dockerapi
       - if: env.SAVE_CACHE == 'true' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run the real-VM Docker boot and network recovery gates"
+#MISE description="Run the real-VM Docker, network, proxy, and daemon recovery gates"
 #MISE alias="test:vm"
 set -euo pipefail
 
@@ -108,8 +108,22 @@ EOF
 	codesign --force --sign - --entitlements "$work/hypervisor.plist" "$work/sbxr"
 fi
 
-timeout 5m go vet -tags=vm ./internal/host/vmtest
-timeout 5m golangci-lint run --build-tags=vm ./internal/host/vmtest/...
+vm_packages=(
+	./internal/host/vmtest
+	./internal/local/dockerapi
+	./internal/host/guestproxytest
+	./internal/local/daemon
+)
+vm_lint_packages=(
+	./internal/host/vmtest/...
+	./internal/local/dockerapi/...
+	./internal/host/guestproxytest/...
+	./internal/local/daemon/...
+)
+vm_tests='^(TestDockerOnBoot|TestGuestPoweroffExitsVM|TestNetworkRecovery|TestPublishedPortReachesGuest|TestDockerEndpointRealVM|TestVMDockerPublishedPortLifecycle|TestInstalledUnitRecovery)$'
+
+timeout 5m go vet -tags=vm "${vm_packages[@]}"
+timeout 5m golangci-lint run --build-tags=vm "${vm_lint_packages[@]}"
 
 SBXR_VM_BINARY="$work/sbxr" \
 	SBXR_IMAGE_DIR="$image_dir" \
@@ -117,5 +131,5 @@ SBXR_VM_BINARY="$work/sbxr" \
 	SBXR_VM_ARTIFACT_DIR="$artifact_dir" \
 	CGO_ENABLED=0 \
 	timeout "$test_shell_timeout" go test -timeout "$test_timeout" -tags=vm \
-	-run '^(TestDockerOnBoot|TestGuestPoweroffExitsVM|TestNetworkRecovery|TestPublishedPortReachesGuest)$' -v ./internal/host/vmtest \
+	-p=1 -run "$vm_tests" -v "${vm_packages[@]}" \
 	2>&1 | tee "$artifact_dir/test.log"

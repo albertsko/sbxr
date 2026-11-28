@@ -4,7 +4,6 @@ package guestproxytest
 
 import (
 	"archive/tar"
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
@@ -12,9 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,12 +19,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/host/vmm"
-	"github.com/albertsko/sbxr/internal/local/dockerapi"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
@@ -52,7 +49,7 @@ func TestVMDockerPublishedPortLifecycle(t *testing.T) { //nolint:paralleltest //
 	}
 
 	relaySocket := filepath.Join(workDir, "endpoint.sock")
-	endpoint := startProductionDockerEndpoint(t, relaySocket, vm.dockerSocket)
+	startTestDockerRelay(t, relaySocket, vm.dockerSocket)
 	assertDockerHalfClose(t, relaySocket)
 
 	docker := testDockerCommand{
@@ -82,7 +79,7 @@ printf 'SBXR_RELEASED=%s\n' "$id"
 		"SBXR_RELEASED=",
 	)
 
-	testStreamedDockerWorkflows(t, docker, artifacts.buildDir, endpoint, vm.agent)
+	testStreamedDockerWorkflows(t, docker, artifacts.buildDir)
 
 	shutdownProxyVM(t, vm)
 	hostAPI.stop()
@@ -148,6 +145,17 @@ type testDockerCommand struct {
 	t      *testing.T
 	path   string
 	socket string
+}
+
+type testDockerRelay struct {
+	listener net.Listener
+	target   string
+	cancel   context.CancelFunc
+	done     chan error
+}
+
+type testRelayResult struct {
+	err error
 }
 
 func loadVMEnvironment(t *testing.T) vmEnvironment {
@@ -411,8 +419,6 @@ func testStreamedDockerWorkflows(
 	t *testing.T,
 	docker testDockerCommand,
 	buildDir string,
-	endpoint *dockerapi.Endpoint,
-	agent *guestclient.Client,
 ) {
 	t.Helper()
 
@@ -440,8 +446,6 @@ func testStreamedDockerWorkflows(
 	docker.run(nil, "exec", containerName, "/server", "mark")
 	docker.run(nil, "exec", containerName, "/server", "check")
 
-	testDisconnectedDockerStreams(t, docker.socket, endpoint, agent, containerName)
-
 	output := docker.run(
 		strings.NewReader("payload\n"),
 		"attach",
@@ -453,180 +457,6 @@ func testStreamedDockerWorkflows(
 	}
 
 	docker.run(nil, "rm", containerName)
-}
-
-func testDisconnectedDockerStreams(
-	t *testing.T,
-	socketPath string,
-	endpoint *dockerapi.Endpoint,
-	agent *guestclient.Client,
-	containerName string,
-) {
-	t.Helper()
-
-	baseline := guestProxyProcessUsage(t, agent)
-
-	streams := []struct {
-		name     string
-		request  string
-		status   int
-		readBody bool
-	}{
-		{
-			name: "logs follow",
-			request: "GET /containers/" + containerName +
-				"/logs?follow=1&stdout=1&stderr=1 HTTP/1.1\r\nHost: docker\r\n\r\n",
-			status:   http.StatusOK,
-			readBody: true,
-		},
-		{
-			name:     "events",
-			request:  "GET /events HTTP/1.1\r\nHost: docker\r\n\r\n",
-			status:   http.StatusOK,
-			readBody: false,
-		},
-		{
-			name: "attach",
-			request: "POST /containers/" + containerName +
-				"/attach?logs=0&stream=1&stdin=1&stdout=1&stderr=1 HTTP/1.1\r\n" +
-				"Host: docker\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n",
-			status:   http.StatusSwitchingProtocols,
-			readBody: false,
-		},
-	}
-
-	for _, stream := range streams {
-		t.Run(stream.name, func(t *testing.T) {
-			disconnectDockerStream(t, socketPath, stream.request, stream.status, stream.readBody)
-			waitDockerEndpointIdle(t, endpoint)
-			waitGuestProxyUsage(t, agent, baseline)
-		})
-	}
-}
-
-type proxyProcessUsage struct {
-	fileDescriptors int
-	threads         int
-}
-
-func guestProxyProcessUsage(t *testing.T, agent *guestclient.Client) proxyProcessUsage {
-	t.Helper()
-
-	output := runGuestShell(t, agent, `
-set -eu
-pid=$(systemctl show --property=MainPID --value sbxr-docker-proxy.service)
-test "$pid" -gt 1
-printf 'SBXR_PROXY_FDS=%s\n' "$(find "/proc/$pid/fd" -mindepth 1 -maxdepth 1 | wc -l)"
-printf 'SBXR_PROXY_THREADS=%s\n' "$(find "/proc/$pid/task" -mindepth 1 -maxdepth 1 | wc -l)"
-`)
-
-	fileDescriptors, err := strconv.Atoi(markerValue(t, output, "SBXR_PROXY_FDS="))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	threads, err := strconv.Atoi(markerValue(t, output, "SBXR_PROXY_THREADS="))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return proxyProcessUsage{fileDescriptors: fileDescriptors, threads: threads}
-}
-
-func disconnectDockerStream(
-	t *testing.T,
-	socketPath, request string,
-	wantStatus int,
-	readBody bool,
-) {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-
-	connection, err := (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := connection.SetDeadline(deadline); err != nil {
-			_ = connection.Close()
-			t.Fatal(err)
-		}
-	}
-
-	if _, err := io.WriteString(connection, request); err != nil {
-		_ = connection.Close()
-		t.Fatal(err)
-	}
-
-	response, err := http.ReadResponse(bufio.NewReader(connection), nil)
-	if err != nil {
-		_ = connection.Close()
-		t.Fatal(err)
-	}
-
-	if response.StatusCode != wantStatus {
-		_ = connection.Close()
-		t.Fatalf("Docker stream status = %d, want %d", response.StatusCode, wantStatus)
-	}
-
-	if readBody {
-		var first [1]byte
-		if _, err := io.ReadFull(response.Body, first[:]); err != nil {
-			_ = connection.Close()
-			t.Fatal(err)
-		}
-	}
-
-	if err := connection.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func waitDockerEndpointIdle(t *testing.T, endpoint *dockerapi.Endpoint) {
-	t.Helper()
-
-	timer := time.NewTimer(10 * time.Second)
-	defer timer.Stop()
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-
-	for endpoint.ActiveConnections() != 0 {
-		select {
-		case <-timer.C:
-			t.Fatalf("Docker endpoint still has %d active connection(s)", endpoint.ActiveConnections())
-		case <-ticker.C:
-		}
-	}
-}
-
-func waitGuestProxyUsage(
-	t *testing.T,
-	agent *guestclient.Client,
-	baseline proxyProcessUsage,
-) {
-	t.Helper()
-
-	timer := time.NewTimer(10 * time.Second)
-	defer timer.Stop()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		current := guestProxyProcessUsage(t, agent)
-		if current.fileDescriptors <= baseline.fileDescriptors &&
-			current.threads <= baseline.threads+1 {
-			return
-		}
-
-		select {
-		case <-timer.C:
-			t.Fatalf("guest proxy usage = %+v, want no growth beyond %+v", current, baseline)
-		case <-ticker.C:
-		}
-	}
 }
 
 func (docker testDockerCommand) run(stdin io.Reader, arguments ...string) string {
@@ -711,41 +541,34 @@ func createRootFSTar(t *testing.T, serverPath string) []byte {
 	return rootFS.Bytes()
 }
 
-func startProductionDockerEndpoint(
-	t *testing.T,
-	socketPath, target string,
-) *dockerapi.Endpoint {
+func startTestDockerRelay(t *testing.T, socketPath, target string) {
 	t.Helper()
 
-	endpoint, err := dockerapi.New(dockerapi.Options{
-		SocketPath: socketPath,
-		Dial: func(ctx context.Context) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", target)
-		},
-		Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
-	})
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socketPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
+	relay := &testDockerRelay{
+		listener: listener,
+		target:   target,
+		cancel:   cancel,
+		done:     make(chan error, 1),
+	}
+
 	go func() {
-		done <- endpoint.Serve(ctx)
+		relay.done <- relay.serve(ctx)
 	}()
 
 	t.Cleanup(func() {
-		cancel()
+		relay.cancel()
+		_ = relay.listener.Close()
 
-		if err := endpoint.Close(); err != nil {
-			t.Errorf("close production Docker endpoint: %v", err)
-		}
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			t.Errorf("serve production Docker endpoint: %v", err)
+		if err := <-relay.done; err != nil {
+			t.Errorf("Docker test relay: %v", err)
 		}
 	})
-
-	return endpoint
 }
 
 func assertDockerHalfClose(t *testing.T, socketPath string) {
@@ -792,6 +615,126 @@ func assertDockerHalfClose(t *testing.T, socketPath string) {
 	if !bytes.Contains(response, []byte("\r\n\r\nOK")) {
 		t.Fatalf("Docker ping response after client CloseWrite = %q, want OK", response)
 	}
+}
+
+func (relay *testDockerRelay) serve(ctx context.Context) error {
+	var connections sync.WaitGroup
+
+	var (
+		errorsMu sync.Mutex
+		serveErr error
+	)
+
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = relay.listener.Close()
+	})
+	defer stopClose()
+
+	for {
+		client, err := relay.listener.Accept()
+		if err != nil {
+			if ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+				errorsMu.Lock()
+				serveErr = errors.Join(serveErr, fmt.Errorf("accept Docker test connection: %w", err))
+				errorsMu.Unlock()
+			}
+
+			break
+		}
+
+		connections.Go(func() {
+			if err := relay.serveConnection(ctx, client); err != nil && ctx.Err() == nil {
+				errorsMu.Lock()
+				serveErr = errors.Join(serveErr, err)
+				errorsMu.Unlock()
+			}
+		})
+	}
+
+	connections.Wait()
+
+	return serveErr
+}
+
+func (relay *testDockerRelay) serveConnection(ctx context.Context, client net.Conn) error {
+	defer func() { _ = client.Close() }()
+
+	var dialer net.Dialer
+
+	backend, err := dialer.DialContext(ctx, "unix", relay.target)
+	if err != nil {
+		return fmt.Errorf("dial mapped Docker socket: %w", err)
+	}
+	defer func() { _ = backend.Close() }()
+
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = client.Close()
+		_ = backend.Close()
+	})
+	defer stopClose()
+
+	return relayTestDockerConnections(client, backend)
+}
+
+func relayTestDockerConnections(client, backend net.Conn) error {
+	results := make(chan testRelayResult, 2)
+
+	// Do not forward client CloseWrite: libkrun resets the mapped guest stream instead of half-closing it.
+	go copyTestDockerStream(results, "client to mapped socket", backend, client, false)
+	go copyTestDockerStream(results, "mapped socket to client", client, backend, true)
+
+	first := <-results
+	if first.err != nil {
+		_ = client.Close()
+		_ = backend.Close()
+	}
+
+	second := <-results
+
+	return errors.Join(first.err, second.err)
+}
+
+func copyTestDockerStream(
+	results chan<- testRelayResult,
+	direction string,
+	destination net.Conn,
+	source net.Conn,
+	closeDestinationWrite bool,
+) {
+	_, copyErr := io.Copy(destination, source)
+
+	var err error
+	if copyErr != nil &&
+		!errors.Is(copyErr, net.ErrClosed) &&
+		!errors.Is(copyErr, syscall.EPIPE) &&
+		!errors.Is(copyErr, syscall.ECONNRESET) {
+		err = fmt.Errorf("relay %s: %w", direction, copyErr)
+	}
+
+	if closeDestinationWrite {
+		closeErr := closeTestDockerWrite(destination)
+		if closeErr != nil &&
+			!errors.Is(closeErr, net.ErrClosed) &&
+			!errors.Is(closeErr, syscall.ENOTCONN) &&
+			!errors.Is(closeErr, syscall.EPIPE) {
+			err = errors.Join(err, fmt.Errorf("half-close %s: %w", direction, closeErr))
+		}
+	}
+
+	results <- testRelayResult{err: err}
+}
+
+func closeTestDockerWrite(conn net.Conn) error {
+	writer, ok := conn.(interface{ CloseWrite() error })
+	if !ok {
+		return errors.New("Docker test connection does not support CloseWrite")
+	}
+
+	if err := writer.CloseWrite(); err != nil {
+		return fmt.Errorf("close Docker test write side: %w", err)
+	}
+
+	return nil
 }
 
 func shortVMDirectory(t *testing.T) string {

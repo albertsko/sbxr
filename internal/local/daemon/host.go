@@ -684,8 +684,11 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 		return nil, fmt.Errorf("start port publisher: %w", err)
 	}
 
-	allow := []config.PortRange{}
-	var deny []config.PortRange
+	var (
+		allow = []config.PortRange{}
+		deny  []config.PortRange
+	)
+
 	if actor.effective != nil {
 		allow = actor.effective.Ports.Allow.Value
 		deny = actor.effective.Ports.Deny.Value
@@ -1115,6 +1118,7 @@ func (actor *host) detach() {
 	if network != nil {
 		_ = network.Close()
 	}
+
 	_ = closeAll(docker)
 }
 
