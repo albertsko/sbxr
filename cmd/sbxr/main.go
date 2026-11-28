@@ -6,8 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"runtime/debug"
+
+	"github.com/albertsko/sbxr/internal/logging"
 )
 
 // version is set by goreleaser through -ldflags.
@@ -23,8 +26,41 @@ const (
 )
 
 func main() {
+	// The CLI logs text to stderr. Logs never go to stdout.
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	crash := setupCrashFile(logger)
+
 	err := run(os.Args[1:], os.Stdout, os.Stderr)
-	os.Exit(exitCode(err, os.Stderr))
+	code := exitCode(err, os.Stderr)
+
+	if crash != nil {
+		err = removeEmptyCrashFile(crash)
+		if err != nil {
+			logger.Warn("crash file cleanup failed", logging.Err(err))
+		}
+	}
+
+	os.Exit(code)
+}
+
+// setupCrashFile returns nil when the crash file is unavailable, because the
+// CLI still works without it. Crashes then write only to stderr.
+func setupCrashFile(logger *slog.Logger) *os.File {
+	dir, err := crashDir()
+	if err != nil {
+		logger.Warn("crash file unavailable", logging.Err(err))
+
+		return nil
+	}
+
+	f, err := openCrashFile(dir)
+	if err != nil {
+		logger.Warn("crash file unavailable", logging.Err(err))
+
+		return nil
+	}
+
+	return f
 }
 
 func run(args []string, stdout, stderr io.Writer) error {
