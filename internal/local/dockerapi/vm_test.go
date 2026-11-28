@@ -1,0 +1,765 @@
+//go:build vm
+
+package dockerapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/vmm"
+	"github.com/albertsko/sbxr/internal/local/dockerctx"
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
+)
+
+const (
+	vmBootTimeout    = 8 * time.Minute
+	vmCommandTimeout = 8 * time.Minute
+	vmDataInit       = "sbxr.data_init=blank"
+	vmImageName      = "sbxr-dockerapi-vm:gate"
+	vmRunName        = "sbxr-dockerapi-vm-run"
+	vmLogsName       = "sbxr-dockerapi-vm-logs"
+	vmContainerName  = "sbxr-dockerapi-vm-test"
+	vmContextName    = "sbxr-dockerapi-vm"
+)
+
+func TestDockerEndpointRealVM(t *testing.T) { //nolint:paralleltest // One VM test owns the host virtualization resources.
+	environment := loadVMEnvironment(t)
+	workDir := shortVMWorkDir(t)
+	vm := startDockerVM(t, environment, workDir)
+	waitForDockerGuest(t, vm)
+	ensureDockerVsock(t, vm, workDir)
+
+	probeCtx, probeCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	probeErr := probeDockerHalfClose(probeCtx, vm.dockerSocket)
+
+	probeCancel()
+
+	if probeErr != nil {
+		t.Logf("libkrun host SHUT_WR reset the guest stream: %v", probeErr)
+	} else {
+		t.Log("libkrun host SHUT_WR preserved the guest read stream")
+	}
+
+	endpointPath := filepath.Join(workDir, "physical", "docker.sock")
+	targetPath := vm.dockerSocket
+
+	endpoint, err := New(Options{
+		SocketPath: endpointPath,
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			var dialer net.Dialer
+
+			return dialer.DialContext(ctx, unixNetwork, targetPath)
+		},
+		Logger: testLogger(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serveEndpoint(t, endpoint)
+
+	configDir := filepath.Join(workDir, "docker-config")
+
+	contextOptions := dockerctx.Options{
+		DockerConfigDir: configDir,
+		Name:            vmContextName,
+		Host:            "unix://" + endpointPath,
+	}
+	if err := dockerctx.Create(t.Context(), contextOptions); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := dockerctx.Remove(context.Background(), contextOptions); err != nil {
+			t.Errorf("remove Docker context: %v", err)
+		}
+	})
+
+	docker := dockerCommand{
+		t:         t,
+		path:      requiredExecutable(t, "docker"),
+		configDir: configDir,
+		context:   vmContextName,
+	}
+
+	info := docker.run(nil, "info", "--format", "{{.ServerVersion}}")
+	if strings.TrimSpace(info) == "" {
+		t.Fatal("docker info returned an empty server version")
+	}
+
+	buildDir := filepath.Join(workDir, "build")
+	buildWorkload(t, buildDir)
+	docker.run(nil, "build", "--network=none", "--tag", vmImageName, buildDir)
+	t.Cleanup(func() {
+		_ = docker.tryRun("image", "rm", "--force", vmImageName)
+	})
+
+	runOutput := docker.run(nil, "run", "--name", vmRunName, "--network=none", vmImageName, "oneshot")
+
+	t.Cleanup(func() {
+		_ = docker.tryRun("rm", "--force", vmRunName)
+	})
+
+	if strings.TrimSpace(runOutput) == "" {
+		runOutput = docker.run(nil, "logs", vmRunName)
+	}
+
+	if strings.TrimSpace(runOutput) != "SBXR_DOCKERAPI_RUN_OK" {
+		t.Fatalf("docker run output = %q, want SBXR_DOCKERAPI_RUN_OK", runOutput)
+	}
+
+	docker.run(nil, "rm", vmRunName)
+
+	docker.run(
+		nil,
+		"run",
+		"--detach",
+		"--interactive",
+		"--name",
+		vmContainerName,
+		"--network=none",
+		vmImageName,
+		"stream",
+	)
+	t.Cleanup(func() {
+		_ = docker.tryRun("rm", "--force", vmContainerName)
+	})
+
+	docker.run(nil, "exec", vmContainerName, "/workload", "mark")
+	docker.run(nil, "exec", vmContainerName, "/workload", "check")
+
+	docker.run(nil, "run", "--detach", "--name", vmLogsName, "--network=none", vmImageName, "logs")
+	t.Cleanup(func() {
+		_ = docker.tryRun("rm", "--force", vmLogsName)
+	})
+
+	logOutput := docker.run(nil, "logs", "--follow", vmLogsName)
+	if !strings.Contains(logOutput, "SBXR_DOCKERAPI_STREAM_READY") ||
+		!strings.Contains(logOutput, "SBXR_DOCKERAPI_LOGS_FOLLOW") {
+		t.Fatalf("docker logs --follow output = %q, want both log markers", logOutput)
+	}
+
+	docker.run(nil, "rm", vmLogsName)
+
+	attachOutput := docker.run(strings.NewReader("payload\n"), "attach", "--sig-proxy=false", vmContainerName)
+	if !strings.Contains(attachOutput, "SBXR_DOCKERAPI_ATTACH:payload") {
+		t.Fatalf("docker attach output = %q, want attach marker", attachOutput)
+	}
+
+	docker.run(nil, "rm", vmContainerName)
+	waitForActiveConnections(t, endpoint, 0)
+}
+
+type vmEnvironment struct {
+	vmBinary    string
+	imageDir    string
+	libDir      string
+	artifactDir string
+}
+
+type vmProcessResult struct {
+	output []byte
+	err    error
+}
+
+type dockerVM struct {
+	t            *testing.T
+	client       *guestclient.Client
+	dockerSocket string
+	command      *exec.Cmd
+	done         chan vmProcessResult
+	consolePath  string
+	finished     bool
+}
+
+type dockerCommand struct {
+	t         *testing.T
+	path      string
+	configDir string
+	context   string
+}
+
+func loadVMEnvironment(t *testing.T) vmEnvironment {
+	t.Helper()
+
+	environment := vmEnvironment{
+		vmBinary:    requiredVMPath(t, "SBXR_VM_BINARY"),
+		imageDir:    requiredVMPath(t, "SBXR_IMAGE_DIR"),
+		libDir:      requiredVMPath(t, "SBXR_LIB_DIR"),
+		artifactDir: requiredVMPath(t, "SBXR_VM_ARTIFACT_DIR"),
+	}
+
+	if err := os.MkdirAll(environment.artifactDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	return environment
+}
+
+func startDockerVM(t *testing.T, environment vmEnvironment, workDir string) *dockerVM {
+	t.Helper()
+
+	runDir := filepath.Join(workDir, "vm")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	dataPath := filepath.Join(workDir, "data.ext4")
+	createVMDataDisk(t, dataPath)
+
+	consolePath := filepath.Join(environment.artifactDir, "dockerapi-serial.log")
+	agentSocket := filepath.Join(runDir, guestapi.AgentSocketName)
+	dockerSocket := filepath.Join(runDir, guestapi.DockerSocketName)
+	config := vmm.Config{
+		LibDir:       environment.libDir,
+		Kernel:       filepath.Join(environment.imageDir, "kernel"),
+		KernelFormat: vmKernelFormat(),
+		Initramfs:    filepath.Join(environment.imageDir, "initramfs.cpio"),
+		Cmdline:      vmDataInit,
+		CPUs:         2,
+		MemoryMiB:    2048,
+		Disks: []vmm.Disk{
+			{ID: vmm.RootBlockID, Path: filepath.Join(environment.imageDir, "root.ext4"), ReadOnly: true},
+			{ID: vmm.DataBlockID, Path: dataPath, ReadOnly: false},
+		},
+		NetFD: -1,
+		MAC:   "",
+		VsockPorts: []vmm.VsockPort{
+			{Port: guestapi.AgentPort, Path: agentSocket, Listen: true},
+			{Port: guestapi.DockerPort, Path: dockerSocket, Listen: true},
+		},
+		ConsolePath: consolePath,
+	}
+
+	configData, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	configPath := filepath.Join(runDir, "config.json")
+	if err := os.WriteFile(configPath, configData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	command := exec.CommandContext(t.Context(), environment.vmBinary, "__vm", configPath)
+
+	var output bytes.Buffer
+
+	command.Stdout = &output
+	command.Stderr = &output
+
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	vm := &dockerVM{
+		t:            t,
+		client:       guestclient.New(agentSocket),
+		dockerSocket: dockerSocket,
+		command:      command,
+		done:         make(chan vmProcessResult, 1),
+		consolePath:  consolePath,
+		finished:     false,
+	}
+
+	go func() {
+		err := command.Wait()
+		vm.done <- vmProcessResult{output: append([]byte(nil), output.Bytes()...), err: err}
+	}()
+
+	t.Cleanup(func() {
+		if vm.finished {
+			return
+		}
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		if err := vm.client.Shutdown(shutdownCtx); err != nil {
+			_ = command.Process.Kill()
+		}
+
+		select {
+		case <-vm.done:
+			vm.finished = true
+		case <-shutdownCtx.Done():
+			_ = command.Process.Kill()
+
+			<-vm.done
+			vm.finished = true
+		}
+	})
+
+	return vm
+}
+
+func waitForDockerGuest(t *testing.T, vm *dockerVM) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), vmBootTimeout)
+	defer cancel()
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	var lastErr error
+
+	for {
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, time.Second)
+		info, err := vm.client.Info(attemptCtx)
+
+		attemptCancel()
+
+		if err == nil && info.DockerReady {
+			return
+		}
+
+		lastErr = err
+
+		select {
+		case result := <-vm.done:
+			vm.finished = true
+			t.Fatalf("VM exited before Docker readiness: %v; output: %s; console:\n%s",
+				result.err, result.output, readVMConsole(t, vm))
+		case <-ctx.Done():
+			t.Fatalf("wait for guest Docker readiness: %v; last error: %v; console:\n%s",
+				ctx.Err(), lastErr, readVMConsole(t, vm))
+		case <-ticker.C:
+		}
+	}
+}
+
+func ensureDockerVsock(t *testing.T, vm *dockerVM, workDir string) {
+	t.Helper()
+
+	// The test relay isolates this package from the guest proxy while keeping a real dockerd backend.
+	runGuestCommand(t, vm, "systemctl stop sbxr-docker-proxy.service 2>/dev/null || true")
+
+	root := moduleRoot(t)
+	relayPath := filepath.Join(workDir, "vsock-relay")
+	build := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-o", relayPath,
+		"./internal/local/dockerapi/testdata/vsockrelay")
+	build.Dir = root
+
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build guest vsock relay: %v; output:\n%s", err, output)
+	}
+
+	binary, err := os.ReadFile(relayPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	installGuestRelay(t, vm, binary)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	var lastErr error
+
+	for {
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		err := pingDockerSocket(attemptCtx, vm.dockerSocket)
+
+		attemptCancel()
+
+		if err == nil {
+			return
+		}
+
+		lastErr = err
+
+		select {
+		case <-ctx.Done():
+			logOutput := runGuestCommand(t, vm, "cat /run/sbxr-dockerapi-test/vsock-relay.log")
+			t.Fatalf("wait for guest Docker vsock relay: %v; last error: %v; log:\n%s",
+				ctx.Err(), lastErr, logOutput)
+		case <-ticker.C:
+		}
+	}
+}
+
+func installGuestRelay(t *testing.T, vm *dockerVM, binary []byte) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), vmCommandTimeout)
+	defer cancel()
+
+	shell, err := vm.client.OpenShell(ctx, guestapi.ShellResize{Rows: 40, Columns: 160})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shell.Close() }()
+
+	prefix := "stty -echo\n" +
+		"set -eu\n" +
+		"install -d -m 0700 /run/sbxr-dockerapi-test\n" +
+		"base64 -d >/run/sbxr-dockerapi-test/vsock-relay\n"
+	if err := writeFull(shell, []byte(prefix)); err != nil {
+		t.Fatal(err)
+	}
+
+	encoded := base64.StdEncoding.EncodeToString(binary)
+	for len(encoded) > 0 {
+		lineLength := min(76, len(encoded))
+		if err := writeFull(shell, []byte(encoded[:lineLength]+"\n")); err != nil {
+			t.Fatal(err)
+		}
+
+		encoded = encoded[lineLength:]
+	}
+
+	suffix := "\x04" +
+		"chmod 0700 /run/sbxr-dockerapi-test/vsock-relay\n" +
+		"nohup /run/sbxr-dockerapi-test/vsock-relay >/run/sbxr-dockerapi-test/vsock-relay.log 2>&1 &\n" +
+		"echo __SBXR_DOCKERAPI_RELAY_STARTED__\n" +
+		"exit\n"
+	if err := writeFull(shell, []byte(suffix)); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := io.ReadAll(shell)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := strings.ReplaceAll(string(output), "\r", "")
+	if !strings.Contains(text, "__SBXR_DOCKERAPI_RELAY_STARTED__") {
+		t.Fatalf("guest relay installation did not finish:\n%s", text)
+	}
+}
+
+func pingDockerSocket(ctx context.Context, socketPath string) error {
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+
+			return dialer.DialContext(ctx, unixNetwork, socketPath)
+		},
+	}
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{Transport: transport}
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/_ping", nil)
+	if err != nil {
+		return fmt.Errorf("create Docker ping request: %w", err)
+	}
+
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("send Docker ping request: %w", err)
+	}
+	defer response.Body.Close()
+
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return fmt.Errorf("read Docker ping response: %w", err)
+	}
+
+	if response.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "OK" {
+		return fmt.Errorf("Docker ping returned %d %q", response.StatusCode, body)
+	}
+
+	return nil
+}
+
+func probeDockerHalfClose(ctx context.Context, socketPath string) error {
+	var dialer net.Dialer
+
+	connection, err := dialer.DialContext(ctx, unixNetwork, socketPath)
+	if err != nil {
+		return fmt.Errorf("dial Docker socket: %w", err)
+	}
+	defer func() { _ = connection.Close() }()
+
+	deadline, ok := ctx.Deadline()
+	if ok {
+		if err := connection.SetDeadline(deadline); err != nil {
+			return fmt.Errorf("set Docker socket deadline: %w", err)
+		}
+	}
+
+	if _, err := io.WriteString(
+		connection,
+		"GET /_ping HTTP/1.1\r\nHost: docker\r\nConnection: close\r\n\r\n",
+	); err != nil {
+		return fmt.Errorf("write Docker ping request: %w", err)
+	}
+
+	writer, ok := connection.(interface{ CloseWrite() error })
+	if !ok {
+		return errors.New("Docker socket does not support CloseWrite")
+	}
+
+	if err := writer.CloseWrite(); err != nil {
+		return fmt.Errorf("half-close Docker socket: %w", err)
+	}
+
+	response, err := io.ReadAll(connection)
+	if err != nil {
+		return fmt.Errorf("read Docker ping response: %w", err)
+	}
+
+	if !bytes.Contains(response, []byte("\r\n\r\nOK")) {
+		return fmt.Errorf("Docker ping response after SHUT_WR = %q", response)
+	}
+
+	return nil
+}
+
+func buildWorkload(t *testing.T, buildDir string) {
+	t.Helper()
+
+	if err := os.MkdirAll(buildDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	workloadPath := filepath.Join(buildDir, "workload")
+	build := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-o", workloadPath,
+		"./internal/local/dockerapi/testdata/workload")
+	build.Dir = moduleRoot(t)
+
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build Docker workload: %v; output:\n%s", err, output)
+	}
+
+	dockerfile := []byte("FROM scratch\nCOPY workload /workload\nENTRYPOINT [\"/workload\"]\n")
+	if err := os.WriteFile(filepath.Join(buildDir, "Dockerfile"), dockerfile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (docker dockerCommand) run(stdin io.Reader, arguments ...string) string {
+	docker.t.Helper()
+
+	ctx, cancel := context.WithTimeout(docker.t.Context(), vmCommandTimeout)
+	defer cancel()
+
+	output, err := docker.execute(ctx, stdin, arguments...)
+	if err != nil {
+		docker.t.Fatalf("docker %s: %v; output:\n%s", strings.Join(arguments, " "), err, output)
+	}
+
+	return string(output)
+}
+
+func (docker dockerCommand) tryRun(arguments ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	_, err := docker.execute(ctx, nil, arguments...)
+
+	return err
+}
+
+func (docker dockerCommand) execute(ctx context.Context, stdin io.Reader, arguments ...string) ([]byte, error) {
+	allArguments := append([]string{"--config", docker.configDir, "--context", docker.context}, arguments...)
+	command := exec.CommandContext(ctx, docker.path, allArguments...)
+	command.Stdin = stdin
+
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return output, fmt.Errorf("run Docker CLI: %w", err)
+	}
+
+	return output, nil
+}
+
+func runGuestCommand(t *testing.T, vm *dockerVM, command string) string {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), vmCommandTimeout)
+	defer cancel()
+
+	shell, err := vm.client.OpenShell(ctx, guestapi.ShellResize{Rows: 40, Columns: 160})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = shell.Close() }()
+
+	const (
+		beginMarker  = "__SBXR_DOCKERAPI_BEGIN__"
+		statusMarker = "__SBXR_DOCKERAPI_STATUS__"
+	)
+
+	script := "stty -echo\nprintf '\\n" + beginMarker + "\\n'\n/bin/bash -c " + shellQuote(command) +
+		"\nstatus=$?\nprintf '\\n" + statusMarker + "%d\\n' \"$status\"\nexit\n"
+	if err := writeFull(shell, []byte(script)); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := io.ReadAll(shell)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text := strings.ReplaceAll(string(output), "\r", "")
+
+	statusAt := strings.LastIndex(text, statusMarker)
+	if statusAt < 0 {
+		t.Fatalf("guest shell output lacks status marker:\n%s", text)
+	}
+
+	begin := strings.LastIndex(text[:statusAt], beginMarker)
+	if begin < 0 {
+		t.Fatalf("guest shell output lacks begin marker:\n%s", text)
+	}
+
+	statusText := strings.TrimSpace(strings.SplitN(text[statusAt+len(statusMarker):], "\n", 2)[0])
+
+	status, err := strconv.Atoi(statusText)
+	if err != nil {
+		t.Fatalf("parse guest command status %q: %v", statusText, err)
+	}
+
+	body := strings.TrimSpace(text[begin+len(beginMarker) : statusAt])
+	if status != 0 {
+		t.Fatalf("guest command exited %d; output:\n%s", status, body)
+	}
+
+	return body
+}
+
+func writeFull(writer io.Writer, data []byte) error {
+	for len(data) > 0 {
+		written, err := writer.Write(data)
+		if err != nil {
+			return fmt.Errorf("write guest shell: %w", err)
+		}
+
+		data = data[written:]
+	}
+
+	return nil
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+func createVMDataDisk(t *testing.T, path string) {
+	t.Helper()
+
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := file.Truncate(8 << 30); err != nil {
+		_ = file.Close()
+
+		t.Fatal(err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requiredVMPath(t *testing.T, name string) string {
+	t.Helper()
+
+	value := os.Getenv(name)
+	if value == "" {
+		t.Fatalf("%s is required by the real-VM test", name)
+	}
+
+	path, err := filepath.Abs(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+func requiredExecutable(t *testing.T, name string) string {
+	t.Helper()
+
+	path, err := exec.LookPath(name)
+	if err != nil {
+		t.Fatalf("%s is required by the real-VM test: %v", name, err)
+	}
+
+	return path
+}
+
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+
+	workingDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := filepath.Abs(filepath.Join(workingDir, "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return root
+}
+
+func shortVMWorkDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("", "sbxr-davm-") //nolint:usetesting // t.TempDir can exceed the macOS Unix socket limit.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove VM test directory: %v", err)
+		}
+	})
+
+	return dir
+}
+
+func vmKernelFormat() int {
+	if runtime.GOARCH == "arm64" {
+		return 0
+	}
+
+	return 1
+}
+
+func readVMConsole(t *testing.T, vm *dockerVM) string {
+	t.Helper()
+
+	console, err := os.ReadFile(vm.consolePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+
+	if err != nil {
+		t.Fatalf("read VM console: %v", err)
+	}
+
+	return string(console)
+}
