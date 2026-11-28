@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os/exec"
+	"runtime"
 
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
@@ -113,11 +114,22 @@ func (s *Server) shutdown(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, s.config.InformationWait)
 	defer cancel()
 
+	action := systemdShutdownAction(runtime.GOARCH)
+
 	// #nosec G204 -- Systemctl is trusted startup configuration, never protocol input.
-	command := exec.CommandContext(ctx, s.config.Systemctl, "--no-block", "poweroff")
+	command := exec.CommandContext(ctx, s.config.Systemctl, "--no-block", action)
 	if output, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("request systemd poweroff: %w: %s", err, output)
+		return fmt.Errorf("request systemd %s: %w: %s", action, err, output)
 	}
 
 	return nil
+}
+
+func systemdShutdownAction(goarch string) string {
+	if goarch == "amd64" {
+		// libkrun's x86 machine has an i8042 reset device but no ACPI power-off device.
+		return "reboot"
+	}
+
+	return "poweroff"
 }

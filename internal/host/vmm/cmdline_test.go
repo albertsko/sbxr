@@ -4,7 +4,7 @@ import "testing"
 
 const requiredCmdline = "console=hvc0 rdinit=/init panic=-1"
 
-func TestBuildCmdline(t *testing.T) {
+func TestBuildCmdlineArm64(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -68,13 +68,56 @@ func TestBuildCmdline(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := BuildCmdline(tt.extra)
+			got, err := buildCmdline(tt.extra, "arm64")
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("BuildCmdline(%q) error = %v, wantErr %t", tt.extra, err, tt.wantErr)
+				t.Fatalf("buildCmdline(%q, arm64) error = %v, wantErr %t", tt.extra, err, tt.wantErr)
 			}
 
 			if got != tt.want {
-				t.Errorf("BuildCmdline(%q) = %q, want %q", tt.extra, got, tt.want)
+				t.Errorf("buildCmdline(%q, arm64) = %q, want %q", tt.extra, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuildCmdlineAMD64(t *testing.T) {
+	t.Parallel()
+
+	const required = requiredCmdline + " reboot=k"
+
+	tests := []struct {
+		name    string
+		extra   string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "required only",
+			want: required,
+		},
+		{
+			name:  "identical reboot argument is deduplicated",
+			extra: "reboot=k",
+			want:  required,
+		},
+		{
+			name:    "reboot conflict",
+			extra:   "reboot=acpi",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := buildCmdline(tt.extra, "amd64")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("buildCmdline(%q, amd64) error = %v, wantErr %t", tt.extra, err, tt.wantErr)
+			}
+
+			if got != tt.want {
+				t.Errorf("buildCmdline(%q, amd64) = %q, want %q", tt.extra, got, tt.want)
 			}
 		})
 	}

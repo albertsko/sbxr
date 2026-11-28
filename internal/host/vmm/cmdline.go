@@ -3,6 +3,7 @@ package vmm
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 )
 
@@ -11,7 +12,7 @@ type kernelArgument struct {
 	value string
 }
 
-var requiredKernelArguments = []string{
+var baseRequiredKernelArguments = []string{
 	"console=hvc0",
 	"rdinit=/init",
 	"panic=-1",
@@ -19,10 +20,16 @@ var requiredKernelArguments = []string{
 
 // BuildCmdline adds the required image boot arguments to extra.
 func BuildCmdline(extra string) (string, error) {
+	return buildCmdline(extra, runtime.GOARCH)
+}
+
+func buildCmdline(extra, goarch string) (string, error) {
 	arguments, err := parseKernelArguments(extra)
 	if err != nil {
 		return "", err
 	}
+
+	requiredKernelArguments := requiredKernelArguments(goarch)
 
 	required := make(map[string]string, len(requiredKernelArguments))
 	for _, argument := range requiredKernelArguments {
@@ -48,6 +55,16 @@ func BuildCmdline(extra string) (string, error) {
 	}
 
 	return strings.Join(filtered, " "), nil
+}
+
+func requiredKernelArguments(goarch string) []string {
+	arguments := append([]string(nil), baseRequiredKernelArguments...)
+	if goarch == "amd64" {
+		// libkrun's x86 machine exits on its i8042 reset device, not ACPI power-off.
+		arguments = append(arguments, "reboot=k")
+	}
+
+	return arguments
 }
 
 func parseKernelArguments(cmdline string) ([]kernelArgument, error) {
