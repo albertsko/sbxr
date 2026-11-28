@@ -11,8 +11,10 @@ import (
 	"sync"
 
 	networkstack "github.com/albertsko/sbxr/internal/host/network/stack"
+	"github.com/albertsko/sbxr/internal/local/config"
 	"github.com/albertsko/sbxr/internal/logging"
 	"github.com/albertsko/sbxr/internal/proto/api"
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
 // DockerEndpointOptions configures the daemon-owned physical Docker endpoint.
@@ -35,13 +37,19 @@ type HostServerOptions struct {
 	Name       string
 	SocketPath string
 	Stack      *networkstack.Stack
+	Publisher  Publisher
 	Logger     *slog.Logger
 }
 
 // Publisher is the daemon-facing surface of a physical port publisher.
 type Publisher interface {
 	io.Closer
+	Admit(context.Context, string, []guestapi.PortRequest) ([]guestapi.AdmittedPort, error)
+	Commit(string, string) error
+	Abort(string)
+	Release(string)
 	Ports() []api.PublishedPort
+	SetPolicy([]config.PortRange, []config.PortRange) error
 }
 
 // Hooks are integration points owned by the Docker endpoint and publish lanes.
@@ -91,6 +99,26 @@ func (emptyPublisher) Close() error {
 
 func (emptyPublisher) Ports() []api.PublishedPort {
 	return []api.PublishedPort{}
+}
+
+func (emptyPublisher) Admit(
+	context.Context,
+	string,
+	[]guestapi.PortRequest,
+) ([]guestapi.AdmittedPort, error) {
+	return nil, errors.New("port publisher is unavailable")
+}
+
+func (emptyPublisher) Commit(string, string) error {
+	return errors.New("port publisher is unavailable")
+}
+
+func (emptyPublisher) Abort(string) {}
+
+func (emptyPublisher) Release(string) {}
+
+func (emptyPublisher) SetPolicy([]config.PortRange, []config.PortRange) error {
+	return nil
 }
 
 type socketService struct {

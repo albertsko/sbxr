@@ -23,6 +23,7 @@ func TestHostStatusGolden(t *testing.T) {
 			HostPort:      8080,
 			ContainerPort: 80,
 			ContainerID:   "0123456789ab",
+			IPv6:          true,
 		}},
 		Processes: []api.VMProcess{{
 			Name:                "vm",

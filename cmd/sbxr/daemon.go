@@ -54,7 +54,7 @@ func runDaemon(args []string, stderr io.Writer) error {
 		Version:        buildVersion(),
 		Image:          image,
 		Logger:         logger,
-		Hooks:          daemon.Hooks{},
+		Hooks:          daemonHooks(),
 		ReloadInterval: 0,
 		RestartBackoff: 0,
 		StopTimeout:    0,

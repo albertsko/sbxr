@@ -1,0 +1,182 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sync"
+
+	"github.com/albertsko/sbxr/internal/host/hostapi"
+	"github.com/albertsko/sbxr/internal/host/network/publish"
+	"github.com/albertsko/sbxr/internal/local/config"
+	"github.com/albertsko/sbxr/internal/local/daemon"
+	"github.com/albertsko/sbxr/internal/local/dockerapi"
+	"github.com/albertsko/sbxr/internal/local/dockerctx"
+	"github.com/albertsko/sbxr/internal/logging"
+)
+
+type servingCloser interface {
+	io.Closer
+	Serve(context.Context) error
+}
+
+type runningService struct {
+	service servingCloser
+	done    chan struct{}
+
+	mu       sync.Mutex
+	serveErr error
+}
+
+type daemonPublisher struct {
+	*publish.Publisher
+}
+
+func daemonHooks() daemon.Hooks {
+	return daemon.Hooks{
+		StartDockerEndpoint: startDockerEndpoint,
+		StartPublisher:      startPublisher,
+		StartHostServer:     startHostServer,
+		CreateDockerContext: createDockerContext,
+		RemoveDockerContext: removeDockerContext,
+	}
+}
+
+func startDockerEndpoint(ctx context.Context, opts daemon.DockerEndpointOptions) (io.Closer, error) {
+	endpoint, err := dockerapi.New(dockerapi.Options{
+		SocketPath: opts.SocketPath,
+		Dial:       opts.Dial,
+		Logger:     opts.Logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return serveInBackground(ctx, endpoint, opts.Logger, "Docker endpoint"), nil
+}
+
+func startPublisher(
+	_ context.Context,
+	opts daemon.PublisherOptions,
+) (daemon.Publisher, error) {
+	return &daemonPublisher{Publisher: publish.New(publish.Options{
+		Allow:            nil,
+		Deny:             nil,
+		DialGuest:        opts.Stack.DialGuest,
+		Logger:           opts.Logger,
+		AdmissionTimeout: 0,
+		GuestDialTimeout: 0,
+		UDPIdleTimeout:   0,
+		MaxUDPSessions:   0,
+	})}, nil
+}
+
+func startHostServer(ctx context.Context, opts daemon.HostServerOptions) (io.Closer, error) {
+	server, err := hostapi.New(hostapi.Options{
+		SocketPath:               opts.SocketPath,
+		Publisher:                opts.Publisher,
+		Logger:                   opts.Logger,
+		MaxConnections:           0,
+		MaxRequestsPerConnection: 0,
+		IOTimeout:                0,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return serveInBackground(ctx, server, opts.Logger, "guest host API"), nil
+}
+
+func createDockerContext(ctx context.Context, name, host string) error {
+	return dockerctx.Create(ctx, dockerctx.Options{
+		DockerConfigDir: "",
+		Name:            "sbxr-" + name,
+		Host:            host,
+	})
+}
+
+func removeDockerContext(ctx context.Context, name string) error {
+	return dockerctx.Remove(ctx, dockerctx.Options{
+		DockerConfigDir: "",
+		Name:            "sbxr-" + name,
+		Host:            "",
+	})
+}
+
+func (publisher *daemonPublisher) SetPolicy(
+	allowConfig, denyConfig []config.PortRange,
+) error {
+	allow, err := parsePortRanges(allowConfig)
+	if err != nil {
+		return fmt.Errorf("parse allowed port ranges: %w", err)
+	}
+
+	deny, err := parsePortRanges(denyConfig)
+	if err != nil {
+		return fmt.Errorf("parse denied port ranges: %w", err)
+	}
+
+	publisher.Publisher.SetPolicy(allow, deny)
+
+	return nil
+}
+
+func parsePortRanges(configured []config.PortRange) ([]publish.PortRange, error) {
+	ranges := make([]publish.PortRange, 0, len(configured))
+	for _, configuredRange := range configured {
+		portRange, err := publish.ParsePortRange(string(configuredRange))
+		if err != nil {
+			return nil, err
+		}
+
+		ranges = append(ranges, portRange)
+	}
+
+	return ranges, nil
+}
+
+func serveInBackground(
+	ctx context.Context,
+	service servingCloser,
+	logger *slog.Logger,
+	name string,
+) *runningService {
+	running := &runningService{
+		service:  service,
+		done:     make(chan struct{}),
+		mu:       sync.Mutex{},
+		serveErr: nil,
+	}
+
+	go func() {
+		defer close(running.done)
+
+		err := service.Serve(ctx)
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.ErrClosedPipe) {
+			logger.ErrorContext(context.WithoutCancel(ctx), name+" stopped", logging.Err(err))
+		}
+
+		running.mu.Lock()
+		running.serveErr = err
+		running.mu.Unlock()
+	}()
+
+	return running
+}
+
+func (service *runningService) Close() error {
+	closeErr := service.service.Close()
+	<-service.done
+
+	service.mu.Lock()
+	serveErr := service.serveErr
+	service.mu.Unlock()
+
+	if errors.Is(serveErr, context.Canceled) {
+		serveErr = nil
+	}
+
+	return errors.Join(closeErr, serveErr)
+}

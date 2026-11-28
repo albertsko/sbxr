@@ -215,6 +215,10 @@ func (actor *host) applyConfig(effective config.EffectiveHost) error {
 	pendingRestart := actor.effective != nil && restartFingerprint(*actor.effective) != restartFingerprint(effective)
 
 	if actor.network != nil {
+		if err := actor.network.publisher.SetPolicy(effective.Ports.Allow.Value, effective.Ports.Deny.Value); err != nil {
+			return fmt.Errorf("apply published port policy: %w", err)
+		}
+
 		if err := actor.network.dialer.SetPolicy(effective); err != nil {
 			return err
 		}
@@ -626,9 +630,7 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 		return nil, fmt.Errorf("attach host VM network descriptor: %w", err)
 	}
 
-	dialer := newPolicyDialer(actor.daemon.loopback, func(port uint16) bool {
-		return actor.daemon.publishedByOtherHost(actor.name, port)
-	})
+	dialer := newPolicyDialer(actor.daemon.loopback, actor.daemon.isPublishedPort)
 
 	hostStack, err := networkstack.New(ctx, networkstack.Options{
 		Link:            endpoint,
@@ -655,10 +657,25 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 		return nil, fmt.Errorf("start port publisher: %w", err)
 	}
 
+	allow := []config.PortRange{}
+	var deny []config.PortRange
+	if actor.effective != nil {
+		allow = actor.effective.Ports.Allow.Value
+		deny = actor.effective.Ports.Deny.Value
+	}
+
+	if err := publisher.SetPolicy(allow, deny); err != nil {
+		_ = publisher.Close()
+		hostStack.Close()
+
+		return nil, fmt.Errorf("apply published port policy: %w", err)
+	}
+
 	hostServer, err := actor.daemon.hooks.StartHostServer(ctx, HostServerOptions{
 		Name:       actor.name,
 		SocketPath: actor.hostSocket(),
 		Stack:      hostStack,
+		Publisher:  publisher,
 		Logger:     actor.logger,
 	})
 	if err != nil {
@@ -1032,30 +1049,46 @@ func (actor *host) dialDocker(ctx context.Context) (net.Conn, error) {
 
 func (actor *host) close() error {
 	actor.mu.Lock()
-	defer actor.mu.Unlock()
-
 	if actor.closed {
+		actor.mu.Unlock()
 		return nil
 	}
 
 	actor.closed = true
 	actor.cancel()
+	network := actor.network
+	actor.network = nil
+	docker := actor.docker
+	actor.docker = nil
+	actor.mu.Unlock()
 
-	return errors.Join(actor.closeNetworkLocked(), closeAll(actor.docker))
+	var networkErr error
+	if network != nil {
+		networkErr = network.Close()
+	}
+
+	return errors.Join(networkErr, closeAll(docker))
 }
 
 func (actor *host) detach() {
 	actor.mu.Lock()
-	defer actor.mu.Unlock()
-
 	if actor.closed {
+		actor.mu.Unlock()
 		return
 	}
 
 	actor.closed = true
 	actor.cancel()
-	_ = actor.closeNetworkLocked()
-	_ = closeAll(actor.docker)
+	network := actor.network
+	actor.network = nil
+	docker := actor.docker
+	actor.docker = nil
+	actor.mu.Unlock()
+
+	if network != nil {
+		_ = network.Close()
+	}
+	_ = closeAll(docker)
 }
 
 func (actor *host) keeperSocket() string {

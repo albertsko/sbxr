@@ -34,17 +34,25 @@ const (
 // Options configures a Server.
 type Options struct {
 	SocketPath               string
-	Publisher                *publish.Publisher
+	Publisher                Publisher
 	Logger                   *slog.Logger
 	MaxConnections           int
 	MaxRequestsPerConnection int
 	IOTimeout                time.Duration
 }
 
+// Publisher is the port-admission surface used by the guest host API.
+type Publisher interface {
+	Admit(context.Context, string, []guestapi.PortRequest) ([]guestapi.AdmittedPort, error)
+	Commit(string, string) error
+	Abort(string)
+	Release(string)
+}
+
 // Server owns one host.sock listener.
 type Server struct {
 	socketPath     string
-	publisher      *publish.Publisher
+	publisher      Publisher
 	logger         *slog.Logger
 	listener       net.Listener
 	maxConnections int

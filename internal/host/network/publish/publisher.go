@@ -357,6 +357,7 @@ func (p *Publisher) Ports() []api.PublishedPort {
 			HostPort:      binding.HostPort,
 			ContainerPort: binding.ContainerPort,
 			ContainerID:   binding.ContainerID,
+			IPv6:          binding.IPv6,
 		})
 	}
 

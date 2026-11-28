@@ -1,1 +1,1 @@
-{"host":{"name":"dev","state":"running","config_status":"pending_restart","published_ports":[{"protocol":"tcp","host_port":8080,"container_port":80,"container_id":"0123456789ab"}],"processes":[{"name":"vm","pid":4321,"resident_memory_bytes":134217728}]}}
+{"host":{"name":"dev","state":"running","config_status":"pending_restart","published_ports":[{"protocol":"tcp","host_port":8080,"container_port":80,"container_id":"0123456789ab","ipv6":true}],"processes":[{"name":"vm","pid":4321,"resident_memory_bytes":134217728}]}}

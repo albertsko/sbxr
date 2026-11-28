@@ -147,6 +147,7 @@ type PublishedPort struct {
 	HostPort      uint16 `json:"host_port"`
 	ContainerPort uint16 `json:"container_port"`
 	ContainerID   string `json:"container_id"`
+	IPv6          bool   `json:"ipv6"`
 }
 
 // VMProcess is one physical-host process that belongs to a host VM.

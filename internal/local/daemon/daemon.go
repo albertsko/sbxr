@@ -443,14 +443,12 @@ func (daemon *Daemon) detachAll() {
 	}
 }
 
-func (daemon *Daemon) publishedByOtherHost(name string, port uint16) bool {
+func (daemon *Daemon) isPublishedPort(port uint16) bool {
 	daemon.mu.Lock()
 
 	hosts := make([]*host, 0, len(daemon.hosts))
-	for otherName, actor := range daemon.hosts {
-		if otherName != name {
-			hosts = append(hosts, actor)
-		}
+	for _, actor := range daemon.hosts {
+		hosts = append(hosts, actor)
 	}
 	daemon.mu.Unlock()
 
