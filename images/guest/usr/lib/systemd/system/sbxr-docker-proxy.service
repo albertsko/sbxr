@@ -1,0 +1,15 @@
+[Unit]
+Description=sbxr guest Docker API proxy
+Requires=docker.service sbxr-guest.service
+After=docker.service sbxr-guest.service
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/sbxr/sbxr-guest proxy
+Restart=always
+RestartSec=1s
+TimeoutStopSec=10s
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target
