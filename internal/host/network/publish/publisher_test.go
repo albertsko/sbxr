@@ -87,6 +87,100 @@ func TestUDPRelayKeepsClientsSeparate(t *testing.T) {
 	assertUDPEcho(t, first, server, []byte("first-client-again"))
 }
 
+func TestReleaseClosesActiveTCPRelay(t *testing.T) {
+	t.Parallel()
+
+	echo := startTCPEcho(t)
+	publisher := newPublisher(t, realGuestDialer{
+		tcpAddress:    echo.address(),
+		containerPort: testContainerPort,
+	}.dial)
+
+	admitted := admitOne(t, publisher, "active-relay", guestapi.PortProtocolTCP, 0)
+	if err := publisher.Commit("active-relay", "active-container"); err != nil {
+		t.Fatal(err)
+	}
+
+	dialer := net.Dialer{Timeout: testTimeout}
+
+	conn, err := dialer.DialContext(
+		t.Context(),
+		"tcp4",
+		net.JoinHostPort("127.0.0.1", strconv.Itoa(int(admitted.HostPort))),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if err := conn.SetDeadline(time.Now().Add(testTimeout)); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := []byte("active-before-release")
+	if _, err := conn.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := io.ReadFull(conn, make([]byte, len(payload))); err != nil {
+		t.Fatal(err)
+	}
+
+	publisher.Release("active-container")
+
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("active relay remained open after Release()")
+	}
+}
+
+func TestAdmissionRollsBackEarlierBindings(t *testing.T) {
+	t.Parallel()
+
+	var listenConfig net.ListenConfig
+
+	held, err := listenConfig.Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		_ = held.Close()
+	})
+
+	heldPort := portOf(t, held.Addr())
+	freePort := unusedTCPPort(t)
+	echo := startTCPEcho(t)
+	publisher := newPublisher(t, realGuestDialer{
+		tcpAddress:    echo.address(),
+		containerPort: testContainerPort,
+	}.dial)
+
+	_, err = publisher.Admit(t.Context(), "atomic", []guestapi.PortRequest{
+		{
+			Protocol:          guestapi.PortProtocolTCP,
+			ContainerPort:     testContainerPort,
+			RequestedHostPort: freePort,
+		},
+		{
+			Protocol:          guestapi.PortProtocolTCP,
+			ContainerPort:     testContainerPort,
+			RequestedHostPort: heldPort,
+		},
+	})
+	assertAdmissionError(t, err, publish.ErrorConflict, "port is already allocated")
+
+	rebound, err := listenConfig.Listen(
+		t.Context(),
+		"tcp4",
+		net.JoinHostPort("127.0.0.1", strconv.Itoa(int(freePort))),
+	)
+	if err != nil {
+		t.Fatalf("first binding was not rolled back: %v", err)
+	}
+
+	_ = rebound.Close()
+}
+
 func TestRealListenerConflictAndPublisherConflict(t *testing.T) {
 	t.Parallel()
 
