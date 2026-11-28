@@ -22,6 +22,7 @@ func newDaemonCommand(deps *commandDeps, flags *globalFlags) *cobra.Command {
 	command.AddCommand(
 		newDaemonStatusCommand(deps, flags),
 		newDaemonStopCommand(deps, flags),
+		newDaemonUninstallCommand(deps, flags),
 	)
 
 	return command
@@ -96,8 +97,49 @@ func newDaemonStopCommand(deps *commandDeps, flags *globalFlags) *cobra.Command 
 				return fmt.Errorf("stop daemon: %w", err)
 			}
 
+			if err := deps.installer.Stop(command.Context()); err != nil {
+				return fmt.Errorf("stop daemon user unit: %w", err)
+			}
+
 			return renderData(deps, flags, result, func(display localcli.Renderer) error {
 				return display.Line("Daemon stop accepted")
+			})
+		},
+	}
+}
+
+func newDaemonUninstallCommand(deps *commandDeps, flags *globalFlags) *cobra.Command {
+	return &cobra.Command{ //nolint:exhaustruct_v5 // Cobra commands intentionally set only relevant fields.
+		Use:   "uninstall",
+		Short: "Stop the daemon and remove its user unit",
+		Args:  exactArgs(0),
+		RunE: func(command *cobra.Command, _ []string) error {
+			confirmed, err := confirm(deps, flags, "Stop every host VM and uninstall the daemon user unit?", "--yes")
+			if err != nil || !confirmed {
+				return err
+			}
+
+			client, err := deps.daemonClient()
+			if err != nil {
+				return err
+			}
+
+			var result api.DaemonStopResult
+			if err := client.Call(
+				command.Context(),
+				api.MethodDaemonStop,
+				api.DaemonStopRequest{},
+				&result,
+			); err != nil {
+				return fmt.Errorf("stop daemon before uninstall: %w", err)
+			}
+
+			if err := deps.installer.Uninstall(command.Context()); err != nil {
+				return fmt.Errorf("uninstall daemon user unit: %w", err)
+			}
+
+			return renderData(deps, flags, result, func(display localcli.Renderer) error {
+				return display.Line("Daemon user unit uninstalled")
 			})
 		},
 	}

@@ -121,7 +121,7 @@ func runWithIO(
 		environ:     os.Environ(),
 		dirs:        nil,
 		client:      nil,
-		installer:   localcli.UnavailableInstaller{},
+		installer:   newUnitInstaller(os.Environ()),
 	}
 
 	return runCommand(ctx, args, deps)

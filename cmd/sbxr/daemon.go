@@ -16,7 +16,10 @@ import (
 	"github.com/albertsko/sbxr/internal/local/paths"
 )
 
-//nolint:unused // The Stage 2 merge lane dispatches the hidden command from main.go.
+func init() {
+	registerHiddenCommand("__daemon", runDaemon)
+}
+
 func runDaemon(args []string, stderr io.Writer) error {
 	if len(args) != 0 {
 		_, _ = fmt.Fprintln(stderr, "usage: sbxr __daemon")
