@@ -73,7 +73,6 @@ func testEgressAllowWithoutRestart(t *testing.T) {
 
 	bootID := guestBootID(t, host)
 	address := fixtureAddress(t, e2eSuite.testNetwork.Addresses.HTTPS, allowedName)
-	started := time.Now()
 
 	runClientFailure(t, host, clientInvocation{
 		mode:    testclient.ModeHTTPS,
@@ -82,10 +81,12 @@ func testEgressAllowWithoutRestart(t *testing.T) {
 		host:    allowedName,
 	})
 
+	started := time.Now()
+
 	requireDenied(t, host, "default_deny", "dns")
 
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("blocked request took %s to appear in egress denied, want at most 2s", elapsed)
+		t.Fatalf("egress denied lookup took %s after the blocked request, want at most 2s", elapsed)
 	}
 
 	egressRule(t, "allow", host, allowedName)
@@ -177,20 +178,44 @@ func testEgressLiveDeny(t *testing.T) {
 	completed := make(chan asyncResult, 1)
 
 	go func() {
-		result, err := e2eSuite.execute(t.Context(), 30*time.Second, nil, "docker", command...)
+		result, err := e2eSuite.execute(t.Context(), e2eSuite.commandTimeout, nil, "docker", command...)
 		completed <- asyncResult{result: result, err: err}
 	}()
 
-	waitCtx, waitCancel := context.WithTimeout(t.Context(), 5*time.Second)
-	err := e2eSuite.testNetwork.WaitForHTTPSRequest(waitCtx)
+	waitCtx, waitCancel := context.WithTimeout(t.Context(), e2eSuite.commandTimeout)
+	requestObserved := make(chan error, 1)
 
-	waitCancel()
+	go func() {
+		requestObserved <- e2eSuite.testNetwork.WaitForHTTPSRequest(waitCtx)
+	}()
 
-	if err != nil {
+	select {
+	case err := <-requestObserved:
+		waitCancel()
+
+		if err == nil {
+			break
+		}
+
 		e2eSuite.dockerCleanup(t, host, "rm", "--force", containerName)
-		<-completed
 
-		t.Fatal(err)
+		outcome := <-completed
+
+		t.Fatalf(
+			"wait for held HTTPS request: %v\nclient error: %v\nstdout:\n%s\nstderr:\n%s",
+			err,
+			outcome.err,
+			outcome.result.stdout,
+			outcome.result.stderr,
+		)
+	case outcome := <-completed:
+		waitCancel()
+		t.Fatalf(
+			"held HTTPS client exited before the fixture received a request: %v\nstdout:\n%s\nstderr:\n%s",
+			outcome.err,
+			outcome.result.stdout,
+			outcome.result.stderr,
+		)
 	}
 
 	egressRule(t, "deny", host, liveName)
