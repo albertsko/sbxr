@@ -338,8 +338,9 @@ func testIPv6Denied(t *testing.T) {
 	host := newSecurityHost(t)
 	port := fixturePort(t, e2eSuite.testNetwork.Addresses.HTTPS)
 	result := runClientFailure(t, host, clientInvocation{
-		mode:    testclient.ModeHTTPS,
-		address: net.JoinHostPort("fd00:5b58::1", port),
+		mode:        testclient.ModeHTTPS,
+		address:     net.JoinHostPort("fd00:5b58::1", port),
+		hostNetwork: true,
 	})
 	requireResetFailure(t, result)
 	requireDenied(t, host, "fixed_deny", "none")
@@ -615,6 +616,7 @@ type clientInvocation struct {
 	addHostName string
 	ech         bool
 	privileged  bool
+	hostNetwork bool
 	clientArgs  []string
 }
 
@@ -640,6 +642,10 @@ func clientDockerArgs(invocation clientInvocation) []string {
 	arguments := []string{"run", "--rm", "--pull=never"}
 	if invocation.privileged {
 		arguments = append(arguments, "--privileged")
+	}
+
+	if invocation.hostNetwork {
+		arguments = append(arguments, "--network=host")
 	}
 
 	if invocation.addHostName != "" {
