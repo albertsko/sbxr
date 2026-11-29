@@ -16,7 +16,8 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 golangci-lint run --build-tags=vm
 (
 	cd e2e
 	golangci-lint fmt --diff --config ../.golangci.yml
-	golangci-lint run --config ../.golangci.yml
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 golangci-lint run --config ../.golangci.yml
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 golangci-lint run --config ../.golangci.yml
 	go mod tidy -diff
 	go fix -diff ./...
 )
