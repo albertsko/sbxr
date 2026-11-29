@@ -30,6 +30,11 @@ if docker create --pull=never --mount "type=bind,source=$sock,target=/private" \
     exit 1
 fi
 grep -Fq 'bind source overlaps the private guest runtime' /tmp/mount-result || { cat /tmp/mount-result; exit 1; }
+ln -s /run/sbxr /tmp/runtime-alias
+if docker create --pull=never -v /tmp/runtime-alias/dockerd.sock:/private nonexistent:gate >/tmp/mount-result 2>&1; then
+    exit 1
+fi
+grep -Fq 'bind source overlaps the private guest runtime' /tmp/mount-result || { cat /tmp/mount-result; exit 1; }
 # The supported administrative shell is a separate process with owner access.
 test "$(id -u)" = 0
 test -w "$sock"
