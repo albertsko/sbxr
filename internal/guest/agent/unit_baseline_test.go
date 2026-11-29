@@ -22,6 +22,7 @@ func TestImageUnitBaseline(t *testing.T) {
 		fragment[1:]: {Data: []byte(body)},
 		dropIn[1:]:   {Data: []byte(override)},
 	}
+
 	baseline, err := imageBaseline(t.Context(), image, []string{"/etc/systemd/system", "/usr/lib/systemd/system"})
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +87,7 @@ func TestImageUnitAmbiguity(t *testing.T) {
 			t.Parallel()
 
 			tc.files["usr/"+name] = &fstest.MapFile{Data: []byte("unit")}
+
 			baseline, err := imageBaseline(t.Context(), tc.files, []string{"/etc", "/usr"})
 			if err != nil {
 				t.Fatal(err)
@@ -102,6 +104,7 @@ func TestImageUnitLookupOrder(t *testing.T) {
 	t.Parallel()
 
 	const name = "my-work-item.service"
+
 	image := fstest.MapFS{
 		"etc/" + name:                    {Data: []byte("first")},
 		"usr/" + name:                    {Data: []byte("shadowed")},

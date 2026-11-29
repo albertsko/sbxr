@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -15,7 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func readImageBaseline(ctx context.Context, systemctl string) (map[string][sha256.Size]byte, error) {
+func readImageBaseline(ctx context.Context) (map[string][sha256.Size]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 
@@ -29,14 +28,16 @@ func readImageBaseline(ctx context.Context, systemctl string) (map[string][sha25
 		defer close(done)
 		// Exiting without unlocking discards this thread and its private mount namespace.
 		runtime.LockOSThread()
-		baseline, err = readPrivateUnitImage(ctx, systemctl)
+
+		baseline, err = readPrivateUnitImage(ctx)
 	}()
+
 	<-done
 
 	return baseline, err
 }
 
-func readPrivateUnitImage(ctx context.Context, systemctl string) (map[string][sha256.Size]byte, error) {
+func readPrivateUnitImage(ctx context.Context) (map[string][sha256.Size]byte, error) {
 	if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
 		return nil, fmt.Errorf("isolate unit image mounts: %w", err)
 	}
@@ -67,8 +68,9 @@ func readPrivateUnitImage(ctx context.Context, systemctl string) (map[string][sh
 	defer func() { _ = image.Close() }()
 
 	// unit-paths prints the binary's ordered lookup paths without consulting the running manager.
-	cmd := exec.CommandContext(ctx, filepath.Join(dir, filepath.Dir(systemctl), "systemd-analyze"), "--system", "unit-paths")
+	cmd := exec.CommandContext(ctx, dir+"/usr/bin/systemd-analyze", "--system", "unit-paths")
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "SYSTEMD_COLORS=0"}
+
 	dirs, err := cmd.Output()
 	if err != nil {
 		if exit, ok := errors.AsType[*exec.ExitError](err); ok {

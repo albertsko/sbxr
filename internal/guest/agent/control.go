@@ -39,6 +39,8 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 			response = s.clockSample(conn, request)
 		case guestapi.MethodClockAdjust:
 			response = s.clockAdjust(conn, request)
+		case guestapi.MethodPrepareIdleStop, guestapi.MethodCommitIdleStop, guestapi.MethodAbortIdleStop:
+			response = s.idleStop(ctx, conn, request)
 		default:
 			response = s.dispatch(ctx, request)
 		}

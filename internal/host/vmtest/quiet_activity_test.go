@@ -25,7 +25,7 @@ func TestSettledGuestAccounting(t *testing.T) { //nolint:paralleltest // One VM 
 	)
 	for range 15 {
 		latest, err = vm.client.Activity(t.Context())
-		if err == nil && latest.Counts == (guestapi.GuestCounts{}) && latest.Reason == guestapi.ActivityIncomplete &&
+		if err == nil && latest.Counts == (guestapi.GuestCounts{}) && latest.Complete &&
 			latest.Sequence == previous.Sequence && latest.ObserverEpoch == previous.ObserverEpoch {
 			return
 		}

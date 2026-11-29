@@ -58,6 +58,7 @@ func DefaultConfig() Config {
 
 // Server serves control calls and shell streams.
 type Server struct {
+	idleGate     agentGate
 	activitySalt uint64
 	units        unitWatcher
 	controlKey   atomic.Pointer[[sha256.Size]byte]
@@ -122,6 +123,7 @@ func New(config Config) *Server {
 	rand.Read(salt[:])
 
 	return &Server{
+		idleGate:      agentGate{},
 		activitySalt:  binary.BigEndian.Uint64(salt[:]) &^ 1,
 		units:         unitWatcher{},
 		controlKey:    atomic.Pointer[[sha256.Size]byte]{},

@@ -8,6 +8,6 @@ import (
 	"errors"
 )
 
-func readImageBaseline(context.Context, string) (map[string][sha256.Size]byte, error) {
+func readImageBaseline(context.Context) (map[string][sha256.Size]byte, error) {
 	return nil, errors.New("the unit image baseline requires Linux")
 }

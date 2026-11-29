@@ -19,13 +19,16 @@ import (
 )
 
 type activityObserver struct {
-	mu       sync.Mutex
-	epoch    uint64
-	sequence uint64
-	clients  map[net.Conn]struct{}
-	feed     bool
-	attach   uint32
-	sessions uint32
+	gate       proxyGate
+	bootDir    string
+	provenance string
+	mu         sync.Mutex
+	epoch      uint64
+	sequence   uint64
+	clients    map[net.Conn]struct{}
+	feed       bool
+	attach     uint32
+	sessions   uint32
 }
 
 func newObserver() *activityObserver {
@@ -33,8 +36,92 @@ func newObserver() *activityObserver {
 	rand.Read(id[:])
 
 	return &activityObserver{
-		mu: sync.Mutex{}, epoch: binary.BigEndian.Uint64(id[:]) | 1, sequence: 1,
+		gate: proxyGate{}, bootDir: "", provenance: "public_history_unavailable", mu: sync.Mutex{}, epoch: binary.BigEndian.Uint64(id[:]) | 1, sequence: 1,
 		clients: make(map[net.Conn]struct{}), feed: false, attach: 0, sessions: 0,
+	}
+}
+
+// beginAdmission runs before serving any public listener. /run is fresh per boot, not per service restart.
+func (o *activityObserver) beginAdmission(dir string) error {
+	o.bootDir = dir
+
+	_, err := os.Lstat(filepath.Join(dir, "idle-committed"))
+	if err == nil {
+		return errors.New("public admission was committed closed for this boot")
+	}
+
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect committed admission: %w", err)
+	}
+
+	// A restarted observer cannot reconstruct what its predecessor forwarded before disconnect.
+	if err := os.Mkdir(filepath.Join(dir, "idle-observer-started"), 0o700); err == nil {
+		o.provenance = ""
+	} else if !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("record observer startup before admission: %w", err)
+	}
+
+	return nil
+}
+
+func (o *activityObserver) admitRequest(r *http.Request) {
+	if publicReadOnly(r) || engineObservedRequest(r) {
+		return
+	}
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if o.provenance == "" {
+		o.provenance = "public_admission_unclassified"
+		o.sequence++
+	}
+}
+
+// The engine inventory follows these operations even when the submitting client disconnects.
+func engineObservedRequest(r *http.Request) bool {
+	if r.URL.RawPath != "" || r.URL.Opaque != "" {
+		return false
+	}
+
+	_, route, ok := splitAPIVersion(r.URL.Path)
+	if !ok {
+		return false
+	}
+
+	switch route {
+	case "/build", "/session", "/grpc":
+		return r.Method == http.MethodPost
+	case "/events", "/system/df", "/images/json", "/networks", "/volumes", "/containers/json":
+		return r.Method == http.MethodGet
+	}
+
+	return strings.HasPrefix(route, "/containers/") || strings.HasPrefix(route, "/exec/") ||
+		(r.Method == http.MethodGet && strings.HasPrefix(route, "/images/"))
+}
+
+// Only exact metadata reads cannot transfer work to the engine that outlives their client.
+func publicReadOnly(r *http.Request) bool {
+	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || r.URL.RawPath != "" || r.URL.Opaque != "" ||
+		r.URL.RawQuery != "" || r.Header.Get("Upgrade") != "" {
+		return false
+	}
+
+	path := r.URL.Path
+	if path != "/version" {
+		_, route, ok := splitAPIVersion(path)
+		if !ok {
+			return false
+		}
+
+		path = route
+	}
+
+	switch path {
+	case "/version", "/_ping", engineInfoPath, containerListPath:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -62,6 +149,12 @@ func (o *activityObserver) connection(conn net.Conn, state http.ConnState) {
 
 	switch state {
 	case http.StateNew:
+		if o.gate.committed {
+			_ = conn.Close()
+			return
+		}
+		// A public arrival invalidates preparation before admitting the client.
+		o.gate = proxyGate{}
 		o.clients[conn] = struct{}{}
 		o.sequence++
 	case http.StateClosed:
@@ -84,7 +177,7 @@ func (o *activityObserver) snapshot() guestapi.GuestActivity {
 	result.ObserverEpoch = o.epoch
 	result.Sequence = o.sequence
 
-	result.Reason = guestapi.ActivityIncomplete
+	result.Reason = o.provenance
 	if !o.feed {
 		result.Reason = "event_feed_unavailable"
 	}
@@ -127,7 +220,7 @@ func (o *activityObserver) trackStream(request *http.Request) func() {
 	}
 }
 
-// serveObservation exposes read-only observations on the private agent/proxy IPC socket.
+// serveObservation exposes the public admission owner's observation and gate on private IPC.
 func (proxy *Proxy) serveObservation(ctx context.Context) error {
 	path := filepath.Join(filepath.Dir(proxy.dockerSocket), "activity.sock")
 
@@ -178,7 +271,7 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	var request struct{}
+	var request guestapi.ProxyGateRequest
 	if err := guestapi.ReadFrame(conn, &request); err != nil {
 		return
 	}
@@ -186,8 +279,15 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
+	if request.Method == guestapi.MethodAbortIdleStop {
+		accepted := proxy.activity.transition(request, guestapi.GuestActivity{})
+		_ = guestapi.WriteFrame(conn, guestapi.ProxyGateResponse{Accepted: accepted})
+
+		return
+	}
+
 	observation := proxy.activity.snapshot()
-	if observation.Reason == guestapi.ActivityIncomplete {
+	if observation.Reason != "event_feed_unavailable" {
 		containers, execs, err := proxy.executionInventory(ctx)
 		if err == nil {
 			observation.Counts.Containers = containers
@@ -203,11 +303,25 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 		}
 	}
 
-	after := proxy.activity.snapshot()
-	if after.ObserverEpoch != observation.ObserverEpoch || after.Sequence != observation.Sequence {
-		observation = after
-		observation.Reason = "inventory_changed"
+	observation = proxy.activity.finishInventory(observation)
+
+	if request.Method == "" {
+		_ = guestapi.WriteFrame(conn, observation)
+		return
 	}
 
-	_ = guestapi.WriteFrame(conn, observation)
+	accepted := proxy.activity.transition(request, observation)
+	_ = guestapi.WriteFrame(conn, guestapi.ProxyGateResponse{Accepted: accepted})
+}
+
+func (o *activityObserver) finishInventory(observation guestapi.GuestActivity) guestapi.GuestActivity {
+	after := o.snapshot()
+	if after.ObserverEpoch != observation.ObserverEpoch || after.Sequence != observation.Sequence {
+		after.Reason = "inventory_changed"
+		return after
+	}
+	// Complete on this private IPC response only covers work admitted by the public proxy.
+	observation.Complete = observation.Reason == ""
+
+	return observation
 }

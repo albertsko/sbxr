@@ -24,8 +24,8 @@ func TestProxyActivityIPC(t *testing.T) { //nolint:paralleltest // One VM owns t
 	defer shutdownVM(t, vm)
 
 	initial := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Connections == 0 })
-	if initial.BootID != info.BootID || initial.Complete {
-		t.Fatalf("unexpected partial observation: %+v", initial)
+	if initial.BootID != info.BootID {
+		t.Fatalf("unexpected guest identity: %+v", initial)
 	}
 
 	requireGuestCommand(t, vm, `nohup setsid docker events </dev/null >/dev/null 2>&1 & echo "$!" >/tmp/public-client`)
@@ -59,7 +59,7 @@ echo "$!" >/tmp/solve-pid`)
 	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Builds == 1 })
 	requireGuestCommand(t, vm, `kill -KILL -- "-$(cat /tmp/solve-pid)"`)
 	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool {
-		return a.Counts.Builds == 0 && a.Counts.Containers == 1 && a.Reason == guestapi.ActivityIncomplete
+		return a.Counts.Builds == 0 && a.Counts.Containers == 1 && a.Complete
 	})
 
 	requireGuestCommand(t, vm, `systemctl stop sbxr-docker-proxy.service`)

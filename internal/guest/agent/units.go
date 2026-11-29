@@ -17,6 +17,8 @@ const unitProperties = "Id,FragmentPath,SourcePath,DropInPaths,Transient,ActiveS
 
 const (
 	unitYes           = "yes"
+	fragmentProperty  = "FragmentPath"
+	sourceProperty    = "SourcePath"
 	transientProperty = "Transient"
 	dropInProperty    = "DropInPaths"
 )
@@ -100,7 +102,7 @@ func parseUnit(block string) (unitRecord, error) {
 func unitDigest(props map[string]string, hashFile func(string) ([sha256.Size]byte, error)) ([sha256.Size]byte, error) {
 	digest := sha256.New()
 
-	for _, key := range []string{"Id", transientProperty, "FragmentPath", "SourcePath", dropInProperty} {
+	for _, key := range []string{"Id", transientProperty, fragmentProperty, sourceProperty, dropInProperty} {
 		value, ok := props[key]
 		if !ok {
 			return [sha256.Size]byte{}, fmt.Errorf("unit inventory lacks %s", key)

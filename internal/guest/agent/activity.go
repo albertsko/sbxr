@@ -33,8 +33,6 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 
 	observation.ObserverEpoch ^= s.activitySalt
 	observation.BootID = boot
-	// Partial sources can explain activity. They cannot authorize shutdown.
-	observation.Complete = false
 
 	if count, err := shellScopeCount(); err == nil && !s.config.UnscopedShell {
 		observation.Counts.HostShell = max(count, before.streams)
@@ -62,6 +60,9 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	if before != after {
 		observation.Reason = "inventory_changed"
 	}
+
+	// Engine counts follow work independently of its submitting peer. Admission counts cover the live submitters.
+	observation.Complete = observation.Complete && observation.Reason == ""
 
 	return resultResponse(request.ID, observation)
 }

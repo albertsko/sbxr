@@ -17,7 +17,7 @@ func (s *Server) serveShell(ctx context.Context, conn net.Conn, setup guestapi.S
 		err:   nil,
 	}
 	if !s.addSession(setup.SessionID, session) {
-		return fmt.Errorf("shell session %q already exists", setup.SessionID)
+		return fmt.Errorf("shell session %q already exists or admission is closed", setup.SessionID)
 	}
 	defer s.removeSession(setup.SessionID, session)
 
@@ -99,6 +99,14 @@ func writeResizeResult(conn net.Conn, resizeErr error) error {
 }
 
 func (s *Server) addSession(id string, session *shellSession) bool {
+	s.idleGate.mu.Lock()
+	defer s.idleGate.mu.Unlock()
+
+	if s.idleGate.draining {
+		return false
+	}
+	// shellSequence invalidates the fence under the admission lock. Keep its identity so commit or abort can release the proxy reservation.
+
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
 

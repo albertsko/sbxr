@@ -41,7 +41,7 @@ func (u *unitWatcher) observation() (guestapi.UnitActivity, bool) {
 }
 
 func (s *Server) watchUnits(ctx context.Context) {
-	baseline, err := readImageBaseline(ctx, s.config.Systemctl)
+	baseline, err := readImageBaseline(ctx)
 	if err != nil {
 		s.logger.WarnContext(ctx, "guest unit image baseline unavailable", logKeyError, err)
 		return
@@ -172,7 +172,7 @@ func unitIdentityChanged(signal *dbus.Signal) bool {
 
 func isUnitIdentityProperty(key string) bool {
 	switch key {
-	case "Id", "ActiveState", transientProperty, "NeedDaemonReload", "FragmentPath", "SourcePath", dropInProperty:
+	case "Id", "ActiveState", transientProperty, "NeedDaemonReload", fragmentProperty, sourceProperty, dropInProperty:
 		return true
 	default:
 		return false

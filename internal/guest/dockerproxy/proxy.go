@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -141,6 +142,10 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 	var serversWG sync.WaitGroup
 
 	if proxy.trust != nil {
+		if err := proxy.activity.beginAdmission(filepath.Dir(proxy.dockerSocket)); err != nil {
+			return err
+		}
+
 		serversWG.Go(func() { results <- proxy.serveObservation(serveCtx) })
 	}
 
@@ -218,6 +223,8 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 
 // ServeHTTP forwards one Docker Engine API request.
 func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	proxy.activity.admitRequest(request)
+
 	if end := proxy.activity.trackStream(request); end != nil {
 		defer end()
 	}

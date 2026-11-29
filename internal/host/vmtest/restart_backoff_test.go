@@ -56,7 +56,7 @@ docker create --name crash --network=none --restart on-failure:3 restart:gate co
 	}
 
 	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool {
-		return a.Reason == guestapi.ActivityIncomplete && a.Counts.Containers == 0
+		return a.Complete && a.Counts.Containers == 0
 	})
 	restartRequest(t, client, http.MethodPost, "/containers/crash/start", http.StatusNoContent, nil)
 
@@ -73,7 +73,7 @@ docker create --name crash --network=none --restart on-failure:3 restart:gate co
 			after := readState()
 			t.Logf("retry window: before=%+v after=%+v observation=%+v err=%v", before, after, obs, err)
 			// Matching retry numbers exclude an unobserved transition through running and back into backoff.
-			if before == after && err == nil && (obs.Reason == guestapi.ActivityIncomplete || backoff && obs.Counts.Containers == 1) {
+			if before == after && err == nil && (obs.Complete || backoff && obs.Counts.Containers == 1) {
 				if backoff {
 					if obs.Counts.Containers != 1 {
 						t.Fatalf("stable backoff %+v reported %+v", before, obs)

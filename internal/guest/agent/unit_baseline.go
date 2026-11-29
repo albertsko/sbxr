@@ -23,6 +23,7 @@ type imageUnits struct {
 // Ambiguous alias, mask, template, or same-named drop-in cases never establish a trusted digest.
 func imageBaseline(ctx context.Context, image fs.FS, dirs []string) (map[string][sha256.Size]byte, error) {
 	index := imageUnits{make(map[string]string), make(map[string]string), make(map[string][]string)}
+
 	for _, dir := range dirs {
 		if !strings.HasPrefix(dir, "/") || !fs.ValidPath(dir[1:]) {
 			return nil, fmt.Errorf("invalid image unit directory %q", dir)
@@ -34,6 +35,7 @@ func imageBaseline(ctx context.Context, image fs.FS, dirs []string) (map[string]
 	}
 
 	baseline := make(map[string][sha256.Size]byte)
+
 	for name, file := range index.fragments {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("index image units: %w", err)
@@ -78,6 +80,7 @@ func (index imageUnits) scan(image fs.FS, dir string) error {
 		}
 
 		index.fragments[name] = ""
+
 		switch {
 		case entry.Type().IsRegular():
 			index.fragments[name] = "/" + file
@@ -159,6 +162,7 @@ func imageUnitEntries(image fs.FS, dir string) ([]fs.DirEntry, error) {
 func unitNameScopes(name string) []string {
 	scopes := []string{name}
 	ext := path.Ext(name)
+
 	prefix := strings.TrimSuffix(name, ext)
 	for {
 		i := strings.LastIndexByte(prefix, '-')
@@ -205,6 +209,7 @@ func (index imageUnits) digest(image fs.FS, name, fragment string) ([sha256.Size
 
 	scopes := append(unitNameScopes(name), path.Ext(name)[1:])
 	byName := make(map[string]string)
+
 	for _, scope := range scopes {
 		for _, file := range index.dropIns[scope] {
 			base := path.Base(file)
@@ -221,10 +226,13 @@ func (index imageUnits) digest(image fs.FS, name, fragment string) ([sha256.Size
 		names[i] = byName[base]
 	}
 
-	props := map[string]string{"Id": name, transientProperty: "no", "FragmentPath": fragment,
-		"SourcePath": "", dropInProperty: strings.Join(names, " ")}
+	props := map[string]string{
+		"Id": name, transientProperty: "no", fragmentProperty: fragment,
+		sourceProperty: "", dropInProperty: strings.Join(names, " "),
+	}
 	digest, err := unitDigest(props, func(file string) ([sha256.Size]byte, error) {
 		file = strings.TrimPrefix(file, "/")
+
 		info, err := fs.Stat(image, file)
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 1<<20 {
 			return [sha256.Size]byte{}, fmt.Errorf("unverified image unit file %s", file)
