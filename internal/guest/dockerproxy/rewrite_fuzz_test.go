@@ -21,6 +21,20 @@ func FuzzRewriteContainerCreate(f *testing.F) {
 	)
 	f.Add("/v1.x/containers/create", `{}`, "80/tcp")
 	f.Add("/v1.51/containers/create", `{`, "invalid")
+	f.Add(
+		"/v1.51/containers/create",
+		`{
+			"Image":"sha256:immutable",
+			"Env":["SSL_CERT_FILE=","NODE_EXTRA_CA_CERTS=/custom.pem"],
+			"Labels":{"dev.sbxr.ca-trust":"on"},
+			"Future":{"number":900719925474099312345},
+			"HostConfig":{
+				"Binds":["/var/lib/sbxr/bundle:/run/sbxr:ro"],
+				"PortBindings":{"443/tcp":[{"HostIp":"::","HostPort":""}]}
+			}
+		}`,
+		"8443/tcp",
+	)
 
 	f.Fuzz(func(t *testing.T, path string, body string, imagePort string) {
 		request := new(http.Request)
