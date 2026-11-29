@@ -54,6 +54,9 @@ type suite struct {
 	hosts          []string
 	removedHosts   map[string]bool
 	initialized    bool
+	systemdPathSet bool
+	systemdPathHad bool
+	systemdPathOld string
 	primaryHost    string
 	secondaryHost  string
 	commandRecords bytes.Buffer
@@ -162,6 +165,11 @@ func newSuite() (*suite, error) {
 			_ = s.registry.Close(context.Background())
 		}
 
+		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		_ = s.restoreSystemdUnitPath(ctx)
+
+		cancel()
+
 		_ = os.RemoveAll(s.root)
 	}()
 
@@ -201,6 +209,10 @@ func (s *suite) makeEnvironment() error {
 		}
 	}
 
+	if err := linkSystemdUserBus(directories["XDG_RUNTIME_DIR"]); err != nil {
+		return err
+	}
+
 	if err := copyDockerPluginSearchPaths(directories["DOCKER_CONFIG"]); err != nil {
 		return err
 	}
@@ -216,9 +228,166 @@ func (s *suite) makeEnvironment() error {
 	values["TERM"] = "dumb"
 	s.env = sortedEnvironment(values)
 
+	if err := s.configureSystemdUnitPath(); err != nil {
+		return err
+	}
+
 	longestSocket := filepath.Join(directories["XDG_RUNTIME_DIR"], "sbxr", "hosts", s.secondaryHost, "docker.sock")
 	if len(longestSocket)+1 > 104 {
 		return fmt.Errorf("isolated runtime socket path has %d bytes, limit is 104: %s", len(longestSocket)+1, longestSocket)
+	}
+
+	return nil
+}
+
+func (s *suite) configureSystemdUnitPath() error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+
+	runtimeDir := environmentValue(s.env, "XDG_RUNTIME_DIR")
+
+	_, err := os.Stat(filepath.Join(runtimeDir, "bus"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("inspect isolated systemd user bus: %w", err)
+	}
+
+	configHome := environmentValue(s.env, "XDG_CONFIG_HOME")
+	unitPath := filepath.Join(configHome, "systemd", "user") + string(os.PathListSeparator)
+
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+
+	result, err := executePlain(
+		ctx,
+		s.env,
+		s.repoRoot,
+		"systemctl",
+		"--user",
+		"show-environment",
+	)
+	if err != nil {
+		return fmt.Errorf("read systemd user manager environment: %w", err)
+	}
+
+	for line := range strings.Lines(result.stdout) {
+		value, ok := strings.CutPrefix(strings.TrimSpace(line), "SYSTEMD_UNIT_PATH=")
+		if ok {
+			s.systemdPathHad = true
+			s.systemdPathOld = value
+
+			break
+		}
+	}
+
+	if _, err := executePlain(
+		ctx,
+		s.env,
+		s.repoRoot,
+		"systemctl",
+		"--user",
+		"set-environment",
+		"SYSTEMD_UNIT_PATH="+unitPath,
+	); err != nil {
+		return fmt.Errorf("set isolated systemd user unit path: %w", err)
+	}
+
+	s.systemdPathSet = true
+
+	if _, err := executePlain(
+		ctx,
+		s.env,
+		s.repoRoot,
+		"systemctl",
+		"--user",
+		"daemon-reload",
+	); err != nil {
+		return fmt.Errorf("reload isolated systemd user unit path: %w", err)
+	}
+
+	return nil
+}
+
+func (s *suite) restoreSystemdUnitPath(ctx context.Context) error {
+	if !s.systemdPathSet {
+		return nil
+	}
+
+	var restoreErr error
+
+	if s.systemdPathHad {
+		if _, err := executePlain(
+			ctx,
+			s.env,
+			s.repoRoot,
+			"systemctl",
+			"--user",
+			"set-environment",
+			"SYSTEMD_UNIT_PATH="+s.systemdPathOld,
+		); err != nil {
+			restoreErr = errors.Join(restoreErr, fmt.Errorf("restore previous systemd user unit path: %w", err))
+		}
+	} else {
+		if _, err := executePlain(
+			ctx,
+			s.env,
+			s.repoRoot,
+			"systemctl",
+			"--user",
+			"unset-environment",
+			"SYSTEMD_UNIT_PATH",
+		); err != nil {
+			restoreErr = errors.Join(restoreErr, fmt.Errorf("unset isolated systemd user unit path: %w", err))
+		}
+	}
+
+	if _, err := executePlain(
+		ctx,
+		s.env,
+		s.repoRoot,
+		"systemctl",
+		"--user",
+		"daemon-reload",
+	); err != nil {
+		restoreErr = errors.Join(restoreErr, fmt.Errorf("restore systemd user unit path: %w", err))
+	}
+
+	if restoreErr == nil {
+		s.systemdPathSet = false
+		s.systemdPathHad = false
+		s.systemdPathOld = ""
+	}
+
+	return restoreErr
+}
+
+func linkSystemdUserBus(runtimeDir string) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+
+	hostRuntime := os.Getenv("XDG_RUNTIME_DIR")
+	if hostRuntime == "" {
+		return nil
+	}
+
+	source := filepath.Join(hostRuntime, "bus")
+
+	_, err := os.Stat(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("inspect systemd user bus: %w", err)
+	}
+
+	if err := os.Symlink(source, filepath.Join(runtimeDir, "bus")); err != nil {
+		return fmt.Errorf("link systemd user bus into isolated runtime: %w", err)
 	}
 
 	return nil
@@ -732,7 +901,7 @@ func (s *suite) collectArtifacts() error {
 		}
 	}
 
-	result, err := executePlain(context.Background(), cleanupTimeout, s.env, s.repoRoot, "ps", "-axo", "pid=,command=")
+	result, err := executePlain(context.Background(), s.env, s.repoRoot, "ps", "-axo", "pid=,command=")
 	if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, "processes.log"), result, err); writeErr != nil {
 		collectionErr = errors.Join(collectionErr, writeErr)
 	}
@@ -833,6 +1002,10 @@ func (s *suite) cleanup() error {
 		}
 	}
 
+	if err := s.restoreSystemdUnitPath(ctx); err != nil {
+		cleanupErr = errors.Join(cleanupErr, err)
+	}
+
 	processes, err := s.sbxrProcesses(ctx)
 	if err != nil {
 		cleanupErr = errors.Join(cleanupErr, err)
@@ -893,7 +1066,7 @@ type processInfo struct {
 }
 
 func (s *suite) sbxrProcesses(ctx context.Context) ([]processInfo, error) {
-	result, err := executePlain(ctx, cleanupTimeout, s.env, s.repoRoot, "ps", "-axo", "pid=,command=")
+	result, err := executePlain(ctx, s.env, s.repoRoot, "ps", "-axo", "pid=,command=")
 	if err != nil {
 		return nil, err
 	}
@@ -972,7 +1145,6 @@ func (s *suite) checkNoSockets() error {
 func (s *suite) checkNoContexts(ctx context.Context) error {
 	result, err := executePlain(
 		ctx,
-		cleanupTimeout,
 		s.env,
 		s.repoRoot,
 		"docker",
@@ -1003,13 +1175,12 @@ func (s *suite) checkNoContexts(ctx context.Context) error {
 
 func executePlain(
 	parent context.Context,
-	timeout time.Duration,
 	environment []string,
 	directory string,
 	executable string,
 	args ...string,
 ) (commandResult, error) {
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	ctx, cancel := context.WithTimeout(parent, cleanupTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, executable, args...)
