@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	coreFoundationPath = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
-	ioKitPath          = "/System/Library/Frameworks/IOKit.framework/IOKit"
+	coreFoundationPath   = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+	ioKitPath            = "/System/Library/Frameworks/IOKit.framework/IOKit"
+	defaultRunLoopMode   = "kCFRunLoopDefaultMode"
+	cfStringEncodingUTF8 = uint32(0x08000100)
 
 	kIOMessageCanSystemSleep     = uint32(0xe0000270)
 	kIOMessageSystemWillSleep    = uint32(0xe0000280)
@@ -98,6 +100,8 @@ type nativeAPI struct {
 	cfRunLoopStop                      func(uintptr)
 	cfRunLoopAddSource                 func(uintptr, uintptr, uintptr)
 	cfRunLoopRemoveSource              func(uintptr, uintptr, uintptr)
+	cfStringCreateWithCString          func(uintptr, string, uint32) uintptr
+	cfRelease                          func(uintptr)
 	ioRegisterForSystemPower           func(uintptr, *uintptr, uintptr, *uint32) uint32
 	ioNotificationPortGetRunLoopSource func(uintptr) uintptr
 	ioDeregisterForSystemPower         func(*uint32) int32
@@ -164,6 +168,8 @@ func openNativeAPI() (*nativeAPI, error) {
 		cfRunLoopStop:                      nil,
 		cfRunLoopAddSource:                 nil,
 		cfRunLoopRemoveSource:              nil,
+		cfStringCreateWithCString:          nil,
+		cfRelease:                          nil,
 		ioRegisterForSystemPower:           nil,
 		ioNotificationPortGetRunLoopSource: nil,
 		ioDeregisterForSystemPower:         nil,
@@ -181,6 +187,8 @@ func openNativeAPI() (*nativeAPI, error) {
 		{coreFoundation, "CFRunLoopStop", &api.cfRunLoopStop},
 		{coreFoundation, "CFRunLoopAddSource", &api.cfRunLoopAddSource},
 		{coreFoundation, "CFRunLoopRemoveSource", &api.cfRunLoopRemoveSource},
+		{coreFoundation, "CFStringCreateWithCString", &api.cfStringCreateWithCString},
+		{coreFoundation, "CFRelease", &api.cfRelease},
 		{ioKit, "IORegisterForSystemPower", &api.ioRegisterForSystemPower},
 		{
 			ioKit,
@@ -209,14 +217,13 @@ func openNativeAPI() (*nativeAPI, error) {
 }
 
 func (api *nativeAPI) register() (*registration, error) {
-	defaultModeSymbol, err := purego.Dlsym(api.coreFoundation, "kCFRunLoopDefaultMode")
-	if err != nil {
-		return nil, fmt.Errorf("load kCFRunLoopDefaultMode: %w", err)
-	}
-
-	defaultMode := *(*uintptr)(runtimePointer(defaultModeSymbol))
+	defaultMode := api.cfStringCreateWithCString(
+		0,
+		defaultRunLoopMode,
+		cfStringEncodingUTF8,
+	)
 	if defaultMode == 0 {
-		return nil, errors.New("kCFRunLoopDefaultMode is nil")
+		return nil, errors.New("create default CFRunLoop mode")
 	}
 
 	state := &callbackState{
@@ -228,6 +235,8 @@ func (api *nativeAPI) register() (*registration, error) {
 
 	callbackID, err := powerCallbacks.add(state)
 	if err != nil {
+		api.cfRelease(defaultMode)
+
 		return nil, err
 	}
 
@@ -322,6 +331,11 @@ func (registration *registration) close() error {
 	if registration.callbackID != 0 {
 		powerCallbacks.remove(registration.callbackID)
 		registration.callbackID = 0
+	}
+
+	if registration.defaultMode != 0 {
+		registration.api.cfRelease(registration.defaultMode)
+		registration.defaultMode = 0
 	}
 
 	return errors.Join(errs...)
