@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +21,7 @@ const systemdBus = "org.freedesktop.systemd1"
 
 type unitWatcher struct {
 	latest   atomic.Pointer[unitReading]
+	baseline atomic.Pointer[map[string][sha256.Size]byte]
 	sequence atomic.Uint64
 	gaps     atomic.Uint64
 }
@@ -148,10 +151,8 @@ func unitIdentityChanged(signal *dbus.Signal) bool {
 		return true
 	}
 
-	for _, key := range invalidated {
-		if isUnitIdentityProperty(key) {
-			return true
-		}
+	if slices.ContainsFunc(invalidated, isUnitIdentityProperty) {
+		return true
 	}
 
 	for key := range changed {
@@ -165,7 +166,7 @@ func unitIdentityChanged(signal *dbus.Signal) bool {
 
 func isUnitIdentityProperty(key string) bool {
 	switch key {
-	case "Id", "ActiveState", "Transient", "NeedDaemonReload", "FragmentPath", "SourcePath", "DropInPaths":
+	case "Id", "ActiveState", transientProperty, "NeedDaemonReload", "FragmentPath", "SourcePath", dropInProperty:
 		return true
 	default:
 		return false
@@ -186,38 +187,13 @@ func (s *Server) refreshUnits(ctx context.Context, baseline *map[string][sha256.
 		for _, record := range records {
 			(*baseline)[record.name] = record.identity
 		}
+
+		s.units.baseline.Store(baseline)
 	}
 
-	var observation guestapi.UnitActivity
-	_, testImageErr := os.Stat("/usr/lib/systemd/system/sbxr-vm-ready.service")
-
-	for _, record := range records {
-		if !isWorkUnit(record.name) {
-			continue
-		}
-
-		if record.pending {
-			observation.Pending++
-		}
-
-		if record.active && record.transient {
-			observation.Transient++
-		}
-
-		identity, known := (*baseline)[record.name]
-
-		changed := record.active && !record.transient && (!known || identity != record.identity)
-		if changed {
-			observation.Changed++
-		}
-
-		if record.pending || changed || record.active && record.transient {
-			observation.Count++
-			if testImageErr == nil {
-				s.logger.InfoContext(ctx, "A2 unit classification", "unit", record.name, "transient", record.transient,
-					"new", !known, "modified", known && identity != record.identity, "pending_reload", record.pending)
-			}
-		}
+	observation, err := s.classifyUnits(ctx, records, *baseline)
+	if err != nil {
+		return err
 	}
 
 	previous := s.units.latest.Swap(&unitReading{value: observation, at: time.Now()})
@@ -226,6 +202,78 @@ func (s *Server) refreshUnits(ctx context.Context, baseline *map[string][sha256.
 	}
 
 	return nil
+}
+
+// unitsIdleNow rereads live unit identities and populations before an idle fence transition.
+func (s *Server) unitsIdleNow(ctx context.Context) bool {
+	baseline := s.units.baseline.Load()
+	if baseline == nil {
+		return false
+	}
+
+	records, err := readUnits(ctx, s.config.Systemctl)
+	if err != nil {
+		return false
+	}
+
+	obs, err := s.classifyUnits(ctx, records, *baseline)
+
+	return err == nil && obs.Count == 0
+}
+
+func (s *Server) classifyUnits(ctx context.Context, records []unitRecord, baseline map[string][sha256.Size]byte) (guestapi.UnitActivity, error) {
+	population, err := populatedUnits(ctx, "/sys/fs/cgroup")
+	if err != nil {
+		return guestapi.UnitActivity{}, err
+	}
+
+	var observation guestapi.UnitActivity
+
+	_, testImageErr := os.Stat("/usr/lib/systemd/system/sbxr-vm-ready.service")
+
+	for _, record := range records {
+		if !isWorkUnit(record.name) {
+			continue
+		}
+
+		populated := population[record.name]
+		delete(population, record.name)
+		live := record.active || populated
+
+		if record.pending {
+			observation.Pending++
+		}
+
+		if live && record.transient {
+			observation.Transient++
+		}
+
+		identity, known := baseline[record.name]
+
+		changed := live && !record.transient && (!known || identity != record.identity)
+		if changed {
+			observation.Changed++
+		}
+
+		shell := populated && strings.HasPrefix(record.name, "sbxr-shell-") && strings.HasSuffix(record.name, ".scope")
+		if record.pending || changed || live && record.transient || shell {
+			observation.Count++
+
+			if testImageErr == nil {
+				const key = "classification"
+
+				s.logger.InfoContext(ctx, "A2 unit classification", key, fmt.Sprintf(
+					"%s: transient=%t new=%t modified=%t pending_reload=%t populated=%t shell=%t", record.name,
+					record.transient, !known, known && identity != record.identity, record.pending, populated, shell))
+			}
+		}
+	}
+
+	for name := range population {
+		return guestapi.UnitActivity{}, fmt.Errorf("populated cgroup without a manager unit: %s", name)
+	}
+
+	return observation, nil
 }
 
 func isWorkUnit(name string) bool {

@@ -26,13 +26,14 @@ systemd-run --quiet --unit=sbxr-timer-test --on-active=30s /usr/bin/docker ps`)
 systemctl stop sbxr-timer-test.timer sbxr-unit-test.service
 mkdir -p /etc/systemd/system/sbxr-vm-ready.service.d
 printf '[Service]\nRemainAfterExit=yes\n' >/etc/systemd/system/sbxr-vm-ready.service.d/a2.conf
-systemctl show -p NeedDaemonReload sbxr-vm-ready.service`)
-	waitForUnits(t, vm, func(obs guestapi.UnitActivity) bool { return obs.Pending > initial.Pending })
-	requireGuestCommand(t, vm, `set -eu
 systemctl daemon-reload
 systemctl restart sbxr-vm-ready.service
 systemctl is-active --quiet sbxr-vm-ready.service`)
 	waitForUnits(t, vm, func(obs guestapi.UnitActivity) bool { return obs.Changed > initial.Changed })
+	requireGuestCommand(t, vm, `set -eu
+printf '\n# edited after load\n' >>/etc/systemd/system/sbxr-vm-ready.service.d/a2.conf
+test "$(systemctl show --value -p NeedDaemonReload sbxr-vm-ready.service)" = yes`)
+	waitForUnits(t, vm, func(obs guestapi.UnitActivity) bool { return obs.Pending > initial.Pending })
 }
 
 func waitForUnits(t *testing.T, vm *runningVM, accept func(guestapi.UnitActivity) bool) guestapi.UnitActivity {

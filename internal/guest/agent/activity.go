@@ -25,6 +25,7 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	defer cancel()
 
 	before := s.localActivityMark()
+
 	observation, err := s.proxyObservation(ctx)
 	if err != nil {
 		return errorResponse(request.ID, errorInternal, "guest proxy observation unavailable")
@@ -57,6 +58,7 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	after := s.localActivityMark()
 	observation.ObserverEpoch ^= after.gaps << 1
 	observation.Sequence += after.unitSequence + after.shellSequence
+
 	if before != after {
 		observation.Reason = "inventory_changed"
 	}

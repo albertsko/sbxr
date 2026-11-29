@@ -15,7 +15,11 @@ import (
 
 const unitProperties = "Id,FragmentPath,SourcePath,DropInPaths,Transient,ActiveState,NeedDaemonReload"
 
-const unitYes = "yes"
+const (
+	unitYes           = "yes"
+	transientProperty = "Transient"
+	dropInProperty    = "DropInPaths"
+)
 
 type unitRecord struct {
 	name      string
@@ -77,43 +81,52 @@ func parseUnit(block string) (unitRecord, error) {
 		props[key] = value
 	}
 
-	if props["Id"] == "" || props["ActiveState"] == "" || !isUnitBool(props["Transient"]) || !isUnitBool(props["NeedDaemonReload"]) {
+	if props["Id"] == "" || props["ActiveState"] == "" || !isUnitBool(props[transientProperty]) || !isUnitBool(props["NeedDaemonReload"]) {
 		return unitRecord{}, errors.New("incomplete unit inventory")
 	}
 
+	identity, err := unitDigest(props, hashUnitFile)
+	if err != nil {
+		return unitRecord{}, err
+	}
+
+	return unitRecord{
+		name: props["Id"], identity: identity,
+		active:  props["ActiveState"] != "inactive" && props["ActiveState"] != "failed",
+		pending: props["NeedDaemonReload"] == unitYes, transient: props[transientProperty] == unitYes,
+	}, nil
+}
+
+func unitDigest(props map[string]string, hashFile func(string) ([sha256.Size]byte, error)) ([sha256.Size]byte, error) {
 	digest := sha256.New()
 
-	for _, key := range []string{"Id", "Transient", "FragmentPath", "SourcePath", "DropInPaths"} {
+	for _, key := range []string{"Id", transientProperty, "FragmentPath", "SourcePath", dropInProperty} {
 		value, ok := props[key]
 		if !ok {
-			return unitRecord{}, fmt.Errorf("unit inventory lacks %s", key)
+			return [sha256.Size]byte{}, fmt.Errorf("unit inventory lacks %s", key)
 		}
 
 		_, _ = digest.Write([]byte(value + "\x00"))
-		if value == "" || key == "Id" || key == "Transient" {
+		if value == "" || key == "Id" || key == transientProperty {
 			continue
 		}
 
 		paths := []string{value}
-		if key == "DropInPaths" {
+		if key == dropInProperty {
 			paths = strings.Fields(value)
 		}
 
 		for _, path := range paths {
-			sum, err := hashUnitFile(path)
+			sum, err := hashFile(path)
 			if err != nil {
-				return unitRecord{}, err
+				return [sha256.Size]byte{}, err
 			}
 
 			_, _ = digest.Write(sum[:])
 		}
 	}
 
-	return unitRecord{
-		name: props["Id"], identity: [sha256.Size]byte(digest.Sum(nil)),
-		active:  props["ActiveState"] != "inactive" && props["ActiveState"] != "failed",
-		pending: props["NeedDaemonReload"] == unitYes, transient: props["Transient"] == unitYes,
-	}, nil
+	return [sha256.Size]byte(digest.Sum(nil)), nil
 }
 
 func isUnitBool(value string) bool { return value == unitYes || value == "no" }
