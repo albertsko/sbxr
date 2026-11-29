@@ -3,6 +3,7 @@
 package vmtest
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json/v2"
@@ -432,19 +433,21 @@ func runGuestCommand(t *testing.T, vm *runningVM, command string) guestCommandRe
 	defer func() { _ = shell.Close() }()
 
 	const (
-		beginMarker  = "__SBXR_COMMAND_BEGIN__"
-		statusMarker = "__SBXR_COMMAND_STATUS__"
+		markerPrefix = "__SBXR_COMMAND_"
+		beginMarker  = markerPrefix + "BEGIN__"
+		statusMarker = markerPrefix + "STATUS__"
 	)
 
-	script := "stty -echo\nprintf '\\n" + beginMarker + "\\n'\n/bin/bash -c " + shellQuote(command) +
-		"\nstatus=$?\nprintf '\\n" + statusMarker + "%d\\n' \"$status\"\nexit\n"
+	script := "stty -echo\nprintf '\\n%s%s\\n' " + shellQuote(markerPrefix) + " 'BEGIN__'\n/bin/bash -c " +
+		shellQuote(command) + "\nstatus=$?\nprintf '\\n%s%s%d\\n' " + shellQuote(markerPrefix) +
+		" 'STATUS__' \"$status\"\nread -r _; exit\n"
 	if err := writeFull(shell, []byte(script)); err != nil {
 		return guestCommandResult{status: -1, err: err}
 	}
 
-	output, err := io.ReadAll(shell)
+	output, err := readGuestCommandOutput(shell, statusMarker)
 
-	text := strings.ReplaceAll(string(output), "\r", "")
+	text := strings.ReplaceAll(output, "\r", "")
 	if err != nil {
 		return guestCommandResult{output: text, status: -1, err: err}
 	}
@@ -483,6 +486,38 @@ func runGuestCommand(t *testing.T, vm *runningVM, command string) guestCommandRe
 		output: strings.TrimSpace(text[bodyStart:statusAt]),
 		status: status,
 		err:    nil,
+	}
+}
+
+func readGuestCommandOutput(shell io.ReadWriter, statusMarker string) (string, error) {
+	reader := bufio.NewReader(shell)
+
+	var output strings.Builder
+
+	for {
+		line, err := reader.ReadString('\n')
+		output.WriteString(line)
+
+		if strings.Contains(line, statusMarker) {
+			if err := writeFull(shell, []byte("\n")); err != nil {
+				return output.String(), err
+			}
+
+			remaining, err := io.ReadAll(reader)
+			if _, writeErr := output.Write(remaining); writeErr != nil {
+				return output.String(), writeErr
+			}
+
+			return output.String(), err
+		}
+
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return output.String(), nil
+			}
+
+			return output.String(), err
+		}
 	}
 }
 

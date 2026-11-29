@@ -42,6 +42,7 @@ func TestInstalledUnitRecovery(t *testing.T) { //nolint:paralleltest // The inst
 
 	root := shortG4Dir(t)
 	binary := installG4Layout(t, root)
+	unitExecutable := g4UnitExecutable(t, root, binary)
 	hostIP := g4HostAddress(t)
 	echo := startG4EchoServer(t, hostIP)
 
@@ -67,7 +68,7 @@ func TestInstalledUnitRecovery(t *testing.T) { //nolint:paralleltest // The inst
 	}
 
 	manager, err := unit.New(unit.Options{
-		Executable: binary,
+		Executable: unitExecutable,
 		Home:       unitHome,
 		ConfigHome: unitConfigHome,
 		StateHome:  filepath.Join(root, "unit-state"),
@@ -256,6 +257,25 @@ func installG4Layout(t *testing.T, root string) string {
 	}
 
 	return binary
+}
+
+func g4UnitExecutable(t *testing.T, root, binary string) string {
+	t.Helper()
+
+	wrapper := os.Getenv("SBXR_VM_UNIT_WRAPPER")
+	if wrapper == "" {
+		return binary
+	}
+
+	wrapper = requiredG4Path(t, "SBXR_VM_UNIT_WRAPPER")
+	unitExecutable := filepath.Join(root, "install", "bin", "sbxr-unit")
+	script := "#!/bin/sh\nexec " + shellQuote(wrapper) + " " + shellQuote(binary) + ` "$@"` + "\n"
+
+	if err := os.WriteFile(unitExecutable, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	return unitExecutable
 }
 
 func copyG4File(t *testing.T, source, destination string, mode os.FileMode) {

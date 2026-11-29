@@ -56,6 +56,10 @@ func testInitialize(t *testing.T) {
 
 	e2eSuite.initialized = true
 
+	if err := e2eSuite.applySystemdUnitWrapper(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
 	e2eSuite.writeHostConfig(t, e2eSuite.primaryHost)
 	result = e2eSuite.cli(t, "host", "create", e2eSuite.primaryHost, "--yes", "--json")
 	requireJSON(t, result.stdout)
