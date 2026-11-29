@@ -59,6 +59,7 @@ type Network struct {
 
 	services      []service
 	httpsRequests chan struct{}
+	httpsClosed   chan struct{}
 }
 
 type service interface {
@@ -106,6 +107,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		CAPEM:         caPEM,
 		services:      nil,
 		httpsRequests: make(chan struct{}, 16),
+		httpsClosed:   make(chan struct{}, 16),
 	}
 	ready := false
 
@@ -118,17 +120,24 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		}
 	}()
 
-	network.Addresses.HTTP, err = network.startHTTP(ctx, hostIP, false, tlsConfig, http.HandlerFunc(serveHTTP))
+	network.Addresses.HTTP, err = network.startHTTP(ctx, hostIP, false, tlsConfig, http.HandlerFunc(serveHTTP), nil)
 	if err != nil {
 		return nil, err
 	}
 
-	network.Addresses.HTTPS, err = network.startHTTP(ctx, hostIP, true, tlsConfig, http.HandlerFunc(network.serveHTTPS))
+	network.Addresses.HTTPS, err = network.startHTTP(
+		ctx,
+		hostIP,
+		true,
+		tlsConfig,
+		http.HandlerFunc(network.serveHTTPS),
+		network.recordHTTPSConnectionState,
+	)
 	if err != nil {
 		return nil, err
 	}
 
-	network.Addresses.DoH, err = network.startHTTP(ctx, hostIP, true, tlsConfig, dohHandler(handler))
+	network.Addresses.DoH, err = network.startHTTP(ctx, hostIP, true, tlsConfig, dohHandler(handler), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -159,11 +168,16 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 	return network, nil
 }
 
-// ClearHTTPSRequests discards fixture request notifications recorded so far.
+// ClearHTTPSRequests discards HTTPS fixture notifications recorded so far.
 func (network *Network) ClearHTTPSRequests() {
+	drainSignals(network.httpsRequests)
+	drainSignals(network.httpsClosed)
+}
+
+func drainSignals(signals <-chan struct{}) {
 	for {
 		select {
-		case <-network.httpsRequests:
+		case <-signals:
 		default:
 			return
 		}
@@ -177,6 +191,16 @@ func (network *Network) WaitForHTTPSRequest(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("wait for HTTPS fixture request: %w", ctx.Err())
+	}
+}
+
+// WaitForHTTPSClose waits until the HTTPS fixture observes a closed connection.
+func (network *Network) WaitForHTTPSClose(ctx context.Context) error {
+	select {
+	case <-network.httpsClosed:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("wait for HTTPS fixture connection close: %w", ctx.Err())
 	}
 }
 
@@ -344,6 +368,7 @@ func (network *Network) startHTTP(
 	encrypted bool,
 	tlsConfig *tls.Config,
 	handler http.Handler,
+	connectionState func(net.Conn, http.ConnState),
 ) (string, error) {
 	listener, err := listenTCP(ctx, hostIP)
 	if err != nil {
@@ -360,6 +385,7 @@ func (network *Network) startHTTP(
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       30 * time.Second,
+		ConnState:         connectionState,
 	}
 	done := make(chan error, 1)
 
@@ -499,6 +525,17 @@ func (network *Network) serveHTTPS(response http.ResponseWriter, _ *http.Request
 	response.Header().Set("Content-Type", "text/plain")
 	response.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(response, httpsBody)
+}
+
+func (network *Network) recordHTTPSConnectionState(_ net.Conn, state http.ConnState) {
+	if state != http.StateClosed {
+		return
+	}
+
+	select {
+	case network.httpsClosed <- struct{}{}:
+	default:
+	}
 }
 
 func dohHandler(handler dns.Handler) http.Handler {
