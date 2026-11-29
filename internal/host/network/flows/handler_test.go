@@ -178,6 +178,8 @@ func TestHandlerReturnsForbiddenForUnboundHTTPName(t *testing.T) {
 func TestHandlerRechecksHTTPKeepAliveRequests(t *testing.T) {
 	t.Parallel()
 
+	const keepAlivePause = 100 * time.Millisecond
+
 	target, dst := startKeepAliveHTTPFixture(t)
 	compiled := compilePolicy(t, []string{verifiedName})
 	resolver := startResolver(t, compiled, dst.Addr())
@@ -192,7 +194,7 @@ func TestHandlerRechecksHTTPKeepAliveRequests(t *testing.T) {
 		Bound:                 resolver.Bound,
 		NamesFor:              resolver.NamesFor,
 		OnDecision:            func(event flows.Event) { events <- event },
-		ClassificationTimeout: flowTestTimeout,
+		ClassificationTimeout: keepAlivePause / 2,
 		DialTimeout:           flowTestTimeout,
 		UDPIdleTimeout:        flowTestTimeout,
 	})
@@ -227,6 +229,8 @@ func TestHandlerRechecksHTTPKeepAliveRequests(t *testing.T) {
 	if first.StatusCode != http.StatusOK || string(firstBody) != "first-ok" {
 		t.Fatalf("first response = %s %q", first.Status, firstBody)
 	}
+
+	time.Sleep(keepAlivePause)
 
 	if _, err := io.WriteString(
 		client,

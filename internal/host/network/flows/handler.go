@@ -478,7 +478,7 @@ func (h *Handler) relayHTTP(
 	}()
 
 	for {
-		header, done, err := h.nextHTTPHeader(guest, reader, open)
+		header, done, err := nextHTTPHeader(reader, open)
 		if err != nil {
 			return err
 		}
@@ -521,20 +521,10 @@ func (h *Handler) relayHTTP(
 	}
 }
 
-func (h *Handler) nextHTTPHeader(
-	guest net.Conn,
+func nextHTTPHeader(
 	reader *bufio.Reader,
 	open *openFlow,
 ) ([]byte, bool, error) {
-	if err := guest.SetReadDeadline(time.Now().Add(h.classificationTimeout)); err != nil {
-		done, flowErr := relayDone(
-			open,
-			fmt.Errorf("set HTTP request deadline: %w", err),
-		)
-
-		return nil, done, flowErr
-	}
-
 	header, err := readHTTPHeader(reader)
 	if errors.Is(err, io.EOF) {
 		return nil, true, nil
@@ -544,15 +534,6 @@ func (h *Handler) nextHTTPHeader(
 		done, flowErr := relayDone(
 			open,
 			fmt.Errorf("read HTTP request header: %w", err),
-		)
-
-		return nil, done, flowErr
-	}
-
-	if err := guest.SetReadDeadline(time.Time{}); err != nil {
-		done, flowErr := relayDone(
-			open,
-			fmt.Errorf("clear HTTP request deadline: %w", err),
 		)
 
 		return nil, done, flowErr
