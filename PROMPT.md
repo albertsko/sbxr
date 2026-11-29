@@ -102,6 +102,7 @@ Credentials:
 - `sbxr cred test <name>` resolves the secret inside the daemon, without the cache, and prints only success and the source. It never prints the value.
 - When a source fails, the request fails. The audit log and `sbxr egress denied` show the error without the value.
 - Credential sources form a Go interface, so Stage 2 can add a Kubernetes Secrets source.
+- On macOS, routine sbxr upgrades preserve the independently pinned keychain helper identity. A helper identity change can require the item owner to authorize the new helper outside sbxr. Until access is restored, affected requests fail without prompting. sbxr never broadens item access or silently changes a credential source or CA key store, and never retains a vulnerable helper to avoid this transition.
 
 Egress proxy:
 
