@@ -660,7 +660,23 @@ func TestFileSourceMissing(t *testing.T) {
 func physicalTempDir(t *testing.T) string {
 	t.Helper()
 
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.MkdirTemp(home, ".sbxr-creds-test-") //nolint:usetesting // Credential path checks reject world-writable ancestors such as /tmp.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
+
+	dir, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
