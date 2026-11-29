@@ -50,7 +50,7 @@ sbxr host status dev
 sbxr config show --effective --host dev
 ```
 
-`host status` includes lifecycle state, config status, published ports, and resident VM process memory.
+`host status` includes lifecycle state, config status, published ports, resident VM process memory, and CA lifecycle status.
 
 ## 5. Publish a container port
 
@@ -91,7 +91,25 @@ docker --context sbxr-dev run --rm curlimages/curl https://example.com/
 
 Use `sbxr egress list` to inspect effective rules and their sources. Use `sbxr egress denied --follow` to stream denied events as NDJSON.
 
-## 7. Clean up
+## 7. Add a credential reference
+
+Store a test secret in a mode-0600 physical-host file:
+
+```sh
+install -m 0600 /dev/null "$HOME/.config/sbxr/example-token"
+printf 'replace-me\n' >"$HOME/.config/sbxr/example-token"
+
+sbxr cred add example \
+  --domain api.example.com \
+  --header Authorization \
+  --template 'Bearer {{secret}}' \
+  --file "$HOME/.config/sbxr/example-token"
+sbxr cred test example
+```
+
+Add an egress allow rule for the same exact domain before using the credential. New containers receive this VM's public CA through `/run/sbxr`. See [Credentials and container trust](credentials.md) before using a real secret.
+
+## 8. Clean up
 
 ```sh
 sbxr host remove dev

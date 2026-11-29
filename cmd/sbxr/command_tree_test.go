@@ -10,11 +10,13 @@ import (
 )
 
 const (
-	testHostCommand = "host"
-	testHostName    = "dev"
-	testPlainCobra  = "SBXR_PLAIN_COBRA=1"
-	testProtocolTCP = "tcp"
-	testTermDumb    = "TERM=dumb"
+	testCredentialFile     = "file"
+	testCredentialKeychain = "keychain"
+	testHostCommand        = "host"
+	testHostName           = "dev"
+	testPlainCobra         = "SBXR_PLAIN_COBRA=1"
+	testProtocolTCP        = "tcp"
+	testTermDumb           = "TERM=dumb"
 )
 
 func TestCommandTree(t *testing.T) {
@@ -43,7 +45,17 @@ func TestCommandTree(t *testing.T) {
 		names = append(names, command.Name())
 	}
 
-	want := []string{"config", "daemon", "doctor", "egress", "env", testHostCommand, "init"}
+	want := []string{
+		"ca",
+		"config",
+		"cred",
+		"daemon",
+		"doctor",
+		"egress",
+		"env",
+		testHostCommand,
+		"init",
+	}
 	for _, name := range want {
 		if !slices.Contains(names, name) {
 			t.Errorf("root commands = %v, want %q", names, name)

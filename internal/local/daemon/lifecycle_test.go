@@ -24,7 +24,7 @@ func TestPendingCAProvisionRecovers(t *testing.T) {
 			vm: state.VM{
 				HostID:                "0123456789abcdef0123456789abcdef",
 				CAProvisionPending:    true,
-				CAProvisionStore:      string(config.CAKeyStoreFile),
+				CAProvisionStore:      testFileKind,
 				Generation:            1,
 				CAPublishedGeneration: 0,
 				DesiredRunning:        false,
@@ -38,7 +38,7 @@ func TestPendingCAProvisionRecovers(t *testing.T) {
 			vm: state.VM{
 				HostID:                "fedcba9876543210fedcba9876543210",
 				CAProvisionPending:    true,
-				CAProvisionStore:      string(config.CAKeyStoreFile),
+				CAProvisionStore:      testFileKind,
 				Generation:            1,
 				CAPublishedGeneration: 0,
 				DesiredRunning:        false,
@@ -118,7 +118,7 @@ func TestPendingCAProvisionRecovers(t *testing.T) {
 
 			status := actor.status().CA
 
-			if status.Generation == 0 || status.ActiveStore != string(config.CAKeyStoreFile) {
+			if status.Generation == 0 || status.ActiveStore != testFileKind {
 				t.Fatalf("recovered CA status = %+v", status)
 			}
 		})

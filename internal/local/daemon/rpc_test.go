@@ -22,6 +22,7 @@ const (
 	testHostName      = "dev"
 	testReloadHost    = "reload"
 	testDaemonVersion = "test"
+	testFileKind      = "file"
 )
 
 func TestJSONRPCHostLifecycleWithoutStart(t *testing.T) {
@@ -244,6 +245,202 @@ func TestExternalInvalidConfigIsRejected(t *testing.T) {
 	}
 
 	stopTestDaemon(t, service, done)
+}
+
+func TestCredentialAndCARPCsKeepLastGoodConfig(t *testing.T) {
+	t.Parallel()
+
+	service, done := startTestDaemon(t)
+
+	var create api.HostCreateResult
+	callRPC(t, service.SocketPath(), 1, api.MethodHostCreate, api.HostCreateRequest{Name: testHostName}, &create)
+
+	persisted, err := service.vms.Load(t.Context(), testHostName)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if persisted.HostID == "" || persisted.CAProvisionPending || persisted.CAProvisionStore != "" {
+		t.Fatalf("created VM state = %+v", persisted)
+	}
+
+	secretPath := filepath.Join(testDirs(t, service).State, "credential")
+	if err := os.WriteFile(secretPath, []byte("test-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ttl := "1m"
+	rule := api.CredentialRule{
+		Name:     "example",
+		Domain:   "api.example.test",
+		Header:   "Authorization",
+		Template: "Bearer {{secret}}",
+		Source: api.CredentialRef{
+			Kind:     testFileKind,
+			Keychain: "",
+			Service:  "",
+			Account:  "",
+			Path:     secretPath,
+			Argv:     nil,
+			Timeout:  "",
+		},
+		TTL: &ttl,
+	}
+
+	var added api.CredAddResult
+	callRPC(t, service.SocketPath(), 2, api.MethodCredAdd, api.CredAddRequest{
+		Host:   testHostName,
+		Rule:   rule,
+		DryRun: false,
+	}, &added)
+
+	if !added.Changed || added.Rule.Name != rule.Name {
+		t.Fatalf("Cred.Add result = %+v", added)
+	}
+
+	var listed api.CredListResult
+	callRPC(t, service.SocketPath(), 3, api.MethodCredList, api.CredListRequest{Host: testHostName}, &listed)
+
+	if len(listed.Rules) != 1 || listed.Rules[0].Source.Path != secretPath {
+		t.Fatalf("Cred.List result = %+v", listed)
+	}
+
+	var tested api.CredTestResult
+	callRPC(t, service.SocketPath(), 4, api.MethodCredTest, api.CredTestRequest{
+		Host: testHostName,
+		Name: rule.Name,
+	}, &tested)
+
+	if !tested.Success || tested.Source != testFileKind {
+		t.Fatalf("Cred.Test result = %+v", tested)
+	}
+
+	actor, ok := service.host(testHostName)
+	if !ok {
+		t.Fatal("created host actor is unavailable")
+	}
+
+	actor.mu.Lock()
+	lastGoodManager := actor.credentialManager
+	lastGoodGeneration, _, matched := lastGoodManager.Match(rule.Domain)
+	actor.mu.Unlock()
+
+	if !matched {
+		t.Fatal("last-good credential rule is not active")
+	}
+
+	hostPath := filepath.Join(testDirs(t, service).Config, "hosts", testHostName+".yaml")
+
+	lastGoodConfig, err := os.ReadFile(hostPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(hostPath, []byte(`version: 1
+credentials:
+  - name: broken
+    domain: api.example.test
+    header: Authorization
+    template: "Bearer {{secret}}"
+    source:
+      command:
+        argv: [relative-command]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForConfigStatus(t, service, api.ConfigStatusRejected)
+
+	actor.mu.Lock()
+	currentManager := actor.credentialManager
+	currentGeneration, _, currentMatched := currentManager.Match(rule.Domain)
+	actor.mu.Unlock()
+
+	if currentManager != lastGoodManager ||
+		currentGeneration != lastGoodGeneration ||
+		!currentMatched {
+		t.Fatal("rejected config replaced the last-good credential manager")
+	}
+
+	callRPC(t, service.SocketPath(), 5, api.MethodCredTest, api.CredTestRequest{
+		Host: testHostName,
+		Name: rule.Name,
+	}, &tested)
+
+	if !tested.Success {
+		t.Fatalf("last-good Cred.Test result = %+v", tested)
+	}
+
+	var exported api.CAExportResult
+	callRPC(t, service.SocketPath(), 6, api.MethodCAExport, api.CAExportRequest{Host: testHostName}, &exported)
+
+	if exported.Generation == 0 ||
+		!bytes.Contains(exported.BundlePEM, []byte("BEGIN CERTIFICATE")) ||
+		bytes.Contains(exported.BundlePEM, []byte("PRIVATE KEY")) {
+		t.Fatalf("CA.Export result generation = %d, bytes = %d", exported.Generation, len(exported.BundlePEM))
+	}
+
+	var rotated api.CARotateResult
+	callRPC(t, service.SocketPath(), 7, api.MethodCARotate, api.CARotateRequest{Host: testHostName}, &rotated)
+
+	if rotated.Generation <= exported.Generation || !rotated.Pending {
+		t.Fatalf("CA.Rotate result = %+v", rotated)
+	}
+
+	if err := os.WriteFile(hostPath, lastGoodConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForConfigStatus(t, service, api.ConfigStatusApplied)
+
+	var removed api.CredRemoveResult
+	callRPC(t, service.SocketPath(), 8, api.MethodCredRemove, api.CredRemoveRequest{
+		Host:   testHostName,
+		Name:   rule.Name,
+		DryRun: false,
+	}, &removed)
+
+	if !removed.Changed {
+		t.Fatalf("Cred.Remove result = %+v", removed)
+	}
+
+	var remove api.HostRemoveResult
+	callRPC(t, service.SocketPath(), 9, api.MethodHostRemove, api.HostRemoveRequest{Name: testHostName}, &remove)
+
+	stopTestDaemon(t, service, done)
+}
+
+func waitForConfigStatus(t *testing.T, service *Daemon, want api.ConfigStatus) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		actor, ok := service.host(testHostName)
+		if !ok {
+			t.Fatal("host actor is unavailable")
+		}
+
+		actor.mu.Lock()
+		status := actor.configStatus
+		actor.mu.Unlock()
+
+		if status == want {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("config status = %q, want %q", status, want)
+		}
+
+		timer := time.NewTimer(10 * time.Millisecond)
+		select {
+		case <-t.Context().Done():
+			timer.Stop()
+			t.Fatal(t.Context().Err())
+		case <-timer.C:
+		}
+	}
 }
 
 func startTestDaemon(t *testing.T) (*Daemon, <-chan error) {

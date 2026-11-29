@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/term"
@@ -77,7 +78,7 @@ func newHostCreateCommand(deps *commandDeps, flags *globalFlags) *cobra.Command 
 
 func newHostListCommand(deps *commandDeps, flags *globalFlags) *cobra.Command {
 	return &cobra.Command{ //nolint:exhaustruct_v5 // Cobra commands intentionally set only relevant fields.
-		Use:   "list",
+		Use:   listCommandUse,
 		Short: "List host VMs",
 		Args:  exactArgs(0),
 		RunE: func(command *cobra.Command, _ []string) error {
@@ -351,7 +352,36 @@ func renderHostResult(
 	host api.Host,
 ) error {
 	return renderData(deps, flags, value, func(display localcli.Renderer) error {
-		return display.Table(hostHeaders(), hostRows([]api.Host{host}))
+		if err := display.Table(hostHeaders(), hostRows([]api.Host{host})); err != nil {
+			return fmt.Errorf("write host status: %w", err)
+		}
+
+		if host.CA.Phase == "" {
+			return nil
+		}
+
+		return display.Table(
+			[]string{
+				"CA PHASE",
+				"ACTIVE STORE",
+				"DESIRED STORE",
+				generationHeader,
+				"PUBLISHED",
+				"FINGERPRINT",
+				"REASON",
+				"FIX",
+			},
+			[][]string{{
+				host.CA.Phase,
+				host.CA.ActiveStore,
+				host.CA.DesiredStore,
+				strconv.FormatUint(host.CA.Generation, 10),
+				strconv.FormatUint(host.CA.PublishedGeneration, 10),
+				host.CA.Fingerprint,
+				host.CA.Reason,
+				host.CA.Fix,
+			}},
+		)
 	})
 }
 

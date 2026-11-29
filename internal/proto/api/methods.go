@@ -22,6 +22,13 @@ const (
 	MethodEgressRemove    Method = "Egress.Remove"
 	MethodEgressDenied    Method = "Egress.Denied"
 	MethodEgressAllowLast Method = "Egress.AllowLast"
+	MethodCredAdd         Method = "Cred.Add"
+	MethodCredList        Method = "Cred.List"
+	MethodCredRemove      Method = "Cred.Remove"
+	MethodCredTest        Method = "Cred.Test"
+	MethodCARotate        Method = "CA.Rotate"
+	MethodCAExport        Method = "CA.Export"
+	MethodDoctorContainer Method = "Doctor.Container"
 )
 
 // String returns the wire name of m.

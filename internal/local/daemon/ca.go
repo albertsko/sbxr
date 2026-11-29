@@ -252,7 +252,7 @@ func caFix(reason string) string {
 		return "Restore the existing CA or explicitly rotate it."
 	case "timeout":
 		return "The keychain operation timed out without requesting approval."
-	case "unavailable":
+	case credentialReasonUnavailable:
 		return "The selected keychain is unavailable."
 	case "key_mismatch":
 		return "restore the matching CA key or run ca rotate explicitly"

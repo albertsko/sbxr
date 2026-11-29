@@ -10,8 +10,6 @@ import (
 	"github.com/albertsko/sbxr/internal/platform/darwin/secretstore"
 )
 
-const credentialReasonUnavailable = "unavailable"
-
 func readPlatformCredential(ctx context.Context, keychain, service, account string) ([]byte, error) {
 	if keychain == "" {
 		return nil, &creds.Failure{Code: credentialReasonUnavailable}

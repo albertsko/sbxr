@@ -18,6 +18,16 @@ func TestHostStatusGolden(t *testing.T) {
 		ConfigStatus: api.ConfigStatusPendingRestart,
 		ConfigError:  "",
 		Failure:      "",
+		CA: api.CAStatus{
+			ActiveStore:         testCredentialFile,
+			DesiredStore:        testCredentialKeychain,
+			Generation:          3,
+			PublishedGeneration: 2,
+			Fingerprint:         "SHA256:0123456789ABCDEF",
+			Phase:               "pending_publication",
+			Reason:              "pending_publication",
+			Fix:                 "start the host VM and wait for container trust publication",
+		},
 		PublishedPorts: []api.PublishedPort{{
 			Protocol:      testProtocolTCP,
 			HostPort:      8080,
