@@ -22,6 +22,7 @@ import (
 
 	"github.com/albertsko/sbxr/internal/host/ca"
 	"github.com/albertsko/sbxr/internal/host/creds"
+	"github.com/albertsko/sbxr/internal/host/egress/intercept"
 	"github.com/albertsko/sbxr/internal/host/egress/policy"
 	"github.com/albertsko/sbxr/internal/host/fdkeeper"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
@@ -67,6 +68,9 @@ type host struct {
 	credentialManager     *creds.Manager
 	credentialGeneration  uint64
 	credentialFingerprint string
+	interceptor           *intercept.Proxy
+	nextForwardID         uint64
+	forwards              map[uint64]context.CancelFunc
 	caLoadReason          string
 	network               *networkRuntime
 	docker                io.Closer
@@ -148,6 +152,9 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		credentialManager:     nil,
 		credentialGeneration:  0,
 		credentialFingerprint: "",
+		interceptor:           nil,
+		nextForwardID:         0,
+		forwards:              make(map[uint64]context.CancelFunc),
 		caLoadReason:          "",
 		network:               nil,
 		docker:                nil,
@@ -288,7 +295,7 @@ func (actor *host) applyConfig(effective config.EffectiveHost) (resultErr error)
 		}
 	}
 
-	credentialUpdate, err := actor.prepareCredentialsLocked(effective)
+	credentialUpdate, err := actor.prepareCredentialsLocked(effective, policyChanged)
 	if err != nil {
 		return err
 	}
@@ -341,6 +348,12 @@ func (actor *host) applyConfig(effective config.EffectiveHost) (resultErr error)
 
 	revokedNames := credentialDomains(actor.effective)
 	revokedNames = append(revokedNames, credentialDomains(&effective)...)
+
+	if credentialUpdate.replaceProxy {
+		actor.revokeInterceptionLocked()
+		actor.interceptor = credentialUpdate.proxy
+		credentialUpdate.proxy = nil
+	}
 
 	if credentialUpdate.ownedManager {
 		actor.credentialManager = credentialUpdate.manager
@@ -882,6 +895,8 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 		Bound:                 hostResolver.Bound,
 		NamesFor:              hostResolver.NamesFor,
 		OnDecision:            actor.auditFlow,
+		CredentialMatch:       actor.credentialMatch,
+		Intercept:             actor.serveIntercepted,
 		ClassificationTimeout: 0,
 		DialTimeout:           0,
 		UDPIdleTimeout:        0,
@@ -1338,6 +1353,7 @@ func (actor *host) close() error {
 	actor.network = nil
 	docker := actor.docker
 	actor.docker = nil
+	actor.revokeInterceptionLocked()
 	credentialManager := actor.credentialManager
 	actor.credentialManager = nil
 	certificateAuthority := actor.certificateAuthority
@@ -1377,6 +1393,7 @@ func (actor *host) detach() {
 	actor.network = nil
 	docker := actor.docker
 	actor.docker = nil
+	actor.revokeInterceptionLocked()
 	credentialManager := actor.credentialManager
 	actor.credentialManager = nil
 	certificateAuthority := actor.certificateAuthority

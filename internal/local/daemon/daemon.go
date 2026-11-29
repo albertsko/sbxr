@@ -3,6 +3,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -64,6 +65,7 @@ type Daemon struct {
 	localAddresses []netip.Addr
 	audit          *audit.Log
 	dns            *dnsUpstreams
+	upstreamRoots  *x509.CertPool
 
 	mu       sync.Mutex
 	hosts    map[string]*host
@@ -126,6 +128,11 @@ func New(opts Options) (*Daemon, error) {
 		return nil, fmt.Errorf("daemon UID %d does not fit uint32", uid)
 	}
 
+	upstreamRoots, err := loadUpstreamRoots()
+	if err != nil {
+		return nil, err
+	}
+
 	return &Daemon{
 		dirs:           opts.Dirs,
 		executable:     resolvedExecutable,
@@ -143,6 +150,7 @@ func New(opts Options) (*Daemon, error) {
 		localAddresses: localAddresses,
 		audit:          nil,
 		dns:            newDNSUpstreams(),
+		upstreamRoots:  upstreamRoots,
 		mu:             sync.Mutex{},
 		hosts:          make(map[string]*host),
 		networks:       make(map[*networkRuntime]struct{}),

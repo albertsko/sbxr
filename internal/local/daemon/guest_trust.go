@@ -107,6 +107,15 @@ func (actor *host) publishTrust(
 		return nil, fmt.Errorf("persist published CA generation: %w", err)
 	}
 
+	if actor.interceptor == nil && actor.credentialManager != nil {
+		proxy, err := actor.newInterceptor(actor.credentialManager)
+		if err != nil {
+			return nil, err
+		}
+
+		actor.interceptor = proxy
+	}
+
 	return response.RestartContainers, nil
 }
 

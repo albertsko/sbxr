@@ -36,6 +36,21 @@ const (
 	nameSourceDNS  = "dns"
 )
 
+const (
+	// ReasonCredentialHTTPS means a credential origin was requested over plaintext HTTP.
+	// #nosec G101 -- This is an audit reason code, not a credential.
+	ReasonCredentialHTTPS = "credential_https_required"
+	// ReasonCredentialECH means ECH hid the credential origin's usable TLS identity.
+	// #nosec G101 -- This is an audit reason code, not a credential.
+	ReasonCredentialECH = "credential_ech"
+	// ReasonCredentialUnbound means the visible credential origin was not resolver-bound.
+	// #nosec G101 -- This is an audit reason code, not a credential.
+	ReasonCredentialUnbound = "credential_unbound"
+	// ReasonCredentialTLS means a credential origin did not meet the TLS interception profile.
+	// #nosec G101 -- This is an audit reason code, not a credential.
+	ReasonCredentialTLS = "credential_tls_required"
+)
+
 // Dialer opens physical-host network connections.
 type Dialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
@@ -50,6 +65,14 @@ type Event struct {
 	Decision   policy.Decision
 }
 
+// InterceptFlow identifies one policy-admitted credential TLS connection.
+type InterceptFlow struct {
+	SNI              string
+	Destination      netip.AddrPort
+	PolicyGeneration uint64
+	RuleGeneration   uint64
+}
+
 // Options configures a Handler.
 type Options struct {
 	Host                  string
@@ -58,6 +81,8 @@ type Options struct {
 	Bound                 func(name string, addr netip.Addr) bool
 	NamesFor              func(addr netip.Addr) []string
 	OnDecision            func(Event)
+	CredentialMatch       func(name string) (generation uint64, ok bool)
+	Intercept             func(context.Context, net.Conn, InterceptFlow) error
 	ClassificationTimeout time.Duration
 	DialTimeout           time.Duration
 	UDPIdleTimeout        time.Duration
@@ -65,11 +90,13 @@ type Options struct {
 
 // Handler enforces one host VM's live egress policy.
 type Handler struct {
-	host       string
-	dialer     Dialer
-	bound      func(name string, addr netip.Addr) bool
-	namesFor   func(addr netip.Addr) []string
-	onDecision func(Event)
+	host            string
+	dialer          Dialer
+	bound           func(name string, addr netip.Addr) bool
+	namesFor        func(addr netip.Addr) []string
+	onDecision      func(Event)
+	credentialMatch func(string) (uint64, bool)
+	intercept       func(context.Context, net.Conn, InterceptFlow) error
 
 	classificationTimeout time.Duration
 	dialTimeout           time.Duration
@@ -132,12 +159,28 @@ func New(opts Options) (*Handler, error) {
 		onDecision = func(Event) {}
 	}
 
+	credentialMatch := opts.CredentialMatch
+	if credentialMatch == nil {
+		credentialMatch = func(string) (uint64, bool) {
+			return 0, false
+		}
+	}
+
+	intercept := opts.Intercept
+	if intercept == nil {
+		intercept = func(context.Context, net.Conn, InterceptFlow) error {
+			return errors.New("credential interception is unavailable")
+		}
+	}
+
 	handler := &Handler{
 		host:                  opts.Host,
 		dialer:                opts.Dialer,
 		bound:                 opts.Bound,
 		namesFor:              opts.NamesFor,
 		onDecision:            onDecision,
+		credentialMatch:       credentialMatch,
+		intercept:             intercept,
 		classificationTimeout: opts.ClassificationTimeout,
 		dialTimeout:           opts.DialTimeout,
 		udpIdleTimeout:        opts.UDPIdleTimeout,
@@ -258,6 +301,39 @@ func (h *Handler) HandleTCP(
 
 	defer h.untrack(open)
 
+	ruleGeneration, targeted := h.credentialMatch(classified.name)
+	if targeted {
+		if reason := credentialFlowReason(classified, dst); reason != "" {
+			credentialDecision := policy.Decision{
+				Verdict:    policy.VerdictDeny,
+				Reason:     credentialReason(reason),
+				Rule:       "",
+				Generation: decision.Generation,
+			}
+			h.emit(policy.ProtoTCP.String(), dst, classified.name, classified.source, credentialDecision)
+
+			if classified.http {
+				return h.forbidHTTP(guest, dst, classified, credentialDecision)
+			}
+
+			resetGuest()
+
+			return nil
+		}
+
+		replayed := &replayConn{
+			Conn:   guest,
+			reader: io.MultiReader(bytes.NewReader(classified.buffered), guest),
+		}
+
+		return h.intercept(dialCtx, replayed, InterceptFlow{
+			SNI:              classified.name,
+			Destination:      dst,
+			PolicyGeneration: decision.Generation,
+			RuleGeneration:   ruleGeneration,
+		})
+	}
+
 	host, err := h.dial(dialCtx, "tcp", dst)
 	if err != nil {
 		if open.deniedState() {
@@ -363,6 +439,7 @@ type classification struct {
 	name     string
 	source   string
 	http     bool
+	ech      bool
 }
 
 func (h *Handler) classifyTCP(conn net.Conn, dst netip.AddrPort) (classification, error) {
@@ -411,9 +488,12 @@ func (h *Handler) classifyTCP(conn net.Conn, dst netip.AddrPort) (classification
 }
 
 func (h *Handler) classifyBytes(buffered []byte, dst netip.AddrPort) (classification, bool) {
-	name, _, tlsErr := classify.ClientHelloSNI(buffered)
+	name, ech, tlsErr := classify.ClientHelloSNI(buffered)
 	if tlsErr == nil {
-		return h.classifyVisible(name, nameSourceSNI, false, dst), true
+		result := h.classifyVisible(name, nameSourceSNI, false, dst)
+		result.ech = ech
+
+		return result, true
 	}
 
 	name, httpErr := classify.HTTPHost(buffered)
@@ -439,6 +519,7 @@ func (h *Handler) classifyVisible(
 		name:     name,
 		source:   source,
 		http:     http,
+		ech:      false,
 	}
 	if name == "" {
 		fallback := h.classifyFallback(dst)
@@ -463,6 +544,7 @@ func (h *Handler) classifyFallback(dst netip.AddrPort) classification {
 		name:     "",
 		source:   nameSourceNone,
 		http:     false,
+		ech:      false,
 	}
 	if len(names) == 0 {
 		return result
@@ -474,6 +556,44 @@ func (h *Handler) classifyFallback(dst netip.AddrPort) classification {
 	}
 
 	return result
+}
+
+func credentialFlowReason(classified classification, dst netip.AddrPort) string {
+	switch {
+	case classified.http:
+		return ReasonCredentialHTTPS
+	case classified.source != nameSourceSNI || dst.Port() != 443:
+		return ReasonCredentialTLS
+	case classified.ech:
+		return ReasonCredentialECH
+	case len(classified.names) != 1:
+		return ReasonCredentialUnbound
+	default:
+		return ""
+	}
+}
+
+func credentialReason(reason string) policy.Reason {
+	switch reason {
+	case ReasonCredentialHTTPS:
+		return policy.ReasonCredentialHTTPS
+	case ReasonCredentialECH:
+		return policy.ReasonCredentialECH
+	case ReasonCredentialUnbound:
+		return policy.ReasonCredentialUnbound
+	default:
+		return policy.ReasonCredentialTLS
+	}
+}
+
+type replayConn struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (conn *replayConn) Read(buffer []byte) (int, error) {
+	//nolint:wrapcheck // Preserve the io.Reader contract and exact sentinel errors such as io.EOF.
+	return conn.reader.Read(buffer)
 }
 
 func (h *Handler) relayHTTP(
@@ -896,6 +1016,14 @@ func (h *Handler) forbidHTTP(
 		rule,
 		h.host,
 	)
+	if isCredentialReason(decision.Reason.String()) {
+		body = fmt.Sprintf(
+			"sbxr denied credential request from host %s to %s: %s\nFix the credential or request protocol; an egress allow rule cannot bypass this check.\n",
+			h.host,
+			dst,
+			decision.Reason.String(),
+		)
+	}
 
 	response := fmt.Sprintf(
 		"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
@@ -911,6 +1039,18 @@ func (h *Handler) forbidHTTP(
 	}
 
 	return nil
+}
+
+func isCredentialReason(reason string) bool {
+	switch reason {
+	case ReasonCredentialHTTPS,
+		ReasonCredentialECH,
+		ReasonCredentialUnbound,
+		ReasonCredentialTLS:
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *Handler) dropUDP(guest net.Conn) {
