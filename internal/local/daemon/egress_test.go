@@ -2,15 +2,78 @@ package daemon
 
 import (
 	"log/slog"
+	"net"
 	"net/netip"
 	"testing"
 
 	"github.com/albertsko/sbxr/internal/host/audit"
 	"github.com/albertsko/sbxr/internal/host/egress/policy"
 	"github.com/albertsko/sbxr/internal/host/network/flows"
+	"github.com/albertsko/sbxr/internal/host/network/link"
 	networkstack "github.com/albertsko/sbxr/internal/host/network/stack"
 	"github.com/albertsko/sbxr/internal/local/config"
 )
+
+func TestNumericDialerAcceptsFlowHandlerNetworks(t *testing.T) {
+	t.Parallel()
+
+	keeperFile, endpointFile, err := socketPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = keeperFile.Close() }()
+
+	endpoint, err := link.New(link.Options{
+		LinkAddress: link.GatewayMAC,
+		QueueDepth:  0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(endpoint.Close)
+
+	if err := endpoint.AttachDescriptor(endpointFile); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := endpoint.SetState(link.StateActive); err != nil {
+		t.Fatal(err)
+	}
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = listener.Close() })
+
+	dialer := &numericDialer{
+		endpoint: endpoint,
+		dialer:   net.Dialer{},
+	}
+
+	tcpConnection, err := dialer.DialContext(t.Context(), "tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = tcpConnection.Close()
+
+	accepted, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = accepted.Close()
+
+	udpConnection, err := dialer.DialContext(t.Context(), "udp", "127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = udpConnection.Close()
+}
 
 func TestCompiledHostPolicyUsesEffectiveRulesAndFixedDenies(t *testing.T) {
 	t.Parallel()
