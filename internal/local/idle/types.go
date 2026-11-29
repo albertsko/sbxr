@@ -245,21 +245,24 @@ type StatusSnapshot struct {
 
 // LifecycleState is the complete pure transition state.
 type LifecycleState struct {
-	Lifecycle      Lifecycle
-	Phase          Phase
-	Reason         Reason
-	RuntimeEpoch   RuntimeEpoch
-	Host           AdmissionSnapshot
-	Guest          ActivitySnapshot
-	Timeout        time.Duration
-	ConfigRevision ConfigRevision
-	QuietSince     time.Time
-	Deadline       time.Time
-	TimerEpoch     TimerEpoch
-	TransitionID   TransitionID
-	Candidate      PrepareRequest
-	Fence          Fence
-	LastWake       AttemptResult
+	Lifecycle          Lifecycle
+	Phase              Phase
+	Reason             Reason
+	RuntimeEpoch       RuntimeEpoch
+	ResolverGeneration ResolverGeneration
+	Host               AdmissionSnapshot
+	Guest              ActivitySnapshot
+	Timeout            time.Duration
+	ConfigRevision     ConfigRevision
+	QuietSince         time.Time
+	Deadline           time.Time
+	TimerEpoch         TimerEpoch
+	TransitionID       TransitionID
+	Candidate          PrepareRequest
+	Fence              Fence
+	LastWake           AttemptResult
+	LastSuccessfulWake AttemptResult
+	Suspended          bool
 }
 
 // LifecycleInput is one explicit timestamped input to the pure transition function.
@@ -268,6 +271,7 @@ type LifecycleState struct {
 type LifecycleInput struct {
 	Event          Event
 	At             time.Time
+	TransitionID   TransitionID
 	RuntimeEpoch   RuntimeEpoch
 	Host           AdmissionSnapshot
 	Guest          ActivitySnapshot
