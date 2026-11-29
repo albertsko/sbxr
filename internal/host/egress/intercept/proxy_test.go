@@ -308,6 +308,13 @@ func TestProxyRejectsUnsafeUpstreamTLS(t *testing.T) {
 				ServerName: "other.test",
 			},
 		},
+		{
+			name: "untrusted upstream certificate",
+			config: &tls.Config{
+				MinVersion: tls.VersionTLS12,
+				RootCAs:    x509.NewCertPool(),
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

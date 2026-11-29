@@ -237,6 +237,39 @@ func TestProxyRejectsRawH2Trailers(t *testing.T) {
 	client.wantConnectionClosed(t)
 }
 
+func TestProxyHandlesH2ContinuationFrames(t *testing.T) {
+	base := []hpack.HeaderField{
+		{Name: ":method", Value: http.MethodGet},
+		{Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: "credential.test"},
+		{Name: ":path", Value: "/continued"},
+	}
+
+	t.Run("valid request reaches upstream", func(t *testing.T) {
+		fixture := newProxyFixture(t, nil, nil)
+		client := newRawH2Client(t, fixture)
+		client.writeSplitHeaders(t, 1, true, base...)
+
+		record := fixture.nextRecord(t)
+		if record.path != "/continued" {
+			t.Errorf("upstream path = %q, want /continued", record.path)
+		}
+	})
+
+	t.Run("invalid request closes connection", func(t *testing.T) {
+		fixture := newProxyFixture(t, nil, nil)
+		client := newRawH2Client(t, fixture)
+		client.writeSplitHeaders(t, 1, true,
+			appendFields(base, hpack.HeaderField{Name: "host", Value: "credential.test"})...,
+		)
+		client.wantConnectionClosed(t)
+
+		if fixture.upstreamCount.Load() != 0 {
+			t.Errorf("upstream requests = %d, want 0", fixture.upstreamCount.Load())
+		}
+	})
+}
+
 func TestProxyH2AuthorityMismatchClosesConcurrentStreams(t *testing.T) {
 	upstreamStarted := make(chan struct{})
 	upstreamCanceled := make(chan struct{})
@@ -364,6 +397,37 @@ func (c *rawH2Client) writeHeaders(t *testing.T, streamID uint32, endStream bool
 		EndStream:     endStream,
 		EndHeaders:    true,
 	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (c *rawH2Client) writeSplitHeaders(t *testing.T, streamID uint32, endStream bool, fields ...hpack.HeaderField) {
+	t.Helper()
+
+	c.block.Reset()
+
+	for _, field := range fields {
+		if err := c.encoder.WriteField(field); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	block := bytes.Clone(c.block.Bytes())
+	if len(block) < 2 {
+		t.Fatal("encoded header block is too short to split")
+	}
+
+	split := len(block) / 2
+	if err := c.framer.WriteHeaders(http2.HeadersFrameParam{
+		StreamID:      streamID,
+		BlockFragment: block[:split],
+		EndStream:     endStream,
+		EndHeaders:    false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.framer.WriteContinuation(streamID, true, block[split:]); err != nil {
 		t.Fatal(err)
 	}
 }
