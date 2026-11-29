@@ -54,9 +54,7 @@ type suite struct {
 	hosts          []string
 	removedHosts   map[string]bool
 	initialized    bool
-	systemdPathSet bool
-	systemdPathHad bool
-	systemdPathOld string
+	systemdLink    string
 	primaryHost    string
 	secondaryHost  string
 	commandRecords bytes.Buffer
@@ -166,7 +164,7 @@ func newSuite() (*suite, error) {
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
-		_ = s.restoreSystemdUnitPath(ctx)
+		_ = s.removeSystemdUnitLink(ctx)
 
 		cancel()
 
@@ -229,7 +227,7 @@ func (s *suite) makeEnvironment() error {
 	values["TERM"] = "dumb"
 	s.env = sortedEnvironment(values)
 
-	if err := s.configureSystemdUnitPath(); err != nil {
+	if err := s.configureSystemdUnitLink(); err != nil {
 		return err
 	}
 
@@ -241,7 +239,7 @@ func (s *suite) makeEnvironment() error {
 	return nil
 }
 
-func (s *suite) configureSystemdUnitPath() error {
+func (s *suite) configureSystemdUnitLink() error {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
@@ -254,96 +252,31 @@ func (s *suite) configureSystemdUnitPath() error {
 	}
 
 	if err != nil {
-		return fmt.Errorf("inspect isolated systemd user bus: %w", err)
+		return fmt.Errorf("inspect native systemd user bus: %w", err)
 	}
 
-	configHome := environmentValue(s.env, "XDG_CONFIG_HOME")
-	unitPath := filepath.Join(configHome, "systemd", "user") + string(os.PathListSeparator)
-
-	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
-	defer cancel()
-
-	result, err := executePlain(
-		ctx,
-		s.env,
-		s.repoRoot,
-		"systemctl",
-		"--user",
-		"show-environment",
-	)
-	if err != nil {
-		return fmt.Errorf("read systemd user manager environment: %w", err)
+	unitDir := filepath.Join(runtimeDir, "systemd", "user")
+	if err := os.MkdirAll(unitDir, 0o700); err != nil {
+		return fmt.Errorf("create systemd user runtime unit directory: %w", err)
 	}
 
-	for line := range strings.Lines(result.stdout) {
-		value, ok := strings.CutPrefix(strings.TrimSpace(line), "SYSTEMD_UNIT_PATH=")
-		if ok {
-			s.systemdPathHad = true
-			s.systemdPathOld = value
+	s.systemdLink = filepath.Join(unitDir, "sbxr.service")
+	unitPath := filepath.Join(environmentValue(s.env, "XDG_CONFIG_HOME"), "systemd", "user", "sbxr.service")
 
-			break
-		}
-	}
-
-	if _, err := executePlain(
-		ctx,
-		s.env,
-		s.repoRoot,
-		"systemctl",
-		"--user",
-		"set-environment",
-		"SYSTEMD_UNIT_PATH="+unitPath,
-	); err != nil {
-		return fmt.Errorf("set isolated systemd user unit path: %w", err)
-	}
-
-	s.systemdPathSet = true
-
-	if _, err := executePlain(
-		ctx,
-		s.env,
-		s.repoRoot,
-		"systemctl",
-		"--user",
-		"daemon-reload",
-	); err != nil {
-		return fmt.Errorf("reload isolated systemd user unit path: %w", err)
+	if err := os.Symlink(unitPath, s.systemdLink); err != nil {
+		return fmt.Errorf("link isolated systemd user unit into native runtime: %w", err)
 	}
 
 	return nil
 }
 
-func (s *suite) restoreSystemdUnitPath(ctx context.Context) error {
-	if !s.systemdPathSet {
+func (s *suite) removeSystemdUnitLink(ctx context.Context) error {
+	if s.systemdLink == "" {
 		return nil
 	}
 
-	var restoreErr error
-
-	if s.systemdPathHad {
-		if _, err := executePlain(
-			ctx,
-			s.env,
-			s.repoRoot,
-			"systemctl",
-			"--user",
-			"set-environment",
-			"SYSTEMD_UNIT_PATH="+s.systemdPathOld,
-		); err != nil {
-			restoreErr = errors.Join(restoreErr, fmt.Errorf("restore previous systemd user unit path: %w", err))
-		}
-	} else {
-		if _, err := executePlain(
-			ctx,
-			s.env,
-			s.repoRoot,
-			"systemctl",
-			"--user",
-			"unset-environment",
-			"SYSTEMD_UNIT_PATH",
-		); err != nil {
-			restoreErr = errors.Join(restoreErr, fmt.Errorf("unset isolated systemd user unit path: %w", err))
-		}
+	if err := os.Remove(s.systemdLink); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove isolated systemd user runtime link: %w", err)
 	}
 
 	if _, err := executePlain(
@@ -354,16 +287,12 @@ func (s *suite) restoreSystemdUnitPath(ctx context.Context) error {
 		"--user",
 		"daemon-reload",
 	); err != nil {
-		restoreErr = errors.Join(restoreErr, fmt.Errorf("restore systemd user unit path: %w", err))
+		return fmt.Errorf("reload systemd user manager after removing isolated unit link: %w", err)
 	}
 
-	if restoreErr == nil {
-		s.systemdPathSet = false
-		s.systemdPathHad = false
-		s.systemdPathOld = ""
-	}
+	s.systemdLink = ""
 
-	return restoreErr
+	return nil
 }
 
 func copyDockerPluginSearchPaths(destination string) error {
@@ -975,7 +904,7 @@ func (s *suite) cleanup() error {
 		}
 	}
 
-	if err := s.restoreSystemdUnitPath(ctx); err != nil {
+	if err := s.removeSystemdUnitLink(ctx); err != nil {
 		cleanupErr = errors.Join(cleanupErr, err)
 	}
 
