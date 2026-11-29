@@ -33,6 +33,7 @@ const (
 	compileOnlyPattern = "XXX_NONE"
 	commandTimeout     = 5 * time.Minute
 	cleanupTimeout     = 30 * time.Second
+	linuxOS            = "linux"
 )
 
 var (
@@ -194,7 +195,7 @@ func newSuite() (*suite, error) {
 
 func (s *suite) makeEnvironment() error {
 	runtimeDir := filepath.Join(s.root, "r")
-	if runtime.GOOS == "linux" && os.Getenv("XDG_RUNTIME_DIR") != "" {
+	if runtime.GOOS == linuxOS && os.Getenv("XDG_RUNTIME_DIR") != "" {
 		runtimeDir = os.Getenv("XDG_RUNTIME_DIR")
 	}
 
@@ -240,7 +241,7 @@ func (s *suite) makeEnvironment() error {
 }
 
 func (s *suite) configureSystemdUnitLink() error {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != linuxOS {
 		return nil
 	}
 
@@ -268,6 +269,90 @@ func (s *suite) configureSystemdUnitLink() error {
 	}
 
 	return nil
+}
+
+func (s *suite) applySystemdUnitWrapper(ctx context.Context) error {
+	wrapper := os.Getenv("SBXR_E2E_UNIT_WRAPPER")
+	if wrapper == "" {
+		return nil
+	}
+
+	if runtime.GOOS != linuxOS {
+		return errors.New("SBXR_E2E_UNIT_WRAPPER requires Linux")
+	}
+
+	absolute, err := filepath.Abs(wrapper)
+	if err != nil {
+		return fmt.Errorf("make systemd unit wrapper path absolute: %w", err)
+	}
+
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return fmt.Errorf("resolve systemd unit wrapper: %w", err)
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return fmt.Errorf("stat systemd unit wrapper: %w", err)
+	}
+
+	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return fmt.Errorf("systemd unit wrapper is not executable: %s", resolved)
+	}
+
+	unitPath := filepath.Join(environmentValue(s.env, "XDG_CONFIG_HOME"), "systemd", "user", "sbxr.service")
+
+	content, err := os.ReadFile(unitPath)
+	if err != nil {
+		return fmt.Errorf("read systemd user unit: %w", err)
+	}
+
+	lines := strings.Split(string(content), "\n")
+	execStart := -1
+
+	for index, line := range lines {
+		if !strings.HasPrefix(line, "ExecStart=") {
+			continue
+		}
+
+		if execStart >= 0 {
+			return fmt.Errorf("systemd user unit has multiple ExecStart directives: %s", unitPath)
+		}
+
+		execStart = index
+	}
+
+	if execStart < 0 {
+		return fmt.Errorf("systemd user unit has no ExecStart directive: %s", unitPath)
+	}
+
+	lines[execStart] = "ExecStart=" + systemdCommandQuote(resolved) + " " +
+		strings.TrimPrefix(lines[execStart], "ExecStart=")
+
+	if err := os.WriteFile(unitPath, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		return fmt.Errorf("write wrapped systemd user unit: %w", err)
+	}
+
+	for _, arguments := range [][]string{
+		{"--user", "daemon-reload"},
+		{"--user", "restart", "sbxr.service"},
+	} {
+		if _, err := executePlain(ctx, s.env, s.repoRoot, "systemctl", arguments...); err != nil {
+			return fmt.Errorf("systemctl %s: %w", strings.Join(arguments, " "), err)
+		}
+	}
+
+	return nil
+}
+
+func systemdCommandQuote(value string) string {
+	escaped := strings.NewReplacer(
+		`\`, `\\`,
+		`"`, `\"`,
+		`%`, `%%`,
+	).Replace(value)
+
+	return `"` + escaped + `"`
 }
 
 func (s *suite) removeSystemdUnitLink(ctx context.Context) error {
