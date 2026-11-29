@@ -72,6 +72,11 @@ func (failure *Failure) Error() string {
 	}
 }
 
+// ReasonCode returns the static provider-independent reason.
+func (failure *Failure) ReasonCode() string {
+	return failure.Code
+}
+
 // Store accesses exact Secret Service items over an encrypted session.
 type Store struct {
 	mu sync.RWMutex

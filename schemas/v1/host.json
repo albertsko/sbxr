@@ -149,6 +149,10 @@
     },
     "KeychainSource": {
       "properties": {
+        "keychain": {
+          "type": "string",
+          "x-sbxr-apply": "live"
+        },
         "service": {
           "type": "string",
           "minLength": 1,

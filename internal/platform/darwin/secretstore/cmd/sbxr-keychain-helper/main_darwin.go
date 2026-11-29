@@ -35,6 +35,8 @@ const (
 	codeExists           = "exists"
 )
 
+var helperBuildMarker = "source-v1"
+
 type request struct {
 	Operation    string `json:"operation"`
 	KeychainPath string `json:"keychain_path,omitempty"`
@@ -77,6 +79,10 @@ func main() {
 }
 
 func run() response {
+	if helperBuildMarker == "" {
+		return failureResponse(codeUnavailable)
+	}
+
 	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxRequestBytes+1))
 	if err != nil || len(data) > maxRequestBytes {
 		return failureResponse(codeUnavailable)

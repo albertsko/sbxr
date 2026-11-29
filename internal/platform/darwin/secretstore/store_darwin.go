@@ -4,6 +4,7 @@ package secretstore
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,17 +14,26 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 const (
-	defaultTimeout    = 5 * time.Second
-	helperName        = "sbxr-keychain-helper"
-	maxHelperResponse = 1 << 20
+	defaultTimeout       = 5 * time.Second
+	helperName           = "sbxr-keychain-helper"
+	maxHelperResponse    = 1 << 20
+	helperVersion        = "1"
+	helperProtocol       = 1
+	helperSHA256         = "fad3332244f621a7579dd44db75c75fdbc3ac3d71787486a87fecfb9d44a2ba6"
+	supportedProtocolMin = 1
+	supportedProtocolMax = 1
 
 	failureMissing          = "missing"
 	failureLocked           = "locked"
 	failureApprovalRequired = "approval_required"
+	failureHelperIntegrity  = "helper_integrity"
+	failureProtocolMismatch = "protocol_mismatch"
+	failureLaunch           = "launch_failure"
 	failureUnavailable      = "unavailable"
 	failureTimeout          = "timeout"
 	failureExists           = "exists"
@@ -33,8 +43,17 @@ const (
 
 // Options configures a native secret store.
 type Options struct {
-	Namespace string
-	Timeout   time.Duration
+	Namespace    string
+	KeychainPath string
+	Timeout      time.Duration
+}
+
+// HelperInfo describes the public pinned helper artifact.
+type HelperInfo struct {
+	Path     string
+	Version  string
+	Digest   string
+	Protocol int
 }
 
 // Failure is a safe secret-store failure.
@@ -46,11 +65,17 @@ type Failure struct { //nolint:errname // The frozen Stage 4 API names this safe
 func (failure *Failure) Error() string {
 	switch failure.Code {
 	case failureMissing, failureLocked, failureApprovalRequired, failureUnavailable,
-		failureTimeout, failureExists, failureAmbiguous, failureClosed:
-		return "secret store: " + failure.Code
+		failureTimeout, failureExists, failureAmbiguous, failureClosed,
+		failureHelperIntegrity, failureProtocolMismatch, failureLaunch:
+		return failureMessage(failure.Code)
 	default:
 		return "secret store failure"
 	}
+}
+
+// ReasonCode returns the static provider-independent reason.
+func (failure *Failure) ReasonCode() string {
+	return failure.Code
 }
 
 // Store accesses generic-password items through a killable private helper.
@@ -60,8 +85,16 @@ type Store struct {
 	namespace    string
 	timeout      time.Duration
 	helperPath   string
+	helper       helperArtifact
 	keychainPath string
 	closed       bool
+}
+
+type helperArtifact struct {
+	version  string
+	digest   string
+	protocol int
+	owner    uint32
 }
 
 type helperRequest struct {
@@ -79,12 +112,12 @@ type helperResponse struct {
 
 // Open opens the installed native secret-store helper.
 func Open(ctx context.Context, opts Options) (*Store, error) {
-	helperPath, err := installedHelperPath()
+	info, artifact, err := installedHelper()
 	if err != nil {
-		return nil, &Failure{Code: failureUnavailable}
+		return nil, err
 	}
 
-	return openWithHelper(ctx, opts, helperPath, "")
+	return open(ctx, opts, info.Path, opts.KeychainPath, artifact)
 }
 
 func openWithHelper(
@@ -92,6 +125,21 @@ func openWithHelper(
 	opts Options,
 	helperPath string,
 	keychainPath string,
+) (*Store, error) {
+	artifact, err := testHelperArtifact(helperPath)
+	if err != nil {
+		return nil, err
+	}
+
+	return open(ctx, opts, helperPath, keychainPath, artifact)
+}
+
+func open(
+	ctx context.Context,
+	opts Options,
+	helperPath string,
+	keychainPath string,
+	artifact helperArtifact,
 ) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, contextFailure(err)
@@ -101,8 +149,8 @@ func openWithHelper(
 		return nil, err
 	}
 
-	if err := validateHelper(helperPath); err != nil {
-		return nil, &Failure{Code: failureUnavailable}
+	if err := validateHelper(helperPath, artifact); err != nil {
+		return nil, err
 	}
 
 	if keychainPath != "" && !filepath.IsAbs(keychainPath) {
@@ -119,6 +167,7 @@ func openWithHelper(
 		namespace:    opts.Namespace,
 		timeout:      timeout,
 		helperPath:   helperPath,
+		helper:       artifact,
 		keychainPath: keychainPath,
 		closed:       false,
 	}, nil
@@ -239,11 +288,16 @@ func (store *Store) call(
 
 	timeout := store.timeout
 	helperPath := store.helperPath
+	helper := store.helper
 	store.mu.RUnlock()
+
+	if err := validateHelper(helperPath, helper); err != nil {
+		return helperResponse{}, err
+	}
 
 	requestData, err := json.Marshal(request)
 	if err != nil {
-		return helperResponse{}, &Failure{Code: failureUnavailable}
+		return helperResponse{}, &Failure{Code: failureLaunch}
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -264,7 +318,15 @@ func (store *Store) call(
 			return helperResponse{}, contextFailure(callCtx.Err())
 		}
 
-		return helperResponse{}, &Failure{Code: failureUnavailable}
+		if errors.Is(err, exec.ErrWaitDelay) {
+			return helperResponse{}, &Failure{Code: failureUnavailable}
+		}
+
+		if _, ok := errors.AsType[*exec.ExitError](err); ok {
+			return helperResponse{}, &Failure{Code: failureUnavailable}
+		}
+
+		return helperResponse{}, &Failure{Code: failureLaunch}
 	}
 
 	var response helperResponse
@@ -326,41 +388,214 @@ func validatePair(service string, account string) error {
 	return nil
 }
 
-func installedHelperPath() (string, error) {
+// InstalledHelper returns the expected helper path and pinned public identity.
+func InstalledHelper() (HelperInfo, error) {
+	info, _, err := installedHelper()
+
+	return info, err
+}
+
+// InspectInstalledHelper verifies and returns the installed helper's public identity.
+func InspectInstalledHelper() (HelperInfo, error) {
+	info, artifact, err := installedHelper()
+	if err != nil {
+		return HelperInfo{}, err
+	}
+
+	if err := validateHelper(info.Path, artifact); err != nil {
+		return info, err
+	}
+
+	return info, nil
+}
+
+func installedHelper() (HelperInfo, helperArtifact, error) {
 	executable, err := os.Executable()
 	if err != nil {
-		return "", fmt.Errorf("find current executable: %w", err)
+		return HelperInfo{}, helperArtifact{}, &Failure{Code: failureHelperIntegrity}
 	}
 
 	executable, err = filepath.EvalSymlinks(executable)
 	if err != nil {
-		return "", fmt.Errorf("resolve current executable: %w", err)
+		return HelperInfo{}, helperArtifact{}, &Failure{Code: failureHelperIntegrity}
 	}
 
-	return filepath.Clean(
+	info, err := os.Lstat(executable)
+	if err != nil {
+		return HelperInfo{}, helperArtifact{}, &Failure{Code: failureHelperIntegrity}
+	}
+
+	owner, ok := fileOwner(info)
+	if !ok {
+		return HelperInfo{}, helperArtifact{}, &Failure{Code: failureHelperIntegrity}
+	}
+
+	path := filepath.Clean(
 		filepath.Join(filepath.Dir(executable), "..", "libexec", "sbxr", helperName),
-	), nil
+	)
+	public := HelperInfo{
+		Path:     path,
+		Version:  helperVersion,
+		Digest:   helperSHA256,
+		Protocol: helperProtocol,
+	}
+	artifact := helperArtifact{
+		version:  helperVersion,
+		digest:   helperSHA256,
+		protocol: helperProtocol,
+		owner:    owner,
+	}
+
+	return public, artifact, nil
 }
 
-func validateHelper(path string) error {
+func testHelperArtifact(path string) (helperArtifact, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return helperArtifact{}, &Failure{Code: failureHelperIntegrity}
+	}
+
+	owner, ok := fileOwner(info)
+	if !ok {
+		return helperArtifact{}, &Failure{Code: failureHelperIntegrity}
+	}
+
+	digest, err := fileSHA256(path)
+	if err != nil {
+		return helperArtifact{}, &Failure{Code: failureHelperIntegrity}
+	}
+
+	return helperArtifact{
+		version:  "test",
+		digest:   digest,
+		protocol: helperProtocol,
+		owner:    owner,
+	}, nil
+}
+
+func validateHelper(path string, artifact helperArtifact) error {
+	if artifact.protocol < supportedProtocolMin || artifact.protocol > supportedProtocolMax {
+		return &Failure{Code: failureProtocolMismatch}
+	}
+
 	if !filepath.IsAbs(path) {
-		return errors.New("secret store helper path must be absolute")
+		return &Failure{Code: failureHelperIntegrity}
 	}
 
 	info, err := os.Lstat(path)
 	if err != nil {
-		return fmt.Errorf("inspect secret store helper: %w", err)
+		return &Failure{Code: failureHelperIntegrity}
 	}
 
 	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("secret store helper is not a regular file")
+		return &Failure{Code: failureHelperIntegrity}
 	}
 
-	if info.Mode().Perm()&0o111 == 0 {
-		return errors.New("secret store helper is not executable")
+	if info.Mode().Perm()&0o111 == 0 || info.Mode().Perm()&0o022 != 0 {
+		return &Failure{Code: failureHelperIntegrity}
+	}
+
+	owner, ok := fileOwner(info)
+	if !ok || owner != artifact.owner {
+		return &Failure{Code: failureHelperIntegrity}
+	}
+
+	if err := validateParentDirectories(path, owner); err != nil {
+		return err
+	}
+
+	digest, err := fileSHA256(path)
+	if err != nil || digest != artifact.digest {
+		return &Failure{Code: failureHelperIntegrity}
 	}
 
 	return nil
+}
+
+func validateParentDirectories(path string, owner uint32) error {
+	current := filepath.Dir(path)
+
+	for {
+		info, err := os.Lstat(current)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return &Failure{Code: failureHelperIntegrity}
+		}
+
+		currentOwner, ok := fileOwner(info)
+		if !ok {
+			return &Failure{Code: failureHelperIntegrity}
+		}
+
+		if info.Mode().Perm()&0o022 != 0 {
+			return &Failure{Code: failureHelperIntegrity}
+		}
+
+		if currentOwner != 0 && currentOwner != owner {
+			return &Failure{Code: failureHelperIntegrity}
+		}
+
+		parent := filepath.Dir(current)
+		if parent == current {
+			return nil
+		}
+
+		current = parent
+	}
+}
+
+func fileOwner(info os.FileInfo) (uint32, bool) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+
+	return stat.Uid, true
+}
+
+func fileSHA256(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("open helper artifact: %w", err)
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", fmt.Errorf("hash helper artifact: %w", err)
+	}
+
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+}
+
+func failureMessage(code string) string {
+	switch code {
+	case failureLocked:
+		return "The selected keychain is locked. Unlock it outside sbxr, then retry."
+	case failureApprovalRequired:
+		return "The keychain did not authorize the installed sbxr helper. Check the item's access policy outside sbxr, or choose a file source. sbxr will not request approval."
+	case failureHelperIntegrity:
+		return "The installed keychain helper is missing or differs from the expected artifact. Reinstall a verified supported package."
+	case failureProtocolMismatch:
+		return "The installed keychain helper uses an unsupported protocol. Reinstall a verified supported package."
+	case failureLaunch:
+		return "The installed keychain helper could not be launched. Check platform policy and reinstall a verified supported package."
+	case failureMissing:
+		return "The selected keychain item is missing."
+	case failureTimeout:
+		return "The keychain operation timed out without requesting approval."
+	case failureUnavailable:
+		return "The selected keychain is unavailable."
+	case failureExists:
+		return "The sbxr-owned keychain item already exists."
+	case failureAmbiguous:
+		return "The keychain authorization state is unavailable."
+	case failureClosed:
+		return "The keychain store is closed."
+	default:
+		return "secret store failure"
+	}
 }
 
 func contextFailure(err error) error {

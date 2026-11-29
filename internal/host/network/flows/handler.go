@@ -166,11 +166,42 @@ func (h *Handler) UpdatePolicy(next *policy.Policy) {
 	h.mu.Unlock()
 
 	for _, flow := range open {
-		snapshot, _, _ := flow.snapshot()
+		snapshot, _ := flow.snapshot()
 
 		decision := next.Flow(snapshot)
 		if decision.Verdict == policy.VerdictDeny {
 			flow.deny(decision)
+		}
+	}
+}
+
+// RevokeNames closes open TCP flows associated with any exact canonical name.
+func (h *Handler) RevokeNames(names []string) {
+	targets := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		targets[strings.ToLower(strings.TrimSuffix(name, "."))] = struct{}{}
+	}
+
+	h.mu.Lock()
+
+	open := make([]*openFlow, 0, len(h.open))
+	for flow := range h.open {
+		open = append(open, flow)
+	}
+	h.mu.Unlock()
+
+	for _, flow := range open {
+		snapshot, name := flow.snapshot()
+		if _, ok := targets[strings.ToLower(strings.TrimSuffix(name, "."))]; ok {
+			flow.abort()
+			continue
+		}
+
+		for _, candidate := range snapshot.Names {
+			if _, ok := targets[strings.ToLower(strings.TrimSuffix(candidate, "."))]; ok {
+				flow.abort()
+				break
+			}
 		}
 	}
 }
@@ -1007,11 +1038,11 @@ func (f *openFlow) set(flow policy.Flow, name, source string) bool {
 	return true
 }
 
-func (f *openFlow) snapshot() (policy.Flow, string, string) {
+func (f *openFlow) snapshot() (policy.Flow, string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	return f.flow, f.name, f.source
+	return f.flow, f.name
 }
 
 func (f *openFlow) attach(host net.Conn) bool {

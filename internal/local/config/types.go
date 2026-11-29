@@ -145,8 +145,9 @@ type CredentialSource struct {
 
 // KeychainSource identifies an operating-system keychain item.
 type KeychainSource struct {
-	Service string `yaml:"service" jsonschema:"required,minLength=1" jsonschema_extras:"x-sbxr-apply=live"`
-	Account string `yaml:"account" jsonschema:"required,minLength=1" jsonschema_extras:"x-sbxr-apply=live"`
+	Keychain string `yaml:"keychain,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+	Service  string `yaml:"service" jsonschema:"required,minLength=1" jsonschema_extras:"x-sbxr-apply=live"`
+	Account  string `yaml:"account" jsonschema:"required,minLength=1" jsonschema_extras:"x-sbxr-apply=live"`
 }
 
 // CommandSource runs an argv directly, without a shell.

@@ -185,7 +185,7 @@ func TestStage4CredentialValidationRejectsAmbiguityAndUnsafeReferences(t *testin
 		Header:   stage4AuthorizationHeader,
 		Template: "Bearer {secret}",
 		Source: CredentialSource{
-			Keychain: &KeychainSource{Service: "dev.sbxr", Account: "one"},
+			Keychain: &KeychainSource{Keychain: "", Service: "dev.sbxr", Account: "one"},
 		},
 	}
 
@@ -295,7 +295,10 @@ func credentialWithFile(base Credential, path string) Credential {
 }
 
 func credentialWithKeychain(base Credential, service, account string) Credential {
-	base.Source = CredentialSource{Keychain: &KeychainSource{Service: service, Account: account}}
+	base.Source = CredentialSource{
+		Keychain: &KeychainSource{Keychain: "", Service: service, Account: account},
+	}
+
 	return base
 }
 

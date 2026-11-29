@@ -113,6 +113,12 @@ func validateCredentialSource(label string, source *CredentialSource) error {
 			strings.IndexByte(source.Keychain.Account, 0) >= 0 {
 			return fmt.Errorf("%s keychain service and account are invalid", label)
 		}
+
+		if source.Keychain.Keychain != "" &&
+			(!filepath.IsAbs(source.Keychain.Keychain) ||
+				strings.IndexByte(source.Keychain.Keychain, 0) >= 0) {
+			return fmt.Errorf("%s keychain path must be absolute", label)
+		}
 	case source.Command != nil:
 		if len(source.Command.Argv) == 0 ||
 			source.Command.Argv[0] == "" ||

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/ca"
+	"github.com/albertsko/sbxr/internal/host/creds"
 	"github.com/albertsko/sbxr/internal/host/egress/policy"
 	"github.com/albertsko/sbxr/internal/host/fdkeeper"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
@@ -52,21 +53,24 @@ type host struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	trustMu              sync.Mutex
-	mu                   sync.Mutex
-	lifecycle            api.HostState
-	configStatus         api.ConfigStatus
-	configError          string
-	failure              string
-	vm                   state.VM
-	effective            *config.EffectiveHost
-	egressPolicy         *policy.Policy
-	egressGen            uint64
-	certificateAuthority *ca.Manager
-	caLoadReason         string
-	network              *networkRuntime
-	docker               io.Closer
-	closed               bool
+	trustMu               sync.Mutex
+	mu                    sync.Mutex
+	lifecycle             api.HostState
+	configStatus          api.ConfigStatus
+	configError           string
+	failure               string
+	vm                    state.VM
+	effective             *config.EffectiveHost
+	egressPolicy          *policy.Policy
+	egressGen             uint64
+	certificateAuthority  *ca.Manager
+	credentialManager     *creds.Manager
+	credentialGeneration  uint64
+	credentialFingerprint string
+	caLoadReason          string
+	network               *networkRuntime
+	docker                io.Closer
+	closed                bool
 }
 
 type networkRuntime struct {
@@ -137,14 +141,17 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 			GuestBootID:           "",
 			Processes:             []state.ProcessIdentity{},
 		},
-		effective:            nil,
-		egressPolicy:         policy.Closed(1),
-		egressGen:            1,
-		certificateAuthority: nil,
-		caLoadReason:         "",
-		network:              nil,
-		docker:               nil,
-		closed:               false,
+		effective:             nil,
+		egressPolicy:          policy.Closed(1),
+		egressGen:             1,
+		certificateAuthority:  nil,
+		credentialManager:     nil,
+		credentialGeneration:  0,
+		credentialFingerprint: "",
+		caLoadReason:          "",
+		network:               nil,
+		docker:                nil,
+		closed:                false,
 	}
 
 	persisted, err := daemon.vms.Load(ctx, name)
@@ -281,6 +288,12 @@ func (actor *host) applyConfig(effective config.EffectiveHost) (resultErr error)
 		}
 	}
 
+	credentialUpdate, err := actor.prepareCredentialsLocked(effective)
+	if err != nil {
+		return err
+	}
+	defer credentialUpdate.discard()
+
 	trustUpdate, err := actor.applyTrustDefaultLocked(actor.ctx, effective)
 	if err != nil {
 		return err
@@ -312,7 +325,43 @@ func (actor *host) applyConfig(effective config.EffectiveHost) (resultErr error)
 		}
 	}
 
-	actor.commitConfigLocked(effective, nextPolicy, nextGeneration, policyChanged, pendingRestart)
+	if credentialUpdate.replace && !credentialUpdate.ownedManager {
+		if err := credentialUpdate.manager.Replace(
+			credentialUpdate.generation,
+			credentialUpdate.rules,
+		); err != nil {
+			rollbackErr := actor.rollbackRuntimeConfigLocked(oldAllow, oldDeny, oldLinkState)
+
+			return errors.Join(
+				fmt.Errorf("replace credential rules: %w", err),
+				rollbackErr,
+			)
+		}
+	}
+
+	revokedNames := credentialDomains(actor.effective)
+	revokedNames = append(revokedNames, credentialDomains(&effective)...)
+
+	if credentialUpdate.ownedManager {
+		actor.credentialManager = credentialUpdate.manager
+		credentialUpdate.manager = nil
+		credentialUpdate.ownedManager = false
+	}
+
+	if credentialUpdate.replace {
+		actor.credentialGeneration = credentialUpdate.generation
+		actor.credentialFingerprint = credentialUpdate.fingerprint
+	}
+
+	actor.commitConfigLocked(
+		effective,
+		nextPolicy,
+		nextGeneration,
+		policyChanged,
+		credentialUpdate.replace,
+		revokedNames,
+		pendingRestart,
+	)
 	trustUpdate.commit()
 
 	return nil
@@ -323,6 +372,8 @@ func (actor *host) commitConfigLocked(
 	nextPolicy *policy.Policy,
 	nextGeneration uint64,
 	policyChanged bool,
+	credentialsChanged bool,
+	revokedNames []string,
 	pendingRestart bool,
 ) {
 	effectiveCopy := effective
@@ -330,8 +381,14 @@ func (actor *host) commitConfigLocked(
 	actor.egressPolicy = nextPolicy
 	actor.egressGen = nextGeneration
 
-	if actor.network != nil && policyChanged {
-		actor.network.SetPolicy(nextPolicy)
+	if actor.network != nil {
+		if policyChanged {
+			actor.network.SetPolicy(nextPolicy)
+		}
+
+		if credentialsChanged {
+			actor.network.flows.RevokeNames(revokedNames)
+		}
 	}
 
 	actor.configError = ""
@@ -348,6 +405,27 @@ func effectivePortPolicy(effective *config.EffectiveHost) ([]config.PortRange, [
 	}
 
 	return effective.Ports.Allow.Value, effective.Ports.Deny.Value
+}
+
+func (actor *host) rollbackRuntimeConfigLocked(
+	allow []config.PortRange,
+	deny []config.PortRange,
+	linkState link.State,
+) error {
+	if actor.network == nil {
+		return nil
+	}
+
+	return errors.Join(
+		wrapConfigRollbackError(
+			"restore host VM network state",
+			actor.network.endpoint.SetState(linkState),
+		),
+		wrapConfigRollbackError(
+			"restore published port policy",
+			actor.network.publisher.SetPolicy(allow, deny),
+		),
+	)
 }
 
 func wrapConfigRollbackError(operation string, err error) error {
@@ -1260,6 +1338,8 @@ func (actor *host) close() error {
 	actor.network = nil
 	docker := actor.docker
 	actor.docker = nil
+	credentialManager := actor.credentialManager
+	actor.credentialManager = nil
 	certificateAuthority := actor.certificateAuthority
 	actor.certificateAuthority = nil
 	actor.mu.Unlock()
@@ -1276,7 +1356,12 @@ func (actor *host) close() error {
 		caErr = certificateAuthority.Close()
 	}
 
-	return errors.Join(networkErr, closeAll(docker), caErr)
+	var credentialErr error
+	if credentialManager != nil {
+		credentialErr = credentialManager.Close()
+	}
+
+	return errors.Join(networkErr, closeAll(docker), caErr, credentialErr)
 }
 
 func (actor *host) detach() {
@@ -1292,6 +1377,8 @@ func (actor *host) detach() {
 	actor.network = nil
 	docker := actor.docker
 	actor.docker = nil
+	credentialManager := actor.credentialManager
+	actor.credentialManager = nil
 	certificateAuthority := actor.certificateAuthority
 	actor.certificateAuthority = nil
 	actor.mu.Unlock()
@@ -1307,6 +1394,9 @@ func (actor *host) detach() {
 		_ = certificateAuthority.Close()
 	}
 
+	if credentialManager != nil {
+		_ = credentialManager.Close()
+	}
 }
 
 func (actor *host) keeperSocket() string {

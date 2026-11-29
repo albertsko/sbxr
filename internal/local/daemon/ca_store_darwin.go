@@ -12,8 +12,9 @@ import (
 
 func openPlatformSecretStore(ctx context.Context) (secretStore, error) {
 	store, err := secretstore.Open(ctx, secretstore.Options{
-		Namespace: caSecretNamespace,
-		Timeout:   0,
+		Namespace:    caSecretNamespace,
+		KeychainPath: "",
+		Timeout:      0,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open macOS CA secret store: %w", err)

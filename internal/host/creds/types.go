@@ -9,6 +9,9 @@ const (
 	codeMissing          = "missing"
 	codeLocked           = "locked"
 	codeApprovalRequired = "approval_required"
+	codeHelperIntegrity  = "helper_integrity"
+	codeProtocolMismatch = "protocol_mismatch"
+	codeLaunchFailure    = "launch_failure"
 	codeUnavailable      = "unavailable"
 	codeTimeout          = "timeout"
 	codeUnsafeFile       = "unsafe_file"
@@ -53,15 +56,21 @@ type Failure struct {
 func (e *Failure) Error() string {
 	switch e.Code {
 	case codeMissing:
-		return "credential source is missing"
+		return "The selected keychain item or credential source is missing."
 	case codeLocked:
-		return "credential source is locked"
+		return "The selected keychain is locked. Unlock it outside sbxr, then retry."
 	case codeApprovalRequired:
-		return "credential source requires approval"
+		return "The keychain did not authorize the installed sbxr helper. Check the item's access policy outside sbxr, or choose a file source. sbxr will not request approval."
+	case codeHelperIntegrity:
+		return "The installed keychain helper is missing or differs from the expected artifact. Reinstall a verified supported package."
+	case codeProtocolMismatch:
+		return "The installed keychain helper uses an unsupported protocol. Reinstall a verified supported package."
+	case codeLaunchFailure:
+		return "The installed keychain helper could not be launched. Check platform policy and reinstall a verified supported package."
 	case codeUnavailable:
-		return "credential source is unavailable"
+		return "The selected keychain or credential source is unavailable."
 	case codeTimeout:
-		return "credential resolution timed out"
+		return "The credential operation timed out without requesting approval."
 	case codeUnsafeFile:
 		return "credential file is unsafe"
 	case codeInvalidValue:
@@ -90,6 +99,9 @@ func knownFailureCode(code string) bool {
 	case codeMissing,
 		codeLocked,
 		codeApprovalRequired,
+		codeHelperIntegrity,
+		codeProtocolMismatch,
+		codeLaunchFailure,
 		codeUnavailable,
 		codeTimeout,
 		codeUnsafeFile,
