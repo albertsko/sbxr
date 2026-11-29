@@ -173,6 +173,16 @@ func (daemon *Daemon) Serve(ctx context.Context) error {
 		return err
 	}
 
+	lock, err := acquireDaemonLock(filepath.Join(daemon.dirs.Runtime, daemonLockName))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := lock.Close(); err != nil {
+			daemon.logger.WarnContext(ctx, "daemon lock cleanup failed", logging.Err(err))
+		}
+	}()
+
 	auditLog, err := audit.Open(filepath.Join(daemon.dirs.State, "audit"), audit.Options{
 		MaxBytes: 0,
 		MaxFiles: 0,
@@ -187,16 +197,6 @@ func (daemon *Daemon) Serve(ctx context.Context) error {
 	defer func() {
 		if err := auditLog.Close(); err != nil {
 			daemon.logger.WarnContext(ctx, "egress audit log cleanup failed", logging.Err(err))
-		}
-	}()
-
-	lock, err := acquireDaemonLock(filepath.Join(daemon.dirs.Runtime, daemonLockName))
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := lock.Close(); err != nil {
-			daemon.logger.WarnContext(ctx, "daemon lock cleanup failed", logging.Err(err))
 		}
 	}()
 
