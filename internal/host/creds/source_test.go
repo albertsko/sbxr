@@ -1,10 +1,13 @@
 package creds
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,16 +19,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestCommandSourceRunsWithMinimalProcessState(t *testing.T) {
+const (
+	commandHelperTestRun         = "-test.run=^TestCommandSourceHelperProcess$"
+	testLinux                    = "linux"
+	testRuntimeDirectory         = "/run/user/1000"
+	testRuntimeDirectoryVariable = "XDG_RUNTIME_DIR=/run/user/1000"
+)
+
+func TestCommandSourceRunsWithClosedStdin(t *testing.T) {
 	t.Parallel()
 
 	dir := physicalTempDir(t)
 	script := writeExecutable(t, dir, "source", `#!/bin/sh
 if read -r ignored; then
   exit 20
-fi
-if [ "${HOME+x}" = x ]; then
-  exit 21
 fi
 printf 'resolved-value\r\n'
 `)
@@ -42,6 +49,216 @@ printf 'resolved-value\r\n'
 
 	if got := string(value); got != "resolved-value" {
 		t.Errorf("resolved value = %q, want %q", got, "resolved-value")
+	}
+}
+
+func TestCommandSourcePassesExactEnvironment(t *testing.T) {
+	t.Parallel()
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	source, err := NewCommandSource(
+		[]string{executable, commandHelperTestRun, "--", "environment", "unused"},
+		5*time.Second,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	value, err := source.Resolve(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var actual []string
+	if err := json.Unmarshal(value, &actual); err != nil {
+		t.Fatal(err)
+	}
+
+	expected := expectedCurrentCommandEnvironment(t)
+
+	slices.Sort(actual)
+	slices.Sort(expected)
+
+	if !slices.Equal(actual, expected) {
+		t.Errorf("helper environment = %q, want exactly %q", actual, expected)
+	}
+}
+
+func expectedCurrentCommandEnvironment(t *testing.T) []string {
+	t.Helper()
+
+	account, err := user.LookupId(strconv.Itoa(os.Geteuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expected := []string{commandEnvironmentLanguage, commandEnvironmentLocale, commandEnvironmentPath}
+	if account.HomeDir != "" {
+		expected = append(expected, commandHomeVariable+"="+account.HomeDir)
+	}
+
+	if account.Username != "" {
+		expected = append(
+			expected,
+			commandUserVariable+"="+account.Username,
+			commandLognameVariable+"="+account.Username,
+		)
+	}
+
+	switch runtime.GOOS {
+	case "darwin":
+		if temporaryDirectory := os.Getenv(commandTemporaryDirectoryVariable); temporaryDirectory != "" {
+			expected = append(expected, commandTemporaryDirectoryVariable+"="+temporaryDirectory)
+		}
+	case testLinux:
+		runtimeDirectory := os.Getenv(commandRuntimeDirectoryVariable)
+		if runtimeDirectory != "" {
+			expected = append(expected, commandRuntimeDirectoryVariable+"="+runtimeDirectory)
+		}
+
+		busAddress, busAddressSet := os.LookupEnv(commandBusAddressVariable)
+		if !busAddressSet && runtimeDirectory != "" {
+			busPath := filepath.Join(runtimeDirectory, "bus")
+			if info, statErr := os.Stat(busPath); statErr == nil && info.Mode().Type() == os.ModeSocket {
+				busAddress = "unix:path=" + busPath
+			}
+		}
+
+		if busAddress != "" {
+			expected = append(expected, commandBusAddressVariable+"="+busAddress)
+		}
+	}
+
+	return expected
+}
+
+func TestBuildCommandEnvironment(t *testing.T) {
+	t.Parallel()
+
+	const (
+		home     = "/Users/example"
+		username = "example"
+	)
+
+	tests := map[string]struct {
+		goos           string
+		inherited      map[string]string
+		socketExists   bool
+		want           []string
+		wantSocketPath string
+	}{
+		"macOS session": {
+			goos: "darwin",
+			inherited: map[string]string{
+				commandHomeVariable:               "/untrusted/home",
+				commandTemporaryDirectoryVariable: "/private/tmp/session",
+				commandRuntimeDirectoryVariable:   "/run/user/501",
+				commandBusAddressVariable:         "unix:path=/ignored",
+				"AWS_PROFILE":                     "must-not-pass",
+			},
+			socketExists: false,
+			want: []string{
+				commandEnvironmentLanguage,
+				commandEnvironmentLocale,
+				commandEnvironmentPath,
+				"HOME=" + home,
+				"USER=" + username,
+				"LOGNAME=" + username,
+				"TMPDIR=/private/tmp/session",
+			},
+			wantSocketPath: "",
+		},
+		"Linux explicit bus": {
+			goos: testLinux,
+			inherited: map[string]string{
+				commandTemporaryDirectoryVariable: "/ignored",
+				commandRuntimeDirectoryVariable:   testRuntimeDirectory,
+				commandBusAddressVariable:         "unix:path=/run/user/1000/custom-bus",
+			},
+			socketExists: false,
+			want: []string{
+				commandEnvironmentLanguage,
+				commandEnvironmentLocale,
+				commandEnvironmentPath,
+				"HOME=" + home,
+				"USER=" + username,
+				"LOGNAME=" + username,
+				testRuntimeDirectoryVariable,
+				"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/custom-bus",
+			},
+			wantSocketPath: "",
+		},
+		"Linux derived bus": {
+			goos: testLinux,
+			inherited: map[string]string{
+				commandRuntimeDirectoryVariable: testRuntimeDirectory,
+			},
+			socketExists: true,
+			want: []string{
+				commandEnvironmentLanguage,
+				commandEnvironmentLocale,
+				commandEnvironmentPath,
+				"HOME=" + home,
+				"USER=" + username,
+				"LOGNAME=" + username,
+				testRuntimeDirectoryVariable,
+				"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+			},
+			wantSocketPath: testRuntimeDirectory + "/bus",
+		},
+		"Linux missing bus": {
+			goos: testLinux,
+			inherited: map[string]string{
+				commandRuntimeDirectoryVariable: testRuntimeDirectory,
+			},
+			socketExists: false,
+			want: []string{
+				commandEnvironmentLanguage,
+				commandEnvironmentLocale,
+				commandEnvironmentPath,
+				"HOME=" + home,
+				"USER=" + username,
+				"LOGNAME=" + username,
+				testRuntimeDirectoryVariable,
+			},
+			wantSocketPath: testRuntimeDirectory + "/bus",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var socketPath string
+
+			got := buildCommandEnvironment(
+				test.goos,
+				home,
+				username,
+				func(name string) (string, bool) {
+					value, ok := test.inherited[name]
+
+					return value, ok
+				},
+				func(path string) bool {
+					socketPath = path
+
+					return test.socketExists
+				},
+			)
+
+			if !slices.Equal(got, test.want) {
+				t.Errorf("buildCommandEnvironment() = %q, want %q", got, test.want)
+			}
+
+			if socketPath != test.wantSocketPath {
+				t.Errorf("socket path = %q, want %q", socketPath, test.wantSocketPath)
+			}
+		})
 	}
 }
 
@@ -114,7 +331,7 @@ func TestCommandSourceTimeoutKillsDescendants(t *testing.T) {
 	}
 
 	source, err := NewCommandSource(
-		[]string{executable, "-test.run=^TestCommandSourceHelperProcess$", "--", "wait", pidPath},
+		[]string{executable, commandHelperTestRun, "--", "wait", pidPath},
 		time.Second,
 	)
 	if err != nil {
@@ -154,7 +371,7 @@ func TestCommandSourceKillsDescendantHoldingStdoutAfterParentExit(t *testing.T) 
 	}
 
 	source, err := NewCommandSource(
-		[]string{executable, "-test.run=^TestCommandSourceHelperProcess$", "--", "exit", pidPath},
+		[]string{executable, commandHelperTestRun, "--", "exit", pidPath},
 		3*time.Second,
 	)
 	if err != nil {
@@ -198,6 +415,20 @@ func TestCommandSourceHelperProcess(t *testing.T) {
 
 	mode := os.Args[separator+1]
 	pidPath := os.Args[separator+2]
+
+	if mode == "environment" {
+		environment, err := json.Marshal(os.Environ())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := os.Stdout.Write(environment); err != nil {
+			t.Fatal(err)
+		}
+
+		os.Exit(0) //nolint:forbidigo // Exit before the test harness appends PASS to helper stdout.
+	}
+
 	child := exec.CommandContext(t.Context(), "/bin/sleep", "60")
 
 	child.Stdout = os.Stdout
