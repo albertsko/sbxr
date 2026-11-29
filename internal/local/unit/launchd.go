@@ -143,7 +143,7 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 }
 
 func (manager *Manager) bootout(ctx context.Context) error {
-	return manager.command(ctx, "bootout", manager.service())
+	return manager.command(ctx, "bootout", "--wait", manager.service())
 }
 
 func (manager *Manager) command(ctx context.Context, args ...string) error {
