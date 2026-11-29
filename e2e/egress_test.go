@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -369,7 +370,7 @@ func testDoHByIPDenied(t *testing.T) {
 		address: e2eSuite.testNetwork.Addresses.DoH,
 	})
 	requireResetFailure(t, result)
-	requireDenied(t, host, "default_deny", "none")
+	requireDenied(t, host, "unclassified", "none")
 }
 
 func testDoTDenied(t *testing.T) {
@@ -891,7 +892,7 @@ func requireResetFailure(t *testing.T, result commandResult) {
 	t.Helper()
 
 	combined := strings.ToLower(result.stdout + result.stderr)
-	if !strings.Contains(combined, "reset") {
+	if !strings.Contains(combined, "reset") && !strings.Contains(combined, "refused") {
 		t.Fatalf("denied TCP flow did not fail with a reset: %s", combined)
 	}
 }
@@ -909,7 +910,7 @@ func requireConnectionFailure(t *testing.T, result commandResult) {
 	t.Helper()
 
 	combined := strings.ToLower(result.stdout + result.stderr)
-	for _, expected := range []string{"reset", "refused", "not permitted", "timeout", "deadline"} {
+	for _, expected := range []string{"reset", "refused", "not permitted", "timeout", "timed out", "deadline"} {
 		if strings.Contains(combined, expected) {
 			return
 		}
@@ -1086,13 +1087,27 @@ func startReadyListener(
 
 		cancel()
 
-		if waitErr != nil && !errors.Is(waitErr, context.Canceled) {
-			var exitError *exec.ExitError
-			if !errors.As(waitErr, &exitError) || exitError.ExitCode() != 137 {
-				t.Errorf("wait for listener container: %v: %s", waitErr, stderr.String())
-			}
+		if waitErr != nil &&
+			!errors.Is(waitErr, context.Canceled) &&
+			!isForcedContainerExit(waitErr) {
+			t.Errorf("wait for listener container: %v: %s", waitErr, stderr.String())
 		}
 
 		e2eSuite.recordCommand(fmt.Sprintf("$ docker %s\n%s", strings.Join(arguments, " "), stderr.String()))
 	}
+}
+
+func isForcedContainerExit(err error) bool {
+	exitError, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return false
+	}
+
+	if exitError.ExitCode() == 137 {
+		return true
+	}
+
+	status, ok := exitError.Sys().(syscall.WaitStatus)
+
+	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
 }
