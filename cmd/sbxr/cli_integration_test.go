@@ -242,6 +242,14 @@ func (d *integrationDaemon) handle(connection net.Conn) {
 		d.handleEgressDenied(connection, writer, request)
 	case api.MethodEgressAllowLast:
 		d.handleEgressAllowLast(writer, request)
+	case api.MethodCredAdd,
+		api.MethodCredList,
+		api.MethodCredRemove,
+		api.MethodCredTest,
+		api.MethodCARotate,
+		api.MethodCAExport,
+		api.MethodDoctorContainer:
+		d.writeRPCError(writer, request.ID, api.ErrorCodeUsage, "method not implemented by integration fixture")
 	default:
 		d.writeRPCError(writer, request.ID, api.ErrorCodeUsage, "method not found")
 	}

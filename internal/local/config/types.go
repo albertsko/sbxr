@@ -129,9 +129,9 @@ type PortPolicy struct {
 // Credential defines an HTTP credential injection rule without storing a secret.
 type Credential struct {
 	Name     CredentialName   `yaml:"name" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
-	Domain   string           `yaml:"domain" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
-	Header   string           `yaml:"header" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
-	Template string           `yaml:"template" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
+	Domain   string           `yaml:"domain" jsonschema:"required,minLength=1,maxLength=254" jsonschema_extras:"x-sbxr-apply=live"`
+	Header   string           `yaml:"header" jsonschema:"required,minLength=1" jsonschema_extras:"x-sbxr-apply=live"`
+	Template string           `yaml:"template" jsonschema:"required,minLength=9,maxLength=16392" jsonschema_extras:"x-sbxr-apply=live"`
 	Source   CredentialSource `yaml:"source" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
 	TTL      *Duration        `yaml:"ttl,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
 }
@@ -145,8 +145,9 @@ type CredentialSource struct {
 
 // KeychainSource identifies an operating-system keychain item.
 type KeychainSource struct {
-	Service string `yaml:"service" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
-	Account string `yaml:"account" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
+	Keychain string `yaml:"keychain,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+	Service  string `yaml:"service" jsonschema:"required,minLength=1" jsonschema_extras:"x-sbxr-apply=live"`
+	Account  string `yaml:"account" jsonschema:"required,minLength=1" jsonschema_extras:"x-sbxr-apply=live"`
 }
 
 // CommandSource runs an argv directly, without a shell.
@@ -157,7 +158,7 @@ type CommandSource struct {
 
 // FileSource reads a secret from a mode-0600 file.
 type FileSource struct {
-	Path string `yaml:"path" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
+	Path string `yaml:"path" jsonschema:"required,minLength=1" jsonschema_extras:"x-sbxr-apply=live"`
 }
 
 // CATrustConfig controls CA injection for newly created containers.

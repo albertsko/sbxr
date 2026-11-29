@@ -36,6 +36,26 @@ guest_stage="$work/guest"
 timeout 5m mise run guest:build --arch "$arch" --out "$guest_stage"
 guest_root="$guest_stage/linux-$arch/root"
 
+image_cache="$(timeout 20m mise run test:e2e:images)"
+trust_image_dir="$work/trust-images"
+mkdir -p "$trust_image_dir"
+while read -r image _ amd64_digest arm64_digest; do
+	[[ -n "$image" && "${image:0:1}" != "#" ]] || continue
+	case "$image" in
+	docker.io/library/debian) name=debian ;;
+	docker.io/library/alpine) name=alpine ;;
+	docker.io/library/fedora) name=fedora ;;
+	gcr.io/distroless/base-debian13) name=distroless ;;
+	*) continue ;;
+	esac
+
+	case "$arch" in
+	amd64) digest="$amd64_digest" ;;
+	arm64) digest="$arm64_digest" ;;
+	esac
+	cp "$image_cache/${digest#sha256:}.tar" "$trust_image_dir/$name.tar"
+done <e2e/images.lock
+
 # Add the test service to a staged copy of the production guest tree.
 cat >"$guest_root/usr/libexec/sbxr/vm-test" <<'EOF'
 #!/bin/sh
@@ -63,6 +83,9 @@ cat >"$guest_root/usr/libexec/sbxr/vm-ready" <<'EOF'
 #!/bin/sh
 set -eu
 
+until docker info >/dev/null 2>&1; do
+	sleep 0.1
+done
 echo SBXR_SYSTEMD_READY >/dev/hvc0
 EOF
 chmod 0755 "$guest_root/usr/libexec/sbxr/vm-ready"
@@ -120,7 +143,8 @@ vm_lint_packages=(
 	./internal/host/guestproxytest/...
 	./internal/local/daemon/...
 )
-vm_tests='^(TestDockerOnBoot|TestGuestPoweroffExitsVM|TestNetworkRecovery|TestPublishedPortReachesGuest|TestDockerEndpointRealVM|TestVMDockerPublishedPortLifecycle|TestInstalledUnitRecovery)$'
+vm_tests='^(TestDockerOnBoot|TestGuestPoweroffExitsVM|TestNetworkRecovery|TestPublishedPortReachesGuest|TestDockerEndpointRealVM|TestImageSourceRealVM|TestVMDockerPublishedPortLifecycle|TestInstalledUnitRecovery)$'
+vm_tests="${SBXR_VM_TEST_RUN:-$vm_tests}"
 
 timeout 5m go vet -tags=vm "${vm_packages[@]}"
 timeout 5m golangci-lint run --build-tags=vm "${vm_lint_packages[@]}"
@@ -128,6 +152,7 @@ timeout 5m golangci-lint run --build-tags=vm "${vm_lint_packages[@]}"
 SBXR_VM_BINARY="$work/sbxr" \
 	SBXR_IMAGE_DIR="$image_dir" \
 	SBXR_LIB_DIR="$work/lib" \
+	SBXR_TRUST_IMAGE_DIR="$trust_image_dir" \
 	SBXR_VM_ARTIFACT_DIR="$artifact_dir" \
 	CGO_ENABLED=0 \
 	timeout "$test_shell_timeout" go test -timeout "$test_timeout" -tags=vm \

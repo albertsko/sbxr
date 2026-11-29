@@ -188,6 +188,8 @@ func TestInstalledUnitRecovery(t *testing.T) { //nolint:paralleltest // The inst
 
 	cancelStop()
 
+	requireG4DaemonGone(t, newDaemonPID)
+
 	for _, identity := range identities {
 		waitG4ProcessGone(t, identity)
 	}
@@ -564,6 +566,24 @@ func waitG4ProcessGone(t *testing.T, identity state.ProcessIdentity) {
 			t.Fatalf("%s process PID %d survived unit stop", identity.Kind, identity.PID)
 		case <-ticker.C:
 		}
+	}
+}
+
+func requireG4DaemonGone(t *testing.T, pid int) {
+	t.Helper()
+
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatalf("find daemon process %d after unit stop: %v", pid, err)
+	}
+
+	err = process.Signal(syscall.Signal(0))
+	if err == nil {
+		t.Fatalf("daemon process %d remains after unit stop", pid)
+	}
+
+	if !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("check daemon process %d after unit stop: %v", pid, err)
 	}
 }
 

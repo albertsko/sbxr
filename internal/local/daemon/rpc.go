@@ -293,6 +293,62 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 
 		return daemon.allowLastEgress(ctx, params)
 
+	case api.MethodCredAdd:
+		var params api.CredAddRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.addCredential(ctx, params)
+
+	case api.MethodCredList:
+		var params api.CredListRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.listCredentials(params.Host)
+
+	case api.MethodCredRemove:
+		var params api.CredRemoveRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.removeCredential(ctx, params)
+
+	case api.MethodCredTest:
+		var params api.CredTestRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.testCredential(ctx, params)
+
+	case api.MethodCARotate:
+		var params api.CARotateRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.rotateCA(ctx, params)
+
+	case api.MethodCAExport:
+		var params api.CAExportRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.exportCA(params)
+
+	case api.MethodDoctorContainer:
+		var params api.DoctorContainerRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.doctorContainer(ctx, params)
+
 	case api.MethodHostShell:
 		return nil, errors.New("Host.Shell must use the streaming dispatcher")
 

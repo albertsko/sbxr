@@ -62,6 +62,7 @@ type suite struct {
 	registryURL      string
 	registry         *registry.Server
 	testNetwork      *testnet.Network
+	imageCache       string
 	images           map[string]string
 	hosts            []string
 	removedHosts     map[string]bool
@@ -194,6 +195,7 @@ func newSuite() (*suite, error) {
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		_ = s.cleanupHostTrust(ctx)
 		_ = s.removeSystemdUnitLink(ctx)
 
 		cancel()
@@ -215,6 +217,10 @@ func newSuite() (*suite, error) {
 	}
 
 	if err := s.startTestNetwork(); err != nil {
+		return nil, err
+	}
+
+	if err := s.configureHostTrust(); err != nil {
 		return nil, err
 	}
 
@@ -280,10 +286,13 @@ func (s *suite) makeEnvironment() error {
 	values := environmentMap(os.Environ())
 	delete(values, "DOCKER_CONTEXT")
 	delete(values, "DOCKER_HOST")
+	delete(values, "SSL_CERT_DIR")
+	delete(values, "SSL_CERT_FILE")
 
 	maps.Copy(values, directories)
 
 	values["CI"] = "1"
+	values["BUILDX_METADATA_PROVENANCE"] = "max"
 	values["NO_COLOR"] = "1"
 	values["TERM"] = "dumb"
 	s.env = sortedEnvironment(values)
@@ -606,6 +615,8 @@ func (s *suite) preloadImages() error {
 
 		cache = filepath.Join(userCache, "sbxr", "e2e", "images", "linux-"+runtime.GOARCH)
 	}
+
+	s.imageCache = cache
 
 	for _, locked := range locks {
 		archive := filepath.Join(cache, strings.TrimPrefix(locked.digest, "sha256:")+".tar")
@@ -1297,6 +1308,10 @@ func (s *suite) cleanup() error {
 		if err := s.testNetwork.Close(ctx); err != nil {
 			cleanupErr = errors.Join(cleanupErr, err)
 		}
+	}
+
+	if err := s.cleanupHostTrust(ctx); err != nil {
+		cleanupErr = errors.Join(cleanupErr, err)
 	}
 
 	if err := s.waitForNoProcesses(ctx); err != nil {

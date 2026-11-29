@@ -20,6 +20,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/host/ca"
+	"github.com/albertsko/sbxr/internal/host/creds"
+	"github.com/albertsko/sbxr/internal/host/egress/intercept"
 	"github.com/albertsko/sbxr/internal/host/egress/policy"
 	"github.com/albertsko/sbxr/internal/host/fdkeeper"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
@@ -51,18 +54,27 @@ type host struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu           sync.Mutex
-	lifecycle    api.HostState
-	configStatus api.ConfigStatus
-	configError  string
-	failure      string
-	vm           state.VM
-	effective    *config.EffectiveHost
-	egressPolicy *policy.Policy
-	egressGen    uint64
-	network      *networkRuntime
-	docker       io.Closer
-	closed       bool
+	trustMu               sync.Mutex
+	mu                    sync.Mutex
+	lifecycle             api.HostState
+	configStatus          api.ConfigStatus
+	configError           string
+	failure               string
+	vm                    state.VM
+	effective             *config.EffectiveHost
+	egressPolicy          *policy.Policy
+	egressGen             uint64
+	certificateAuthority  *ca.Manager
+	credentialManager     *creds.Manager
+	credentialGeneration  uint64
+	credentialFingerprint string
+	interceptor           *intercept.Proxy
+	nextForwardID         uint64
+	forwards              map[uint64]context.CancelFunc
+	caLoadReason          string
+	network               *networkRuntime
+	docker                io.Closer
+	closed                bool
 }
 
 type networkRuntime struct {
@@ -117,29 +129,76 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		paths:        hostPaths,
 		ctx:          hostCtx,
 		cancel:       cancel,
+		trustMu:      sync.Mutex{},
 		mu:           sync.Mutex{},
 		lifecycle:    api.HostStateStopped,
 		configStatus: api.ConfigStatusRejected,
 		configError:  "effective config has not been validated",
 		failure:      "",
 		vm: state.VM{
-			Generation:     1,
-			DesiredRunning: false,
-			GuestBootID:    "",
-			Processes:      []state.ProcessIdentity{},
+			HostID:                "",
+			CAProvisionPending:    false,
+			CAProvisionStore:      "",
+			Generation:            1,
+			CAPublishedGeneration: 0,
+			DesiredRunning:        false,
+			GuestBootID:           "",
+			Processes:             []state.ProcessIdentity{},
 		},
-		effective:    nil,
-		egressPolicy: policy.Closed(1),
-		egressGen:    1,
-		network:      nil,
-		docker:       nil,
-		closed:       false,
+		effective:             nil,
+		egressPolicy:          policy.Closed(1),
+		egressGen:             1,
+		certificateAuthority:  nil,
+		credentialManager:     nil,
+		credentialGeneration:  0,
+		credentialFingerprint: "",
+		interceptor:           nil,
+		nextForwardID:         0,
+		forwards:              make(map[uint64]context.CancelFunc),
+		caLoadReason:          "",
+		network:               nil,
+		docker:                nil,
+		closed:                false,
 	}
 
 	persisted, err := daemon.vms.Load(ctx, name)
 	switch {
 	case err == nil:
 		actor.vm = persisted
+
+		if actor.vm.HostID == "" {
+			actor.vm.HostID, err = newHostID()
+			if err != nil {
+				cancel()
+				return nil, err
+			}
+
+			actor.vm.CAProvisionPending = true
+			actor.vm.CAProvisionStore = string(config.CAKeyStoreFile)
+
+			if err := daemon.vms.Write(ctx, name, actor.vm); err != nil {
+				cancel()
+				return nil, fmt.Errorf("persist durable host VM identity: %w", err)
+			}
+		}
+
+		if err := actor.loadCA(ctx, actor.vm.CAProvisionPending, true); err != nil {
+			cancel()
+			return nil, err
+		}
+
+		if actor.vm.CAProvisionPending && actor.caLoadReason == "" {
+			actor.vm.CAProvisionPending = false
+			actor.vm.CAProvisionStore = ""
+
+			if err := daemon.vms.Write(ctx, name, actor.vm); err != nil {
+				_ = actor.certificateAuthority.Close()
+
+				cancel()
+
+				return nil, fmt.Errorf("complete legacy CA provisioning transition: %w", err)
+			}
+		}
 	case errors.Is(err, state.ErrNotFound):
 	default:
 		actor.lifecycle = api.HostStateFailed
@@ -198,6 +257,7 @@ func (actor *host) status() api.Host {
 		ConfigStatus:   actor.configStatus,
 		ConfigError:    actor.configError,
 		Failure:        actor.failure,
+		CA:             actor.caStatusLocked(),
 		PublishedPorts: actor.publishedPortsLocked(),
 		Processes:      processes,
 	}
@@ -211,7 +271,10 @@ func (actor *host) publishedPortsLocked() []api.PublishedPort {
 	return slices.Clone(actor.network.publisher.Ports())
 }
 
-func (actor *host) applyConfig(effective config.EffectiveHost) error {
+func (actor *host) applyConfig(effective config.EffectiveHost) (resultErr error) {
+	actor.trustMu.Lock()
+	defer actor.trustMu.Unlock()
+
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
@@ -232,26 +295,114 @@ func (actor *host) applyConfig(effective config.EffectiveHost) error {
 		}
 	}
 
+	credentialUpdate, err := actor.prepareCredentialsLocked(effective, policyChanged)
+	if err != nil {
+		return err
+	}
+	defer credentialUpdate.discard()
+
+	trustUpdate, err := actor.applyTrustDefaultLocked(actor.ctx, effective)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		resultErr = errors.Join(resultErr, trustUpdate.discard())
+	}()
+
+	oldAllow, oldDeny := effectivePortPolicy(actor.effective)
+	oldLinkState := link.StateClosed
+
 	if actor.network != nil {
+		oldLinkState = actor.network.endpoint.State()
+
 		if err := actor.network.publisher.SetPolicy(effective.Ports.Allow.Value, effective.Ports.Deny.Value); err != nil {
 			return fmt.Errorf("apply published port policy: %w", err)
 		}
 
-		if policyChanged {
-			actor.network.SetPolicy(nextPolicy)
-		}
-
-		if actor.network.endpoint.State() != link.StateActive {
+		if oldLinkState != link.StateActive {
 			if err := actor.network.endpoint.SetState(link.StateActive); err != nil {
-				return fmt.Errorf("activate host VM network: %w", err)
+				rollbackErr := actor.network.publisher.SetPolicy(oldAllow, oldDeny)
+
+				return errors.Join(
+					fmt.Errorf("activate host VM network: %w", err),
+					wrapConfigRollbackError("restore published port policy", rollbackErr),
+				)
 			}
 		}
 	}
 
+	if credentialUpdate.replace && !credentialUpdate.ownedManager {
+		if err := credentialUpdate.manager.Replace(
+			credentialUpdate.generation,
+			credentialUpdate.rules,
+		); err != nil {
+			rollbackErr := actor.rollbackRuntimeConfigLocked(oldAllow, oldDeny, oldLinkState)
+
+			return errors.Join(
+				fmt.Errorf("replace credential rules: %w", err),
+				rollbackErr,
+			)
+		}
+	}
+
+	revokedNames := credentialDomains(actor.effective)
+	revokedNames = append(revokedNames, credentialDomains(&effective)...)
+
+	if credentialUpdate.replaceProxy {
+		actor.revokeInterceptionLocked()
+		actor.interceptor = credentialUpdate.proxy
+		credentialUpdate.proxy = nil
+	}
+
+	if credentialUpdate.ownedManager {
+		actor.credentialManager = credentialUpdate.manager
+		credentialUpdate.manager = nil
+		credentialUpdate.ownedManager = false
+	}
+
+	if credentialUpdate.replace {
+		actor.credentialGeneration = credentialUpdate.generation
+		actor.credentialFingerprint = credentialUpdate.fingerprint
+	}
+
+	actor.commitConfigLocked(
+		effective,
+		nextPolicy,
+		nextGeneration,
+		policyChanged,
+		credentialUpdate.replace,
+		revokedNames,
+		pendingRestart,
+	)
+	trustUpdate.commit()
+
+	return nil
+}
+
+func (actor *host) commitConfigLocked(
+	effective config.EffectiveHost,
+	nextPolicy *policy.Policy,
+	nextGeneration uint64,
+	policyChanged bool,
+	credentialsChanged bool,
+	revokedNames []string,
+	pendingRestart bool,
+) {
 	effectiveCopy := effective
 	actor.effective = &effectiveCopy
 	actor.egressPolicy = nextPolicy
 	actor.egressGen = nextGeneration
+
+	if actor.network != nil {
+		if policyChanged {
+			actor.network.SetPolicy(nextPolicy)
+		}
+
+		if credentialsChanged {
+			actor.network.flows.RevokeNames(revokedNames)
+		}
+	}
 
 	actor.configError = ""
 	if pendingRestart && actor.lifecycle == api.HostStateRunning {
@@ -259,8 +410,43 @@ func (actor *host) applyConfig(effective config.EffectiveHost) error {
 	} else {
 		actor.configStatus = api.ConfigStatusApplied
 	}
+}
 
-	return nil
+func effectivePortPolicy(effective *config.EffectiveHost) ([]config.PortRange, []config.PortRange) {
+	if effective == nil {
+		return []config.PortRange{}, nil
+	}
+
+	return effective.Ports.Allow.Value, effective.Ports.Deny.Value
+}
+
+func (actor *host) rollbackRuntimeConfigLocked(
+	allow []config.PortRange,
+	deny []config.PortRange,
+	linkState link.State,
+) error {
+	if actor.network == nil {
+		return nil
+	}
+
+	return errors.Join(
+		wrapConfigRollbackError(
+			"restore host VM network state",
+			actor.network.endpoint.SetState(linkState),
+		),
+		wrapConfigRollbackError(
+			"restore published port policy",
+			actor.network.publisher.SetPolicy(allow, deny),
+		),
+	)
+}
+
+func wrapConfigRollbackError(operation string, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return fmt.Errorf("%s after rejected config: %w", operation, err)
 }
 
 func (actor *host) rejectConfig(err error) {
@@ -324,6 +510,14 @@ func (actor *host) start(ctx context.Context) error {
 func (actor *host) startLocked(ctx context.Context) error {
 	actor.lifecycle = api.HostStateStarting
 	actor.failure = ""
+
+	if err := actor.startCA(ctx); err != nil {
+		actor.logger.WarnContext(
+			ctx,
+			"host VM CA is degraded; credential interception is disabled",
+			logging.Err(err),
+		)
+	}
 
 	if err := actor.validateImage(); err != nil {
 		return actor.failStartLocked(err)
@@ -701,6 +895,8 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 		Bound:                 hostResolver.Bound,
 		NamesFor:              hostResolver.NamesFor,
 		OnDecision:            actor.auditFlow,
+		CredentialMatch:       actor.credentialMatch,
+		Intercept:             actor.serveIntercepted,
 		ClassificationTimeout: 0,
 		DialTimeout:           0,
 		UDPIdleTimeout:        0,
@@ -755,11 +951,12 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 	}
 
 	hostServer, err := actor.daemon.hooks.StartHostServer(ctx, HostServerOptions{
-		Name:       actor.name,
-		SocketPath: actor.hostSocket(),
-		Stack:      hostStack,
-		Publisher:  publisher,
-		Logger:     actor.logger,
+		Name:          actor.name,
+		SocketPath:    actor.hostSocket(),
+		Stack:         hostStack,
+		Publisher:     publisher,
+		TrustSnapshot: actor.trustSnapshot,
+		Logger:        actor.logger,
 	})
 	if err != nil {
 		_ = publisher.Close()
@@ -873,16 +1070,20 @@ func (actor *host) captureGuestBootID(generation uint64) {
 	for {
 		info, err := client.Info(ctx)
 		if err == nil && info.BootID != "" {
-			actor.mu.Lock()
-			if actor.vm.Generation == generation && actor.vm.DesiredRunning {
-				actor.vm.GuestBootID = info.BootID
-				if writeErr := actor.daemon.vms.Write(ctx, actor.name, actor.vm); writeErr != nil {
-					actor.logger.WarnContext(ctx, "guest boot ID persistence failed", logging.Err(writeErr))
+			if _, publishErr := actor.publishTrust(ctx, client); publishErr != nil {
+				actor.logger.WarnContext(ctx, "guest trust publication failed", logging.Err(publishErr))
+			} else {
+				actor.mu.Lock()
+				if actor.vm.Generation == generation && actor.vm.DesiredRunning {
+					actor.vm.GuestBootID = info.BootID
+					if writeErr := actor.daemon.vms.Write(ctx, actor.name, actor.vm); writeErr != nil {
+						actor.logger.WarnContext(ctx, "guest boot ID persistence failed", logging.Err(writeErr))
+					}
 				}
-			}
-			actor.mu.Unlock()
+				actor.mu.Unlock()
 
-			return
+				return
+			}
 		}
 
 		select {
@@ -1152,6 +1353,11 @@ func (actor *host) close() error {
 	actor.network = nil
 	docker := actor.docker
 	actor.docker = nil
+	actor.revokeInterceptionLocked()
+	credentialManager := actor.credentialManager
+	actor.credentialManager = nil
+	certificateAuthority := actor.certificateAuthority
+	actor.certificateAuthority = nil
 	actor.mu.Unlock()
 
 	var networkErr error
@@ -1161,7 +1367,17 @@ func (actor *host) close() error {
 		networkErr = network.Close()
 	}
 
-	return errors.Join(networkErr, closeAll(docker))
+	var caErr error
+	if certificateAuthority != nil {
+		caErr = certificateAuthority.Close()
+	}
+
+	var credentialErr error
+	if credentialManager != nil {
+		credentialErr = credentialManager.Close()
+	}
+
+	return errors.Join(networkErr, closeAll(docker), caErr, credentialErr)
 }
 
 func (actor *host) detach() {
@@ -1177,6 +1393,11 @@ func (actor *host) detach() {
 	actor.network = nil
 	docker := actor.docker
 	actor.docker = nil
+	actor.revokeInterceptionLocked()
+	credentialManager := actor.credentialManager
+	actor.credentialManager = nil
+	certificateAuthority := actor.certificateAuthority
+	actor.certificateAuthority = nil
 	actor.mu.Unlock()
 
 	if network != nil {
@@ -1185,6 +1406,14 @@ func (actor *host) detach() {
 	}
 
 	_ = closeAll(docker)
+
+	if certificateAuthority != nil {
+		_ = certificateAuthority.Close()
+	}
+
+	if credentialManager != nil {
+		_ = credentialManager.Close()
+	}
 }
 
 func (actor *host) keeperSocket() string {

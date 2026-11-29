@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ $# -eq 1 ]] || {
+	printf 'usage: packaging/build-keychain-helper <output>\n' >&2
+	exit 2
+}
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+output="$1"
+mkdir -p -- "$(dirname -- "$output")"
+
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build \
+	-trimpath \
+	-buildvcs=false \
+	-ldflags='-s -w -buildid=' \
+	-o "$output" \
+	./internal/platform/darwin/secretstore/cmd/sbxr-keychain-helper

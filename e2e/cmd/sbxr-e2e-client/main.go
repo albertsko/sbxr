@@ -28,6 +28,7 @@ func run() error {
 	address := flag.String("address", "", "network address")
 	name := flag.String("name", "", "TLS server name")
 	host := flag.String("host", "", "HTTP Host header")
+	path := flag.String("path", "/", "HTTP request path")
 	caPath := flag.String("ca", "/test-ca.pem", "test CA path")
 	ech := flag.Bool("ech", false, "send a ClientHello with hard-coded ECH")
 	cidValue := flag.String("cid", "2", "vsock CID")
@@ -46,9 +47,15 @@ func run() error {
 		return errors.New("-mode is required")
 	}
 
-	caPEM, err := os.ReadFile(*caPath)
-	if err != nil {
-		return fmt.Errorf("read test CA: %w", err)
+	var caPEM []byte
+
+	if *caPath != "" {
+		var err error
+
+		caPEM, err = os.ReadFile(*caPath)
+		if err != nil {
+			return fmt.Errorf("read test CA: %w", err)
+		}
 	}
 
 	cid, err := testclient.ParseUint32(*cidValue, "CID")
@@ -69,6 +76,7 @@ func run() error {
 		Address: *address,
 		Name:    *name,
 		Host:    *host,
+		Path:    *path,
 		CAPEM:   caPEM,
 		ECH:     *ech,
 		CID:     cid,

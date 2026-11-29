@@ -61,7 +61,7 @@ func newEgressListCommand(deps *commandDeps, flags *globalFlags) *cobra.Command 
 	var hostFlag string
 
 	command := &cobra.Command{ //nolint:exhaustruct_v5 // Cobra commands intentionally set only relevant fields.
-		Use:   "list",
+		Use:   listCommandUse,
 		Short: "List effective egress rules and their sources",
 		Args:  exactArgs(0),
 		RunE: func(command *cobra.Command, _ []string) error {

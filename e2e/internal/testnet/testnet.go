@@ -17,10 +17,12 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/albertsko/sbxr/e2e/internal/testclient"
@@ -57,9 +59,20 @@ type Network struct {
 	Addresses Addresses
 	CAPEM     []byte
 
-	services      []service
-	httpsRequests chan struct{}
+	services []service
+
+	httpsMu       sync.Mutex
+	httpsHeader   string
+	httpsValue    string
+	httpsRequests chan HTTPSObservation
 	httpsClosed   chan struct{}
+}
+
+// HTTPSObservation is bounded fixture metadata that never contains a credential value.
+type HTTPSObservation struct {
+	Protocol          string
+	CredentialPresent bool
+	CredentialMatches bool
 }
 
 type service interface {
@@ -80,6 +93,12 @@ type quicService struct {
 	cancel   context.CancelFunc
 	listener *quic.Listener
 	done     <-chan error
+}
+
+type physicalIPListener struct {
+	listener  net.Listener
+	address   *net.TCPAddr
+	allowedIP net.IP
 }
 
 // Start binds every service to hostIP. hostIP must be a non-loopback IPv4 address.
@@ -106,7 +125,10 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		Addresses:     Addresses{},
 		CAPEM:         caPEM,
 		services:      nil,
-		httpsRequests: make(chan struct{}, 16),
+		httpsMu:       sync.Mutex{},
+		httpsHeader:   "",
+		httpsValue:    "",
+		httpsRequests: make(chan HTTPSObservation, 16),
 		httpsClosed:   make(chan struct{}, 16),
 	}
 	ready := false
@@ -120,7 +142,15 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		}
 	}()
 
-	network.Addresses.HTTP, err = network.startHTTP(ctx, hostIP, false, tlsConfig, http.HandlerFunc(serveHTTP), nil)
+	network.Addresses.HTTP, err = network.startHTTP(
+		ctx,
+		hostIP,
+		"0",
+		false,
+		tlsConfig,
+		http.HandlerFunc(serveHTTP),
+		nil,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +158,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 	network.Addresses.HTTPS, err = network.startHTTP(
 		ctx,
 		hostIP,
+		"443",
 		true,
 		tlsConfig,
 		http.HandlerFunc(network.serveHTTPS),
@@ -137,7 +168,15 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		return nil, err
 	}
 
-	network.Addresses.DoH, err = network.startHTTP(ctx, hostIP, true, tlsConfig, dohHandler(handler), nil)
+	network.Addresses.DoH, err = network.startHTTP(
+		ctx,
+		hostIP,
+		"0",
+		true,
+		tlsConfig,
+		dohHandler(handler),
+		nil,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -168,13 +207,13 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 	return network, nil
 }
 
-// ClearHTTPSRequests discards HTTPS fixture notifications recorded so far.
+// ClearHTTPSRequests discards fixture request notifications recorded so far.
 func (network *Network) ClearHTTPSRequests() {
 	drainSignals(network.httpsRequests)
 	drainSignals(network.httpsClosed)
 }
 
-func drainSignals(signals <-chan struct{}) {
+func drainSignals[T any](signals <-chan T) {
 	for {
 		select {
 		case <-signals:
@@ -201,6 +240,24 @@ func (network *Network) WaitForHTTPSClose(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("wait for HTTPS fixture connection close: %w", ctx.Err())
+	}
+}
+
+// ExpectHTTPSCredential configures one exact header comparison without recording its value.
+func (network *Network) ExpectHTTPSCredential(header, value string) {
+	network.httpsMu.Lock()
+	network.httpsHeader = header
+	network.httpsValue = value
+	network.httpsMu.Unlock()
+}
+
+// WaitForHTTPSObservation waits for bounded metadata about one fixture request.
+func (network *Network) WaitForHTTPSObservation(ctx context.Context) (HTTPSObservation, error) {
+	select {
+	case observation := <-network.httpsRequests:
+		return observation, nil
+	case <-ctx.Done():
+		return HTTPSObservation{}, fmt.Errorf("wait for HTTPS fixture observation: %w", ctx.Err())
 	}
 }
 
@@ -323,6 +380,7 @@ func clientOptions(mode, address, name, host string, caPEM []byte) testclient.Op
 		Address: address,
 		Name:    name,
 		Host:    host,
+		Path:    "",
 		CAPEM:   caPEM,
 		ECH:     false,
 		CID:     0,
@@ -365,12 +423,13 @@ func PhysicalHostIP(ctx context.Context) (string, error) {
 func (network *Network) startHTTP(
 	ctx context.Context,
 	hostIP string,
+	port string,
 	encrypted bool,
 	tlsConfig *tls.Config,
 	handler http.Handler,
 	connectionState func(net.Conn, http.ConnState),
 ) (string, error) {
-	listener, err := listenTCP(ctx, hostIP)
+	listener, err := listenTCPPort(ctx, hostIP, port)
 	if err != nil {
 		return "", err
 	}
@@ -516,10 +575,29 @@ func serveHTTP(response http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(response, httpBody)
 }
 
-func (network *Network) serveHTTPS(response http.ResponseWriter, _ *http.Request) {
+func (network *Network) serveHTTPS(response http.ResponseWriter, request *http.Request) {
+	network.httpsMu.Lock()
+	header := network.httpsHeader
+	value := network.httpsValue
+	network.httpsMu.Unlock()
+
+	values := request.Header.Values(header)
+	observation := HTTPSObservation{
+		Protocol:          request.Proto,
+		CredentialPresent: len(values) != 0,
+		CredentialMatches: header != "" && len(values) == 1 && values[0] == value,
+	}
+
 	select {
-	case network.httpsRequests <- struct{}{}:
+	case network.httpsRequests <- observation:
 	default:
+	}
+
+	if request.URL.Path == "/redirect" {
+		response.Header().Set("Location", "https://redirect.invalid/")
+		response.WriteHeader(http.StatusFound)
+
+		return
 	}
 
 	response.Header().Set("Content-Type", "text/plain")
@@ -690,14 +768,97 @@ func serveQUICConnection(ctx context.Context, connection *quic.Conn) {
 }
 
 func listenTCP(ctx context.Context, hostIP string) (net.Listener, error) {
-	listenConfig := net.ListenConfig{}
+	return listenTCPPort(ctx, hostIP, "0")
+}
 
-	listener, err := listenConfig.Listen(ctx, "tcp4", net.JoinHostPort(hostIP, "0"))
+func listenTCPPort(ctx context.Context, hostIP, port string) (net.Listener, error) {
+	listenConfig := net.ListenConfig{}
+	requestedAddress := net.JoinHostPort(hostIP, port)
+	portNumber, portErr := strconv.Atoi(port)
+	privilegedPort := portErr == nil && portNumber > 0 && portNumber < 1024
+	listenAddress := requestedAddress
+
+	if runtime.GOOS == "darwin" && privilegedPort {
+		listenAddress = net.JoinHostPort("0.0.0.0", port)
+	}
+
+	listener, err := listenConfig.Listen(ctx, "tcp4", listenAddress)
 	if err != nil {
-		return nil, fmt.Errorf("listen on physical host address %s: %w", hostIP, err)
+		if runtime.GOOS == "linux" && privilegedPort && errors.Is(err, syscall.EACCES) {
+			return nil, fmt.Errorf(
+				"listen on physical host address %s: %w (Linux requires net.ipv4.ip_unprivileged_port_start=%s or lower, for example sudo sysctl -w net.ipv4.ip_unprivileged_port_start=%s)",
+				requestedAddress,
+				err,
+				port,
+				port,
+			)
+		}
+
+		return nil, fmt.Errorf("listen on physical host address %s: %w", requestedAddress, err)
+	}
+
+	if runtime.GOOS == "darwin" && privilegedPort {
+		restricted, restrictErr := newPhysicalIPListener(listener, net.ParseIP(hostIP))
+		if restrictErr != nil {
+			_ = listener.Close()
+
+			return nil, restrictErr
+		}
+
+		return restricted, nil
 	}
 
 	return listener, nil
+}
+
+func newPhysicalIPListener(listener net.Listener, allowedIP net.IP) (*physicalIPListener, error) {
+	boundAddress, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		return nil, fmt.Errorf("restrict physical host listener with address type %T", listener.Addr())
+	}
+
+	allowedIPv4 := allowedIP.To4()
+	if allowedIPv4 == nil || allowedIPv4.IsUnspecified() {
+		return nil, fmt.Errorf("restrict physical host listener to invalid IPv4 address %q", allowedIP)
+	}
+
+	return &physicalIPListener{
+		listener: listener,
+		address: &net.TCPAddr{
+			IP:   slices.Clone(allowedIPv4),
+			Port: boundAddress.Port,
+			Zone: "",
+		},
+		allowedIP: slices.Clone(allowedIPv4),
+	}, nil
+}
+
+func (listener *physicalIPListener) Accept() (net.Conn, error) {
+	for {
+		connection, err := listener.listener.Accept()
+		if err != nil {
+			return nil, fmt.Errorf("accept physical host connection: %w", err)
+		}
+
+		localAddress, ok := connection.LocalAddr().(*net.TCPAddr)
+		if ok && localAddress.IP.Equal(listener.allowedIP) {
+			return connection, nil
+		}
+
+		_ = connection.Close()
+	}
+}
+
+func (listener *physicalIPListener) Close() error {
+	if err := listener.listener.Close(); err != nil {
+		return fmt.Errorf("close physical host listener: %w", err)
+	}
+
+	return nil
+}
+
+func (listener *physicalIPListener) Addr() net.Addr {
+	return listener.address
 }
 
 func generateCertificate(hostIP net.IP) (tls.Certificate, []byte, error) {
@@ -722,6 +883,11 @@ func generateCertificate(hostIP net.IP) (tls.Certificate, []byte, error) {
 		return tls.Certificate{}, nil, fmt.Errorf("create test CA: %w", err)
 	}
 
+	caCertificate, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("parse test CA: %w", err)
+	}
+
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, nil, fmt.Errorf("generate test server key: %w", err)
@@ -744,7 +910,7 @@ func generateCertificate(hostIP net.IP) (tls.Certificate, []byte, error) {
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caTemplate, &leafKey.PublicKey, caKey)
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caCertificate, &leafKey.PublicKey, caKey)
 	if err != nil {
 		return tls.Certificate{}, nil, fmt.Errorf("create test server certificate: %w", err)
 	}

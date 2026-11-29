@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/roots"
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
@@ -997,7 +998,17 @@ func (server *testHostAPI) dispatch(ctx context.Context, request guestapi.Reques
 		server.release(params)
 
 		return guestapi.PortsReleaseResponse{}, nil
-	case guestapi.MethodPing, guestapi.MethodInfo, guestapi.MethodShutdown:
+	case guestapi.MethodTrustSnapshot:
+		return guestapi.TrustSnapshot{
+			Generation: 1,
+			CAPEM:      roots.PEM(),
+			Inject:     false,
+		}, nil
+	case guestapi.MethodPing,
+		guestapi.MethodInfo,
+		guestapi.MethodShutdown,
+		guestapi.MethodTrustUpdate,
+		guestapi.MethodTrustReport:
 		return nil, fmt.Errorf("unexpected agent method %q", request.Method)
 	default:
 		return nil, fmt.Errorf("unknown method %q", request.Method)
@@ -1180,7 +1191,12 @@ func (server *testHostAPI) waitLifecycle(
 				return hostAPILifecycle{hostPort: admitted.hostPort}
 			case guestapi.MethodPortsAbort:
 				t.Fatalf("unexpected Ports.Abort frame: %#v", frame)
-			case guestapi.MethodPing, guestapi.MethodInfo, guestapi.MethodShutdown:
+			case guestapi.MethodPing,
+				guestapi.MethodInfo,
+				guestapi.MethodShutdown,
+				guestapi.MethodTrustSnapshot,
+				guestapi.MethodTrustUpdate,
+				guestapi.MethodTrustReport:
 				t.Fatalf("unexpected agent frame: %#v", frame)
 			default:
 				t.Fatalf("unknown frame: %#v", frame)

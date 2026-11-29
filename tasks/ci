@@ -10,5 +10,9 @@ tasks/schema/check
 tasks/vet
 tasks/lint
 tasks/test
-tasks/build
+if [[ "$(go env GOOS)" == darwin ]]; then
+	SBXR_SKIP_DARWIN_SIGNING=1 tasks/build
+else
+	tasks/build
+fi
 tasks/release-check

@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/audit"
+	"github.com/albertsko/sbxr/internal/host/egress/intercept"
 	"github.com/albertsko/sbxr/internal/host/egress/policy"
 	"github.com/albertsko/sbxr/internal/host/network/flows"
 	"github.com/albertsko/sbxr/internal/host/network/link"
@@ -23,6 +25,7 @@ import (
 const (
 	auditKindDNS        = "dns"
 	auditKindFlow       = "flow"
+	auditKindCredential = "credential"
 	auditNameSourceNone = "none"
 	auditProtoTCP       = "tcp"
 )
@@ -259,10 +262,6 @@ func physicalHostAddresses() ([]netip.Addr, []netip.Addr, error) {
 }
 
 func (actor *host) auditFlow(event flows.Event) {
-	if event.Decision.Verdict != policy.VerdictDeny {
-		return
-	}
-
 	nameSource := event.NameSource
 	if nameSource == "" {
 		nameSource = auditNameSourceNone
@@ -281,6 +280,38 @@ func (actor *host) auditFlow(event flows.Event) {
 		Reason:     event.Decision.Reason.String(),
 		Rule:       event.Decision.Rule,
 		Generation: event.Decision.Generation,
+		Count:      0,
+		Gap:        false,
+		Error:      "",
+	})
+}
+
+func (actor *host) auditIntercept(event intercept.Event) {
+	credential := event.Credential
+	if credential == "" {
+		actor.mu.Lock()
+		if actor.credentialManager != nil {
+			generation, names, ok := actor.credentialManager.Match(event.Domain)
+			if ok && generation == event.RuleGeneration {
+				credential = strings.Join(names, ",")
+			}
+		}
+		actor.mu.Unlock()
+	}
+
+	actor.daemon.appendAudit(audit.Event{
+		ID:         0,
+		Time:       time.Time{},
+		Host:       actor.name,
+		Kind:       auditKindCredential,
+		Proto:      event.Protocol,
+		Dst:        event.Destination.String(),
+		Name:       event.Domain,
+		NameSource: "sni",
+		Verdict:    event.Verdict,
+		Reason:     event.Reason,
+		Rule:       credential,
+		Generation: event.RuleGeneration,
 		Count:      0,
 		Gap:        false,
 		Error:      "",

@@ -130,8 +130,21 @@ type Host struct {
 	ConfigStatus   ConfigStatus    `json:"config_status"`
 	ConfigError    string          `json:"config_error,omitempty"`
 	Failure        string          `json:"failure,omitempty"`
+	CA             CAStatus        `json:"ca,omitzero"`
 	PublishedPorts []PublishedPort `json:"published_ports,omitzero"`
 	Processes      []VMProcess     `json:"processes,omitzero"`
+}
+
+// CAStatus describes one host VM's public CA lifecycle without private material.
+type CAStatus struct {
+	ActiveStore         string `json:"active_store,omitempty"`
+	DesiredStore        string `json:"desired_store,omitempty"`
+	Generation          uint64 `json:"generation,omitempty"`
+	PublishedGeneration uint64 `json:"published_generation,omitempty"`
+	Fingerprint         string `json:"fingerprint,omitempty"`
+	Phase               string `json:"phase"`
+	Reason              string `json:"reason,omitempty"`
+	Fix                 string `json:"fix,omitempty"`
 }
 
 // HostConfigStatus is one host VM's effective config state.

@@ -15,6 +15,8 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/api"
 )
 
+const listCommandUse = "list"
+
 func commandError(code api.ErrorCode, message string, err error) error {
 	if err == nil {
 		return fmt.Errorf("%w", localcli.NewError(code, message))

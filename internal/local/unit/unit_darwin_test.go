@@ -4,12 +4,25 @@ package unit
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
 	"encoding/xml"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+)
+
+const (
+	launchdDeadlineTestTimeout    = 2 * time.Second
+	launchdDeadlineCleanupTimeout = 15 * time.Second
 )
 
 func TestLaunchdPlistLifetimeSettings(t *testing.T) {
@@ -50,6 +63,159 @@ func TestLaunchdPlistLifetimeSettings(t *testing.T) {
 	} {
 		if !strings.Contains(string(plist), required) {
 			t.Errorf("launchd plist lacks %q:\n%s", required, plist)
+		}
+	}
+}
+
+func TestBootoutDeadline(t *testing.T) {
+	t.Parallel()
+
+	label := "dev.sbxr.test." + strings.ToLower(rand.Text())
+	root := t.TempDir()
+	manager := newLaunchdTestManager(t, root, label)
+	plistPath := filepath.Join(root, label+".plist")
+
+	if err := writeUnit(plistPath, launchdDeadlinePlist(label, filepath.Join(root, "agent.log"))); err != nil {
+		t.Fatal(err)
+	}
+
+	pid := 0
+
+	t.Cleanup(func() {
+		cleanupLaunchdDeadlineTest(t, manager, plistPath, pid)
+	})
+
+	if err := manager.command(t.Context(), "bootstrap", manager.domain(), plistPath); err != nil {
+		t.Fatal(err)
+	}
+
+	pid = waitLaunchdPID(t, manager)
+
+	err := manager.bootoutWithTimeout(t.Context(), launchdDeadlineTestTimeout)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("bootout error = %v, want context deadline exceeded", err)
+	}
+
+	for _, required := range []string{manager.service(), "daemon did not exit"} {
+		if !strings.Contains(err.Error(), required) {
+			t.Errorf("bootout error lacks %q: %v", required, err)
+		}
+	}
+}
+
+func newLaunchdTestManager(t *testing.T, root, label string) *Manager {
+	t.Helper()
+
+	manager, err := New(Options{
+		Executable:  "/bin/sh",
+		Home:        root,
+		ConfigHome:  filepath.Join(root, "config"),
+		StateHome:   filepath.Join(root, "state"),
+		Label:       label,
+		Environment: nil,
+		Logger:      slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return manager
+}
+
+func launchdDeadlinePlist(label, logPath string) []byte {
+	var output bytes.Buffer
+	output.WriteString(xml.Header)
+	output.WriteString("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" ")
+	output.WriteString("\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n")
+	output.WriteString("<plist version=\"1.0\">\n<dict>\n")
+	writePlistString(&output, "Label", label)
+	output.WriteString("<key>ProgramArguments</key>\n<array>\n")
+	writePlistValue(&output, "/bin/sh")
+	writePlistValue(&output, "-c")
+	writePlistValue(&output, `trap "" TERM; while :; do sleep 1; done`)
+	output.WriteString("</array>\n")
+	output.WriteString("<key>RunAtLoad</key>\n<true/>\n")
+	output.WriteString("<key>ExitTimeOut</key>\n<integer>120</integer>\n")
+	writePlistString(&output, "StandardOutPath", logPath)
+	writePlistString(&output, "StandardErrorPath", logPath)
+	output.WriteString("</dict>\n</plist>\n")
+
+	return output.Bytes()
+}
+
+func waitLaunchdPID(t *testing.T, manager *Manager) int {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		status, err := manager.status(ctx)
+		if err == nil && status.Running && launchdShellReady(ctx, status.PID) {
+			return status.PID
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wait for launchd service %s to start: %v", manager.service(), ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func launchdShellReady(ctx context.Context, pid int) bool {
+	err := exec.CommandContext(
+		ctx,
+		"/usr/bin/pgrep",
+		"-P",
+		strconv.Itoa(pid),
+		"-x",
+		"sleep",
+	).Run()
+
+	return err == nil
+}
+
+func cleanupLaunchdDeadlineTest(t *testing.T, manager *Manager, plistPath string, pid int) {
+	t.Helper()
+
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), launchdDeadlineCleanupTimeout)
+	defer cancel()
+
+	bootoutErr := manager.command(cleanupCtx, "bootout", manager.service())
+
+	if pid > 0 {
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("kill launchd test job PID %d: %v", pid, err)
+		}
+	}
+
+	if err := waitLaunchdGone(cleanupCtx, manager); err != nil {
+		t.Errorf("%v; cleanup bootout: %v", err, bootoutErr)
+	}
+
+	if err := os.Remove(plistPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("remove launchd test plist: %v", err)
+	}
+}
+
+func waitLaunchdGone(ctx context.Context, manager *Manager) error {
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		status, err := manager.status(ctx)
+		if err == nil && !status.Loaded {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("launchd service %s remains loaded: %w", manager.service(), ctx.Err())
+		case <-ticker.C:
 		}
 	}
 }

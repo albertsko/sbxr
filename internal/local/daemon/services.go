@@ -34,11 +34,12 @@ type PublisherOptions struct {
 
 // HostServerOptions configures the guest-to-host control socket.
 type HostServerOptions struct {
-	Name       string
-	SocketPath string
-	Stack      *networkstack.Stack
-	Publisher  Publisher
-	Logger     *slog.Logger
+	Name          string
+	SocketPath    string
+	Stack         *networkstack.Stack
+	Publisher     Publisher
+	TrustSnapshot func(context.Context) (guestapi.TrustSnapshot, error)
+	Logger        *slog.Logger
 }
 
 // Publisher is the daemon-facing surface of a physical port publisher.

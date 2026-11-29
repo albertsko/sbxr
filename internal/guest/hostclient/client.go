@@ -98,6 +98,21 @@ func (c *Client) Reconcile(ctx context.Context, request guestapi.PortsReconcileR
 	return c.call(ctx, guestapi.MethodPortsReconcile, request, &response)
 }
 
+// TrustSnapshot fetches this VM's complete public trust snapshot.
+func (c *Client) TrustSnapshot(ctx context.Context) (guestapi.TrustSnapshot, error) {
+	var response guestapi.TrustSnapshot
+	if err := c.call(
+		ctx,
+		guestapi.MethodTrustSnapshot,
+		guestapi.TrustSnapshotRequest{},
+		&response,
+	); err != nil {
+		return guestapi.TrustSnapshot{}, err
+	}
+
+	return response, nil
+}
+
 func (c *Client) call(ctx context.Context, method guestapi.Method, params, result any) error {
 	ctx, cancel := context.WithTimeout(ctx, c.callTimeout)
 	defer cancel()

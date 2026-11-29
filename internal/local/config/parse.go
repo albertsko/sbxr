@@ -94,6 +94,16 @@ func normalizeValue(value any) {
 			return strings.Compare(string(left.Name), string(right.Name))
 		})
 
+		for index := range typed.Credentials {
+			if domain, err := canonicalCredentialDomain(typed.Credentials[index].Domain); err == nil {
+				typed.Credentials[index].Domain = domain
+			}
+
+			if header, err := canonicalCredentialHeader(typed.Credentials[index].Header); err == nil {
+				typed.Credentials[index].Header = header
+			}
+		}
+
 		if typed.Egress != nil {
 			slices.Sort(typed.Egress.Allow)
 			slices.Sort(typed.Egress.Deny)
@@ -238,17 +248,14 @@ func inspectScalar(file string, data []byte, node *yaml.Node, warnings *[]Warnin
 		})
 	}
 
-	value := strings.ToLower(strings.TrimSpace(node.Value))
-	for _, prefix := range tokenPrefixes {
-		if strings.HasPrefix(value, prefix) {
-			return nodeError(
-				file,
-				data,
-				node,
-				"config values must not contain secret tokens",
-				"use `sbxr cred add` to store the secret outside config",
-			)
-		}
+	if containsTokenLike([]byte(node.Value)) {
+		return nodeError(
+			file,
+			data,
+			node,
+			"config values must not contain secret tokens",
+			"use `sbxr cred add` to store the secret outside config",
+		)
 	}
 
 	return nil
@@ -355,7 +362,12 @@ func yamlConfigError(file string, data []byte, err error) error {
 		column = firstColumn(data, line)
 	}
 
-	return configError(file, data, line, column, err.Error(), "")
+	message := err.Error()
+	if containsTokenLike(data) {
+		message = "config contains a credential-like value that cannot be shown"
+	}
+
+	return configError(file, data, line, column, message, "")
 }
 
 func nodeError(file string, data []byte, node *yaml.Node, message, suggestion string) error {
@@ -381,7 +393,39 @@ func lineSnippet(data []byte, line int) string {
 		return ""
 	}
 
-	return string(lines[line-1])
+	snippet := string(lines[line-1])
+	if containsTokenLike(lines[line-1]) {
+		return "<redacted>"
+	}
+
+	return snippet
+}
+
+func containsTokenLike(value []byte) bool {
+	lower := strings.ToLower(string(value))
+
+	for _, prefix := range tokenPrefixes {
+		offset := 0
+		for {
+			index := strings.Index(lower[offset:], prefix)
+			if index < 0 {
+				break
+			}
+
+			index += offset
+			if index == 0 || !isTokenWordByte(lower[index-1]) {
+				return true
+			}
+
+			offset = index + len(prefix)
+		}
+	}
+
+	return false
+}
+
+func isTokenWordByte(value byte) bool {
+	return value >= 'a' && value <= 'z' || value >= '0' && value <= '9' || value == '_'
 }
 
 func firstColumn(data []byte, line int) int {

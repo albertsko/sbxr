@@ -79,6 +79,7 @@ func startHostServer(ctx context.Context, opts daemon.HostServerOptions) (io.Clo
 	server, err := hostapi.New(hostapi.Options{
 		SocketPath:               opts.SocketPath,
 		Publisher:                opts.Publisher,
+		TrustSnapshot:            opts.TrustSnapshot,
 		Logger:                   opts.Logger,
 		MaxConnections:           0,
 		MaxRequestsPerConnection: 0,

@@ -59,6 +59,7 @@ func Doctor(ctx context.Context, options DoctorOptions) DoctorReport {
 	checks := []DoctorCheck{
 		checkKVM(goos),
 		checkHypervisorEntitlement(ctx, goos, options.Executable),
+		checkKeychainHelper(goos),
 		checkSocketPath(options.Dirs.Runtime),
 		checkDockerContexts(options.Dirs.Runtime, options.Environ),
 	}

@@ -28,6 +28,10 @@ Reports:
 
 Doctor reports failed checks as data. It does not change the machine.
 
+### `sbxr doctor --container <id> [--host <name>]`
+
+Shows the public trust generation, variables injected by the Docker proxy, and variables preserved because the request or image already set them. It never prints variable values.
+
 ## Host VM commands
 
 Commands that act on one host VM accept either a positional name or `--host <name>`. If neither is set, they read `default_host` from `config.yaml`.
@@ -44,7 +48,7 @@ Lists host VM state, config status, published ports, and resident VM process mem
 
 ### `sbxr host status [name] [--host <name>]`
 
-Shows one host VM's state, config status, published ports, and resident VM process memory.
+Shows one host VM's state, config status, published ports, resident VM process memory, and CA lifecycle fields. CA fields include the active and desired stores, public and guest-published generations, fingerprint, phase, reason, and fix.
 
 ### `sbxr host start [name] [--host <name>]`
 
@@ -103,6 +107,48 @@ Removes a rule from the host file.
 Shows denied audit events. Use `--kind`, `--proto`, or `--reason` to filter events, `--cursor` to continue after an audit ID, and `--limit` to bound historical results.
 
 `--follow` prints historical and new events as NDJSON, one event per line. This stream format applies with or without `--json`.
+
+Credential safety failures appear in this audit stream. `egress allow --last` refuses them because an allow rule cannot bypass credential protocol, source, authority, generation, or CA health checks.
+
+## Credential commands
+
+Credential commands use `--host <name>` or `default_host`.
+
+### `sbxr cred add <name> [--host <name>] [--source <kind>] [--dry-run]`
+
+Adds one credential reference. Required rule flags are `--domain`, `--header`, and `--template`. Select exactly one source:
+
+- Keychain: `--source keychain --keychain <absolute-path> --keychain-service <service> --keychain-account <account>` on macOS. Linux Secret Service uses the service and account without `--keychain`.
+- Command: repeat `--command-arg <value>` for each argv element and optionally set `--command-timeout`.
+- File: `--file <path>`.
+
+Use `--ttl <duration>`. `0` disables caching, and an omitted TTL uses the default. Command executable, file, and macOS keychain paths are stored as absolute physical-host paths.
+
+On macOS, the command shows the installed pinned helper path and the no-UI notice before reporting verification. It saves only the reference, then verifies through the daemon without using the cache. A failed verification says `Saved, not verified` and includes one static safe reason.
+
+### `sbxr cred list [--host <name>]`
+
+Lists nonsecret rule and source metadata without resolving any source.
+
+### `sbxr cred remove <name> [--host <name>] [--dry-run]`
+
+Removes one host-file credential rule.
+
+### `sbxr cred test <name> [--host <name>]`
+
+Resolves the source in the daemon without reading or filling the cache. Output contains only success and the source kind. Keychain failures use static reasons such as `locked`, `approval_required`, `helper_integrity`, `protocol_mismatch`, `launch_failure`, `missing`, `timeout`, and `unavailable`.
+
+See [Credentials and container trust](credentials.md) for protocol limits, safe source setup, and build examples.
+
+## CA commands
+
+### `sbxr ca rotate [host] [--host <name>]`
+
+Stages a new CA generation, closes stale intercepted work, publishes the public generation when the guest is running, and lists containers whose processes need restart. A stopped host remains pending until its next start.
+
+### `sbxr ca export [host] [--host <name>] --output <path>`
+
+Atomically writes the pinned Mozilla roots plus that host VM's public CA. The output is public and intended for transient BuildKit secrets outside the build context.
 
 ## Configuration commands
 
@@ -171,7 +217,7 @@ Stops every host VM and the daemon, then removes the daemon user unit.
 |   73 | `conflict`           | The requested state conflicts with an existing resource or concurrent change. |
 |   77 | `policy_denied`      | A configured security policy denied the request.                              |
 
-For `egress allow --last`, exit 66 means no denied event exists. Exit 77 means the last denial cannot be overridden safely. Invalid rule syntax exits 64. A config validation failure exits 65, and a concurrent config edit exits 73.
+For `egress allow --last`, exit 66 means no denied event exists. Exit 77 means the last denial cannot be overridden safely, including every credential safety denial. A missing credential or container report exits 66. Invalid credential or rule syntax exits 64. A config validation failure exits 65, and a concurrent config edit exits 73.
 
 JSON errors are written to stderr:
 

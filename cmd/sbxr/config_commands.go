@@ -76,6 +76,7 @@ type configFile struct {
 
 const (
 	globalConfigFile = "config.yaml"
+	generationHeader = "GENERATION"
 	statusHeader     = "STATUS"
 )
 

@@ -14,7 +14,10 @@ import (
 	gcrregistry "github.com/google/go-containerregistry/pkg/registry"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout = 10 * time.Second
+	transferTimeout = 5 * time.Minute
+)
 
 // Server is an OCI registry serving an in-memory image store.
 type Server struct {
@@ -30,9 +33,9 @@ func Start(listener net.Listener) *Server {
 		Handler:                      handler,
 		DisableGeneralOptionsHandler: false,
 		TLSConfig:                    nil,
-		ReadTimeout:                  30 * time.Second,
+		ReadTimeout:                  transferTimeout,
 		ReadHeaderTimeout:            10 * time.Second,
-		WriteTimeout:                 30 * time.Second,
+		WriteTimeout:                 transferTimeout,
 		IdleTimeout:                  30 * time.Second,
 		MaxHeaderBytes:               0,
 		MaxHeaderValueCount:          0,

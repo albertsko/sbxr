@@ -37,9 +37,12 @@ type ShellResizeResult struct {
 type Method string
 
 const (
-	MethodPing     Method = "Ping"
-	MethodInfo     Method = "Info"
-	MethodShutdown Method = "Shutdown"
+	MethodPing          Method = "Ping"
+	MethodInfo          Method = "Info"
+	MethodShutdown      Method = "Shutdown"
+	MethodTrustSnapshot Method = "Trust.Snapshot"
+	MethodTrustUpdate   Method = "Trust.Update"
+	MethodTrustReport   Method = "Trust.Report"
 )
 
 const (
@@ -89,6 +92,34 @@ type ShutdownRequest struct{}
 
 type ShutdownResponse struct {
 	Accepted bool `json:"accepted"`
+}
+
+// TrustSnapshot is the complete public trust state for the accepting host VM.
+type TrustSnapshot struct {
+	Generation uint64 `json:"generation"`
+	CAPEM      []byte `json:"ca_pem"`
+	Inject     bool   `json:"inject"`
+}
+
+// TrustSnapshotRequest requests this VM's current public trust snapshot.
+type TrustSnapshotRequest struct{}
+
+// TrustUpdateResponse acknowledges durable guest publication.
+type TrustUpdateResponse struct {
+	Generation        uint64   `json:"generation"`
+	RestartContainers []string `json:"restart_containers,omitzero"`
+}
+
+// TrustReportRequest requests public trust metadata for one container.
+type TrustReportRequest struct {
+	ContainerID string `json:"container_id"`
+}
+
+// TrustReportResponse describes public trust injected into one container.
+type TrustReportResponse struct {
+	Generation uint64            `json:"generation"`
+	Injected   []string          `json:"injected"`
+	Skipped    map[string]string `json:"skipped"`
 }
 
 // PortProtocol identifies a Docker port binding's transport protocol.

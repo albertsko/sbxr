@@ -34,6 +34,14 @@ jobs:
             ~/go/pkg/mod
           key: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go }}-${{ github.sha }}
           restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go }}-
+      - name: Install native store and backup-profile tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes dbus-daemon dbus-bin gnome-keyring tar rsync restic borgbackup
+      - name: Exercise Linux Secret Service
+        run: go test -race ./internal/platform/linux/secretstore
+      - name: Exercise Linux backup profiles
+        run: go test -race ./internal/platform/linux/backupexclude
       - run: mise run ci
       - name: Exercise Linux Docker socket disconnect handling
         run: go test -race -count=100 -run '^TestPeerReadClosedLinux$' ./internal/local/dockerapi

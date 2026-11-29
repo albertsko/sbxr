@@ -36,6 +36,7 @@ const (
 type Options struct {
 	SocketPath               string
 	Publisher                Publisher
+	TrustSnapshot            func(context.Context) (guestapi.TrustSnapshot, error)
 	Logger                   *slog.Logger
 	MaxConnections           int
 	MaxRequestsPerConnection int
@@ -55,6 +56,7 @@ type Publisher interface {
 type Server struct {
 	socketPath     string
 	publisher      Publisher
+	trustSnapshot  func(context.Context) (guestapi.TrustSnapshot, error)
 	logger         *slog.Logger
 	listener       net.Listener
 	maxConnections int
@@ -82,6 +84,12 @@ func New(opts Options) (*Server, error) {
 
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.DiscardHandler)
+	}
+
+	if opts.TrustSnapshot == nil {
+		opts.TrustSnapshot = func(context.Context) (guestapi.TrustSnapshot, error) {
+			return guestapi.TrustSnapshot{}, errors.New("public trust snapshot is unavailable")
+		}
 	}
 
 	if opts.MaxConnections <= 0 {
@@ -117,6 +125,7 @@ func New(opts Options) (*Server, error) {
 	return &Server{
 		socketPath:     opts.SocketPath,
 		publisher:      opts.Publisher,
+		trustSnapshot:  opts.TrustSnapshot,
 		logger:         opts.Logger,
 		listener:       listener,
 		maxConnections: opts.MaxConnections,
@@ -279,29 +288,7 @@ func (s *Server) call(
 ) (any, error) {
 	switch method {
 	case guestapi.MethodPortsAdmit:
-		var request guestapi.PortsAdmitRequest
-		if err := decodeParams(params, &request); err != nil {
-			return nil, err
-		}
-
-		if err := validateIdentifier("request ID", request.RequestID); err != nil {
-			return nil, err
-		}
-
-		if len(request.Ports) == 0 || len(request.Ports) > maxPortsPerAdmission {
-			return nil, invalidRequest(
-				"port admission count %d is outside 1-%d",
-				len(request.Ports),
-				maxPortsPerAdmission,
-			)
-		}
-
-		ports, err := s.publisher.Admit(ctx, request.RequestID, request.Ports)
-		if err != nil {
-			return nil, relayPublisherError(err)
-		}
-
-		return guestapi.PortsAdmitResponse{Ports: ports}, nil
+		return s.admit(ctx, params)
 	case guestapi.MethodPortsCommit:
 		var request guestapi.PortsCommitRequest
 		if err := decodeParams(params, &request); err != nil {
@@ -353,11 +340,57 @@ func (s *Server) call(
 		}
 
 		return guestapi.PortsReconcileResponse{}, nil
-	case guestapi.MethodPing, guestapi.MethodInfo, guestapi.MethodShutdown:
+	case guestapi.MethodTrustSnapshot:
+		var request guestapi.TrustSnapshotRequest
+		if err := decodeParams(params, &request); err != nil {
+			return nil, err
+		}
+
+		snapshot, err := s.trustSnapshot(ctx)
+		if err != nil {
+			return nil, &publish.AdmissionError{
+				Code: publish.ErrorClosed,
+				Text: "public trust snapshot is unavailable",
+				Err:  nil,
+			}
+		}
+
+		return snapshot, nil
+	case guestapi.MethodPing,
+		guestapi.MethodInfo,
+		guestapi.MethodShutdown,
+		guestapi.MethodTrustUpdate,
+		guestapi.MethodTrustReport:
 		return nil, invalidRequest("method %q is unsupported", method)
 	default:
 		return nil, invalidRequest("method %q is unsupported", method)
 	}
+}
+
+func (s *Server) admit(ctx context.Context, params jsontext.Value) (guestapi.PortsAdmitResponse, error) {
+	var request guestapi.PortsAdmitRequest
+	if err := decodeParams(params, &request); err != nil {
+		return guestapi.PortsAdmitResponse{}, err
+	}
+
+	if err := validateIdentifier("request ID", request.RequestID); err != nil {
+		return guestapi.PortsAdmitResponse{}, err
+	}
+
+	if len(request.Ports) == 0 || len(request.Ports) > maxPortsPerAdmission {
+		return guestapi.PortsAdmitResponse{}, invalidRequest(
+			"port admission count %d is outside 1-%d",
+			len(request.Ports),
+			maxPortsPerAdmission,
+		)
+	}
+
+	ports, err := s.publisher.Admit(ctx, request.RequestID, request.Ports)
+	if err != nil {
+		return guestapi.PortsAdmitResponse{}, relayPublisherError(err)
+	}
+
+	return guestapi.PortsAdmitResponse{Ports: ports}, nil
 }
 
 func (s *Server) reconcile(params jsontext.Value) error {

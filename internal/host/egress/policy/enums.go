@@ -14,13 +14,17 @@ const (
 type Reason uint8
 
 const (
-	ReasonFixedDeny     Reason = iota // fixed_deny
-	ReasonDenyRule                    // deny_rule
-	ReasonAllowRule                   // allow_rule
-	ReasonDefaultDeny                 // default_deny
-	ReasonUnclassified                // unclassified
-	ReasonUDPDomainOnly               // udp_domain_only
-	ReasonConfigClosed                // config_closed
+	ReasonFixedDeny         Reason = iota // fixed_deny
+	ReasonDenyRule                        // deny_rule
+	ReasonAllowRule                       // allow_rule
+	ReasonDefaultDeny                     // default_deny
+	ReasonUnclassified                    // unclassified
+	ReasonUDPDomainOnly                   // udp_domain_only
+	ReasonConfigClosed                    // config_closed
+	ReasonCredentialHTTPS                 // credential_https_required
+	ReasonCredentialECH                   // credential_ech
+	ReasonCredentialUnbound               // credential_unbound
+	ReasonCredentialTLS                   // credential_tls_required
 )
 
 // Proto is an IP transport protocol.

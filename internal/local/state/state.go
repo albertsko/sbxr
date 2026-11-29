@@ -53,10 +53,14 @@ type ProcessIdentity struct {
 
 // VM is the durable lifecycle state for one host VM.
 type VM struct {
-	Generation     uint64            `json:"generation"`
-	DesiredRunning bool              `json:"desired_running"`
-	GuestBootID    string            `json:"guest_boot_id,omitempty"`
-	Processes      []ProcessIdentity `json:"processes"`
+	HostID                string            `json:"host_id,omitempty"`
+	CAProvisionPending    bool              `json:"ca_provision_pending,omitempty"`
+	CAProvisionStore      string            `json:"ca_provision_store,omitempty"`
+	Generation            uint64            `json:"generation"`
+	CAPublishedGeneration uint64            `json:"ca_published_generation,omitempty"`
+	DesiredRunning        bool              `json:"desired_running"`
+	GuestBootID           string            `json:"guest_boot_id,omitempty"`
+	Processes             []ProcessIdentity `json:"processes"`
 }
 
 // Paths are the private files and directories for one host VM.
@@ -373,6 +377,16 @@ func parseVM(data []byte) (VM, error) {
 func validateVM(vm VM) error {
 	if vm.Generation == 0 {
 		return errors.New("generation must be positive")
+	}
+
+	if !vm.CAProvisionPending && vm.CAProvisionStore != "" {
+		return errors.New("CA provision store requires a pending provision transition")
+	}
+
+	if vm.CAProvisionStore != "" &&
+		vm.CAProvisionStore != "file" &&
+		vm.CAProvisionStore != "keychain" {
+		return fmt.Errorf("CA provision store %q is invalid", vm.CAProvisionStore)
 	}
 
 	seen := make(map[ProcessKind]struct{}, len(vm.Processes))

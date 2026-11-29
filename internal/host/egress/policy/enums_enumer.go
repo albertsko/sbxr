@@ -98,11 +98,11 @@ func (i *Verdict) UnmarshalJSON(data []byte) error {
 	return err
 }
 
-const _ReasonName = "fixed_denydeny_ruleallow_ruledefault_denyunclassifiedudp_domain_onlyconfig_closed"
+const _ReasonName = "fixed_denydeny_ruleallow_ruledefault_denyunclassifiedudp_domain_onlyconfig_closedcredential_https_requiredcredential_echcredential_unboundcredential_tls_required"
 
-var _ReasonIndex = [...]uint8{0, 10, 19, 29, 41, 53, 68, 81}
+var _ReasonIndex = [...]uint8{0, 10, 19, 29, 41, 53, 68, 81, 106, 120, 138, 161}
 
-const _ReasonLowerName = "fixed_denydeny_ruleallow_ruledefault_denyunclassifiedudp_domain_onlyconfig_closed"
+const _ReasonLowerName = "fixed_denydeny_ruleallow_ruledefault_denyunclassifiedudp_domain_onlyconfig_closedcredential_https_requiredcredential_echcredential_unboundcredential_tls_required"
 
 func (i Reason) String() string {
 	if i >= Reason(len(_ReasonIndex)-1) {
@@ -122,28 +122,40 @@ func _ReasonNoOp() {
 	_ = x[ReasonUnclassified-(4)]
 	_ = x[ReasonUDPDomainOnly-(5)]
 	_ = x[ReasonConfigClosed-(6)]
+	_ = x[ReasonCredentialHTTPS-(7)]
+	_ = x[ReasonCredentialECH-(8)]
+	_ = x[ReasonCredentialUnbound-(9)]
+	_ = x[ReasonCredentialTLS-(10)]
 }
 
-var _ReasonValues = []Reason{ReasonFixedDeny, ReasonDenyRule, ReasonAllowRule, ReasonDefaultDeny, ReasonUnclassified, ReasonUDPDomainOnly, ReasonConfigClosed}
+var _ReasonValues = []Reason{ReasonFixedDeny, ReasonDenyRule, ReasonAllowRule, ReasonDefaultDeny, ReasonUnclassified, ReasonUDPDomainOnly, ReasonConfigClosed, ReasonCredentialHTTPS, ReasonCredentialECH, ReasonCredentialUnbound, ReasonCredentialTLS}
 
 var _ReasonNameToValueMap = map[string]Reason{
-	_ReasonName[0:10]:  ReasonFixedDeny,
-	_ReasonName[10:19]: ReasonDenyRule,
-	_ReasonName[19:29]: ReasonAllowRule,
-	_ReasonName[29:41]: ReasonDefaultDeny,
-	_ReasonName[41:53]: ReasonUnclassified,
-	_ReasonName[53:68]: ReasonUDPDomainOnly,
-	_ReasonName[68:81]: ReasonConfigClosed,
+	_ReasonName[0:10]:    ReasonFixedDeny,
+	_ReasonName[10:19]:   ReasonDenyRule,
+	_ReasonName[19:29]:   ReasonAllowRule,
+	_ReasonName[29:41]:   ReasonDefaultDeny,
+	_ReasonName[41:53]:   ReasonUnclassified,
+	_ReasonName[53:68]:   ReasonUDPDomainOnly,
+	_ReasonName[68:81]:   ReasonConfigClosed,
+	_ReasonName[81:106]:  ReasonCredentialHTTPS,
+	_ReasonName[106:120]: ReasonCredentialECH,
+	_ReasonName[120:138]: ReasonCredentialUnbound,
+	_ReasonName[138:161]: ReasonCredentialTLS,
 }
 
 var _ReasonLowerNameToValueMap = map[string]Reason{
-	_ReasonLowerName[0:10]:  ReasonFixedDeny,
-	_ReasonLowerName[10:19]: ReasonDenyRule,
-	_ReasonLowerName[19:29]: ReasonAllowRule,
-	_ReasonLowerName[29:41]: ReasonDefaultDeny,
-	_ReasonLowerName[41:53]: ReasonUnclassified,
-	_ReasonLowerName[53:68]: ReasonUDPDomainOnly,
-	_ReasonLowerName[68:81]: ReasonConfigClosed,
+	_ReasonLowerName[0:10]:    ReasonFixedDeny,
+	_ReasonLowerName[10:19]:   ReasonDenyRule,
+	_ReasonLowerName[19:29]:   ReasonAllowRule,
+	_ReasonLowerName[29:41]:   ReasonDefaultDeny,
+	_ReasonLowerName[41:53]:   ReasonUnclassified,
+	_ReasonLowerName[53:68]:   ReasonUDPDomainOnly,
+	_ReasonLowerName[68:81]:   ReasonConfigClosed,
+	_ReasonLowerName[81:106]:  ReasonCredentialHTTPS,
+	_ReasonLowerName[106:120]: ReasonCredentialECH,
+	_ReasonLowerName[120:138]: ReasonCredentialUnbound,
+	_ReasonLowerName[138:161]: ReasonCredentialTLS,
 }
 
 var _ReasonNames = []string{
@@ -154,6 +166,10 @@ var _ReasonNames = []string{
 	_ReasonName[41:53],
 	_ReasonName[53:68],
 	_ReasonName[68:81],
+	_ReasonName[81:106],
+	_ReasonName[106:120],
+	_ReasonName[120:138],
+	_ReasonName[138:161],
 }
 
 // ReasonString retrieves an enum value from the enum constants string name.
