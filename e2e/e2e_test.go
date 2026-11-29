@@ -487,7 +487,7 @@ func testCompose(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	exportPath := filepath.Join(e2eSuite.root, "compose-build-ca.pem")
+	exportPath := filepath.Join(projectDirectory, "compose-build-ca.pem")
 	e2eSuite.cli(
 		t,
 		"ca",
@@ -531,8 +531,8 @@ RUN test ! -e /run/secrets/sbxr-ca
     command: ["sh", "-c", "test \"$(cat /proof)\" = compose-build-ok && trap 'exit 0' TERM INT; while :; do sleep 1; done"]
 secrets:
   sbxr-ca:
-    file: %q
-`, e2eSuite.images[busyboxRepository], e2eSuite.images[busyboxRepository], exportPath)
+    file: ./compose-build-ca.pem
+`, e2eSuite.images[busyboxRepository], e2eSuite.images[busyboxRepository])
 
 	composePath := filepath.Join(projectDirectory, "compose.yaml")
 	if err := os.WriteFile(composePath, []byte(compose), 0o600); err != nil {

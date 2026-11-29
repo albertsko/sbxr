@@ -11,10 +11,11 @@ mkdir -p "$artifact_dir"
 
 timeout 60m mise run build
 image_cache="$(timeout 20m tasks/test-e2e-images)"
+# The main suite and the testnet package both exercise the host's real HTTPS port.
 
 SBXR_E2E_ARTIFACT_DIR="$artifact_dir" \
 	SBXR_E2E_BINARY="$PWD/bin/sbxr" \
 	SBXR_E2E_IMAGE_CACHE="$image_cache" \
 	CGO_ENABLED=0 \
-	timeout 90m go -C e2e test -timeout 85m -count=1 -v "$@" ./... \
+	timeout 90m go -C e2e test -p=1 -timeout 85m -count=1 -v "$@" ./... \
 	2>&1 | tee "$artifact_dir/test.log"
