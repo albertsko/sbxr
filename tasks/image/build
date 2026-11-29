@@ -52,6 +52,9 @@ done
 guest_root="${SBXR_GUEST_ROOT:-}"
 [[ -z "$guest_root" || -d "$guest_root" ]] || die "SBXR_GUEST_ROOT is not a directory: $guest_root"
 guest_units="${SBXR_GUEST_UNITS:-}"
+if [[ -z "$guest_root" && -z "$guest_units" ]]; then
+	guest_units="sbxr-guest.service sbxr-docker-proxy.service"
+fi
 
 kernel_release="${UBUNTU_KERNEL_VERSION%.*}-$UBUNTU_KERNEL_FLAVOUR"
 
@@ -83,9 +86,22 @@ tree_digest() {
 	done
 }
 
+guest_root_for_arch() {
+	local target_arch="$1"
+
+	if [[ -n "$guest_root" ]]; then
+		printf '%s\n' "$guest_root"
+		return
+	fi
+
+	printf '%s/linux-%s/root\n' "$guest_stage" "$target_arch"
+}
+
 # The cache key covers every input of the build: sources, this task, pins, guest files, and architecture.
 input_key() {
-	local target_arch="$1" pin
+	local target_arch="$1" pin staged_guest
+
+	staged_guest="$(guest_root_for_arch "$target_arch")"
 
 	{
 		printf 'arch %s\n' "$target_arch"
@@ -99,7 +115,7 @@ input_key() {
 		printf 'units %s\n' "$guest_units"
 		tree_digest images | sed 's/^/images /'
 		printf 'task %s\n' "$(sha256_of tasks/image/build)"
-		tree_digest "$guest_root" | sed 's/^/guest /'
+		tree_digest "$staged_guest" | sed 's/^/guest /'
 	} | sha256sum | cut -c 1-32
 }
 
@@ -112,6 +128,20 @@ output_dir() {
 	fi
 	printf '%s/sbxr/deps/image/%s/linux-%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}" "$(input_key "$target_arch")" "$target_arch"
 }
+
+guest_stage=""
+temp_builder=""
+cleanup() {
+	[[ -z "$temp_builder" ]] || docker buildx rm --force "$temp_builder" >/dev/null 2>&1 || true
+	[[ -z "${work:-}" ]] || rm -rf "$work"
+	[[ -z "$guest_stage" ]] || rm -rf "$guest_stage"
+}
+trap cleanup EXIT
+
+if [[ -z "$guest_root" ]]; then
+	guest_stage="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-guest.XXXXXX")"
+	tasks/guest/build --arch "$arch" --out "$guest_stage" >/dev/null
+fi
 
 if [[ "$print_dir" == true ]]; then
 	for target_arch in "${arches[@]}"; do
@@ -126,14 +156,6 @@ docker buildx version >/dev/null || die "docker buildx is not available"
 # A fresh builder per --no-cache run makes the build independent of any earlier BuildKit state.
 # A builder in BUILDX_BUILDER (for example a standalone buildkitd) is used as is, with --no-cache.
 builder_args=()
-temp_builder=""
-cleanup() {
-	[[ -z "$temp_builder" ]] || docker buildx rm --force "$temp_builder" >/dev/null 2>&1 || true
-	[[ -z "${work:-}" ]] || rm -rf "$work"
-	[[ -n "$guest_root" || -z "${guest:-}" ]] || rm -rf "$guest"
-}
-trap cleanup EXIT
-
 if [[ -n "${BUILDX_BUILDER:-}" ]]; then
 	builder="$BUILDX_BUILDER"
 	[[ "$no_cache" == false ]] || builder_args=(--no-cache)
@@ -222,13 +244,8 @@ build_arch() {
 	(cd "$dest" && sha256sum kernel initramfs.cpio root.ext4 packages.tsv kernel.modules.builtin manifest.json >SHA256SUMS)
 }
 
-if [[ -n "$guest_root" ]]; then
-	guest="$(cd "$guest_root" && pwd)"
-else
-	guest="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-guest.XXXXXX")"
-fi
-
 for target_arch in "${arches[@]}"; do
+	guest="$(cd "$(guest_root_for_arch "$target_arch")" && pwd)"
 	dest="$(output_dir "$target_arch")"
 
 	if [[ "$no_cache" == false && -z "$out" && -f "$dest/SHA256SUMS" ]]; then
