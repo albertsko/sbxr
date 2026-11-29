@@ -29,12 +29,21 @@ func (b *bindingState) acceptTCP(listener net.Listener) {
 			return
 		}
 
+		release := b.publisher.acquireActivity("published_tcp")
+		if release == nil {
+			b.mu.Unlock()
+			relay.close()
+
+			continue
+		}
+
 		b.tcpRelays[relay] = struct{}{}
 		b.wg.Add(1)
 		b.mu.Unlock()
 
 		go func() {
 			defer b.wg.Done()
+			defer release()
 
 			b.serveTCP(relay)
 		}()
@@ -133,6 +142,8 @@ func (b *bindingState) receiveUDP(socketIndex int, socket net.PacketConn) {
 		if err != nil || written != n {
 			b.dropSession(session)
 		}
+
+		session.writes.Done()
 	}
 }
 
@@ -145,6 +156,7 @@ func (b *bindingState) sessionFor(
 
 	b.mu.Lock()
 	if session := b.udpSessions[key]; session != nil {
+		session.writes.Add(1)
 		b.mu.Unlock()
 
 		return session, nil
@@ -163,16 +175,23 @@ func (b *bindingState) sessionFor(
 	}
 	b.mu.Unlock()
 
+	release := b.publisher.acquireActivity("published_udp")
+	if release == nil {
+		return nil, net.ErrClosed
+	}
+
 	dialCtx, cancel := context.WithTimeout(b.ctx, b.publisher.guestDialTimeout)
 	guest, err := b.publisher.dialGuest(dialCtx, "udp", b.hostPort)
 
 	cancel()
 
 	if err != nil {
+		release()
 		return nil, err
 	}
 
 	session := &udpSession{
+		writes: sync.WaitGroup{},
 		key:    key,
 		socket: socket,
 		client: client,
@@ -185,18 +204,22 @@ func (b *bindingState) sessionFor(
 	if b.closing {
 		b.mu.Unlock()
 		session.close()
+		release()
 
 		return nil, net.ErrClosed
 	}
 
 	b.udpSessions[key] = session
+	session.writes.Add(1)
 	b.wg.Add(1)
 	b.mu.Unlock()
 
 	go func() {
 		defer b.wg.Done()
+		defer release()
 
 		b.sendUDPResponses(session)
+		session.writes.Wait()
 	}()
 
 	return session, nil

@@ -24,18 +24,22 @@ const (
 
 // Options configures an [Endpoint].
 type Options struct {
-	SocketPath string
-	Dial       func(context.Context) (net.Conn, error)
-	Logger     *slog.Logger
+	// AcquireActivity runs before dispatch. A nil release refuses this connection.
+	//exhaustruct:optional
+	AcquireActivity func(string) func()
+	SocketPath      string
+	Dial            func(context.Context) (net.Conn, error)
+	Logger          *slog.Logger
 }
 
 // Endpoint owns a local Docker API listener.
 type Endpoint struct {
-	socketPath string
-	socketID   socketIdentity
-	dial       func(context.Context) (net.Conn, error)
-	logger     *slog.Logger
-	listener   *net.UnixListener
+	acquireActivity func(string) func()
+	socketPath      string
+	socketID        socketIdentity
+	dial            func(context.Context) (net.Conn, error)
+	logger          *slog.Logger
+	listener        *net.UnixListener
 
 	mu          sync.Mutex
 	connections map[*connection]struct{}
@@ -114,18 +118,19 @@ func New(options Options) (*Endpoint, error) {
 	}
 
 	return &Endpoint{
-		socketPath:  options.SocketPath,
-		socketID:    socketID,
-		dial:        options.Dial,
-		logger:      logger,
-		listener:    listener,
-		mu:          sync.Mutex{},
-		connections: make(map[*connection]struct{}),
-		serveCalled: false,
-		closed:      false,
-		wg:          sync.WaitGroup{},
-		closeOnce:   sync.Once{},
-		closeErr:    nil,
+		acquireActivity: options.AcquireActivity,
+		socketPath:      options.SocketPath,
+		socketID:        socketID,
+		dial:            options.Dial,
+		logger:          logger,
+		listener:        listener,
+		mu:              sync.Mutex{},
+		connections:     make(map[*connection]struct{}),
+		serveCalled:     false,
+		closed:          false,
+		wg:              sync.WaitGroup{},
+		closeOnce:       sync.Once{},
+		closeErr:        nil,
 	}, nil
 }
 
@@ -250,8 +255,22 @@ func (endpoint *Endpoint) startConnection(ctx context.Context, client net.Conn) 
 		return false
 	}
 
+	var release func()
+	if endpoint.acquireActivity != nil {
+		release = endpoint.acquireActivity("docker_connections")
+		if release == nil {
+			_ = client.Close()
+
+			return true
+		}
+	}
+
 	endpoint.connections[active] = struct{}{}
 	endpoint.wg.Go(func() {
+		if release != nil {
+			defer release()
+		}
+
 		defer endpoint.finishConnection(active)
 
 		if err := endpoint.relay(ctx, active); err != nil &&

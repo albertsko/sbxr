@@ -66,6 +66,12 @@ type h2ValidatedFrame struct {
 }
 
 func (p *Proxy) serveH2(ctx context.Context, conn net.Conn, flow Flow) error {
+	var requests handlers
+	defer requests.stop()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	gate := newH2GateConn(conn, flow, p.opts.MaxHeaderBytes, p.opts.HeaderTimeout, func(error) {
 		p.event(flow, "h2", "deny", "invalid_request")
 	})
@@ -97,7 +103,7 @@ func (p *Proxy) serveH2(ctx context.Context, conn net.Conn, flow Flow) error {
 	server.ServeConn(gate, &http2.ServeConnOpts{
 		Context:    ctx,
 		BaseConfig: base,
-		Handler:    base.Handler,
+		Handler:    requests.wrap(base.Handler),
 	})
 
 	return nil

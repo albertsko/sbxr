@@ -161,8 +161,16 @@ func TestEndpointCancelsDialWhenClientDisconnects(t *testing.T) {
 
 	dir := shortSocketDir(t)
 	dialResult := make(chan error, 1)
+	released := make(chan struct{})
 
 	endpoint, err := New(Options{
+		AcquireActivity: func(kind string) func() {
+			if kind != "docker_connections" {
+				t.Errorf("unexpected activity %q", kind)
+			}
+
+			return func() { close(released) }
+		},
 		SocketPath: filepath.Join(dir, "docker.sock"),
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			<-ctx.Done()
@@ -182,6 +190,12 @@ func TestEndpointCancelsDialWhenClientDisconnects(t *testing.T) {
 	conn := dialUnix(t, endpoint.socketPath)
 	waitForActiveConnections(t, endpoint, 1)
 
+	select {
+	case <-released:
+		t.Fatal("released while client waited for backend")
+	default:
+	}
+
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -196,6 +210,12 @@ func TestEndpointCancelsDialWhenClientDisconnects(t *testing.T) {
 	}
 
 	waitForActiveConnections(t, endpoint, 0)
+
+	select {
+	case <-released:
+	case <-time.After(2 * time.Second):
+		t.Fatal("client disconnect did not release activity")
+	}
 }
 
 func TestEndpointFullClientCloseClosesIdleBackend(t *testing.T) {

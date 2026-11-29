@@ -45,6 +45,12 @@ type h1GateConn struct {
 }
 
 func (p *Proxy) serveH1(ctx context.Context, conn net.Conn, flow Flow) error {
+	var requests handlers
+	defer requests.stop()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	gate := newH1GateConn(conn, flow, p.opts.MaxHeaderBytes, p.opts.HeaderTimeout, func(error) {
 		p.event(flow, "http/1.1", "deny", "invalid_request")
 	})
@@ -72,6 +78,8 @@ func (p *Proxy) serveH1(ctx context.Context, conn net.Conn, flow Flow) error {
 			return ctx
 		},
 	}
+
+	server.Handler = requests.wrap(server.Handler)
 
 	err := server.Serve(listener)
 	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {

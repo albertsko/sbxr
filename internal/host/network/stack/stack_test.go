@@ -100,7 +100,24 @@ func TestTCPAndUDPForwardersUseRealSockets(t *testing.T) {
 	tcpEcho := startTCPEcho(t)
 	udpEcho := startUDPEcho(t)
 	dns := startDNSServer(t)
-	fixture := newFixture(t, []string{tcpEcho.address(), udpEcho.address()}, dns.resolver())
+
+	var tcp, udp atomic.Int32
+
+	fixture := newActivityFixture(t, []string{tcpEcho.address(), udpEcho.address()}, dns.resolver(), func(kind string) func() {
+		count := &tcp
+
+		switch kind {
+		case "egress_tcp":
+		case "egress_udp":
+			count = &udp
+		default:
+			t.Errorf("unexpected activity %q", kind)
+		}
+
+		count.Add(1)
+
+		return func() { count.Add(-1) }
+	})
 
 	tcpConn, err := gonet.DialContextTCP(
 		t.Context(),
@@ -146,6 +163,16 @@ func TestTCPAndUDPForwardersUseRealSockets(t *testing.T) {
 
 	if stats.TCPFlows != 1 || stats.UDPFlows != 1 {
 		t.Fatalf("flow counts = TCP %d, UDP %d, want 1 each", stats.TCPFlows, stats.UDPFlows)
+	}
+
+	if tcp.Load() != 1 || udp.Load() != 1 {
+		t.Fatalf("active TCP=%d UDP=%d, want one each", tcp.Load(), udp.Load())
+	}
+
+	fixture.host.Close()
+
+	if tcp.Load() != 0 || udp.Load() != 0 {
+		t.Fatal("active flows remain after stack shutdown")
 	}
 }
 
@@ -271,7 +298,12 @@ func TestDNSInterceptsArbitraryDestinations(t *testing.T) {
 	t.Parallel()
 
 	dns := startDNSServer(t)
-	fixture := newFixture(t, nil, dns.resolver())
+	releases := make(chan string, 4)
+	starts := make(chan struct{}, 4)
+	fixture := newActivityFixture(t, nil, dns.resolver(), func(kind string) func() {
+		starts <- struct{}{}
+		return func() { releases <- kind }
+	})
 	query := dnsQuery()
 
 	udpRemote := tcpip.FullAddress{
@@ -338,6 +370,43 @@ func TestDNSInterceptsArbitraryDestinations(t *testing.T) {
 	}
 
 	assertDNSResponse(t, tcpResponse)
+
+	for range 2 {
+		select {
+		case <-starts:
+		case <-time.After(testTimeout):
+			t.Fatal("DNS activity was not acquired")
+		}
+
+		select {
+		case kind := <-releases:
+			if kind != "dns_queries" {
+				t.Fatalf("DNS counted as %q", kind)
+			}
+		case <-time.After(testTimeout):
+			t.Fatal("DNS activity survived the response on an idle socket")
+		}
+	}
+
+	if _, err := tcpConn.Write([]byte{0}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-starts:
+	case <-time.After(testTimeout):
+		t.Fatal("incomplete next DNS header did not acquire activity")
+	}
+
+	if err := tcpConn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-releases:
+	case <-time.After(testTimeout):
+		t.Fatal("incomplete DNS query survived connection close")
+	}
 
 	stats := fixture.host.Stats()
 	if stats.DNSQueries != 2 {
@@ -507,7 +576,11 @@ type fixture struct {
 
 func newFixture(t *testing.T, allowed []string, resolver networkstack.Resolver) *fixture {
 	t.Helper()
+	return newActivityFixture(t, allowed, resolver, nil)
+}
 
+func newActivityFixture(t *testing.T, allowed []string, resolver networkstack.Resolver, acquire func(string) func()) *fixture {
+	t.Helper()
 	hostFile, guestFile := socketPair(t)
 
 	hostLink, err := link.New(link.Options{LinkAddress: link.GatewayMAC, QueueDepth: 32})
@@ -525,6 +598,7 @@ func newFixture(t *testing.T, allowed []string, resolver networkstack.Resolver) 
 	}
 
 	host, err := networkstack.New(t.Context(), networkstack.Options{
+		AcquireActivity: acquire,
 		Link:            hostLink,
 		Dialer:          &allowlistDialer{allowed: allowedSet},
 		Resolver:        resolver,
