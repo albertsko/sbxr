@@ -339,7 +339,7 @@ func testIPv6Denied(t *testing.T) {
 	port := fixturePort(t, e2eSuite.testNetwork.Addresses.HTTPS)
 	result := runClientFailure(t, host, clientInvocation{
 		mode:    testclient.ModeHTTPS,
-		address: net.JoinHostPort("::1", port),
+		address: net.JoinHostPort("fd00:5b58::1", port),
 	})
 	requireResetFailure(t, result)
 	requireDenied(t, host, "fixed_deny", "none")
@@ -370,7 +370,7 @@ func testDoHByIPDenied(t *testing.T) {
 		address: e2eSuite.testNetwork.Addresses.DoH,
 	})
 	requireResetFailure(t, result)
-	requireDenied(t, host, "unclassified", "none")
+	requireDenied(t, host, "default_deny", "none")
 }
 
 func testDoTDenied(t *testing.T) {
