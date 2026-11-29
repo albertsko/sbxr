@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/network/stack"
@@ -48,6 +49,8 @@ type Resolver struct {
 	onRefused       func(name string, qtype uint16, reason, rule string)
 	adapter         wireAdapter
 	bindings        *bindingStore
+	tracker         atomic.Pointer[Tracker]
+	generationAware bool
 }
 
 // New returns a resolver for one host VM.
@@ -83,10 +86,18 @@ func New(opts Options) (*Resolver, error) {
 	}
 
 	selectUpstreams := opts.SelectUpstreams
+
+	generationAware := selectUpstreams != nil
 	if selectUpstreams == nil {
 		selectUpstreams = func(ctx context.Context, name string) (Selection, error) {
 			servers, err := opts.Upstreams(ctx, name)
-			return Selection{Servers: servers, Generation: 0}, err
+
+			return Selection{
+				Servers:    servers,
+				Generation: 0,
+				tracker:    nil,
+				available:  true,
+			}, err
 		}
 	}
 
@@ -97,6 +108,8 @@ func New(opts Options) (*Resolver, error) {
 		onRefused:       onRefused,
 		adapter:         newWireAdapter(),
 		bindings:        newBindingStore(clock, maxBindingEntries),
+		tracker:         atomic.Pointer[Tracker]{},
+		generationAware: generationAware,
 	}, nil
 }
 
@@ -115,26 +128,40 @@ func (r *Resolver) Resolve(ctx context.Context, query stack.DNSQuery) ([]byte, e
 	name := canonicalName(question.Name)
 
 	nameAllowed, nameReason, nameRule := r.decideName(name)
-	if hardDeny(nameAllowed, nameReason) {
-		return r.refuse(request, name, question.Qtype, nameReason, nameRule)
+
+	nameDenied := hardDeny(nameAllowed, nameReason)
+	if nameDenied && !r.generationAware {
+		return r.refuseUnchecked(request, name, question.Qtype, nameReason, nameRule)
 	}
 
 	queryCtx, cancel := context.WithTimeout(ctx, defaultQueryTimeout)
 	defer cancel()
 
 	selection, err := r.selectUpstreams(queryCtx, name)
+	if !r.prepareSelection(selection) {
+		return nil, ErrGenerationChanged
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("select DNS upstreams for %s: %w", name, err)
+	}
+
+	if nameDenied {
+		return r.refuse(
+			queryCtx,
+			request,
+			selection,
+			name,
+			question.Qtype,
+			nameReason,
+			nameRule,
+		)
 	}
 
 	selection.Servers = slices.Clone(selection.Servers)
 
 	if len(selection.Servers) == 0 {
 		return nil, ErrNoUpstreams
-	}
-
-	if !r.bindings.ensureGeneration(selection.Generation) {
-		return nil, ErrGenerationChanged
 	}
 
 	response, err := r.exchange(queryCtx, request, selection.Servers)
@@ -148,7 +175,15 @@ func (r *Resolver) Resolve(ctx context.Context, query stack.DNSQuery) ([]byte, e
 		rule:   nameRule,
 	}, r.decideName, r.decideAddr)
 	if result.refused {
-		return r.refuse(request, name, question.Qtype, result.reason, result.rule)
+		return r.refuse(
+			queryCtx,
+			request,
+			selection,
+			name,
+			question.Qtype,
+			result.reason,
+			result.rule,
+		)
 	}
 
 	if result.err != nil {
@@ -169,24 +204,16 @@ func (r *Resolver) Resolve(ctx context.Context, query stack.DNSQuery) ([]byte, e
 		return nil, fmt.Errorf("%w: unpack packed response: %w", ErrInvalidResponse, err)
 	}
 
-	current, err := r.selectUpstreams(queryCtx, name)
-	if err != nil {
-		return nil, fmt.Errorf("recheck DNS upstreams for %s: %w", name, err)
+	addBindings := func() bool {
+		return r.bindings.addForGeneration(
+			selection.Generation,
+			result.names,
+			result.addresses,
+			result.ttl,
+		)
 	}
-
-	if current.Generation != selection.Generation {
-		r.bindings.ensureGeneration(current.Generation)
-
-		return nil, ErrGenerationChanged
-	}
-
-	if !r.bindings.addForGeneration(
-		selection.Generation,
-		result.names,
-		result.addresses,
-		result.ttl,
-	) {
-		return nil, ErrGenerationChanged
+	if err := r.commitAnswer(queryCtx, name, selection, addBindings); err != nil {
+		return nil, err
 	}
 
 	return wire, nil
@@ -223,14 +250,46 @@ func (r *Resolver) exchange(
 }
 
 func (r *Resolver) refuse(
+	ctx context.Context,
+	request *dns.Msg,
+	selection Selection,
+	name string,
+	qtype uint16,
+	reason string,
+	rule string,
+) ([]byte, error) {
+	wire, err := packRefused(request)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := r.commitAnswer(ctx, name, selection, func() bool { return true }); err != nil {
+		return nil, err
+	}
+
+	r.onRefused(name, qtype, reason, rule)
+
+	return wire, nil
+}
+
+func (r *Resolver) refuseUnchecked(
 	request *dns.Msg,
 	name string,
 	qtype uint16,
 	reason string,
 	rule string,
 ) ([]byte, error) {
+	wire, err := packRefused(request)
+	if err != nil {
+		return nil, err
+	}
+
 	r.onRefused(name, qtype, reason, rule)
 
+	return wire, nil
+}
+
+func packRefused(request *dns.Msg) ([]byte, error) {
 	response := new(dns.Msg)
 	response.SetRcode(request, dns.RcodeRefused)
 	response.RecursionAvailable = true
@@ -243,14 +302,76 @@ func (r *Resolver) refuse(
 	return wire, nil
 }
 
+func (r *Resolver) commitAnswer(
+	ctx context.Context,
+	name string,
+	selection Selection,
+	commit func() bool,
+) error {
+	current, err := r.selectUpstreams(ctx, name)
+	if !r.prepareSelection(current) {
+		return ErrGenerationChanged
+	}
+
+	if err != nil {
+		return fmt.Errorf("recheck DNS upstreams for %s: %w", name, err)
+	}
+
+	if current.Generation != selection.Generation {
+		return ErrGenerationChanged
+	}
+
+	if selection.tracker != nil &&
+		!selection.tracker.useExpected(selection.Generation, commit) {
+		return ErrGenerationChanged
+	}
+
+	if selection.tracker == nil && !commit() {
+		return ErrGenerationChanged
+	}
+
+	return nil
+}
+
 // NamesFor returns the unexpired names bound to addr in lexical order.
 func (r *Resolver) NamesFor(addr netip.Addr) []string {
-	return r.bindings.namesFor(addr.Unmap())
+	addr = addr.Unmap()
+	tracker := r.tracker.Load()
+
+	if tracker == nil {
+		return r.bindings.namesFor(addr)
+	}
+
+	var names []string
+
+	if !tracker.useCurrent(func(generation Generation) {
+		names = r.bindings.namesForGeneration(generation, addr)
+	}) {
+		return nil
+	}
+
+	return names
 }
 
 // Bound reports whether name is currently bound to addr.
 func (r *Resolver) Bound(name string, addr netip.Addr) bool {
-	return r.bindings.bound(canonicalName(name), addr.Unmap())
+	name = canonicalName(name)
+	addr = addr.Unmap()
+	tracker := r.tracker.Load()
+
+	if tracker == nil {
+		return r.bindings.bound(name, addr)
+	}
+
+	bound := false
+
+	if !tracker.useCurrent(func(generation Generation) {
+		bound = r.bindings.boundForGeneration(generation, name, addr)
+	}) {
+		return false
+	}
+
+	return bound
 }
 
 // Flush removes every DNS binding.
@@ -268,6 +389,35 @@ func (r *Resolver) Refresh(generation Generation) bool {
 // Generation returns the latest resolver generation observed by this resolver.
 func (r *Resolver) Generation() Generation {
 	return r.bindings.currentGeneration()
+}
+
+func (r *Resolver) prepareSelection(selection Selection) bool {
+	if selection.tracker != nil {
+		tracker := r.tracker.Load()
+		if tracker == nil {
+			if !r.tracker.CompareAndSwap(nil, selection.tracker) {
+				tracker = r.tracker.Load()
+			} else {
+				tracker = selection.tracker
+			}
+		}
+
+		if tracker != selection.tracker {
+			return false
+		}
+	}
+
+	if selection.tracker != nil {
+		return selection.tracker.useExpectedState(
+			selection.Generation,
+			selection.available,
+			func() bool {
+				return r.bindings.ensureGeneration(selection.Generation)
+			},
+		)
+	}
+
+	return r.bindings.ensureGeneration(selection.Generation)
 }
 
 func validateRequest(request *dns.Msg) error {

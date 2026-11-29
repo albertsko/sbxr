@@ -206,6 +206,52 @@ func TestWatchPathReportsFailureAndRecovery(t *testing.T) {
 	}
 }
 
+func TestWatchPathRetriesInitialReadFailure(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.conf")
+	path := filepath.Join(dir, "resolv.conf")
+
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	changed := make(chan struct{}, 2)
+	watchDone := make(chan error, 1)
+	ready := make(chan struct{})
+
+	go func() {
+		watchDone <- watchPathReady(
+			ctx,
+			path,
+			filepath.Join(dir, "missing"),
+			func() { changed <- struct{}{} },
+			ready,
+		)
+	}()
+
+	<-ready
+
+	waitForWatchChange(t, changed, watchDone, "initial read failure")
+
+	writeFile(t, target, "nameserver 192.0.2.59\n")
+
+	waitForWatchChange(t, changed, watchDone, "initial read recovery")
+
+	cancel()
+
+	select {
+	case err := <-watchDone:
+		if err != nil {
+			t.Fatalf("watch returned an error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for watch shutdown")
+	}
+}
+
 func TestServersForUsesLongestScopeWithoutDefaultLeak(t *testing.T) {
 	t.Parallel()
 
@@ -217,9 +263,12 @@ func TestServersForUsesLongestScopeWithoutDefaultLeak(t *testing.T) {
 			{
 				Domains: []string{privateDomain},
 				Servers: []netip.AddrPort{privateServer},
+				Order:   0,
 			},
 			{
 				Domains: []string{"empty.private.test"},
+				Servers: nil,
+				Order:   0,
 			},
 		},
 	}
@@ -266,6 +315,7 @@ func TestConfigsEqualIncludesScopedResolvers(t *testing.T) {
 		Scoped: []Scope{{
 			Domains: []string{privateDomain},
 			Servers: []netip.AddrPort{scopedServer},
+			Order:   0,
 		}},
 	}
 	right := Config{
@@ -273,6 +323,7 @@ func TestConfigsEqualIncludesScopedResolvers(t *testing.T) {
 		Scoped: []Scope{{
 			Domains: []string{privateDomain},
 			Servers: []netip.AddrPort{scopedServer},
+			Order:   0,
 		}},
 	}
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/netip"
 	"os"
 	"slices"
@@ -24,10 +25,11 @@ const (
 
 var systemdStub = netip.MustParseAddr("127.0.0.53")
 
-// Scope maps domain suffixes to DNS servers.
+// Scope maps domain suffixes to DNS servers. Lower Order wins for equal suffixes.
 type Scope struct {
 	Domains []string
 	Servers []netip.AddrPort
+	Order   int32
 }
 
 // Config is the physical host's DNS server configuration.
@@ -46,6 +48,7 @@ func Read(ctx context.Context) (Config, error) {
 }
 
 // Watch calls onChange when effective DNS state or read availability changes.
+// The callback must return promptly.
 func Watch(ctx context.Context, onChange func()) error {
 	return watchPath(ctx, resolvConfPath, systemdResolvedPath, onChange)
 }
@@ -54,6 +57,7 @@ func Watch(ctx context.Context, onChange func()) error {
 func (c Config) ServersFor(name string) []netip.AddrPort {
 	name = normalizeName(name)
 	best := -1
+	bestOrder := int32(math.MaxInt32)
 
 	var servers []netip.AddrPort
 
@@ -70,6 +74,16 @@ func (c Config) ServersFor(name string) []netip.AddrPort {
 
 			if len(domain) > best {
 				best = len(domain)
+				bestOrder = scope.Order
+				servers = servers[:0]
+			}
+
+			if scope.Order > bestOrder {
+				continue
+			}
+
+			if scope.Order < bestOrder {
+				bestOrder = scope.Order
 				servers = servers[:0]
 			}
 
@@ -176,9 +190,7 @@ func watchPathReady(
 	}
 
 	previous, err := readPaths(path, resolvedPath)
-	if err != nil {
-		return err
-	}
+	available := err == nil
 
 	if ready != nil {
 		close(ready)
@@ -187,7 +199,9 @@ func watchPathReady(
 	ticker := time.NewTicker(resolverPollInterval)
 	defer ticker.Stop()
 
-	available := true
+	if !available {
+		onChange()
+	}
 
 	for {
 		select {
@@ -229,7 +243,8 @@ func configsEqual(left, right Config) bool {
 	return slices.Equal(left.Default, right.Default) &&
 		slices.EqualFunc(left.Scoped, right.Scoped, func(left, right Scope) bool {
 			return slices.Equal(left.Domains, right.Domains) &&
-				slices.Equal(left.Servers, right.Servers)
+				slices.Equal(left.Servers, right.Servers) &&
+				left.Order == right.Order
 		})
 }
 

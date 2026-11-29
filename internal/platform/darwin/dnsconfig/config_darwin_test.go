@@ -12,6 +12,12 @@ import (
 	"testing"
 )
 
+const (
+	firstTestDomain  = "first.test"
+	privateDomain    = "private.test"
+	secondTestDomain = "second.test"
+)
+
 func TestReadMatchesScutilDefaultResolver(t *testing.T) {
 	t.Parallel()
 
@@ -49,10 +55,12 @@ func TestServersForUsesLongestScopedResolver(t *testing.T) {
 			{
 				Domains: []string{"internal.test"},
 				Servers: []netip.AddrPort{vpnServer},
+				Order:   100,
 			},
 			{
 				Domains: []string{"dev.internal.test"},
 				Servers: []netip.AddrPort{specificServer},
+				Order:   100,
 			},
 		},
 	}
@@ -60,6 +68,99 @@ func TestServersForUsesLongestScopedResolver(t *testing.T) {
 	want := []netip.AddrPort{specificServer}
 	if got := config.ServersFor("api.dev.internal.test"); !slices.Equal(got, want) {
 		t.Errorf("ServersFor() = %v, want %v", got, want)
+	}
+}
+
+func TestServersForUsesLowestSearchOrderForEqualScope(t *testing.T) {
+	t.Parallel()
+
+	firstServer := netip.MustParseAddrPort("192.0.2.1:53")
+	preferredServer := netip.MustParseAddrPort("192.0.2.2:53")
+	config := Config{
+		Default: nil,
+		Scoped: []Scope{
+			{
+				Domains: []string{privateDomain},
+				Servers: []netip.AddrPort{firstServer},
+				Order:   100,
+			},
+			{
+				Domains: []string{privateDomain},
+				Servers: []netip.AddrPort{preferredServer},
+				Order:   50,
+			},
+		},
+	}
+
+	if got := config.ServersFor("host." + privateDomain); !slices.Equal(
+		got,
+		[]netip.AddrPort{preferredServer},
+	) {
+		t.Errorf("ServersFor() = %v, want %v", got, preferredServer)
+	}
+}
+
+func TestMakeScopesUsesPerDomainSupplementalOrder(t *testing.T) {
+	t.Parallel()
+
+	server := netip.MustParseAddrPort("192.0.2.1:53")
+
+	scopes, err := makeScopes(
+		[]string{firstTestDomain, "SECOND.TEST."},
+		[]int32{200, 100},
+		300,
+		[]netip.AddrPort{server},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []Scope{
+		{
+			Domains: []string{firstTestDomain},
+			Servers: []netip.AddrPort{server},
+			Order:   200,
+		},
+		{
+			Domains: []string{secondTestDomain},
+			Servers: []netip.AddrPort{server},
+			Order:   100,
+		},
+	}
+	if !slices.EqualFunc(scopes, want, func(left, right Scope) bool {
+		return slices.Equal(left.Domains, right.Domains) &&
+			slices.Equal(left.Servers, right.Servers) &&
+			left.Order == right.Order
+	}) {
+		t.Errorf("makeScopes() = %+v, want %+v", scopes, want)
+	}
+}
+
+func TestMakeScopesRejectsInvalidSupplementalOrders(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		orders []int32
+	}{
+		{name: "length mismatch", orders: []int32{100}},
+		{name: "negative order", orders: []int32{100, -1}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := makeScopes(
+				[]string{firstTestDomain, secondTestDomain},
+				test.orders,
+				300,
+				nil,
+			)
+			if err == nil {
+				t.Fatal("makeScopes() succeeded, want an error")
+			}
+		})
 	}
 }
 
@@ -71,15 +172,17 @@ func TestConfigsEqualIncludesScopedResolvers(t *testing.T) {
 	left := Config{
 		Default: []netip.AddrPort{defaultServer},
 		Scoped: []Scope{{
-			Domains: []string{"private.test"},
+			Domains: []string{privateDomain},
 			Servers: []netip.AddrPort{scopedServer},
+			Order:   100,
 		}},
 	}
 	right := Config{
 		Default: []netip.AddrPort{defaultServer},
 		Scoped: []Scope{{
-			Domains: []string{"private.test"},
+			Domains: []string{privateDomain},
 			Servers: []netip.AddrPort{scopedServer},
+			Order:   100,
 		}},
 	}
 

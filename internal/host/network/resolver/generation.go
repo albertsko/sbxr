@@ -29,12 +29,15 @@ type Generation uint64
 type Selection struct {
 	Servers    []netip.AddrPort
 	Generation Generation
+	tracker    *Tracker
+	available  bool
 }
 
-// Scope maps domain suffixes to DNS servers.
+// Scope maps domain suffixes to DNS servers. Lower Order wins for equal suffixes.
 type Scope struct {
 	Domains []string
 	Servers []netip.AddrPort
+	Order   int32
 }
 
 // Configuration is one effective physical-host resolver configuration.
@@ -68,7 +71,9 @@ func NewTracker() *Tracker {
 func (tracker *Tracker) Update(config Configuration) (Generation, bool, error) {
 	normalized, err := normalizeConfiguration(config)
 	if err != nil {
-		return 0, false, err
+		generation, changed, unavailableErr := tracker.MarkUnavailable()
+
+		return generation, changed, errors.Join(err, unavailableErr)
 	}
 
 	tracker.mu.Lock()
@@ -114,12 +119,19 @@ func (tracker *Tracker) Select(name string) (Selection, error) {
 	defer tracker.mu.RUnlock()
 
 	if !tracker.known || !tracker.available {
-		return Selection{}, ErrResolverUnavailable
+		return Selection{
+			Servers:    nil,
+			Generation: tracker.generation,
+			tracker:    tracker,
+			available:  false,
+		}, ErrResolverUnavailable
 	}
 
 	return Selection{
 		Servers:    tracker.config.serversFor(name),
 		Generation: tracker.generation,
+		tracker:    tracker,
+		available:  true,
 	}, nil
 }
 
@@ -143,6 +155,40 @@ func (tracker *Tracker) advanceLocked() error {
 	return nil
 }
 
+func (tracker *Tracker) useExpected(generation Generation, use func() bool) bool {
+	return tracker.useExpectedState(generation, true, use)
+}
+
+func (tracker *Tracker) useExpectedState(
+	generation Generation,
+	available bool,
+	use func() bool,
+) bool {
+	tracker.mu.RLock()
+	defer tracker.mu.RUnlock()
+
+	if available && !tracker.known ||
+		tracker.available != available ||
+		tracker.generation != generation {
+		return false
+	}
+
+	return use()
+}
+
+func (tracker *Tracker) useCurrent(use func(Generation)) bool {
+	tracker.mu.RLock()
+	defer tracker.mu.RUnlock()
+
+	if !tracker.known || !tracker.available {
+		return false
+	}
+
+	use(tracker.generation)
+
+	return true
+}
+
 func (config Configuration) serversFor(name string) []netip.AddrPort {
 	if config.OverrideSet {
 		return slices.Clone(config.Override)
@@ -150,6 +196,7 @@ func (config Configuration) serversFor(name string) []netip.AddrPort {
 
 	name = canonicalName(name)
 	best := -1
+	bestOrder := int32(math.MaxInt32)
 
 	var servers []netip.AddrPort
 
@@ -165,6 +212,16 @@ func (config Configuration) serversFor(name string) []netip.AddrPort {
 
 			if len(domain) > best {
 				best = len(domain)
+				bestOrder = scope.Order
+				servers = servers[:0]
+			}
+
+			if scope.Order > bestOrder {
+				continue
+			}
+
+			if scope.Order < bestOrder {
+				bestOrder = scope.Order
 				servers = servers[:0]
 			}
 
@@ -180,18 +237,31 @@ func (config Configuration) serversFor(name string) []netip.AddrPort {
 }
 
 func normalizeConfiguration(config Configuration) (Configuration, error) {
-	defaultServers, err := normalizeServers(config.Default)
-	if err != nil {
-		return Configuration{}, err
+	if config.OverrideSet {
+		overrideServers, err := normalizeServers(config.Override)
+		if err != nil {
+			return Configuration{}, err
+		}
+
+		return Configuration{
+			Default:     nil,
+			Scoped:      nil,
+			Override:    overrideServers,
+			OverrideSet: true,
+		}, nil
 	}
 
-	overrideServers, err := normalizeServers(config.Override)
+	defaultServers, err := normalizeServers(config.Default)
 	if err != nil {
 		return Configuration{}, err
 	}
 
 	scopes := make([]Scope, len(config.Scoped))
 	for index, scope := range config.Scoped {
+		if scope.Order < 0 {
+			return Configuration{}, errors.New("resolver scope order is negative")
+		}
+
 		domains, err := normalizeDomains(scope.Domains)
 		if err != nil {
 			return Configuration{}, err
@@ -202,14 +272,18 @@ func normalizeConfiguration(config Configuration) (Configuration, error) {
 			return Configuration{}, err
 		}
 
-		scopes[index] = Scope{Domains: domains, Servers: servers}
+		scopes[index] = Scope{
+			Domains: domains,
+			Servers: servers,
+			Order:   scope.Order,
+		}
 	}
 
 	return Configuration{
 		Default:     defaultServers,
 		Scoped:      scopes,
-		Override:    overrideServers,
-		OverrideSet: config.OverrideSet,
+		Override:    nil,
+		OverrideSet: false,
 	}, nil
 }
 
@@ -261,6 +335,7 @@ func cloneConfiguration(config Configuration) Configuration {
 		scopes[index] = Scope{
 			Domains: slices.Clone(scope.Domains),
 			Servers: slices.Clone(scope.Servers),
+			Order:   scope.Order,
 		}
 	}
 
@@ -278,7 +353,8 @@ func configurationsEqual(left, right Configuration) bool {
 		slices.Equal(left.Override, right.Override) &&
 		slices.EqualFunc(left.Scoped, right.Scoped, func(left, right Scope) bool {
 			return slices.Equal(left.Domains, right.Domains) &&
-				slices.Equal(left.Servers, right.Servers)
+				slices.Equal(left.Servers, right.Servers) &&
+				left.Order == right.Order
 		})
 }
 

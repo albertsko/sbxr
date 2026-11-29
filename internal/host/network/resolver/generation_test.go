@@ -9,6 +9,8 @@ import (
 	"testing"
 )
 
+const testPrivateDomain = "private.test"
+
 func TestTrackerGenerationAndSelection(t *testing.T) {
 	t.Parallel()
 
@@ -18,9 +20,12 @@ func TestTrackerGenerationAndSelection(t *testing.T) {
 	config := Configuration{
 		Default: []netip.AddrPort{defaultServer},
 		Scoped: []Scope{{
-			Domains: []string{"PRIVATE.TEST.", "private.test"},
+			Domains: []string{"PRIVATE.TEST.", testPrivateDomain},
 			Servers: []netip.AddrPort{scopedServer},
+			Order:   0,
 		}},
+		Override:    []netip.AddrPort{{}},
+		OverrideSet: false,
 	}
 	tracker := NewTracker()
 
@@ -36,7 +41,7 @@ func TestTrackerGenerationAndSelection(t *testing.T) {
 	config.Default[0] = overrideServer
 	config.Scoped[0].Domains[0] = "mutated.test"
 
-	selection, err := tracker.Select("host.private.test")
+	selection, err := tracker.Select("host." + testPrivateDomain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,13 +80,31 @@ func TestTrackerGenerationAndSelection(t *testing.T) {
 		t.Errorf("override update = (%d, %t), want (2, true)", generation, changed)
 	}
 
-	selection, err = tracker.Select("host.private.test")
+	selection, err = tracker.Select("host." + testPrivateDomain)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	if !slices.Equal(selection.Servers, []netip.AddrPort{overrideServer}) {
 		t.Errorf("override servers = %v, want %v", selection.Servers, overrideServer)
+	}
+
+	generation, changed, err = tracker.Update(Configuration{
+		Default: []netip.AddrPort{defaultServer},
+		Scoped: []Scope{{
+			Domains: []string{"other.test"},
+			Servers: []netip.AddrPort{defaultServer},
+			Order:   0,
+		}},
+		Override:    []netip.AddrPort{overrideServer},
+		OverrideSet: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if generation != 2 || changed {
+		t.Errorf("inactive physical change = (%d, %t), want (2, false)", generation, changed)
 	}
 }
 
@@ -130,18 +153,80 @@ func TestTrackerUnavailableAndRecoveryAdvanceGeneration(t *testing.T) {
 	}
 }
 
+func TestTrackerSelectionUsesLowestScopeOrder(t *testing.T) {
+	t.Parallel()
+
+	firstServer := netip.MustParseAddrPort("192.0.2.1:53")
+	preferredServer := netip.MustParseAddrPort("192.0.2.2:53")
+	tracker := NewTracker()
+
+	_, _, err := tracker.Update(Configuration{
+		Default: nil,
+		Scoped: []Scope{
+			{
+				Domains: []string{"private.test"},
+				Servers: []netip.AddrPort{firstServer},
+				Order:   100,
+			},
+			{
+				Domains: []string{"private.test"},
+				Servers: []netip.AddrPort{preferredServer},
+				Order:   50,
+			},
+		},
+		Override:    nil,
+		OverrideSet: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	selection, err := tracker.Select("host.private.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(selection.Servers, []netip.AddrPort{preferredServer}) {
+		t.Errorf("servers = %v, want %v", selection.Servers, preferredServer)
+	}
+}
+
 func TestTrackerRejectsInvalidConfiguration(t *testing.T) {
 	t.Parallel()
 
 	tests := []Configuration{
 		{Default: []netip.AddrPort{{}}},
 		{Default: []netip.AddrPort{netip.MustParseAddrPort("192.0.2.1:0")}},
-		{Scoped: []Scope{{Domains: []string{"not a domain"}}}},
+		{
+			Scoped: []Scope{{
+				Domains: []string{"not a domain"},
+				Servers: nil,
+				Order:   0,
+			}},
+		},
+		{
+			Scoped: []Scope{{
+				Domains: []string{"example.test"},
+				Servers: nil,
+				Order:   -1,
+			}},
+		},
 	}
 
 	for _, config := range tests {
-		if _, _, err := NewTracker().Update(config); err == nil {
+		tracker := NewTracker()
+
+		generation, changed, err := tracker.Update(config)
+		if err == nil {
 			t.Errorf("Update(%+v) succeeded, want an error", config)
+		}
+
+		if generation == 0 || !changed {
+			t.Errorf("invalid update state = (%d, %t), want nonzero changed generation", generation, changed)
+		}
+
+		if _, err := tracker.Select("example.test"); !errors.Is(err, ErrResolverUnavailable) {
+			t.Errorf("Select() error = %v, want ErrResolverUnavailable", err)
 		}
 	}
 }
@@ -219,6 +304,7 @@ func FuzzTrackerConfiguration(f *testing.F) {
 			Scoped: []Scope{{
 				Domains: []string{domain},
 				Servers: []netip.AddrPort{server},
+				Order:   0,
 			}},
 			Override:    []netip.AddrPort{server},
 			OverrideSet: override,

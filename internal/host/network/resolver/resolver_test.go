@@ -23,6 +23,7 @@ const (
 	cnameTestName     = "cname.test"
 	dnameTestName     = "host.old.test"
 	svcbTestName      = "alias-svc.test"
+	testHostName      = "dev"
 )
 
 func TestResolverRefusesKnownDenyBeforeUpstream(t *testing.T) {
@@ -34,7 +35,7 @@ func TestResolverRefusesKnownDenyBeforeUpstream(t *testing.T) {
 	)
 
 	resolver := newTestResolver(t, Options{
-		Host: "dev",
+		Host: testHostName,
 		DecideName: func(string) (bool, string, string) {
 			return false, testReasonDeny, blockedTestName
 		},
@@ -72,6 +73,42 @@ func TestResolverRefusesKnownDenyBeforeUpstream(t *testing.T) {
 
 	if got := refusedCalls.Load(); got != 1 {
 		t.Errorf("refused calls = %d, want 1", got)
+	}
+}
+
+func TestResolverGenerationAwareRefusalRequiresAvailableState(t *testing.T) {
+	t.Parallel()
+
+	tracker := NewTracker()
+
+	var refusedCalls atomic.Int32
+
+	resolver := newTestResolver(t, Options{
+		Host: testHostName,
+		DecideName: func(string) (bool, string, string) {
+			return false, testReasonDeny, blockedTestName
+		},
+		DecideAddr: allowEveryAddress,
+		SelectUpstreams: func(context.Context, string) (Selection, error) {
+			return tracker.Select(blockedTestName)
+		},
+		OnRefused: func(string, uint16, string, string) {
+			refusedCalls.Add(1)
+		},
+	})
+
+	query := queryMessage(t, blockedTestName, dns.TypeA)
+
+	_, err := resolver.Resolve(t.Context(), stack.DNSQuery{
+		Transport: testTransportUDP,
+		Message:   query,
+	})
+	if !errors.Is(err, ErrResolverUnavailable) {
+		t.Fatalf("Resolve() error = %v, want ErrResolverUnavailable", err)
+	}
+
+	if got := refusedCalls.Load(); got != 0 {
+		t.Errorf("refused calls = %d, want 0", got)
 	}
 }
 
@@ -585,12 +622,12 @@ func TestResolverSwitchesEffectiveOverrideGeneration(t *testing.T) {
 		t.Fatal("override update did not advance the resolver generation")
 	}
 
-	if !resolver.Refresh(generation) {
-		t.Fatalf("Refresh(%d) rejected a newer generation", generation)
+	if generation != 2 {
+		t.Errorf("override generation = %d, want 2", generation)
 	}
 
 	if resolver.Bound(name, firstAddr) {
-		t.Error("old generation binding survived override refresh")
+		t.Error("old generation binding remained usable after override update")
 	}
 
 	secondResponse := resolveQuery(t, resolver, name, dns.TypeA)
@@ -606,6 +643,88 @@ func TestResolverSwitchesEffectiveOverrideGeneration(t *testing.T) {
 
 	if !resolver.Bound(name, secondAddr) {
 		t.Error("new override generation address was not bound")
+	}
+}
+
+func TestResolverEmptyAndUnavailableStateInvalidateBindings(t *testing.T) {
+	t.Parallel()
+
+	const name = "availability-generation.test"
+
+	addr := netip.MustParseAddr("192.0.2.54")
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(
+		writer dns.ResponseWriter,
+		request *dns.Msg,
+	) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = []dns.RR{aRecord(name, addr.String(), 60)}
+		_ = writer.WriteMsg(response)
+	}))
+
+	tracker := NewTracker()
+
+	_, _, err := tracker.Update(Configuration{
+		Default:     []netip.AddrPort{upstream},
+		Scoped:      nil,
+		Override:    nil,
+		OverrideSet: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	opts := testOptions(upstream)
+	opts.Upstreams = nil
+	opts.SelectUpstreams = func(context.Context, string) (Selection, error) {
+		return tracker.Select(name)
+	}
+	resolver := newTestResolver(t, opts)
+
+	resolveQuery(t, resolver, name, dns.TypeA)
+
+	if !resolver.Bound(name, addr) {
+		t.Fatal("initial answer was not bound")
+	}
+
+	generation, _, err := tracker.Update(Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if resolver.Bound(name, addr) {
+		t.Error("empty resolver generation left the old binding usable")
+	}
+
+	query := queryMessage(t, name, dns.TypeA)
+
+	_, err = resolver.Resolve(t.Context(), stack.DNSQuery{
+		Transport: testTransportUDP,
+		Message:   query,
+	})
+	if !errors.Is(err, ErrNoUpstreams) {
+		t.Fatalf("Resolve() error = %v, want ErrNoUpstreams", err)
+	}
+
+	if got := resolver.Generation(); got != generation {
+		t.Errorf("resolver generation = %d, want %d", got, generation)
+	}
+
+	generation, _, err = tracker.MarkUnavailable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = resolver.Resolve(t.Context(), stack.DNSQuery{
+		Transport: testTransportUDP,
+		Message:   query,
+	})
+	if !errors.Is(err, ErrResolverUnavailable) {
+		t.Fatalf("Resolve() error = %v, want ErrResolverUnavailable", err)
+	}
+
+	if got := resolver.Generation(); got != generation {
+		t.Errorf("resolver generation = %d, want %d", got, generation)
 	}
 }
 
@@ -634,16 +753,22 @@ func TestResolverRejectsReplyFromOldGeneration(t *testing.T) {
 		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
 	}))
 
-	var generation atomic.Uint64
-	generation.Store(1)
+	tracker := NewTracker()
+
+	_, _, err := tracker.Update(Configuration{
+		Default:     []netip.AddrPort{upstream},
+		Scoped:      nil,
+		Override:    nil,
+		OverrideSet: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	opts := testOptions(upstream)
 	opts.Upstreams = nil
 	opts.SelectUpstreams = func(context.Context, string) (Selection, error) {
-		return Selection{
-			Servers:    []netip.AddrPort{upstream},
-			Generation: Generation(generation.Load()),
-		}, nil
+		return tracker.Select("generation.test")
 	}
 	resolver := newTestResolver(t, opts)
 	result := make(chan error, 1)
@@ -663,10 +788,18 @@ func TestResolverRejectsReplyFromOldGeneration(t *testing.T) {
 		t.Fatal("timed out waiting for DNS query")
 	}
 
-	generation.Store(2)
+	generation, changed, err := tracker.Update(Configuration{
+		Default:     nil,
+		Scoped:      nil,
+		Override:    []netip.AddrPort{upstream},
+		OverrideSet: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	if !resolver.Refresh(2) {
-		t.Fatal("Refresh(2) rejected a newer generation")
+	if generation != 2 || !changed {
+		t.Fatalf("override update = (%d, %t), want (2, true)", generation, changed)
 	}
 
 	close(releaseReply)
@@ -694,6 +827,100 @@ func TestResolverRejectsReplyFromOldGeneration(t *testing.T) {
 
 	if resolver.Refresh(0) {
 		t.Error("Refresh(0) downgraded a generation-aware resolver to legacy mode")
+	}
+}
+
+func TestResolverRejectsRefusalFromOldGeneration(t *testing.T) {
+	t.Parallel()
+
+	const name = "refused-generation.test"
+
+	queryStarted := make(chan struct{})
+	releaseReply := make(chan struct{})
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(
+		writer dns.ResponseWriter,
+		request *dns.Msg,
+	) {
+		select {
+		case <-queryStarted:
+		default:
+			close(queryStarted)
+		}
+
+		<-releaseReply
+
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = []dns.RR{aRecord(name, "192.0.2.55", 60)}
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	tracker := NewTracker()
+
+	_, _, err := tracker.Update(Configuration{
+		Default:     []netip.AddrPort{upstream},
+		Scoped:      nil,
+		Override:    nil,
+		OverrideSet: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var refusedCalls atomic.Int32
+
+	opts := testOptions(upstream)
+	opts.Upstreams = nil
+	opts.SelectUpstreams = func(context.Context, string) (Selection, error) {
+		return tracker.Select(name)
+	}
+	opts.DecideAddr = func(netip.Addr) (bool, string, string) {
+		return false, testReasonDeny, "deny refused generation"
+	}
+	opts.OnRefused = func(string, uint16, string, string) {
+		refusedCalls.Add(1)
+	}
+	resolver := newTestResolver(t, opts)
+	result := make(chan error, 1)
+	query := queryMessage(t, name, dns.TypeA)
+
+	go func() {
+		_, err := resolver.Resolve(t.Context(), stack.DNSQuery{
+			Transport: testTransportUDP,
+			Message:   query,
+		})
+		result <- err
+	}()
+
+	select {
+	case <-queryStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for DNS query")
+	}
+
+	_, _, err = tracker.Update(Configuration{
+		Default:     nil,
+		Scoped:      nil,
+		Override:    []netip.AddrPort{upstream},
+		OverrideSet: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	close(releaseReply)
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrGenerationChanged) {
+			t.Fatalf("Resolve() error = %v, want ErrGenerationChanged", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for DNS result")
+	}
+
+	if got := refusedCalls.Load(); got != 0 {
+		t.Errorf("refused calls = %d, want 0", got)
 	}
 }
 
@@ -799,7 +1026,7 @@ func newTestResolver(t *testing.T, opts Options) *Resolver {
 
 func testOptions(upstream netip.AddrPort) Options {
 	return Options{
-		Host: "dev",
+		Host: testHostName,
 		DecideName: func(string) (bool, string, string) {
 			return true, testReasonAllow, "*.test"
 		},

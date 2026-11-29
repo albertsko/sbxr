@@ -89,6 +89,26 @@ func (s *bindingStore) namesFor(addr netip.Addr) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return s.namesForLocked(addr, now)
+}
+
+func (s *bindingStore) namesForGeneration(
+	generation Generation,
+	addr netip.Addr,
+) []string {
+	now := s.clock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.generation != generation {
+		return nil
+	}
+
+	return s.namesForLocked(addr, now)
+}
+
+func (s *bindingStore) namesForLocked(addr netip.Addr, now time.Time) []string {
 	s.removeExpiredLocked(now)
 
 	names := make([]string, 0)
@@ -116,6 +136,28 @@ func (s *bindingStore) bound(name string, addr netip.Addr) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return s.boundLocked(key, now)
+}
+
+func (s *bindingStore) boundForGeneration(
+	generation Generation,
+	name string,
+	addr netip.Addr,
+) bool {
+	now := s.clock()
+	key := bindingKey{name: name, addr: addr}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.generation != generation {
+		return false
+	}
+
+	return s.boundLocked(key, now)
+}
+
+func (s *bindingStore) boundLocked(key bindingKey, now time.Time) bool {
 	s.removeExpiredLocked(now)
 
 	item, ok := s.entries[key]

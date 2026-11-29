@@ -2,9 +2,11 @@
 package dnsconfig
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -26,10 +28,11 @@ const (
 	resolverPollInterval    = 500 * time.Millisecond
 )
 
-// Scope maps domain suffixes to DNS servers.
+// Scope maps domain suffixes to DNS servers. Lower Order wins for equal suffixes.
 type Scope struct {
 	Domains []string
 	Servers []netip.AddrPort
+	Order   int32
 }
 
 // Config is the physical host's DNS server configuration.
@@ -48,20 +51,24 @@ func Read(ctx context.Context) (Config, error) {
 }
 
 // Watch calls onChange when effective DNS state or read availability changes.
+// The callback must return promptly.
 func Watch(ctx context.Context, onChange func()) error {
 	if onChange == nil {
 		return errors.New("DNS configuration change callback is nil")
 	}
 
 	previous, err := Read(ctx)
-	if err != nil {
+	if err != nil && ctx.Err() != nil {
 		return err
 	}
 
 	ticker := time.NewTicker(resolverPollInterval)
 	defer ticker.Stop()
 
-	available := true
+	available := err == nil
+	if !available {
+		onChange()
+	}
 
 	for {
 		select {
@@ -103,6 +110,7 @@ func Watch(ctx context.Context, onChange func()) error {
 func (c Config) ServersFor(name string) []netip.AddrPort {
 	name = normalizeName(name)
 	best := -1
+	bestOrder := int32(math.MaxInt32)
 
 	var servers []netip.AddrPort
 
@@ -119,6 +127,16 @@ func (c Config) ServersFor(name string) []netip.AddrPort {
 
 			if len(domain) > best {
 				best = len(domain)
+				bestOrder = scope.Order
+				servers = servers[:0]
+			}
+
+			if scope.Order > bestOrder {
+				continue
+			}
+
+			if scope.Order < bestOrder {
+				bestOrder = scope.Order
 				servers = servers[:0]
 			}
 
@@ -313,52 +331,63 @@ func (api *nativeAPI) scopes(store uintptr) ([]Scope, error) {
 			continue
 		}
 
-		scope, parseErr := api.scope(dictionary)
+		dictionaryScopes, parseErr := api.scopesFromDictionary(dictionary)
 		api.cfRelease(dictionary)
 
 		if parseErr != nil {
 			return nil, parseErr
 		}
 
-		if len(scope.Domains) == 0 {
-			continue
-		}
-
-		scopes = append(scopes, scope)
+		scopes = append(scopes, dictionaryScopes...)
 	}
 
 	slices.SortFunc(scopes, func(left, right Scope) int {
-		return strings.Compare(strings.Join(left.Domains, "\x00"), strings.Join(right.Domains, "\x00"))
+		if order := strings.Compare(
+			strings.Join(left.Domains, "\x00"),
+			strings.Join(right.Domains, "\x00"),
+		); order != 0 {
+			return order
+		}
+
+		return cmp.Compare(left.Order, right.Order)
 	})
 
 	return scopes, nil
 }
 
-func (api *nativeAPI) scope(dictionary uintptr) (Scope, error) {
+func (api *nativeAPI) scopesFromDictionary(dictionary uintptr) ([]Scope, error) {
 	domains, err := api.stringArrayValue(dictionary, "SupplementalMatchDomains")
 	if err != nil {
-		return Scope{}, fmt.Errorf("read supplemental match domains: %w", err)
+		return nil, fmt.Errorf("read supplemental match domains: %w", err)
 	}
 
+	supplemental := len(domains) > 0
 	if len(domains) == 0 {
 		domains, err = api.stringArrayValue(dictionary, "SearchDomains")
 		if err != nil {
-			return Scope{}, fmt.Errorf("read scoped search domains: %w", err)
+			return nil, fmt.Errorf("read scoped search domains: %w", err)
 		}
 	}
 
-	for index, domain := range domains {
-		domains[index] = normalizeName(domain)
-	}
-
-	domains = slices.Compact(domains)
-
 	servers, err := api.servers(dictionary)
 	if err != nil {
-		return Scope{}, fmt.Errorf("read scoped DNS servers: %w", err)
+		return nil, fmt.Errorf("read scoped DNS servers: %w", err)
 	}
 
-	return Scope{Domains: domains, Servers: servers}, nil
+	order, err := api.numberValue(dictionary, "SearchOrder", math.MaxInt32)
+	if err != nil {
+		return nil, fmt.Errorf("read scoped DNS search order: %w", err)
+	}
+
+	var orders []int32
+	if supplemental {
+		orders, err = api.numberArrayValue(dictionary, "SupplementalMatchOrders")
+		if err != nil {
+			return nil, fmt.Errorf("read supplemental match orders: %w", err)
+		}
+	}
+
+	return makeScopes(domains, orders, order, servers)
 }
 
 func (api *nativeAPI) servers(dictionary uintptr) ([]netip.AddrPort, error) {
@@ -459,6 +488,34 @@ func (api *nativeAPI) numberValue(dictionary uintptr, key string, fallback int32
 	return number, nil
 }
 
+func (api *nativeAPI) numberArrayValue(dictionary uintptr, key string) ([]int32, error) {
+	value, err := api.dictionaryValue(dictionary, key)
+	if err != nil || value == 0 {
+		return nil, err
+	}
+
+	if api.cfGetTypeID(value) != api.cfArrayGetTypeID() {
+		return nil, fmt.Errorf("%s is not an array", key)
+	}
+
+	values := make([]int32, 0, api.cfArrayGetCount(value))
+	for index := range api.cfArrayGetCount(value) {
+		item := api.cfArrayGetValueAtIndex(value, index)
+		if api.cfGetTypeID(item) != api.cfNumberGetTypeID() {
+			return nil, fmt.Errorf("%s[%d] is not a number", key, index)
+		}
+
+		var number int32
+		if !api.cfNumberGetValue(item, cfNumberSInt32Type, unsafe.Pointer(&number)) {
+			return nil, fmt.Errorf("convert %s[%d] to an integer", key, index)
+		}
+
+		values = append(values, number)
+	}
+
+	return values, nil
+}
+
 func (api *nativeAPI) dictionaryValue(dictionary uintptr, key string) (uintptr, error) {
 	keyRef, err := api.makeString(key)
 	if err != nil {
@@ -503,11 +560,64 @@ func (api *nativeAPI) goString(ref uintptr) (string, error) {
 	return strings.TrimRight(string(buffer), "\x00"), nil
 }
 
+func makeScopes(
+	domains []string,
+	orders []int32,
+	fallbackOrder int32,
+	servers []netip.AddrPort,
+) ([]Scope, error) {
+	if fallbackOrder < 0 {
+		return nil, errors.New("scoped DNS search order is negative")
+	}
+
+	if len(orders) != 0 && len(orders) != len(domains) {
+		return nil, errors.New("supplemental DNS domains and orders have different lengths")
+	}
+
+	if len(domains) == 0 {
+		return nil, nil
+	}
+
+	if len(orders) == 0 {
+		normalized := make([]string, 0, len(domains))
+		for _, domain := range domains {
+			domain = normalizeName(domain)
+			if slices.Contains(normalized, domain) {
+				continue
+			}
+
+			normalized = append(normalized, domain)
+		}
+
+		return []Scope{{
+			Domains: normalized,
+			Servers: slices.Clone(servers),
+			Order:   fallbackOrder,
+		}}, nil
+	}
+
+	scopes := make([]Scope, 0, len(domains))
+	for index, domain := range domains {
+		if orders[index] < 0 {
+			return nil, errors.New("supplemental DNS search order is negative")
+		}
+
+		scopes = append(scopes, Scope{
+			Domains: []string{normalizeName(domain)},
+			Servers: slices.Clone(servers),
+			Order:   orders[index],
+		})
+	}
+
+	return scopes, nil
+}
+
 func configsEqual(left, right Config) bool {
 	return slices.Equal(left.Default, right.Default) &&
 		slices.EqualFunc(left.Scoped, right.Scoped, func(left, right Scope) bool {
 			return slices.Equal(left.Domains, right.Domains) &&
-				slices.Equal(left.Servers, right.Servers)
+				slices.Equal(left.Servers, right.Servers) &&
+				left.Order == right.Order
 		})
 }
 
