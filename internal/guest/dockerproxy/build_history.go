@@ -15,8 +15,10 @@ func (proxy *Proxy) activeSolves(ctx context.Context) (uint32, error) {
 		return 0, errors.New("embedded builder endpoint is not configured")
 	}
 
+	// The pinned BuildKit emits active records before applying Buildx's 50-record limit to completed history.
+	// Internal solves and solves not yet registered with history are not represented.
 	cmd := exec.CommandContext(ctx, "/usr/bin/docker", "--host", "unix://"+defaultDockerSocket,
-		"buildx", "history", "ls", "--format", "{{.Status}}")
+		"buildx", "--builder", "default", "history", "ls", "--filter", "status=running", "--format", "{{.Status}}")
 
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -44,7 +46,6 @@ func (proxy *Proxy) activeSolves(ctx context.Context) (uint32, error) {
 		switch strings.ToLower(strings.TrimSpace(lines.Text())) {
 		case "running":
 			active++
-		case "completed", "canceled", "cancelled", "error", "failed":
 		default:
 			parseErr = errors.New("unclassified build history record")
 		}

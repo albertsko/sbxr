@@ -16,18 +16,22 @@ import (
 )
 
 const (
+	dockerEventsPath    = "/events"
 	eventReconnectStart = 100 * time.Millisecond
 	eventReconnectMax   = 5 * time.Second
 	maxEventSize        = 1 << 20
 )
 
 type dockerEvent struct {
-	Type     string `json:"Type"`
-	Action   string `json:"Action"`
-	Status   string `json:"status"`
-	ID       string `json:"id"`
-	Time     int64  `json:"time"`
-	TimeNano int64  `json:"timeNano"`
+	Type   string `json:"Type"`
+	Action string `json:"Action"`
+	Status string `json:"status"`
+	ID     string `json:"id"`
+	Actor  struct {
+		ID string `json:"ID"`
+	} `json:"Actor"`
+	Time     int64 `json:"time"`
+	TimeNano int64 `json:"timeNano"`
 }
 
 func (proxy *Proxy) watchEvents(ctx context.Context) {
@@ -144,7 +148,7 @@ func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, e
 		query.Set("since", *since)
 	}
 
-	response, err := proxy.internalGet(ctx, "/events", query)
+	response, err := proxy.internalGet(ctx, dockerEventsPath, query)
 	if err != nil {
 		return false, err
 	}
@@ -178,26 +182,8 @@ func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, e
 
 		proxy.activity.event()
 
-		action := event.Action
-		if action == "" {
-			action = event.Status
-		}
-
-		if event.Type == "container" && action == "destroy" && event.ID != "" {
-			releaseCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
-
-			err := proxy.hostClient.Release(releaseCtx, guestapi.PortsReleaseRequest{
-				ContainerID: event.ID,
-			})
-			if proxy.trust != nil {
-				err = errors.Join(err, proxy.trust.Remove(releaseCtx, event.ID))
-			}
-
-			cancel()
-
-			if err != nil {
-				return hadEvent, fmt.Errorf("release destroyed container %s: %w", event.ID, err)
-			}
+		if err := proxy.handleContainerEvent(ctx, event); err != nil {
+			return hadEvent, err
 		}
 
 		*since = eventTimestamp(event)
@@ -213,6 +199,44 @@ func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, e
 	}
 
 	return hadEvent, io.EOF
+}
+
+func (proxy *Proxy) handleContainerEvent(ctx context.Context, event dockerEvent) error {
+	action := event.Action
+	if action == "" {
+		action = event.Status
+	}
+
+	if event.Type != "container" || action == "" {
+		return errors.New("unclassified Docker container event")
+	}
+
+	if action != "destroy" {
+		return nil
+	}
+
+	containerID := event.Actor.ID
+	if containerID == "" {
+		containerID = event.ID
+	}
+
+	if containerID == "" {
+		return errors.New("destroy event missing container ID")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+	defer cancel()
+
+	err := proxy.hostClient.Release(ctx, guestapi.PortsReleaseRequest{ContainerID: containerID})
+	if proxy.trust != nil {
+		err = errors.Join(err, proxy.trust.Remove(ctx, containerID))
+	}
+
+	if err != nil {
+		return fmt.Errorf("release destroyed container %s: %w", containerID, err)
+	}
+
+	return nil
 }
 
 func eventTimestamp(event dockerEvent) string {

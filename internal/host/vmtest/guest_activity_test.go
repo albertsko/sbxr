@@ -61,6 +61,17 @@ echo "$!" >/tmp/solve-pid`)
 	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool {
 		return a.Counts.Builds == 0 && a.Counts.Containers == 1 && a.Reason == guestapi.ActivityIncomplete
 	})
+
+	requireGuestCommand(t, vm, `systemctl stop sbxr-docker-proxy.service`)
+
+	if a, err := vm.client.Activity(t.Context()); err == nil && a.Complete {
+		t.Fatalf("observer loss returned complete evidence: %+v", a)
+	}
+
+	requireGuestCommand(t, vm, `systemctl start sbxr-docker-proxy.service`)
+	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool {
+		return a.BootID == initial.BootID && a.ObserverEpoch != ended.ObserverEpoch && a.Counts.Containers == 1
+	})
 }
 
 func waitForActivity(t *testing.T, vm *runningVM, accept func(guestapi.GuestActivity) bool) guestapi.GuestActivity {
