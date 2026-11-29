@@ -83,18 +83,17 @@ func TestResolverGenerationAwareRefusalRequiresAvailableState(t *testing.T) {
 
 	var refusedCalls atomic.Int32
 
-	resolver := newTestResolver(t, Options{
+	resolver := newTestGenerationResolver(t, Options{
 		Host: testHostName,
 		DecideName: func(string) (bool, string, string) {
 			return false, testReasonDeny, blockedTestName
 		},
 		DecideAddr: allowEveryAddress,
-		SelectUpstreams: func(context.Context, string) (Selection, error) {
-			return tracker.Select(blockedTestName)
-		},
 		OnRefused: func(string, uint16, string, string) {
 			refusedCalls.Add(1)
 		},
+	}, func(context.Context, string) (Selection, error) {
+		return tracker.Select(blockedTestName)
 	})
 
 	query := queryMessage(t, blockedTestName, dns.TypeA)
@@ -600,10 +599,12 @@ func TestResolverSwitchesEffectiveOverrideGeneration(t *testing.T) {
 
 	opts := testOptions(firstUpstream)
 	opts.Upstreams = nil
-	opts.SelectUpstreams = func(context.Context, string) (Selection, error) {
+	resolver := newTestGenerationResolver(t, opts, func(
+		context.Context,
+		string,
+	) (Selection, error) {
 		return tracker.Select(name)
-	}
-	resolver := newTestResolver(t, opts)
+	})
 
 	firstResponse := resolveQuery(t, resolver, name, dns.TypeA)
 	assertAResponse(t, firstResponse, firstAddr)
@@ -676,10 +677,12 @@ func TestResolverEmptyAndUnavailableStateInvalidateBindings(t *testing.T) {
 
 	opts := testOptions(upstream)
 	opts.Upstreams = nil
-	opts.SelectUpstreams = func(context.Context, string) (Selection, error) {
+	resolver := newTestGenerationResolver(t, opts, func(
+		context.Context,
+		string,
+	) (Selection, error) {
 		return tracker.Select(name)
-	}
-	resolver := newTestResolver(t, opts)
+	})
 
 	resolveQuery(t, resolver, name, dns.TypeA)
 
@@ -767,10 +770,12 @@ func TestResolverRejectsReplyFromOldGeneration(t *testing.T) {
 
 	opts := testOptions(upstream)
 	opts.Upstreams = nil
-	opts.SelectUpstreams = func(context.Context, string) (Selection, error) {
+	resolver := newTestGenerationResolver(t, opts, func(
+		context.Context,
+		string,
+	) (Selection, error) {
 		return tracker.Select("generation.test")
-	}
-	resolver := newTestResolver(t, opts)
+	})
 	result := make(chan error, 1)
 	query := queryMessage(t, "generation.test", dns.TypeA)
 
@@ -871,16 +876,18 @@ func TestResolverRejectsRefusalFromOldGeneration(t *testing.T) {
 
 	opts := testOptions(upstream)
 	opts.Upstreams = nil
-	opts.SelectUpstreams = func(context.Context, string) (Selection, error) {
-		return tracker.Select(name)
-	}
 	opts.DecideAddr = func(netip.Addr) (bool, string, string) {
 		return false, testReasonDeny, "deny refused generation"
 	}
 	opts.OnRefused = func(string, uint16, string, string) {
 		refusedCalls.Add(1)
 	}
-	resolver := newTestResolver(t, opts)
+	resolver := newTestGenerationResolver(t, opts, func(
+		context.Context,
+		string,
+	) (Selection, error) {
+		return tracker.Select(name)
+	})
 	result := make(chan error, 1)
 	query := queryMessage(t, name, dns.TypeA)
 
@@ -1017,6 +1024,21 @@ func newTestResolver(t *testing.T, opts Options) *Resolver {
 	t.Helper()
 
 	resolver, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return resolver
+}
+
+func newTestGenerationResolver(
+	t *testing.T,
+	opts Options,
+	selectUpstreams func(context.Context, string) (Selection, error),
+) *Resolver {
+	t.Helper()
+
+	resolver, err := NewWithSelector(opts, selectUpstreams)
 	if err != nil {
 		t.Fatal(err)
 	}

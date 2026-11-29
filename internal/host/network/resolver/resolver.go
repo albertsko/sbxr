@@ -31,14 +31,13 @@ var (
 
 // Options configures a Resolver.
 type Options struct {
-	Host            string
-	DecideName      func(name string) (allow bool, reason, rule string)
-	DecideAddr      func(addr netip.Addr) (allow bool, reason, rule string)
-	Upstreams       func(ctx context.Context, name string) ([]netip.AddrPort, error)
-	SelectUpstreams func(ctx context.Context, name string) (Selection, error)
-	OnRefused       func(name string, qtype uint16, reason, rule string)
-	Clock           func() time.Time
-	Logger          *slog.Logger
+	Host       string
+	DecideName func(name string) (allow bool, reason, rule string)
+	DecideAddr func(addr netip.Addr) (allow bool, reason, rule string)
+	Upstreams  func(ctx context.Context, name string) ([]netip.AddrPort, error)
+	OnRefused  func(name string, qtype uint16, reason, rule string)
+	Clock      func() time.Time
+	Logger     *slog.Logger
 }
 
 // Resolver forwards DNS queries and records the answers it served.
@@ -55,6 +54,28 @@ type Resolver struct {
 
 // New returns a resolver for one host VM.
 func New(opts Options) (*Resolver, error) {
+	return newResolver(opts, nil)
+}
+
+// NewWithSelector returns a generation-aware resolver for one host VM.
+//
+// The caller must leave Options.Upstreams nil and return selections directly
+// from one Tracker.
+func NewWithSelector(
+	opts Options,
+	selectUpstreams func(context.Context, string) (Selection, error),
+) (*Resolver, error) {
+	if selectUpstreams == nil {
+		return nil, errors.New("generation-aware resolver upstream selector is nil")
+	}
+
+	return newResolver(opts, selectUpstreams)
+}
+
+func newResolver(
+	opts Options,
+	selectUpstreams func(context.Context, string) (Selection, error),
+) (*Resolver, error) {
 	if strings.TrimSpace(opts.Host) == "" {
 		return nil, errors.New("resolver host is empty")
 	}
@@ -67,11 +88,11 @@ func New(opts Options) (*Resolver, error) {
 		return nil, errors.New("resolver address decision function is nil")
 	}
 
-	if opts.Upstreams == nil && opts.SelectUpstreams == nil {
+	if opts.Upstreams == nil && selectUpstreams == nil {
 		return nil, errors.New("resolver upstream selector is nil")
 	}
 
-	if opts.Upstreams != nil && opts.SelectUpstreams != nil {
+	if opts.Upstreams != nil && selectUpstreams != nil {
 		return nil, errors.New("resolver has both legacy and generation-aware upstream selectors")
 	}
 
@@ -84,8 +105,6 @@ func New(opts Options) (*Resolver, error) {
 	if onRefused == nil {
 		onRefused = func(string, uint16, string, string) {}
 	}
-
-	selectUpstreams := opts.SelectUpstreams
 
 	generationAware := selectUpstreams != nil
 	if selectUpstreams == nil {
