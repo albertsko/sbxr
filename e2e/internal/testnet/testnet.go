@@ -57,7 +57,8 @@ type Network struct {
 	Addresses Addresses
 	CAPEM     []byte
 
-	services []service
+	services      []service
+	httpsRequests chan struct{}
 }
 
 type service interface {
@@ -100,10 +101,11 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 	handler := dns.HandlerFunc(answer(hostIP))
 
 	network := &Network{
-		HostIP:    hostIP,
-		Addresses: Addresses{},
-		CAPEM:     caPEM,
-		services:  nil,
+		HostIP:        hostIP,
+		Addresses:     Addresses{},
+		CAPEM:         caPEM,
+		services:      nil,
+		httpsRequests: make(chan struct{}, 16),
 	}
 	ready := false
 
@@ -121,7 +123,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		return nil, err
 	}
 
-	network.Addresses.HTTPS, err = network.startHTTP(ctx, hostIP, true, tlsConfig, http.HandlerFunc(serveHTTPS))
+	network.Addresses.HTTPS, err = network.startHTTP(ctx, hostIP, true, tlsConfig, http.HandlerFunc(network.serveHTTPS))
 	if err != nil {
 		return nil, err
 	}
@@ -150,9 +152,32 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		return nil, err
 	}
 
+	network.ClearHTTPSRequests()
+
 	ready = true
 
 	return network, nil
+}
+
+// ClearHTTPSRequests discards fixture request notifications recorded so far.
+func (network *Network) ClearHTTPSRequests() {
+	for {
+		select {
+		case <-network.httpsRequests:
+		default:
+			return
+		}
+	}
+}
+
+// WaitForHTTPSRequest waits until the HTTPS fixture receives a request.
+func (network *Network) WaitForHTTPSRequest(ctx context.Context) error {
+	select {
+	case <-network.httpsRequests:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("wait for HTTPS fixture request: %w", ctx.Err())
+	}
 }
 
 // Close stops every test service.
@@ -465,7 +490,12 @@ func serveHTTP(response http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(response, httpBody)
 }
 
-func serveHTTPS(response http.ResponseWriter, _ *http.Request) {
+func (network *Network) serveHTTPS(response http.ResponseWriter, _ *http.Request) {
+	select {
+	case network.httpsRequests <- struct{}{}:
+	default:
+	}
+
 	response.Header().Set("Content-Type", "text/plain")
 	response.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(response, httpsBody)
@@ -668,6 +698,7 @@ func generateCertificate(hostIP net.IP) (tls.Certificate, []byte, error) {
 			strings.TrimSuffix(DoHName, "."),
 			strings.TrimSuffix(DoTName, "."),
 			strings.TrimSuffix(QUICName, "."),
+			"*." + strings.TrimSuffix(Zone, "."),
 		},
 		IPAddresses: []net.IP{hostIP},
 		NotBefore:   now.Add(-time.Hour),

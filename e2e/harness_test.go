@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -50,24 +51,25 @@ var (
 )
 
 type suite struct {
-	repoRoot       string
-	artifactDir    string
-	root           string
-	binary         string
-	env            []string
-	hostIP         string
-	registryAddr   string
-	registryURL    string
-	registry       *registry.Server
-	testNetwork    *testnet.Network
-	images         map[string]string
-	hosts          []string
-	removedHosts   map[string]bool
-	initialized    bool
-	systemdLink    string
-	primaryHost    string
-	secondaryHost  string
-	commandRecords bytes.Buffer
+	repoRoot         string
+	artifactDir      string
+	root             string
+	binary           string
+	env              []string
+	hostIP           string
+	registryAddr     string
+	registryURL      string
+	registry         *registry.Server
+	testNetwork      *testnet.Network
+	images           map[string]string
+	hosts            []string
+	removedHosts     map[string]bool
+	initialized      bool
+	systemdLink      string
+	primaryHost      string
+	secondaryHost    string
+	commandRecordsMu sync.Mutex
+	commandRecords   bytes.Buffer
 }
 
 type commandResult struct {
@@ -556,7 +558,7 @@ func (s *suite) buildClientImage() error {
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 
-	_, _ = fmt.Fprintf(&s.commandRecords, "$ %s\n%s%s", strings.Join(cmd.Args, " "), stdout.String(), stderr.String())
+	s.recordCommand(fmt.Sprintf("$ %s\n%s%s", strings.Join(cmd.Args, " "), stdout.String(), stderr.String()))
 
 	if ctx.Err() != nil {
 		return fmt.Errorf("build e2e client timed out: %w", ctx.Err())
@@ -824,7 +826,7 @@ func (s *suite) execute(
 	err := cmd.Run()
 
 	record := fmt.Sprintf("$ %s %s\n%s%s", executable, strings.Join(args, " "), stdout.String(), stderr.String())
-	s.commandRecords.WriteString(record)
+	s.recordCommand(record)
 
 	result := commandResult{stdout: stdout.String(), stderr: stderr.String()}
 	if ctx.Err() != nil {
@@ -975,13 +977,27 @@ func environmentValue(environment []string, key string) string {
 	return ""
 }
 
+func (s *suite) recordCommand(record string) {
+	s.commandRecordsMu.Lock()
+	defer s.commandRecordsMu.Unlock()
+
+	s.commandRecords.WriteString(record)
+}
+
+func (s *suite) commandLog() []byte {
+	s.commandRecordsMu.Lock()
+	defer s.commandRecordsMu.Unlock()
+
+	return bytes.Clone(s.commandRecords.Bytes())
+}
+
 func (s *suite) collectArtifacts() error {
 	if err := os.MkdirAll(s.artifactDir, 0o755); err != nil {
 		return fmt.Errorf("create artifact directory: %w", err)
 	}
 
 	var collectionErr error
-	if err := os.WriteFile(filepath.Join(s.artifactDir, "commands.log"), s.commandRecords.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.artifactDir, "commands.log"), s.commandLog(), 0o600); err != nil {
 		collectionErr = errors.Join(collectionErr, err)
 	}
 

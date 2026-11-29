@@ -32,6 +32,10 @@ const (
 	ModeDoT = "dot"
 	// ModeQUIC exchanges one message over a QUIC stream.
 	ModeQUIC = "quic"
+	// ModeHoldHTTPS keeps one HTTPS connection active until it is reset.
+	ModeHoldHTTPS = "hold-https"
+	// ModeTCP opens one raw TCP connection.
+	ModeTCP = "tcp"
 	// ModeVsock connects to a VM socket endpoint.
 	ModeVsock = "vsock"
 
@@ -75,11 +79,30 @@ func Run(ctx context.Context, options Options) (Result, error) {
 		return queryDoT(ctx, options)
 	case ModeQUIC:
 		return queryQUIC(ctx, options)
+	case ModeHoldHTTPS:
+		return holdHTTPS(ctx, options)
+	case ModeTCP:
+		return connectTCP(ctx, options)
 	case ModeVsock:
 		return Result{}, connectVsock(ctx, options.CID, options.Port)
 	default:
 		return Result{}, fmt.Errorf("unsupported client mode %q", options.Mode)
 	}
+}
+
+func connectTCP(ctx context.Context, options Options) (Result, error) {
+	dialer := net.Dialer{}
+
+	connection, err := dialer.DialContext(ctx, "tcp", options.Address)
+	if err != nil {
+		return Result{}, fmt.Errorf("dial %s: %w", options.Address, err)
+	}
+
+	if err := connection.Close(); err != nil {
+		return Result{}, fmt.Errorf("close %s: %w", options.Address, err)
+	}
+
+	return Result{Status: 0, Body: ""}, nil
 }
 
 func request(ctx context.Context, options Options, encrypted bool, body []byte) (Result, error) {
@@ -249,6 +272,73 @@ func queryQUIC(ctx context.Context, options Options) (Result, error) {
 	}
 
 	return Result{Status: 0, Body: string(response)}, nil
+}
+
+func holdHTTPS(ctx context.Context, options Options) (Result, error) {
+	dialer := net.Dialer{}
+
+	rawConnection, err := dialer.DialContext(ctx, "tcp", options.Address)
+	if err != nil {
+		return Result{}, fmt.Errorf("dial %s: %w", options.Address, err)
+	}
+	defer func() {
+		_ = rawConnection.Close()
+	}()
+
+	config, err := tlsConfig(options, nil)
+	if err != nil {
+		return Result{}, err
+	}
+
+	connection := tls.Client(rawConnection, config)
+	if err := connection.HandshakeContext(ctx); err != nil {
+		return Result{}, fmt.Errorf("TLS handshake with %s: %w", options.Address, err)
+	}
+
+	reader := bufio.NewReader(connection)
+
+	for {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+options.Address+"/", nil)
+		if err != nil {
+			return Result{}, fmt.Errorf("create held request: %w", err)
+		}
+
+		if options.Host != "" {
+			request.Host = options.Host
+		}
+
+		if err := request.Write(connection); err != nil {
+			return Result{}, fmt.Errorf("write held request: %w", err)
+		}
+
+		response, err := http.ReadResponse(reader, request)
+		if err != nil {
+			return Result{}, fmt.Errorf("read held response: %w", err)
+		}
+
+		if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, 4097)); err != nil {
+			_ = response.Body.Close()
+
+			return Result{}, fmt.Errorf("read held response body: %w", err)
+		}
+
+		if err := response.Body.Close(); err != nil {
+			return Result{}, fmt.Errorf("close held response body: %w", err)
+		}
+
+		if response.StatusCode != http.StatusOK {
+			return Result{}, fmt.Errorf("held request returned %s", response.Status)
+		}
+
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return Result{}, fmt.Errorf("held connection was not reset: %w", ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 func tlsConfig(options Options, protocols []string) (*tls.Config, error) {
