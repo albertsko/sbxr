@@ -155,7 +155,7 @@ func (d *integrationDaemon) handle(connection net.Conn) {
 
 	writer := jsonrpc.NewWriter(connection)
 
-	switch request.Method {
+	switch request.Method { //nolint:exhaustive // Individual CLI lanes add methods to this real test server.
 	case api.MethodDaemonStatus:
 		hosts := d.allHosts()
 		_ = writer.WriteResult(request.ID, api.DaemonStatusResult{

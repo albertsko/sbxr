@@ -88,7 +88,7 @@ func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) 
 
 //nolint:cyclop,gocognit // The switch is the protocol's auditable method allowlist.
 func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (any, error) {
-	switch request.Method {
+	switch request.Method { //nolint:exhaustive // Stage 3 integration adds Egress.* handlers.
 	case api.MethodDaemonStatus:
 		var params api.DaemonStatusRequest
 		if err := request.DecodeParams(&params); err != nil {
