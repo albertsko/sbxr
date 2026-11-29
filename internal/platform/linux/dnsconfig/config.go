@@ -5,10 +5,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/netip"
 	"os"
 	"slices"
@@ -25,10 +25,11 @@ const (
 
 var systemdStub = netip.MustParseAddr("127.0.0.53")
 
-// Scope maps domain suffixes to DNS servers.
+// Scope maps domain suffixes to DNS servers. Lower Order wins for equal suffixes.
 type Scope struct {
 	Domains []string
 	Servers []netip.AddrPort
+	Order   int32
 }
 
 // Config is the physical host's DNS server configuration.
@@ -46,7 +47,8 @@ func Read(ctx context.Context) (Config, error) {
 	return readPaths(resolvConfPath, systemdResolvedPath)
 }
 
-// Watch calls onChange after the resolver file or its target is replaced.
+// Watch calls onChange when effective DNS state or read availability changes.
+// The callback must return promptly.
 func Watch(ctx context.Context, onChange func()) error {
 	return watchPath(ctx, resolvConfPath, systemdResolvedPath, onChange)
 }
@@ -55,6 +57,7 @@ func Watch(ctx context.Context, onChange func()) error {
 func (c Config) ServersFor(name string) []netip.AddrPort {
 	name = normalizeName(name)
 	best := -1
+	bestOrder := int32(math.MaxInt32)
 
 	var servers []netip.AddrPort
 
@@ -71,6 +74,16 @@ func (c Config) ServersFor(name string) []netip.AddrPort {
 
 			if len(domain) > best {
 				best = len(domain)
+				bestOrder = scope.Order
+				servers = servers[:0]
+			}
+
+			if scope.Order > bestOrder {
+				continue
+			}
+
+			if scope.Order < bestOrder {
+				bestOrder = scope.Order
 				servers = servers[:0]
 			}
 
@@ -161,17 +174,6 @@ func parse(reader io.Reader) (Config, error) {
 	return config, nil
 }
 
-type fileSnapshot struct {
-	linkInfo   os.FileInfo
-	targetInfo os.FileInfo
-	digest     [sha256.Size]byte
-}
-
-type resolverSnapshot struct {
-	primary  fileSnapshot
-	resolved *fileSnapshot
-}
-
 func watchPath(ctx context.Context, path, resolvedPath string, onChange func()) error {
 	return watchPathReady(ctx, path, resolvedPath, onChange, nil)
 }
@@ -187,10 +189,8 @@ func watchPathReady(
 		return errors.New("DNS configuration change callback is nil")
 	}
 
-	previous, err := takeResolverSnapshot(path, resolvedPath)
-	if err != nil {
-		return err
-	}
+	previous, err := readPaths(path, resolvedPath)
+	available := err == nil
 
 	if ready != nil {
 		close(ready)
@@ -199,17 +199,36 @@ func watchPathReady(
 	ticker := time.NewTicker(resolverPollInterval)
 	defer ticker.Stop()
 
+	if !available {
+		onChange()
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			current, err := takeResolverSnapshot(path, resolvedPath)
+			current, err := readPaths(path, resolvedPath)
 			if err != nil {
-				return err
+				if available {
+					available = false
+
+					onChange()
+				}
+
+				continue
 			}
 
-			if sameResolverSnapshot(previous, current) {
+			if !available {
+				available = true
+				previous = current
+
+				onChange()
+
+				continue
+			}
+
+			if configsEqual(previous, current) {
 				continue
 			}
 
@@ -220,75 +239,13 @@ func watchPathReady(
 	}
 }
 
-func takeResolverSnapshot(path, resolvedPath string) (resolverSnapshot, error) {
-	primary, data, err := takeFileSnapshot(path)
-	if err != nil {
-		return resolverSnapshot{}, fmt.Errorf("snapshot %s: %w", path, err)
-	}
-
-	config, err := parse(bytes.NewReader(data))
-	if err != nil {
-		return resolverSnapshot{}, fmt.Errorf("parse %s while watching: %w", path, err)
-	}
-
-	snapshot := resolverSnapshot{primary: primary, resolved: nil}
-	if !containsServer(config.Default, systemdStub) {
-		return snapshot, nil
-	}
-
-	resolved, _, err := takeFileSnapshot(resolvedPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return snapshot, nil
-	}
-
-	if err != nil {
-		return resolverSnapshot{}, fmt.Errorf("snapshot %s: %w", resolvedPath, err)
-	}
-
-	snapshot.resolved = &resolved
-
-	return snapshot, nil
-}
-
-func takeFileSnapshot(path string) (fileSnapshot, []byte, error) {
-	linkInfo, err := os.Lstat(path)
-	if err != nil {
-		return fileSnapshot{}, nil, fmt.Errorf("inspect resolver link %s: %w", path, err)
-	}
-
-	targetInfo, err := os.Stat(path)
-	if err != nil {
-		return fileSnapshot{}, nil, fmt.Errorf("inspect resolver target %s: %w", path, err)
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fileSnapshot{}, nil, fmt.Errorf("read resolver file %s: %w", path, err)
-	}
-
-	return fileSnapshot{
-		linkInfo:   linkInfo,
-		targetInfo: targetInfo,
-		digest:     sha256.Sum256(data),
-	}, data, nil
-}
-
-func sameResolverSnapshot(left, right resolverSnapshot) bool {
-	if !sameFileSnapshot(left.primary, right.primary) {
-		return false
-	}
-
-	if left.resolved == nil || right.resolved == nil {
-		return left.resolved == nil && right.resolved == nil
-	}
-
-	return sameFileSnapshot(*left.resolved, *right.resolved)
-}
-
-func sameFileSnapshot(left, right fileSnapshot) bool {
-	return os.SameFile(left.linkInfo, right.linkInfo) &&
-		os.SameFile(left.targetInfo, right.targetInfo) &&
-		left.digest == right.digest
+func configsEqual(left, right Config) bool {
+	return slices.Equal(left.Default, right.Default) &&
+		slices.EqualFunc(left.Scoped, right.Scoped, func(left, right Scope) bool {
+			return slices.Equal(left.Domains, right.Domains) &&
+				slices.Equal(left.Servers, right.Servers) &&
+				left.Order == right.Order
+		})
 }
 
 func containsServer(servers []netip.AddrPort, addr netip.Addr) bool {
