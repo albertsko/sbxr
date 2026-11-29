@@ -18,30 +18,11 @@ sbxr doctor
 
 ## 2. Create a Docker host VM
 
-Stage 2 refuses DNS. If the image is not already cached in the host VM, preconfigure a registry mirror on a non-loopback physical-host IP and allow that IP:
-
-```sh
-config_dir="$(sbxr config path)"
-mkdir -p "$config_dir/hosts"
-cat >"$config_dir/hosts/dev.yaml" <<'EOF'
-version: 1
-registry_mirrors:
-  - http://192.0.2.10:5000
-egress:
-  allow:
-    - 192.0.2.10/32
-EOF
-```
-
-Replace the example IP and port with a reachable mirror that contains the images used below. An HTTP mirror requires an IP literal and explicit port. HTTPS mirrors are also supported.
-
-Create the host VM:
-
 ```sh
 sbxr host create dev
 ```
 
-The command preserves a valid preexisting host file, creates Docker context `sbxr-dev`, and makes the first host VM `default_host`.
+The command creates Docker context `sbxr-dev` and makes the first host VM `default_host`. A new host file includes the built-in `registries` preset, which allows exact registry and blob endpoints needed to pull container images. You can remove the preset from the host file.
 
 ## 3. Use the Docker context
 
@@ -86,17 +67,29 @@ curl http://127.0.0.1:8080/
 sbxr host status dev
 ```
 
-## 6. Egress policy (Stage 3)
+## 6. Inspect and allow blocked egress
 
-Stage 2 denies DNS-based outbound access. The complete golden path continues in Stage 3:
+Destinations outside the effective allow rules are denied. Trigger a denial:
 
 ```sh
-# Stage 3, not available in the Stage 2 CLI:
-sbxr egress denied
-sbxr egress allow --last
+docker --context sbxr-dev run --rm curlimages/curl https://example.com/
 ```
 
-Stage 2 tests that need outbound image access use an explicitly configured registry mirror IP and a matching `egress.allow` IP range.
+Inspect the denial and preview the narrowest rule:
+
+```sh
+sbxr egress denied
+sbxr egress allow --last --dry-run
+```
+
+Apply the rule without restarting the host VM, then retry:
+
+```sh
+sbxr egress allow --last
+docker --context sbxr-dev run --rm curlimages/curl https://example.com/
+```
+
+Use `sbxr egress list` to inspect effective rules and their sources. Use `sbxr egress denied --follow` to stream denied events as NDJSON.
 
 ## 7. Clean up
 

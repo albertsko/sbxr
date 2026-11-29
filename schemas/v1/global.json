@@ -12,6 +12,23 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "DNSConfig": {
+      "properties": {
+        "upstreams": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "minItems": 1,
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "upstreams"
+      ]
+    },
     "Defaults": {
       "properties": {
         "cpus": {
@@ -65,6 +82,10 @@
     "defaults": {
       "$ref": "#/$defs/Defaults",
       "x-sbxr-apply": "mixed"
+    },
+    "dns": {
+      "$ref": "#/$defs/DNSConfig",
+      "x-sbxr-apply": "live"
     }
   },
   "additionalProperties": false,

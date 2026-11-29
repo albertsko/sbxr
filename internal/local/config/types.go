@@ -59,11 +59,15 @@ type PortRange string
 // EgressRule is a domain, wildcard domain, IP address, or CIDR prefix.
 type EgressRule string
 
+// DNSUpstream is one IP:port resolver endpoint.
+type DNSUpstream string
+
 // GlobalConfig is the typed representation of config.yaml.
 type GlobalConfig struct {
-	Version     Version   `yaml:"version" jsonschema:"required,enum=1" jsonschema_extras:"x-sbxr-apply=control"`
-	DefaultHost *HostName `yaml:"default_host,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
-	Defaults    *Defaults `yaml:"defaults,omitempty" jsonschema_extras:"x-sbxr-apply=mixed"`
+	Version     Version    `yaml:"version" jsonschema:"required,enum=1" jsonschema_extras:"x-sbxr-apply=control"`
+	DefaultHost *HostName  `yaml:"default_host,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+	Defaults    *Defaults  `yaml:"defaults,omitempty" jsonschema_extras:"x-sbxr-apply=mixed"`
+	DNS         *DNSConfig `yaml:"dns,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
 }
 
 // Defaults contains values inherited by host VM files.
@@ -109,6 +113,11 @@ type Share struct {
 type EgressPolicy struct {
 	Allow []EgressRule `yaml:"allow,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
 	Deny  []EgressRule `yaml:"deny,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+}
+
+// DNSConfig overrides the physical host's DNS configuration for every host VM.
+type DNSConfig struct {
+	Upstreams []DNSUpstream `yaml:"upstreams" jsonschema:"required,minItems=1" jsonschema_extras:"x-sbxr-apply=live"`
 }
 
 // PortPolicy controls physical-host loopback listeners.
