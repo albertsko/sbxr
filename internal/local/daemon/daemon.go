@@ -67,12 +67,13 @@ type Daemon struct {
 	dns            *dnsUpstreams
 	upstreamRoots  *x509.CertPool
 
-	mu       sync.Mutex
-	hosts    map[string]*host
-	networks map[*networkRuntime]struct{}
-	serving  bool
-	stopping bool
-	stop     chan struct{}
+	hostInitMu sync.Mutex
+	mu         sync.Mutex
+	hosts      map[string]*host
+	networks   map[*networkRuntime]struct{}
+	serving    bool
+	stopping   bool
+	stop       chan struct{}
 }
 
 // New validates options and returns a daemon that has not started serving.
@@ -151,6 +152,7 @@ func New(opts Options) (*Daemon, error) {
 		audit:          nil,
 		dns:            newDNSUpstreams(),
 		upstreamRoots:  upstreamRoots,
+		hostInitMu:     sync.Mutex{},
 		mu:             sync.Mutex{},
 		hosts:          make(map[string]*host),
 		networks:       make(map[*networkRuntime]struct{}),
@@ -415,6 +417,14 @@ func (daemon *Daemon) host(name string) (*host, bool) {
 }
 
 func (daemon *Daemon) ensureHost(ctx context.Context, name string) (*host, error) {
+	daemon.hostInitMu.Lock()
+	defer daemon.hostInitMu.Unlock()
+
+	return daemon.ensureHostLocked(ctx, name)
+}
+
+// ensureHostLocked requires hostInitMu so recovery cannot race fresh CA provisioning.
+func (daemon *Daemon) ensureHostLocked(ctx context.Context, name string) (*host, error) {
 	daemon.mu.Lock()
 	if actor, ok := daemon.hosts[name]; ok {
 		daemon.mu.Unlock()

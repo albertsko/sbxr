@@ -196,6 +196,10 @@ func (daemon *Daemon) loadEffective(
 }
 
 func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCreateResult, error) {
+	// Keep pending CA state private from supervisor recovery until creation or rollback finishes.
+	daemon.hostInitMu.Lock()
+	defer daemon.hostInitMu.Unlock()
+
 	hostName, err := config.ParseHostName(name)
 	if err != nil {
 		return api.HostCreateResult{}, fmt.Errorf("parse host VM name %q: %w", name, err)
@@ -332,7 +336,7 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		return api.HostCreateResult{}, fmt.Errorf("complete host VM CA provision transition: %w", err)
 	}
 
-	actor, err := daemon.ensureHost(ctx, name)
+	actor, err := daemon.ensureHostLocked(ctx, name)
 	if err != nil {
 		_ = cleanupProvisionedCA(context.WithoutCancel(ctx), hostPaths, hostID)
 		_ = daemon.vms.Remove(ctx, name)
