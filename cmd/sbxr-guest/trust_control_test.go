@@ -1,17 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/guest/dockerproxy"
 	"github.com/albertsko/sbxr/internal/guest/dockerproxy/trust"
+	"github.com/albertsko/sbxr/internal/guest/hostclient"
 	"github.com/albertsko/sbxr/internal/host/roots"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
@@ -24,6 +28,49 @@ func TestServeErrorPreservesFailureDuringCancellation(t *testing.T) {
 
 	if !errors.Is(err, serveFailure) {
 		t.Fatalf("serve error = %v, want %v", err, serveFailure)
+	}
+}
+
+func TestTrustFetchFailureLogsStaticCause(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "transport",
+			err:  errors.New("dial failed"),
+			want: "physical-host trust service is unreachable; container creation remains fail closed",
+		},
+		{
+			name: "unavailable",
+			err: &hostclient.RemoteError{
+				Code:    "unavailable",
+				Message: "not ready",
+			},
+			want: "public trust snapshot is unavailable; container creation remains fail closed",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			var logs bytes.Buffer
+
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			logTrustFetchFailure(t.Context(), logger, test.err, false)
+
+			if !strings.Contains(logs.String(), test.want) {
+				t.Fatalf("trust warning = %q, want static message %q", logs.String(), test.want)
+			}
+
+			if strings.Contains(logs.String(), test.err.Error()) {
+				t.Fatalf("trust warning exposed dynamic error %q", test.err)
+			}
+		})
 	}
 }
 

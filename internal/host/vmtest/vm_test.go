@@ -22,14 +22,17 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/hostapi"
+	"github.com/albertsko/sbxr/internal/host/roots"
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
 const (
-	bootTimeout     = 8 * time.Minute
-	commandTimeout  = 8 * time.Minute
-	dataInitCmdline = "sbxr.data_init=blank"
+	bootTimeout        = 8 * time.Minute
+	commandTimeout     = 8 * time.Minute
+	trustRecoveryBound = 30 * time.Second
+	dataInitCmdline    = "sbxr.data_init=blank"
 )
 
 func TestDockerOnBoot(t *testing.T) { //nolint:paralleltest // One VM test owns the host virtualization resources.
@@ -139,6 +142,10 @@ type runningVM struct {
 func bootAndInspect(t *testing.T, env testEnvironment, opts vmOptions) bootInspection {
 	t.Helper()
 
+	if opts.hostSocket == "" {
+		opts.hostSocket = filepath.Join(shortVMTempDir(t), guestapi.HostSocketName)
+	}
+
 	vm := startVM(t, env, opts)
 	info := waitForGuest(t, vm)
 	assertGuestInfo(t, info)
@@ -150,6 +157,8 @@ test "$(ps -p 1 -o comm= | tr -d ' ')" = systemd
 test "$(findmnt -n -o FSTYPE /etc)" = overlay
 test "$(findmnt -n -o FSTYPE /var)" = overlay
 docker info --format '{{json .ServerVersion}}'
+docker version --format '{{json .Server.Version}}' >/dev/null
+docker ps --format '{{.ID}}' >/dev/null
 	`)
 	t.Logf("%s boot to docker info: %s", opts.name, time.Since(vm.started).Round(time.Millisecond))
 
@@ -157,7 +166,7 @@ docker info --format '{{json .ServerVersion}}'
 		t.Fatal("docker info returned no server version")
 	}
 
-	docker := requireGuestCommand(t, vm, `
+	requireGuestCommand(t, vm, `
 set -eu
 rm -rf /tmp/sbxr-docker-build
 mkdir /tmp/sbxr-docker-build
@@ -169,9 +178,51 @@ ENTRYPOINT ["/probe"]
 CMD ["payload"]
 EOF
 docker build --network=none --tag sbxr-vm-probe:gate /tmp/sbxr-docker-build
-test "$(docker run --rm --network=none --read-only sbxr-vm-probe:gate)" = SBXR_DOCKER_RUN_OK
+`)
+
+	denied := runGuestCommand(t, vm, "docker create --network=none --read-only sbxr-vm-probe:gate")
+	if denied.err != nil {
+		t.Fatalf("run denied Docker create: %v; output:\n%s", denied.err, denied.output)
+	}
+
+	if denied.status == 0 || !strings.Contains(denied.output, "trust snapshot is unavailable") {
+		t.Fatalf("Docker create without public trust = status %d, output %q; want static trust-unavailable denial",
+			denied.status, denied.output)
+	}
+
+	stopTrustHost := startTrustVMHost(t, opts.hostSocket)
+
+	recoveryStarted := time.Now()
+
+	docker := requireGuestCommand(t, vm, `
+set -eu
+attempts=0
+while ! container_id="$(docker create --network=none --read-only sbxr-vm-probe:gate 2>&1)"; do
+	case "$container_id" in
+	*"trust snapshot is unavailable"*) ;;
+	*)
+		printf '%s\n' "$container_id" >&2
+		exit 1
+		;;
+	esac
+	attempts=$((attempts + 1))
+	if test "$attempts" -ge 300; then
+		printf '%s\n' "$container_id" >&2
+		exit 1
+	fi
+	sleep 0.1
+done
+test -n "$container_id"
+test "$(docker start --attach "$container_id")" = SBXR_DOCKER_RUN_OK
+printf '%s\n' "$container_id" >/tmp/sbxr-vm-probe-container
 printf 'SBXR_MACHINE_ID=%s\n' "$(cat /etc/machine-id)"
 `)
+	if elapsed := time.Since(recoveryStarted); elapsed > trustRecoveryBound {
+		t.Fatalf("public trust recovery took %s, want at most %s", elapsed.Round(time.Millisecond), trustRecoveryBound)
+	}
+
+	stopTrustHost()
+	requireGuestCommand(t, vm, `docker rm "$(cat /tmp/sbxr-vm-probe-container)" >/dev/null`)
 
 	machineID := extractMachineID(t, docker)
 
@@ -203,6 +254,75 @@ printf 'SBXR_MACHINE_ID=%s\n' "$(cat /etc/machine-id)"
 		info:      info,
 		machineID: machineID,
 	}
+}
+
+type trustVMHostPublisher struct{}
+
+func (trustVMHostPublisher) Admit(
+	context.Context,
+	string,
+	[]guestapi.PortRequest,
+) ([]guestapi.AdmittedPort, error) {
+	return nil, errors.New("unexpected published-port admission")
+}
+
+func (trustVMHostPublisher) Commit(string, string) error {
+	return errors.New("unexpected published-port commit")
+}
+
+func (trustVMHostPublisher) Abort(string) {}
+
+func (trustVMHostPublisher) Release(string) {}
+
+func (trustVMHostPublisher) Reconcile([]string) {}
+
+func startTrustVMHost(t *testing.T, socketPath string) func() {
+	t.Helper()
+
+	server, err := hostapi.New(hostapi.Options{
+		SocketPath: socketPath,
+		Publisher:  trustVMHostPublisher{},
+		TrustSnapshot: func(context.Context) (guestapi.TrustSnapshot, error) {
+			return guestapi.TrustSnapshot{
+				Generation: 1,
+				CAPEM:      roots.PEM(),
+				Inject:     false,
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	go func() {
+		done <- server.Serve(ctx)
+	}()
+
+	stopped := false
+	stop := func() {
+		if stopped {
+			return
+		}
+
+		stopped = true
+
+		cancel()
+
+		if err := server.Close(); err != nil {
+			t.Error(err)
+		}
+
+		if err := <-done; err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Error(err)
+		}
+	}
+
+	t.Cleanup(stop)
+
+	return stop
 }
 
 func loadEnvironment(t *testing.T) testEnvironment {
@@ -350,11 +470,18 @@ func waitForGuest(t *testing.T, vm *runningVM) guestapi.InfoResponse {
 
 		if strings.Contains(string(console), "SBXR_SYSTEMD_READY") {
 			info, err := vm.client.Info(ctx)
-			if err == nil && info.SystemdState != "initializing" && info.SystemdState != "starting" {
+			if err == nil &&
+				info.SystemdState != "initializing" &&
+				info.SystemdState != "starting" &&
+				info.DockerReady {
 				return info
 			}
 
-			lastErr = err
+			if err != nil {
+				lastErr = err
+			} else {
+				lastErr = errors.New("guest Info reported Docker is not ready")
+			}
 		}
 
 		select {

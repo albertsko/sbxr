@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/guest/agent"
 	"github.com/albertsko/sbxr/internal/guest/dockerproxy"
@@ -26,6 +27,8 @@ const (
 	dockerGroup      = "docker"
 	trustStateDir    = "/var/lib/sbxr/container-trust"
 	trustControlPath = "/run/sbxr/trust-control.sock"
+	trustRetryStart  = 100 * time.Millisecond
+	trustRetryMax    = 5 * time.Second
 )
 
 func main() {
@@ -99,20 +102,29 @@ func runProxy(ctx context.Context, logger *slog.Logger) error {
 		MaxCreateBody: 0,
 	}
 
+	retryTrust := false
+
 	snapshot, snapshotErr := host.TrustSnapshot(ctx)
-	if snapshotErr == nil {
-		if _, err := manager.Update(ctx, trust.Snapshot{
-			Generation: snapshot.Generation,
-			CAPEM:      snapshot.CAPEM,
-			Inject:     snapshot.Inject,
-		}); err != nil {
+	if snapshotErr != nil {
+		hasSnapshot := manager.HasSnapshot()
+
+		logTrustFetchFailure(ctx, logger, snapshotErr, hasSnapshot)
+
+		retryTrust = !hasSnapshot
+	} else {
+		err := applyTrustSnapshot(ctx, manager, snapshot)
+		if errors.Is(err, trust.ErrStaleSnapshot) {
+			hasSnapshot := manager.HasSnapshot()
+			if hasSnapshot {
+				logger.WarnContext(ctx, "ignored public trust snapshot older than active guest trust")
+			} else {
+				logger.WarnContext(ctx, "public trust snapshot is older than durable guest state; container creation remains fail closed")
+			}
+
+			retryTrust = !hasSnapshot
+		} else if err != nil {
 			return fmt.Errorf("publish initial container trust: %w", err)
 		}
-	} else if remote, ok := errors.AsType[*hostclient.RemoteError](snapshotErr); ok &&
-		remote.Code == "unavailable" {
-		logger.WarnContext(ctx, "public trust is unavailable; container creation remains fail closed")
-	} else {
-		return fmt.Errorf("fetch public trust snapshot: %w", snapshotErr)
 	}
 
 	proxy, err := dockerproxy.NewWithTrust(proxyOptions, manager)
@@ -141,7 +153,9 @@ func runProxy(ctx context.Context, logger *slog.Logger) error {
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	results := make(chan error, 2)
+	results := make(chan error, 3)
+	resultCount := 2
+
 	go func() {
 		results <- proxy.Serve(serveCtx, unixListener, vsockListener)
 	}()
@@ -149,16 +163,148 @@ func runProxy(ctx context.Context, logger *slog.Logger) error {
 		results <- serveTrustControl(serveCtx, trustListener, manager)
 	}()
 
-	firstErr := <-results
+	if retryTrust {
+		resultCount++
+
+		go func() {
+			err := retryTrustSnapshot(serveCtx, logger, host, manager)
+			if err == nil {
+				<-serveCtx.Done()
+				err = serveCtx.Err()
+			}
+
+			results <- err
+		}()
+	}
+
+	resultErr := serveError(<-results)
 
 	cancel()
 
-	secondErr := <-results
-	if err := errors.Join(serveError(firstErr), serveError(secondErr)); err != nil {
-		return fmt.Errorf("serve Docker API proxy: %w", err)
+	for range resultCount - 1 {
+		resultErr = errors.Join(resultErr, serveError(<-results))
+	}
+
+	if resultErr != nil {
+		return fmt.Errorf("serve Docker API proxy: %w", resultErr)
 	}
 
 	return nil
+}
+
+func retryTrustSnapshot(
+	ctx context.Context,
+	logger *slog.Logger,
+	host *hostclient.Client,
+	manager *trust.Manager,
+) error {
+	backoff := trustRetryStart
+
+	for {
+		if manager.HasSnapshot() {
+			return nil
+		}
+
+		timer := time.NewTimer(backoff)
+
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+
+			return fmt.Errorf("wait to retry public trust snapshot: %w", ctx.Err())
+		case <-timer.C:
+		}
+
+		snapshot, err := host.TrustSnapshot(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("fetch retried public trust snapshot: %w", ctx.Err())
+			}
+
+			logTrustFetchFailure(ctx, logger, err, manager.HasSnapshot())
+
+			backoff = min(backoff*2, trustRetryMax)
+
+			continue
+		}
+
+		err = applyTrustSnapshot(ctx, manager, snapshot)
+		if err == nil {
+			return nil
+		}
+
+		if errors.Is(err, trust.ErrStaleSnapshot) {
+			if manager.HasSnapshot() {
+				return nil
+			}
+
+			logger.WarnContext(ctx, "public trust snapshot is older than guest state; container creation remains fail closed")
+
+			backoff = min(backoff*2, trustRetryMax)
+
+			continue
+		}
+
+		return fmt.Errorf("publish recovered container trust: %w", err)
+	}
+}
+
+func applyTrustSnapshot(
+	ctx context.Context,
+	manager *trust.Manager,
+	snapshot guestapi.TrustSnapshot,
+) error {
+	_, err := manager.Update(ctx, trust.Snapshot{
+		Generation: snapshot.Generation,
+		CAPEM:      snapshot.CAPEM,
+		Inject:     snapshot.Inject,
+	})
+	if err != nil {
+		return fmt.Errorf("update container trust: %w", err)
+	}
+
+	return nil
+}
+
+func logTrustFetchFailure(
+	ctx context.Context,
+	logger *slog.Logger,
+	err error,
+	hasSnapshot bool,
+) {
+	if remote, ok := errors.AsType[*hostclient.RemoteError](err); ok {
+		if remote.Code == "unavailable" {
+			if hasSnapshot {
+				logger.WarnContext(ctx, "public trust snapshot is unavailable; retaining active guest trust")
+
+				return
+			}
+
+			logger.WarnContext(ctx, "public trust snapshot is unavailable; container creation remains fail closed")
+
+			return
+		}
+
+		if hasSnapshot {
+			logger.WarnContext(ctx, "physical-host trust service rejected the snapshot request; retaining active guest trust")
+
+			return
+		}
+
+		logger.WarnContext(ctx, "physical-host trust service rejected the snapshot request; container creation remains fail closed")
+
+		return
+	}
+
+	if hasSnapshot {
+		logger.WarnContext(ctx, "physical-host trust service is unreachable; retaining active guest trust")
+
+		return
+	}
+
+	logger.WarnContext(ctx, "physical-host trust service is unreachable; container creation remains fail closed")
 }
 
 func serveError(err error) error {

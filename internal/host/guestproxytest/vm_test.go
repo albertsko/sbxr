@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/roots"
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
@@ -997,10 +998,15 @@ func (server *testHostAPI) dispatch(ctx context.Context, request guestapi.Reques
 		server.release(params)
 
 		return guestapi.PortsReleaseResponse{}, nil
+	case guestapi.MethodTrustSnapshot:
+		return guestapi.TrustSnapshot{
+			Generation: 1,
+			CAPEM:      roots.PEM(),
+			Inject:     false,
+		}, nil
 	case guestapi.MethodPing,
 		guestapi.MethodInfo,
 		guestapi.MethodShutdown,
-		guestapi.MethodTrustSnapshot,
 		guestapi.MethodTrustUpdate,
 		guestapi.MethodTrustReport:
 		return nil, fmt.Errorf("unexpected agent method %q", request.Method)

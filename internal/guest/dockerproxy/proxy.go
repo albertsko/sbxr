@@ -420,19 +420,25 @@ func (proxy *Proxy) serveDelete(
 	cleanupCtx, cancel := detachedTimeout(request.Context())
 	defer cancel()
 
-	err = proxy.hostClient.Release(cleanupCtx, guestapi.PortsReleaseRequest{
+	if err := proxy.hostClient.Release(cleanupCtx, guestapi.PortsReleaseRequest{
 		ContainerID: containerID,
-	})
-	if proxy.trust != nil {
-		err = errors.Join(err, proxy.trust.Remove(cleanupCtx, containerID))
+	}); err != nil {
+		proxy.logger.WarnContext(
+			cleanupCtx,
+			"release published ports after container deletion",
+			logKeyError,
+			err,
+		)
 	}
 
-	if err != nil {
-		_ = response.Body.Close()
+	if proxy.trust != nil {
+		if err := proxy.trust.Remove(cleanupCtx, containerID); err != nil {
+			_ = response.Body.Close()
 
-		writeDockerError(writer, http.StatusBadGateway, "release published ports: "+err.Error())
+			writeDockerError(writer, http.StatusBadGateway, "remove container trust: "+err.Error())
 
-		return
+			return
+		}
 	}
 
 	proxy.copyResponse(writer, request, response)

@@ -31,6 +31,9 @@ var imageRootCandidates = []string{
 	"/etc/ssl/cert.pem",
 }
 
+// ErrStaleSnapshot reports a trust generation older than the manager's durable state.
+var ErrStaleSnapshot = errors.New("trust snapshot generation is stale")
+
 // Snapshot is one public CA generation and its effective default injection preference.
 type Snapshot struct {
 	Generation uint64
@@ -171,7 +174,7 @@ func (manager *Manager) Update(ctx context.Context, snapshot Snapshot) ([]string
 	}
 
 	if snapshot.Generation < manager.generation {
-		return nil, errors.New("trust snapshot generation is stale")
+		return nil, ErrStaleSnapshot
 	}
 
 	if snapshot.Generation == manager.generation && manager.caHash != "" && hash != manager.caHash {
@@ -215,6 +218,14 @@ func (manager *Manager) Update(ctx context.Context, snapshot Snapshot) ([]string
 	slices.Sort(affected)
 
 	return affected, nil
+}
+
+// HasSnapshot reports whether container creation has an active trust snapshot.
+func (manager *Manager) HasSnapshot() bool {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+
+	return !manager.closed && manager.hasSnapshot
 }
 
 // Prepare rewrites one ContainerCreate request and prepares its public bundle.

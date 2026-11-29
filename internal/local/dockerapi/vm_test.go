@@ -23,6 +23,7 @@ import (
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/host/hostapi"
+	"github.com/albertsko/sbxr/internal/host/roots"
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/local/dockerctx"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
@@ -451,6 +452,13 @@ func startDockerVM(t *testing.T, environment vmEnvironment, workDir string) *doc
 	hostServer, err := hostapi.New(hostapi.Options{
 		SocketPath: hostSocket,
 		Publisher:  dockerVMHostPublisher{},
+		TrustSnapshot: func(context.Context) (guestapi.TrustSnapshot, error) {
+			return guestapi.TrustSnapshot{
+				Generation: 1,
+				CAPEM:      roots.PEM(),
+				Inject:     false,
+			}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -83,6 +83,9 @@ cat >"$guest_root/usr/libexec/sbxr/vm-ready" <<'EOF'
 #!/bin/sh
 set -eu
 
+until docker info >/dev/null 2>&1; do
+	sleep 0.1
+done
 echo SBXR_SYSTEMD_READY >/dev/hvc0
 EOF
 chmod 0755 "$guest_root/usr/libexec/sbxr/vm-ready"
