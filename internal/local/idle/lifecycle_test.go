@@ -286,6 +286,14 @@ func TestLifecycleFencePersistenceAndStopFailure(t *testing.T) {
 		t.Fatalf("persist result = %s/%+v, want commit/%+v", commit.Effect, commit.Fence, fence)
 	}
 
+	duplicate := applyLifecycle(t, commit.State, lifecycleInput(idle.EventStopIntentPersisted, start.Add(2650*time.Millisecond), func(input *idle.LifecycleInput) {
+		input.TransitionID = fence.TransitionID
+		input.Succeeded = true
+	}))
+	if duplicate.Effect != idle.EffectNone {
+		t.Fatalf("duplicate persistence effect = %s, want none", duplicate.Effect)
+	}
+
 	failed := applyLifecycle(t, commit.State, lifecycleInput(idle.EventStopFinished, start.Add(2700*time.Millisecond), func(input *idle.LifecycleInput) {
 		input.TransitionID = fence.TransitionID
 		input.Succeeded = false
@@ -445,7 +453,8 @@ func TestLifecycleRejectsInvalidInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := idle.Transition(state, lifecycleInput(idle.Event(255), time.Now(), nil)); !errors.Is(err, idle.ErrInvalidEvent) {
+	at := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	if _, err := idle.Transition(state, lifecycleInput(idle.Event(255), at, nil)); !errors.Is(err, idle.ErrInvalidEvent) {
 		t.Fatalf("invalid event error = %v, want invalid event", err)
 	}
 

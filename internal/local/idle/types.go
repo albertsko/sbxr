@@ -168,6 +168,12 @@ type ActivityCounts struct {
 	HostRPC                uint32 `json:"host_rpc"`
 }
 
+// Activity is one nonzero activity kind and count.
+type Activity struct {
+	Kind  Kind   `json:"kind"`
+	Count uint32 `json:"count"`
+}
+
 // AdmissionSnapshot is one coherent host activity and admission-lock snapshot.
 type AdmissionSnapshot struct {
 	RuntimeEpoch RuntimeEpoch

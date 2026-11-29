@@ -91,7 +91,7 @@ func (tracker *Tracker) SetComplete(runtime RuntimeEpoch, complete bool, reason 
 		return true
 	}
 
-	if reason == ReasonNone {
+	if reason == ReasonNone || !reason.IsAReason() {
 		reason = ReasonHostIncomplete
 	}
 

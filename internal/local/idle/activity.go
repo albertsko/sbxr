@@ -1,5 +1,22 @@
 package idle
 
+var sortedKinds = [...]Kind{
+	KindAttach,
+	KindBuildKitSessions,
+	KindBuilds,
+	KindContainers,
+	KindDNSQueries,
+	KindDockerConnections,
+	KindEgressTCP,
+	KindEgressUDP,
+	KindExec,
+	KindGuestDockerConnections,
+	KindHostRPC,
+	KindHostShell,
+	KindPublishedTCP,
+	KindPublishedUDP,
+}
+
 // Count returns the count for kind and reports whether kind is valid.
 func (counts ActivityCounts) Count(kind Kind) (uint32, bool) {
 	count := activityCountPointer(&counts, kind)
@@ -34,6 +51,25 @@ func (counts ActivityCounts) Total() uint64 {
 		uint64(counts.DNSQueries) +
 		uint64(counts.HostShell) +
 		uint64(counts.HostRPC)
+}
+
+// Nonzero returns activity in stable lexical kind order.
+func (counts ActivityCounts) Nonzero() []Activity {
+	activity := make([]Activity, 0, len(sortedKinds))
+
+	for _, kind := range sortedKinds {
+		count, _ := counts.Count(kind)
+		if count == 0 {
+			continue
+		}
+
+		activity = append(activity, Activity{
+			Kind:  kind,
+			Count: count,
+		})
+	}
+
+	return activity
 }
 
 func activityCountPointer(counts *ActivityCounts, kind Kind) *uint32 {

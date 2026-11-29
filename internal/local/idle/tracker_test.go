@@ -2,6 +2,7 @@ package idle_test
 
 import (
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -241,6 +242,20 @@ func TestActivityCounts(t *testing.T) {
 
 	if count, ok := counts.Count(idle.Kind(255)); ok || count != 0 {
 		t.Fatalf("Count(invalid) = %d, %t, want 0, false", count, ok)
+	}
+
+	activity := counts.Nonzero()
+	if len(activity) != len(idle.KindValues()) {
+		t.Fatalf("Nonzero() length = %d, want %d", len(activity), len(idle.KindValues()))
+	}
+
+	kinds := make([]string, 0, len(activity))
+	for _, item := range activity {
+		kinds = append(kinds, item.Kind.String())
+	}
+
+	if !slices.IsSorted(kinds) {
+		t.Fatalf("Nonzero() kinds = %v, want lexical order", kinds)
 	}
 }
 

@@ -150,7 +150,7 @@ func runtimeReady(state LifecycleState, input LifecycleInput) (LifecycleResult, 
 	state.Suspended = false
 	clearProof(&state)
 
-	if state.Host.RuntimeEpoch != input.RuntimeEpoch {
+	if state.Host.RuntimeEpoch != input.RuntimeEpoch || !state.Host.Reason.IsAReason() {
 		state.Host = AdmissionSnapshot{
 			RuntimeEpoch: input.RuntimeEpoch,
 			Sequence:     0,
@@ -415,7 +415,7 @@ func fencePrepared(state LifecycleState, input LifecycleInput) LifecycleResult {
 		state.Phase = PhaseUnknown
 
 		state.Reason = input.Reason
-		if state.Reason == ReasonNone {
+		if state.Reason == ReasonNone || !state.Reason.IsAReason() {
 			state.Reason = ReasonFenceRejected
 		}
 
@@ -448,11 +448,14 @@ func fencePrepared(state LifecycleState, input LifecycleInput) LifecycleResult {
 func stopIntentPersisted(state LifecycleState, input LifecycleInput) LifecycleResult {
 	if state.Lifecycle != LifecycleStopping ||
 		input.TransitionID == 0 ||
-		input.TransitionID != state.Fence.TransitionID {
+		input.TransitionID != state.Fence.TransitionID ||
+		input.TransitionID != state.Candidate.TransitionID {
 		return result(state, EffectNone)
 	}
 
 	if input.Succeeded {
+		state.Candidate = PrepareRequest{}
+
 		return LifecycleResult{
 			State:   state,
 			Effect:  EffectCommitIdleStop,
@@ -514,6 +517,14 @@ func wakeStarted(state LifecycleState, input LifecycleInput) LifecycleResult {
 		return result(state, EffectNone)
 	}
 
+	input.Attempt.Outcome = AttemptOutcomeNone
+	input.Attempt.Reason = ReasonNone
+
+	input.Attempt.FinishedAt = time.Time{}
+	if input.Attempt.StartedAt.IsZero() {
+		input.Attempt.StartedAt = input.At
+	}
+
 	state.Lifecycle = LifecycleWaking
 	state.Phase = PhaseOff
 	state.Reason = ReasonNone
@@ -529,6 +540,8 @@ func wakeFinished(state LifecycleState, input LifecycleInput) LifecycleResult {
 		input.Attempt.TransitionID != state.TransitionID {
 		return result(state, EffectNone)
 	}
+
+	input.Attempt = normalizeAttemptResult(input.Attempt)
 
 	state.LastWake = input.Attempt
 	if input.Attempt.Outcome != AttemptOutcomeReady || input.RuntimeEpoch == 0 {
@@ -738,6 +751,27 @@ func wakeReason(attempt AttemptResult) Reason {
 	}
 
 	return ReasonWakeFailed
+}
+
+func normalizeAttemptResult(attempt AttemptResult) AttemptResult {
+	if !attempt.Outcome.IsAAttemptOutcome() || attempt.Outcome == AttemptOutcomeNone {
+		attempt.Outcome = AttemptOutcomeFailed
+		attempt.Reason = ReasonWakeFailed
+
+		return attempt
+	}
+
+	if attempt.Outcome == AttemptOutcomeReady {
+		attempt.Reason = ReasonNone
+
+		return attempt
+	}
+
+	if !attempt.Reason.IsAReason() || attempt.Reason == ReasonNone {
+		attempt.Reason = wakeReason(attempt)
+	}
+
+	return attempt
 }
 
 func addActivityCounts(left, right ActivityCounts) (ActivityCounts, bool) {
