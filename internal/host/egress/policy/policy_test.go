@@ -18,6 +18,7 @@ func TestFlowPrecedenceMatrix(t *testing.T) {
 		allow      []string
 		deny       []string
 		fixed      bool
+		source     string
 		want       Verdict
 		wantReason Reason
 		wantRule   string
@@ -35,7 +36,8 @@ func TestFlowPrecedenceMatrix(t *testing.T) {
 		{name: "default deny for verified name", proto: ProtoTCP, dst: testAddrPort, names: []string{testOtherName}, want: VerdictDeny, wantReason: ReasonDefaultDeny},
 
 		// E3: only verified, unambiguous names can authorize a TCP flow.
-		{name: "domain allow needs verified name", proto: ProtoTCP, dst: testAddrPort, allow: []string{testGoodName}, want: VerdictDeny, wantReason: ReasonUnclassified},
+		{name: "domain allow does not match nameless flow", proto: ProtoTCP, dst: testAddrPort, allow: []string{testGoodName}, want: VerdictDeny, wantReason: ReasonDefaultDeny},
+		{name: "visible unbound name is unclassified", proto: ProtoTCP, dst: testAddrPort, source: "sni", allow: []string{testGoodName}, want: VerdictDeny, wantReason: ReasonUnclassified},
 		{name: "invalid verified name is unclassified", proto: ProtoTCP, dst: testAddrPort, names: []string{testInvalidName}, allow: []string{"192.0.2.2"}, want: VerdictDeny, wantReason: ReasonUnclassified},
 		{name: "different bound-name verdicts are unclassified", proto: ProtoTCP, dst: testAddrPort, names: []string{testGoodName, testOtherName}, allow: []string{testGoodName}, want: VerdictDeny, wantReason: ReasonUnclassified},
 		{name: "IP allow can authorize ambiguous names", proto: ProtoTCP, dst: testAddrPort, names: []string{testGoodName, testOtherName}, allow: []string{testGoodName, testIPv4}, want: VerdictAllow, wantReason: ReasonAllowRule, wantRule: testIPv4},
@@ -50,7 +52,7 @@ func TestFlowPrecedenceMatrix(t *testing.T) {
 		{name: "UDP denied name among bindings beats CIDR allow", proto: ProtoUDP, dst: testAddrPort, names: []string{testGoodName, testBlockedName}, allow: []string{testIPv4Prefix}, deny: []string{testBlockedName}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testBlockedName},
 		{name: "UDP domain allow alone suggests TCP", proto: ProtoUDP, dst: testAddrPort, names: []string{testGoodName}, allow: []string{testGoodName}, want: VerdictDeny, wantReason: ReasonUDPDomainOnly},
 		{name: "UDP ambiguous names remain unclassified", proto: ProtoUDP, dst: testAddrPort, names: []string{testGoodName, testOtherName}, allow: []string{testGoodName}, want: VerdictDeny, wantReason: ReasonUnclassified},
-		{name: "UDP without a name is unclassified", proto: ProtoUDP, dst: testAddrPort, want: VerdictDeny, wantReason: ReasonUnclassified},
+		{name: "UDP without a name defaults deny", proto: ProtoUDP, dst: testAddrPort, want: VerdictDeny, wantReason: ReasonDefaultDeny},
 		{name: "UDP verified unmatched name defaults deny", proto: ProtoUDP, dst: testAddrPort, names: []string{testOtherName}, want: VerdictDeny, wantReason: ReasonDefaultDeny},
 
 		// Address normalization closes IPv4-mapped IPv6 bypasses.
@@ -82,7 +84,17 @@ func TestFlowPrecedenceMatrix(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got := compiled.Flow(Flow{Proto: tt.proto, Dst: dst, Names: tt.names, NameSource: "dns"})
+			source := tt.source
+			if source == "" && len(tt.names) != 0 {
+				source = "dns"
+			}
+
+			got := compiled.Flow(Flow{
+				Proto:      tt.proto,
+				Dst:        dst,
+				Names:      tt.names,
+				NameSource: source,
+			})
 
 			want := Decision{Verdict: tt.want, Reason: tt.wantReason, Rule: tt.wantRule, Generation: generation}
 			if got != want {

@@ -141,6 +141,12 @@ func (p *Policy) Flow(flow Flow) Decision {
 	}
 
 	names, unclassified := normalizeFlowNames(flow.Names)
+	if len(flow.Names) == 0 &&
+		flow.NameSource != "" &&
+		flow.NameSource != "none" {
+		unclassified = true
+	}
+
 	switch flow.Proto {
 	case ProtoTCP:
 		return p.tcpFlow(dst.Addr(), names, unclassified)
@@ -249,7 +255,7 @@ func normalizeAddrPort(dst netip.AddrPort) netip.AddrPort {
 
 func normalizeFlowNames(names []string) ([]string, bool) {
 	if len(names) == 0 {
-		return nil, true
+		return nil, false
 	}
 
 	normalized := make([]string, 0, len(names))

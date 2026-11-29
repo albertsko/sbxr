@@ -199,6 +199,32 @@ func TestJSONRPCEgressLifecycle(t *testing.T) {
 		t.Fatalf("Egress.AllowLast result = %+v", allowLast)
 	}
 
+	const deniedIP = "198.51.100.44"
+
+	service.appendAudit(testAuditEvent(
+		deniedIP+":443",
+		"",
+		auditNameSourceNone,
+		policy.ReasonDefaultDeny.String(),
+	))
+
+	var allowLastIP api.EgressAllowLastResult
+	callRPC(
+		t,
+		service.SocketPath(),
+		11,
+		api.MethodEgressAllowLast,
+		api.EgressAllowLastRequest{
+			Host:   testHostName,
+			DryRun: true,
+		},
+		&allowLastIP,
+	)
+
+	if allowLastIP.Rule != deniedIP || !allowLastIP.Changed || allowLastIP.Diff == "" {
+		t.Fatalf("Egress.AllowLast direct-IP result = %+v", allowLastIP)
+	}
+
 	service.appendAudit(testAuditEvent(
 		"127.0.0.1:443",
 		"",
@@ -209,7 +235,7 @@ func TestJSONRPCEgressLifecycle(t *testing.T) {
 	rpcErr := callRPCError(
 		t,
 		service.SocketPath(),
-		11,
+		12,
 		api.MethodEgressAllowLast,
 		api.EgressAllowLastRequest{
 			Host:   testHostName,
@@ -224,7 +250,7 @@ func TestJSONRPCEgressLifecycle(t *testing.T) {
 	callRPC(
 		t,
 		service.SocketPath(),
-		12,
+		13,
 		api.MethodEgressRemove,
 		api.EgressRemoveRequest{
 			Host:   testHostName,
@@ -242,7 +268,7 @@ func TestJSONRPCEgressLifecycle(t *testing.T) {
 	callRPC(
 		t,
 		service.SocketPath(),
-		13,
+		14,
 		api.MethodHostRemove,
 		api.HostRemoveRequest{Name: testHostName},
 		&removeHost,
