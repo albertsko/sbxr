@@ -50,7 +50,7 @@ func (b *bindingState) serveTCP(relay *tcpRelay) {
 	}()
 
 	dialCtx, cancel := context.WithTimeout(b.ctx, b.publisher.guestDialTimeout)
-	guest, err := b.publisher.dialGuest(dialCtx, "tcp", b.containerPort)
+	guest, err := b.publisher.dialGuest(dialCtx, "tcp", b.hostPort)
 
 	cancel()
 
@@ -164,7 +164,7 @@ func (b *bindingState) sessionFor(
 	b.mu.Unlock()
 
 	dialCtx, cancel := context.WithTimeout(b.ctx, b.publisher.guestDialTimeout)
-	guest, err := b.publisher.dialGuest(dialCtx, "udp", b.containerPort)
+	guest, err := b.publisher.dialGuest(dialCtx, "udp", b.hostPort)
 
 	cancel()
 

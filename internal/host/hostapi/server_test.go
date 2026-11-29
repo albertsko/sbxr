@@ -317,7 +317,7 @@ func newPublisher(t *testing.T, tcpAddress string) *publish.Publisher {
 	dialer := net.Dialer{}
 	publisher := publish.New(publish.Options{
 		DialGuest: func(ctx context.Context, network string, port uint16) (net.Conn, error) {
-			if network != "tcp" || port != testContainerPort || tcpAddress == "" {
+			if network != "tcp" || port == 0 || tcpAddress == "" {
 				return nil, fmt.Errorf("guest endpoint %s/%d is unavailable", network, port)
 			}
 

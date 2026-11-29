@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,12 +27,12 @@ func TestTCPAdmissionCommitRelayAndRelease(t *testing.T) {
 	t.Parallel()
 
 	echo := startTCPEcho(t)
-	publisher := newPublisher(t, realGuestDialer{
-		tcpAddress:    echo.address(),
-		containerPort: testContainerPort,
-	}.dial)
+	guestDialer := &realGuestDialer{tcpAddress: echo.address()}
+	publisher := newPublisher(t, guestDialer.dial)
 
 	admitted := admitOne(t, publisher, "tcp-request", guestapi.PortProtocolTCP, 0)
+	guestDialer.expectedPort.Store(uint32(admitted.HostPort))
+
 	if admitted.HostPort < 1024 {
 		t.Fatalf("Admit() chose privileged host port %d under the default policy", admitted.HostPort)
 	}
@@ -106,12 +107,12 @@ func TestUDPRelayKeepsClientsSeparate(t *testing.T) {
 	t.Parallel()
 
 	echo := startUDPEcho(t)
-	publisher := newPublisher(t, realGuestDialer{
-		udpAddress:    echo.address(),
-		containerPort: testContainerPort,
-	}.dial)
+	guestDialer := &realGuestDialer{udpAddress: echo.address()}
+	publisher := newPublisher(t, guestDialer.dial)
 
 	admitted := admitOne(t, publisher, "udp-request", guestapi.PortProtocolUDP, 0)
+	guestDialer.expectedPort.Store(uint32(admitted.HostPort))
+
 	if err := publisher.Commit("udp-request", "container-udp"); err != nil {
 		t.Fatal(err)
 	}
@@ -145,12 +146,12 @@ func TestReleaseClosesActiveTCPRelay(t *testing.T) {
 	t.Parallel()
 
 	echo := startTCPEcho(t)
-	publisher := newPublisher(t, realGuestDialer{
-		tcpAddress:    echo.address(),
-		containerPort: testContainerPort,
-	}.dial)
+	guestDialer := &realGuestDialer{tcpAddress: echo.address()}
+	publisher := newPublisher(t, guestDialer.dial)
 
 	admitted := admitOne(t, publisher, "active-relay", guestapi.PortProtocolTCP, 0)
+	guestDialer.expectedPort.Store(uint32(admitted.HostPort))
+
 	if err := publisher.Commit("active-relay", "active-container"); err != nil {
 		t.Fatal(err)
 	}
@@ -204,10 +205,7 @@ func TestAdmissionRollsBackEarlierBindings(t *testing.T) {
 	heldPort := portOf(t, held.Addr())
 	freePort := unusedTCPPort(t)
 	echo := startTCPEcho(t)
-	publisher := newPublisher(t, realGuestDialer{
-		tcpAddress:    echo.address(),
-		containerPort: testContainerPort,
-	}.dial)
+	publisher := newPublisher(t, (&realGuestDialer{tcpAddress: echo.address()}).dial)
 
 	_, err = publisher.Admit(t.Context(), "atomic", []guestapi.PortRequest{
 		{
@@ -251,10 +249,7 @@ func TestRealListenerConflictAndPublisherConflict(t *testing.T) {
 	heldPort := portOf(t, held.Addr())
 
 	echo := startTCPEcho(t)
-	dialGuest := realGuestDialer{
-		tcpAddress:    echo.address(),
-		containerPort: testContainerPort,
-	}.dial
+	dialGuest := (&realGuestDialer{tcpAddress: echo.address()}).dial
 
 	first := newPublisher(t, dialGuest)
 	_, err = first.Admit(t.Context(), "held", []guestapi.PortRequest{{
@@ -278,10 +273,7 @@ func TestRealListenerConflictAndPublisherConflict(t *testing.T) {
 
 func TestPrivilegedPortPolicyAndHostError(t *testing.T) { //nolint:paralleltest // The test intentionally competes for host port 80.
 	echo := startTCPEcho(t)
-	dialGuest := realGuestDialer{
-		tcpAddress:    echo.address(),
-		containerPort: testContainerPort,
-	}.dial
+	dialGuest := (&realGuestDialer{tcpAddress: echo.address()}).dial
 
 	defaultPublisher := newPublisher(t, dialGuest)
 	_, err := defaultPublisher.Admit(t.Context(), "default-privileged", []guestapi.PortRequest{{
@@ -318,12 +310,12 @@ func TestSetPolicyKeepsExistingBindings(t *testing.T) {
 	t.Parallel()
 
 	echo := startTCPEcho(t)
-	publisher := newPublisher(t, realGuestDialer{
-		tcpAddress:    echo.address(),
-		containerPort: testContainerPort,
-	}.dial)
+	guestDialer := &realGuestDialer{tcpAddress: echo.address()}
+	publisher := newPublisher(t, guestDialer.dial)
 
 	admitted := admitOne(t, publisher, "existing", guestapi.PortProtocolTCP, 0)
+	guestDialer.expectedPort.Store(uint32(admitted.HostPort))
+
 	if err := publisher.Commit("existing", "existing-container"); err != nil {
 		t.Fatal(err)
 	}
@@ -344,10 +336,7 @@ func TestPendingAdmissionExpires(t *testing.T) {
 
 	echo := startTCPEcho(t)
 	publisher := publish.New(publish.Options{
-		DialGuest: realGuestDialer{
-			tcpAddress:    echo.address(),
-			containerPort: testContainerPort,
-		}.dial,
+		DialGuest:        (&realGuestDialer{tcpAddress: echo.address()}).dial,
 		AdmissionTimeout: 50 * time.Millisecond,
 	})
 
@@ -428,15 +417,16 @@ func TestAdmissionValidationUsesDockerStyleErrors(t *testing.T) {
 }
 
 type realGuestDialer struct {
-	tcpAddress    string
-	udpAddress    string
-	containerPort uint16
-	dialer        net.Dialer
+	tcpAddress   string
+	udpAddress   string
+	expectedPort atomic.Uint32
+	dialer       net.Dialer
 }
 
-func (d realGuestDialer) dial(ctx context.Context, network string, port uint16) (net.Conn, error) {
-	if port != d.containerPort {
-		return nil, fmt.Errorf("guest port = %d, want %d", port, d.containerPort)
+func (d *realGuestDialer) dial(ctx context.Context, network string, port uint16) (net.Conn, error) {
+	expectedPort := uint16(d.expectedPort.Load())
+	if expectedPort != 0 && port != expectedPort {
+		return nil, fmt.Errorf("guest port = %d, want admitted host port %d", port, expectedPort)
 	}
 
 	var address string
