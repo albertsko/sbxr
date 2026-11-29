@@ -2,6 +2,7 @@ package creds
 
 import (
 	"context"
+	"time"
 )
 
 const (
@@ -20,6 +21,25 @@ const (
 // Source resolves one credential value on the physical host.
 type Source interface {
 	Resolve(ctx context.Context) ([]byte, error)
+}
+
+// Rule is one immutable credential injection rule.
+type Rule struct {
+	Name     string
+	Domain   string
+	Header   string
+	Template string
+	Revision string
+	TTL      time.Duration
+	Source   Source
+}
+
+// Options configures one host VM's credential manager.
+type Options struct {
+	HostID         string
+	MaxConcurrent  int
+	MaxValueBytes  int
+	ResolveTimeout time.Duration
 }
 
 // Failure reports a credential failure without provider or secret-bearing details.
