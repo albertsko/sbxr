@@ -255,6 +255,12 @@ func (proxy *Proxy) serveCreate(
 		return
 	}
 
+	if err := rejectPrivateBindSources(body); err != nil {
+		writeDockerError(writer, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
 	body, trustToken, err := proxy.prepareTrust(request.Context(), body)
 	if err != nil {
 		writeTrustPrepareError(writer, err)
