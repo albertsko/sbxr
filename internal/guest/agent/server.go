@@ -32,6 +32,7 @@ type Config struct {
 	DockerSocket    string
 	TrustSocket     string
 	Shell           string
+	UnscopedShell   bool
 	Systemctl       string
 	InformationWait time.Duration
 	TrustWait       time.Duration
@@ -46,6 +47,7 @@ func DefaultConfig() Config {
 		DockerSocket:    "/var/run/docker.sock",
 		TrustSocket:     "/run/sbxr/trust-control.sock",
 		Shell:           "/bin/bash",
+		UnscopedShell:   false,
 		Systemctl:       "/usr/bin/systemctl",
 		InformationWait: 2 * time.Second,
 		TrustWait:       30 * time.Second,

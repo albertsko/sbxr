@@ -54,6 +54,17 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 	}
 
 	switch request.Method {
+	case guestapi.MethodShellScopes:
+		if err := decodeParams(request.Params, &struct{}{}); err != nil {
+			return errorResponse(request.ID, errorInvalidRequest, err.Error())
+		}
+
+		count, err := shellScopeCount()
+		if err != nil || s.config.UnscopedShell {
+			return errorResponse(request.ID, errorInternal, "shell scope inventory is unavailable")
+		}
+
+		return resultResponse(request.ID, guestapi.ShellScopesResponse{Populated: count})
 	case guestapi.MethodPing:
 		var params guestapi.PingRequest
 		if err := decodeParams(request.Params, &params); err != nil {

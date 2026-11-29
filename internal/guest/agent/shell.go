@@ -21,7 +21,12 @@ func (s *Server) serveShell(ctx context.Context, conn net.Conn, setup guestapi.S
 	}
 	defer s.removeSession(setup.SessionID, session)
 
-	pty, err := startPTY(ctx, s.config.Shell, guestapi.ShellResize{
+	scope := "sbxr-shell-" + setup.SessionID + ".scope"
+	if s.config.UnscopedShell {
+		scope = ""
+	}
+
+	pty, err := startPTY(ctx, s.config.Shell, scope, guestapi.ShellResize{
 		Rows:    setup.Rows,
 		Columns: setup.Columns,
 	})
