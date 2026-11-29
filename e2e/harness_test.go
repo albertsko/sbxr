@@ -1011,22 +1011,12 @@ func (s *suite) collectArtifacts() error {
 	}
 
 	for _, host := range s.hosts {
-		result, err := s.execute(context.Background(), cleanupTimeout, nil, s.binary, "host", "status", host, "--json")
-		if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-status.log"), result, err); writeErr != nil {
-			collectionErr = errors.Join(collectionErr, writeErr)
+		if s.removedHosts[host] {
+			continue
 		}
 
-		result, err = s.execute(
-			context.Background(),
-			cleanupTimeout,
-			strings.NewReader("journalctl --no-pager -o short-precise\nexit\n"),
-			s.binary,
-			"host",
-			"shell",
-			host,
-		)
-		if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-journal.log"), result, err); writeErr != nil {
-			collectionErr = errors.Join(collectionErr, writeErr)
+		if err := s.collectHostArtifacts(host); err != nil {
+			collectionErr = errors.Join(collectionErr, err)
 		}
 	}
 
@@ -1037,6 +1027,42 @@ func (s *suite) collectArtifacts() error {
 
 	stateRoot := environmentValue(s.env, "XDG_STATE_HOME")
 	if err := copyDiagnosticFiles(stateRoot, filepath.Join(s.artifactDir, "state")); err != nil {
+		collectionErr = errors.Join(collectionErr, err)
+	}
+
+	return collectionErr
+}
+
+func (s *suite) collectHostArtifacts(host string) error {
+	if err := os.MkdirAll(s.artifactDir, 0o755); err != nil {
+		return fmt.Errorf("create artifact directory: %w", err)
+	}
+
+	var collectionErr error
+
+	result, err := s.execute(context.Background(), cleanupTimeout, nil, s.binary, "host", "status", host, "--json")
+	if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-status.log"), result, err); writeErr != nil {
+		collectionErr = errors.Join(collectionErr, writeErr)
+	}
+
+	result, err = s.execute(
+		context.Background(),
+		cleanupTimeout,
+		strings.NewReader("journalctl --no-pager -o short-precise\nexit\n"),
+		s.binary,
+		"host",
+		"shell",
+		host,
+	)
+	if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-journal.log"), result, err); writeErr != nil {
+		collectionErr = errors.Join(collectionErr, writeErr)
+	}
+
+	destinationRoot := filepath.Join(s.artifactDir, "state", "hosts", host)
+	if err := copyDiagnosticFiles(
+		filepath.Join(environmentValue(s.env, "XDG_STATE_HOME"), "sbxr", "hosts", host),
+		destinationRoot,
+	); err != nil {
 		collectionErr = errors.Join(collectionErr, err)
 	}
 

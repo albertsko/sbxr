@@ -711,6 +711,12 @@ ports:
 func removeSecurityHost(t *testing.T, host string) {
 	t.Helper()
 
+	if t.Failed() {
+		if err := e2eSuite.collectHostArtifacts(host); err != nil {
+			t.Errorf("collect security host %s artifacts: %v", host, err)
+		}
+	}
+
 	result, err := e2eSuite.execute(
 		context.Background(),
 		commandTimeout,
