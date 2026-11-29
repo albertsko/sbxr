@@ -1046,7 +1046,10 @@ func testCrossHostCAIsolation(t *testing.T, primaryCA string) {
 
 	e2eSuite.docker(t, e2eSuite.secondaryHost, "pull", e2eSuite.images[clientRepository])
 
-	const containerName = "sbxr-e2e-cross-host-ca"
+	const (
+		containerName   = "sbxr-e2e-cross-host-ca"
+		containerCAPath = "/primary-ca.pem"
+	)
 
 	missingSource := filepath.Join(e2eSuite.root, "missing-cross-host-credential")
 	addCredential(t, e2eSuite.secondaryHost, missingSource, "0")
@@ -1070,13 +1073,12 @@ func testCrossHostCAIsolation(t *testing.T, primaryCA string) {
 		"-host",
 		liveName,
 		"-ca",
-		"/tmp/primary-ca.pem",
+		containerCAPath,
 	)
-	t.Cleanup(func() {
-		e2eSuite.dockerCleanup(t, e2eSuite.secondaryHost, "rm", "--force", containerName)
-	})
+	// Remove the container before the caller removes the secondary host.
+	defer e2eSuite.dockerCleanup(t, e2eSuite.secondaryHost, "rm", "--force", containerName)
 
-	e2eSuite.docker(t, e2eSuite.secondaryHost, "cp", primaryCA, containerName+":/tmp/primary-ca.pem")
+	e2eSuite.docker(t, e2eSuite.secondaryHost, "cp", primaryCA, containerName+":"+containerCAPath)
 	e2eSuite.testNetwork.ClearHTTPSRequests()
 
 	result := e2eSuite.dockerFailure(t, e2eSuite.secondaryHost, "start", "--attach", containerName)
