@@ -1,17 +1,21 @@
 package e2e
 
 import (
+	"bytes"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/albertsko/sbxr/e2e/internal/testclient"
 	"github.com/testcontainers/testcontainers-go"
 	tclog "github.com/testcontainers/testcontainers-go/log"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -25,6 +29,18 @@ const (
 	publishedPortTarget = "8080/tcp"
 )
 
+type rotateResult struct {
+	Generation        uint64   `json:"generation"`
+	RestartContainers []string `json:"restart_containers"`
+	Pending           bool     `json:"pending"`
+}
+
+type containerTrustResult struct {
+	Generation uint64            `json:"generation"`
+	Injected   []string          `json:"injected"`
+	Skipped    map[string]string `json:"skipped"`
+}
+
 func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns process-wide state and deliberately runs serially.
 	executedTest.Add(1)
 
@@ -34,6 +50,8 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 	}{
 		{name: "initialize", run: testInitialize},
 		{name: "golden_path", run: testGoldenPath},
+		{name: "container_trust_rotation", run: testContainerTrustRotation},
+		{name: "credentials", run: testCredentials},
 		{name: "egress_golden_path", run: testEgressGoldenPath},
 		{name: "egress_bypass_security", run: testEgressBypassSecurity},
 		{name: "docker_workflows", run: testDockerWorkflows},
@@ -46,6 +64,240 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 			t.FailNow()
 		}
 	}
+}
+
+func testContainerTrustRotation(t *testing.T) {
+	t.Helper()
+
+	const containerName = "sbxr-e2e-trust"
+
+	host := e2eSuite.primaryHost
+	busybox := e2eSuite.images[busyboxRepository]
+	e2eSuite.docker(
+		t,
+		host,
+		"run",
+		"--detach",
+		"--name",
+		containerName,
+		busybox,
+		"sleep",
+		"300",
+	)
+	t.Cleanup(func() {
+		e2eSuite.dockerCleanup(t, host, "rm", "--force", containerName)
+	})
+
+	inspect := e2eSuite.docker(t, host, "inspect", "--format", "{{.Id}}", containerName)
+
+	containerID := strings.TrimSpace(inspect.stdout)
+	if containerID == "" {
+		t.Fatal("trust container has no immutable ID")
+	}
+
+	before := doctorContainerResult(t, host, containerID)
+	if before.Generation == 0 {
+		t.Fatal("container trust generation is zero")
+	}
+
+	if len(before.Injected) == 0 {
+		t.Fatal("container trust report has no injected variables")
+	}
+
+	certificate := e2eSuite.docker(t, host, "exec", containerName, "cat", "/run/sbxr/ca.pem")
+	if !strings.Contains(certificate.stdout, "BEGIN CERTIFICATE") {
+		t.Fatal("container CA mount contains no certificate")
+	}
+
+	if strings.Contains(certificate.stdout, "PRIVATE KEY") {
+		t.Fatal("container CA mount contains private key material")
+	}
+
+	exportBefore := filepath.Join(e2eSuite.root, "ca-before.pem")
+	e2eSuite.cli(t, "ca", "export", host, "--output", exportBefore, "--json")
+
+	rotate := e2eSuite.cli(t, "ca", "rotate", host, "--json")
+	requireJSON(t, rotate.stdout)
+
+	var rotated rotateResult
+	if err := json.Unmarshal([]byte(rotate.stdout), &rotated); err != nil {
+		t.Fatalf("decode CA rotation: %v", err)
+	}
+
+	if rotated.Pending {
+		t.Fatal("running host CA rotation remained pending")
+	}
+
+	if rotated.Generation <= before.Generation {
+		t.Fatalf("rotated generation = %d, want greater than %d", rotated.Generation, before.Generation)
+	}
+
+	if !slices.Contains(rotated.RestartContainers, containerID) {
+		t.Fatalf("rotation restart containers = %q, want %q", rotated.RestartContainers, containerID)
+	}
+
+	after := doctorContainerResult(t, host, containerID)
+	if after.Generation != rotated.Generation {
+		t.Fatalf("container generation = %d, want %d", after.Generation, rotated.Generation)
+	}
+
+	exportAfter := filepath.Join(e2eSuite.root, "ca-after.pem")
+	e2eSuite.cli(t, "ca", "export", host, "--output", exportAfter, "--json")
+
+	beforePEM, err := os.ReadFile(exportBefore)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	afterPEM, err := os.ReadFile(exportAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if bytes.Equal(beforePEM, afterPEM) {
+		t.Fatal("CA export did not change across rotation")
+	}
+
+	if bytes.Contains(afterPEM, []byte("PRIVATE KEY")) {
+		t.Fatal("CA export contains private key material")
+	}
+
+	testLiveContainerTrustDefault(t, host, busybox, rotated.Generation)
+}
+
+func testLiveContainerTrustDefault(
+	t *testing.T,
+	host, image string,
+	generation uint64,
+) {
+	t.Helper()
+
+	configPath := hostConfigPath(host)
+
+	original, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := writeAtomicTestFile(configPath, original); err != nil {
+			t.Errorf("restore host config: %v", err)
+		}
+	})
+
+	disabled := append(bytes.Clone(original), []byte("ca_trust:\n  inject: false\n")...)
+	if err := writeAtomicTestFile(configPath, disabled); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForContainerTrustMount(t, host, image, false, nil)
+
+	onReport := waitForContainerTrustMount(
+		t,
+		host,
+		image,
+		true,
+		[]string{"--label", "dev.sbxr.ca-trust=on"},
+	)
+	if onReport.Generation != generation || len(onReport.Injected) == 0 {
+		t.Fatalf("explicit trust-on report = %+v, want generation %d", onReport, generation)
+	}
+
+	if err := writeAtomicTestFile(configPath, original); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForContainerTrustMount(t, host, image, true, nil)
+	waitForContainerTrustMount(
+		t,
+		host,
+		image,
+		false,
+		[]string{"--label", "dev.sbxr.ca-trust=off"},
+	)
+}
+
+func waitForContainerTrustMount(
+	t *testing.T,
+	host, image string,
+	want bool,
+	createArgs []string,
+) containerTrustResult {
+	t.Helper()
+
+	deadline := time.Now().Add(15 * time.Second)
+
+	for attempt := 1; ; attempt++ {
+		containerName := fmt.Sprintf("sbxr-e2e-trust-default-%d", attempt)
+		arguments := make([]string, 0, 5+len(createArgs))
+		arguments = append(arguments, "create", "--name", containerName)
+		arguments = append(arguments, createArgs...)
+		arguments = append(arguments, image, "sleep", "60")
+
+		e2eSuite.docker(t, host, arguments...)
+		inspect := e2eSuite.docker(t, host, "inspect", containerName)
+		hasTrust := strings.Contains(inspect.stdout, "/run/sbxr")
+
+		var report containerTrustResult
+
+		if hasTrust {
+			result := e2eSuite.docker(t, host, "inspect", "--format", "{{.Id}}", containerName)
+			report = doctorContainerResult(t, host, strings.TrimSpace(result.stdout))
+		}
+
+		e2eSuite.docker(t, host, "rm", "--force", containerName)
+
+		if hasTrust == want {
+			return report
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("container trust mount = %t, want %t", hasTrust, want)
+		}
+
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-t.Context().Done():
+			timer.Stop()
+			t.Fatal(t.Context().Err())
+		case <-timer.C:
+		}
+	}
+}
+
+func writeAtomicTestFile(path string, content []byte) error {
+	temp := path + ".e2e.tmp"
+	if err := os.WriteFile(temp, content, 0o600); err != nil {
+		return fmt.Errorf("write temporary test file: %w", err)
+	}
+
+	if err := os.Rename(temp, path); err != nil {
+		return fmt.Errorf("replace test file: %w", err)
+	}
+
+	return nil
+}
+
+func doctorContainerResult(t *testing.T, host, containerID string) containerTrustResult {
+	t.Helper()
+
+	result := e2eSuite.cli(
+		t,
+		"doctor",
+		"--container",
+		containerID,
+		"--host",
+		host,
+		"--json",
+	)
+	requireJSON(t, result.stdout)
+
+	var report containerTrustResult
+	if err := json.Unmarshal([]byte(result.stdout), &report); err != nil {
+		t.Fatalf("decode container trust report: %v", err)
+	}
+
+	return report
 }
 
 func testInitialize(t *testing.T) {
@@ -117,6 +369,7 @@ func testDockerWorkflows(t *testing.T) {
 	}{
 		{name: "run_exec_logs", run: testRunExecLogs},
 		{name: "scratch_build", run: testScratchBuild},
+		{name: "buildkit_ca_secret", run: testBuildKitCASecret},
 		{name: "compose", run: testCompose},
 		{name: "testcontainers", run: testTestcontainers},
 	}
@@ -220,10 +473,43 @@ func testScratchBuild(t *testing.T) {
 	removed = true
 }
 
+func testBuildKitCASecret(t *testing.T) {
+	t.Helper()
+	runBuildTrustGate(t)
+}
+
 func testCompose(t *testing.T) {
 	t.Helper()
 
 	projectDirectory := t.TempDir()
+
+	buildDirectory := filepath.Join(projectDirectory, "build")
+	if err := os.Mkdir(buildDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	exportPath := filepath.Join(e2eSuite.root, "compose-build-ca.pem")
+	e2eSuite.cli(
+		t,
+		"ca",
+		"export",
+		e2eSuite.primaryHost,
+		"--output",
+		exportPath,
+		"--json",
+	)
+
+	dockerfile := fmt.Sprintf(`FROM %s
+RUN --mount=type=secret,id=sbxr-ca,required=true \
+    grep -q "BEGIN CERTIFICATE" /run/secrets/sbxr-ca && \
+    ! grep -q "PRIVATE KEY" /run/secrets/sbxr-ca && \
+    printf 'compose-build-ok\n' >/proof
+RUN test ! -e /run/secrets/sbxr-ca
+`, e2eSuite.images[busyboxRepository])
+	if err := os.WriteFile(filepath.Join(buildDirectory, "Dockerfile"), []byte(dockerfile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	compose := fmt.Sprintf(`services:
   web:
     image: %s
@@ -238,7 +524,16 @@ func testCompose(t *testing.T) {
   helper:
     image: %s
     command: ["sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 1; done"]
-`, e2eSuite.images[busyboxRepository], e2eSuite.images[busyboxRepository])
+  buildcheck:
+    build:
+      context: ./build
+      secrets:
+        - sbxr-ca
+    command: ["sh", "-c", "test \"$(cat /proof)\" = compose-build-ok && trap 'exit 0' TERM INT; while :; do sleep 1; done"]
+secrets:
+  sbxr-ca:
+    file: %q
+`, e2eSuite.images[busyboxRepository], e2eSuite.images[busyboxRepository], exportPath)
 
 	composePath := filepath.Join(projectDirectory, "compose.yaml")
 	if err := os.WriteFile(composePath, []byte(compose), 0o600); err != nil {
@@ -260,6 +555,8 @@ func testCompose(t *testing.T) {
 				composePath,
 				"down",
 				"--volumes",
+				"--rmi",
+				"local",
 			)
 		}
 	})
@@ -292,8 +589,35 @@ func testCompose(t *testing.T) {
 	)
 	requireJSONStream(t, result.stdout)
 
-	if !strings.Contains(result.stdout, "web") || !strings.Contains(result.stdout, "helper") {
-		t.Fatalf("Compose did not start both services: %s", result.stdout)
+	if !strings.Contains(result.stdout, "web") ||
+		!strings.Contains(result.stdout, "helper") ||
+		!strings.Contains(result.stdout, "buildcheck") {
+		t.Fatalf("Compose did not start every service: %s", result.stdout)
+	}
+
+	for _, service := range []string{"web", "helper", "buildcheck"} {
+		result = e2eSuite.docker(
+			t,
+			e2eSuite.primaryHost,
+			"compose",
+			"--project-name",
+			project,
+			"--file",
+			composePath,
+			"ps",
+			"--quiet",
+			service,
+		)
+
+		containerID := strings.TrimSpace(result.stdout)
+		if containerID == "" {
+			t.Fatalf("Compose service %s has no immutable container ID", service)
+		}
+
+		report := doctorContainerResult(t, e2eSuite.primaryHost, containerID)
+		if report.Generation == 0 || len(report.Injected) == 0 {
+			t.Fatalf("Compose service %s trust report = %+v", service, report)
+		}
 	}
 
 	result = e2eSuite.docker(
@@ -321,6 +645,8 @@ func testCompose(t *testing.T) {
 		composePath,
 		"down",
 		"--volumes",
+		"--rmi",
+		"local",
 	)
 
 	down = true
@@ -356,11 +682,72 @@ func testTestcontainers(t *testing.T) {
 	t.Setenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/var/run/docker.sock")
 	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "false")
 
+	buildContext := t.TempDir()
+	exportPath := filepath.Join(e2eSuite.root, "testcontainers-build-ca.pem")
+	archivePath := filepath.Join(t.TempDir(), "image.tar")
+	tag := "sbxr-e2e-testcontainers:" + strconv.Itoa(os.Getpid())
+
+	e2eSuite.cli(
+		t,
+		"ca",
+		"export",
+		e2eSuite.primaryHost,
+		"--output",
+		exportPath,
+		"--json",
+	)
+
+	caBundle, err := os.ReadFile(exportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hostCAPEM, hostCADER := hostCAFromBundle(t, caBundle)
+
+	dockerfile := fmt.Sprintf(`FROM %s AS trust-check
+RUN --mount=type=secret,id=sbxr-ca,required=true \
+    grep -q "BEGIN CERTIFICATE" /run/secrets/sbxr-ca && \
+    ! grep -q "PRIVATE KEY" /run/secrets/sbxr-ca && \
+    printf 'testcontainers-prebuild-ok\n' >/proof
+RUN test ! -e /run/secrets/sbxr-ca
+
+FROM %s
+COPY --from=trust-check /proof /sbxr-build-proof
+`, e2eSuite.images[busyboxRepository], e2eSuite.images[helloRepository])
+	if err := os.WriteFile(
+		filepath.Join(buildContext, "Dockerfile"),
+		[]byte(dockerfile),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	e2eSuite.docker(
+		t,
+		e2eSuite.primaryHost,
+		"buildx",
+		"build",
+		"--no-cache",
+		"--provenance=false",
+		"--secret",
+		"id=sbxr-ca,src="+exportPath,
+		"--tag",
+		tag,
+		"--load",
+		buildContext,
+	)
+	t.Cleanup(func() {
+		e2eSuite.dockerCleanup(t, e2eSuite.primaryHost, "image", "rm", "--force", tag)
+	})
+
+	e2eSuite.docker(t, e2eSuite.primaryHost, "image", "save", "--output", archivePath, tag)
+	assertDockerArchiveHasNoCA(t, archivePath, hostCAPEM, hostCADER)
+
 	request := testcontainers.ContainerRequest{
-		Image:           e2eSuite.images[helloRepository],
+		Image:           tag,
+		AlwaysPullImage: false,
 		ExposedPorts:    []string{publishedPortTarget},
 		WaitingFor:      wait.ForHTTP("/").WithPort(publishedPortTarget).WithStartupTimeout(2 * time.Minute),
-		AlwaysPullImage: true,
 	}
 
 	container, err := testcontainers.GenericContainer(t.Context(), testcontainers.GenericContainerRequest{
@@ -388,6 +775,16 @@ func testTestcontainers(t *testing.T) {
 	}
 
 	requireHTTPBody(t, "http://127.0.0.1:"+mappedPort.Port()+"/", "Hello world")
+
+	containerID := container.GetContainerID()
+	if containerID == "" {
+		t.Fatal("Testcontainers returned no immutable container ID")
+	}
+
+	report := doctorContainerResult(t, e2eSuite.primaryHost, containerID)
+	if report.Generation == 0 || len(report.Injected) == 0 {
+		t.Fatalf("Testcontainers trust report = %+v", report)
+	}
 
 	result = e2eSuite.docker(t, e2eSuite.primaryHost, "ps", "--format", "{{.Image}}")
 
@@ -575,6 +972,26 @@ func testTwoHostPortConflict(t *testing.T) {
 	e2eSuite.writeHostConfig(t, e2eSuite.secondaryHost)
 	result := e2eSuite.cli(t, "host", "create", e2eSuite.secondaryHost, "--yes", "--json")
 	requireJSON(t, result.stdout)
+
+	primaryCA := filepath.Join(e2eSuite.root, "primary-isolation-ca.pem")
+	secondaryCA := filepath.Join(e2eSuite.root, "secondary-isolation-ca.pem")
+	e2eSuite.cli(t, "ca", "export", e2eSuite.primaryHost, "--output", primaryCA, "--json")
+	e2eSuite.cli(t, "ca", "export", e2eSuite.secondaryHost, "--output", secondaryCA, "--json")
+
+	primaryPEM, err := os.ReadFile(primaryCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secondaryPEM, err := os.ReadFile(secondaryCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if bytes.Equal(primaryPEM, secondaryPEM) {
+		t.Fatal("two host VMs exported the same CA bundle")
+	}
+
 	result = e2eSuite.cli(t, "host", "use", e2eSuite.secondaryHost, "--json")
 	requireJSON(t, result.stdout)
 	result = e2eSuite.cli(t, "env")
@@ -590,6 +1007,9 @@ func testTwoHostPortConflict(t *testing.T) {
 	result = e2eSuite.cli(t, "host", "start", e2eSuite.secondaryHost, "--json")
 	requireJSON(t, result.stdout)
 	e2eSuite.docker(t, e2eSuite.secondaryHost, "version", "--format", "{{.Server.Version}}")
+
+	testCrossHostCAIsolation(t, primaryCA)
+
 	e2eSuite.dockerFailure(
 		t,
 		e2eSuite.secondaryHost,
@@ -615,6 +1035,50 @@ func testTwoHostPortConflict(t *testing.T) {
 
 	e2eSuite.removedHosts[e2eSuite.secondaryHost] = true
 	e2eSuite.runFailure(t, "docker", "context", "inspect", "sbxr-"+e2eSuite.secondaryHost)
+}
+
+func testCrossHostCAIsolation(t *testing.T, primaryCA string) {
+	t.Helper()
+
+	const containerName = "sbxr-e2e-cross-host-ca"
+
+	missingSource := filepath.Join(e2eSuite.root, "missing-cross-host-credential")
+	addCredential(t, e2eSuite.secondaryHost, missingSource, "0")
+
+	e2eSuite.docker(
+		t,
+		e2eSuite.secondaryHost,
+		"create",
+		"--name",
+		containerName,
+		"--pull=never",
+		e2eSuite.images[clientRepository],
+		"-mode",
+		testclient.ModeHTTPS,
+		"-timeout",
+		clientTimeout,
+		"-address",
+		fixtureAddress(t, e2eSuite.testNetwork.Addresses.HTTPS, liveName),
+		"-name",
+		liveName,
+		"-host",
+		liveName,
+		"-ca",
+		"/tmp/primary-ca.pem",
+	)
+	t.Cleanup(func() {
+		e2eSuite.dockerCleanup(t, e2eSuite.secondaryHost, "rm", "--force", containerName)
+	})
+
+	e2eSuite.docker(t, e2eSuite.secondaryHost, "cp", primaryCA, containerName+":/tmp/primary-ca.pem")
+	e2eSuite.testNetwork.ClearHTTPSRequests()
+
+	result := e2eSuite.dockerFailure(t, e2eSuite.secondaryHost, "start", "--attach", containerName)
+	if !strings.Contains(result.stderr, "certificate signed by unknown authority") {
+		t.Fatalf("cross-host CA rejection = %q", result.stderr)
+	}
+
+	requireNoCredentialObservation(t)
 }
 
 func testStoppedHostWakes(t *testing.T) {

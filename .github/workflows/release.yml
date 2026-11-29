@@ -10,9 +10,11 @@ concurrency:
 jobs:
   check:
     uses: ./.github/workflows/check.yml
+  keychain:
+    uses: ./.github/workflows/keychain.yml
   release:
     name: release
-    needs: check
+    needs: [check, keychain]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:

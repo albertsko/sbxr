@@ -13,7 +13,7 @@ mkdir -p bin
 
 CGO_ENABLED=0 go build -o "bin/$name" "./cmd/$name"
 
-if [[ "$(go env GOOS)" == darwin ]]; then
+if [[ "$(go env GOOS)" == darwin && "${SBXR_SKIP_DARWIN_SIGNING:-}" != "1" ]]; then
 	codesign --force --sign - --entitlements packaging/entitlements.plist "bin/$name"
 	codesign --verify --strict "bin/$name"
 fi
@@ -25,6 +25,13 @@ lib_source="$cache/libkrun/current/$target"
 image_source="$(tasks/image/build --arch "$arch" --print-dir)"
 
 rm -rf -- libexec/sbxr
+mkdir -p libexec/sbxr
+
+if [[ "$(go env GOOS)" == darwin ]]; then
+	helper=libexec/sbxr/sbxr-keychain-helper
+	tasks/keychain-helper "$helper"
+fi
+
 case "$target" in
 darwin-arm64) lib=libkrun.1.dylib ;;
 linux-amd64 | linux-arm64) lib=libkrun.so.1 ;;
@@ -40,13 +47,11 @@ required=(
 )
 for file in "${required[@]}"; do
 	if [[ ! -f "$file" ]]; then
-		rmdir libexec 2>/dev/null || true
-		printf 'VM payloads are not cached; built bin/%s without libexec. Run: mise run deps\n' "$name" >&2
+		printf 'VM payloads are not cached; built bin/%s without VM payloads. Run: mise run deps\n' "$name" >&2
 		exit 0
 	fi
 done
 
-mkdir -p libexec/sbxr
 ln -s "$lib_source/$lib" "libexec/sbxr/$lib"
 for file in kernel initramfs.cpio root.ext4 manifest.json; do
 	ln -s "$image_source/$file" "libexec/sbxr/$file"

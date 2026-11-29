@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ "${CI:-}" == "true" && "${SBXR_KEYCHAIN_TESTS:-}" == "1" ]] || {
+	printf 'Error: keychain helper builds are restricted to isolated hosted macOS CI\n' >&2
+	exit 1
+}
+
+[[ $# -eq 1 ]] || {
+	printf 'usage: packaging/build-keychain-helper <output>\n' >&2
+	exit 2
+}
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+output="$1"
+mkdir -p -- "$(dirname -- "$output")"
+
+go build \
+	-trimpath \
+	-buildvcs=false \
+	-ldflags=-buildid= \
+	-o "$output" \
+	./internal/platform/darwin/secretstore/cmd/sbxr-keychain-helper
+
+packaging/sign-keychain-helper "$output"

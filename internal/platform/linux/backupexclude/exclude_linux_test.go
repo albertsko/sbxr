@@ -145,7 +145,7 @@ func requireTool(t *testing.T, name string) string {
 
 	path, err := exec.LookPath(name)
 	if err != nil {
-		t.Skipf("%s is not installed; the required backup-profile job installs it", name)
+		t.Fatalf("%s is not installed; the backup-profile job must install it: %v", name, err)
 	}
 
 	return path

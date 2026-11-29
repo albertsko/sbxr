@@ -472,7 +472,7 @@ func requireBinary(t *testing.T, name string) {
 	t.Helper()
 
 	if _, err := exec.LookPath(name); err != nil {
-		t.Skipf("%s is not installed; the Secret Service job installs it", name)
+		t.Fatalf("%s is not installed; the Secret Service job must install it: %v", name, err)
 	}
 }
 

@@ -25,7 +25,10 @@ for target in darwin-arm64 linux-amd64 linux-arm64; do
 	mkdir -p "$dest"
 
 	case "$target" in
-	darwin-*) lib=libkrun.1.dylib ;;
+	darwin-*)
+		lib=libkrun.1.dylib
+		tasks/keychain-helper "$dest/sbxr-keychain-helper"
+		;;
 	linux-*) lib=libkrun.so.1 ;;
 	esac
 	cp "$cache_root/$target/$lib" "$dest/"

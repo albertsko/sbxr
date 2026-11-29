@@ -157,7 +157,7 @@ func testRealImageRoots(t *testing.T, docker testDockerCommand, source *dockerpr
 		{
 			name:      "Fedora",
 			archive:   "fedora.tar",
-			candidate: debianRootPath,
+			candidate: fedoraRootPath,
 			wantFound: true,
 		},
 		{

@@ -57,8 +57,19 @@ type Network struct {
 	Addresses Addresses
 	CAPEM     []byte
 
-	services      []service
-	httpsRequests chan struct{}
+	services []service
+
+	httpsMu       sync.Mutex
+	httpsHeader   string
+	httpsValue    string
+	httpsRequests chan HTTPSObservation
+}
+
+// HTTPSObservation is bounded fixture metadata that never contains a credential value.
+type HTTPSObservation struct {
+	Protocol          string
+	CredentialPresent bool
+	CredentialMatches bool
 }
 
 type service interface {
@@ -105,7 +116,10 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		Addresses:     Addresses{},
 		CAPEM:         caPEM,
 		services:      nil,
-		httpsRequests: make(chan struct{}, 16),
+		httpsMu:       sync.Mutex{},
+		httpsHeader:   "",
+		httpsValue:    "",
+		httpsRequests: make(chan HTTPSObservation, 16),
 	}
 	ready := false
 
@@ -118,17 +132,38 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		}
 	}()
 
-	network.Addresses.HTTP, err = network.startHTTP(ctx, hostIP, false, tlsConfig, http.HandlerFunc(serveHTTP))
+	network.Addresses.HTTP, err = network.startHTTP(
+		ctx,
+		hostIP,
+		"0",
+		false,
+		tlsConfig,
+		http.HandlerFunc(serveHTTP),
+	)
 	if err != nil {
 		return nil, err
 	}
 
-	network.Addresses.HTTPS, err = network.startHTTP(ctx, hostIP, true, tlsConfig, http.HandlerFunc(network.serveHTTPS))
+	network.Addresses.HTTPS, err = network.startHTTP(
+		ctx,
+		hostIP,
+		"443",
+		true,
+		tlsConfig,
+		http.HandlerFunc(network.serveHTTPS),
+	)
 	if err != nil {
 		return nil, err
 	}
 
-	network.Addresses.DoH, err = network.startHTTP(ctx, hostIP, true, tlsConfig, dohHandler(handler))
+	network.Addresses.DoH, err = network.startHTTP(
+		ctx,
+		hostIP,
+		"0",
+		true,
+		tlsConfig,
+		dohHandler(handler),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +212,24 @@ func (network *Network) WaitForHTTPSRequest(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("wait for HTTPS fixture request: %w", ctx.Err())
+	}
+}
+
+// ExpectHTTPSCredential configures one exact header comparison without recording its value.
+func (network *Network) ExpectHTTPSCredential(header, value string) {
+	network.httpsMu.Lock()
+	network.httpsHeader = header
+	network.httpsValue = value
+	network.httpsMu.Unlock()
+}
+
+// WaitForHTTPSObservation waits for bounded metadata about one fixture request.
+func (network *Network) WaitForHTTPSObservation(ctx context.Context) (HTTPSObservation, error) {
+	select {
+	case observation := <-network.httpsRequests:
+		return observation, nil
+	case <-ctx.Done():
+		return HTTPSObservation{}, fmt.Errorf("wait for HTTPS fixture observation: %w", ctx.Err())
 	}
 }
 
@@ -299,6 +352,7 @@ func clientOptions(mode, address, name, host string, caPEM []byte) testclient.Op
 		Address: address,
 		Name:    name,
 		Host:    host,
+		Path:    "",
 		CAPEM:   caPEM,
 		ECH:     false,
 		CID:     0,
@@ -341,11 +395,12 @@ func PhysicalHostIP(ctx context.Context) (string, error) {
 func (network *Network) startHTTP(
 	ctx context.Context,
 	hostIP string,
+	port string,
 	encrypted bool,
 	tlsConfig *tls.Config,
 	handler http.Handler,
 ) (string, error) {
-	listener, err := listenTCP(ctx, hostIP)
+	listener, err := listenTCPPort(ctx, hostIP, port)
 	if err != nil {
 		return "", err
 	}
@@ -490,10 +545,29 @@ func serveHTTP(response http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(response, httpBody)
 }
 
-func (network *Network) serveHTTPS(response http.ResponseWriter, _ *http.Request) {
+func (network *Network) serveHTTPS(response http.ResponseWriter, request *http.Request) {
+	network.httpsMu.Lock()
+	header := network.httpsHeader
+	value := network.httpsValue
+	network.httpsMu.Unlock()
+
+	values := request.Header.Values(header)
+	observation := HTTPSObservation{
+		Protocol:          request.Proto,
+		CredentialPresent: len(values) != 0,
+		CredentialMatches: header != "" && len(values) == 1 && values[0] == value,
+	}
+
 	select {
-	case network.httpsRequests <- struct{}{}:
+	case network.httpsRequests <- observation:
 	default:
+	}
+
+	if request.URL.Path == "/redirect" {
+		response.Header().Set("Location", "https://redirect.invalid/")
+		response.WriteHeader(http.StatusFound)
+
+		return
 	}
 
 	response.Header().Set("Content-Type", "text/plain")
@@ -653,11 +727,15 @@ func serveQUICConnection(ctx context.Context, connection *quic.Conn) {
 }
 
 func listenTCP(ctx context.Context, hostIP string) (net.Listener, error) {
+	return listenTCPPort(ctx, hostIP, "0")
+}
+
+func listenTCPPort(ctx context.Context, hostIP, port string) (net.Listener, error) {
 	listenConfig := net.ListenConfig{}
 
-	listener, err := listenConfig.Listen(ctx, "tcp4", net.JoinHostPort(hostIP, "0"))
+	listener, err := listenConfig.Listen(ctx, "tcp4", net.JoinHostPort(hostIP, port))
 	if err != nil {
-		return nil, fmt.Errorf("listen on physical host address %s: %w", hostIP, err)
+		return nil, fmt.Errorf("listen on physical host address %s: %w", net.JoinHostPort(hostIP, port), err)
 	}
 
 	return listener, nil

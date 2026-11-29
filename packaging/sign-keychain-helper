@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ "${CI:-}" == "true" && "${SBXR_KEYCHAIN_TESTS:-}" == "1" ]] || {
+	printf 'Error: keychain helper signing is restricted to isolated hosted macOS CI\n' >&2
+	exit 1
+}
+
+[[ $# -eq 1 ]] || {
+	printf 'usage: packaging/sign-keychain-helper <Mach-O binary>\n' >&2
+	exit 2
+}
+
+identifier=dev.sbxr.keychain-helper
+
+case "$(uname -s)" in
+Darwin)
+	codesign --force --sign - --identifier "$identifier" "$1"
+	codesign --verify --strict "$1"
+	codesign --display --verbose=4 "$1" 2>&1 | grep -Fx "Identifier=$identifier" >/dev/null
+	;;
+Linux)
+	rcodesign sign --binary-identifier "$identifier" "$1"
+	;;
+*)
+	printf 'Error: Darwin signing is unsupported on %s\n' "$(uname -s)" >&2
+	exit 1
+	;;
+esac

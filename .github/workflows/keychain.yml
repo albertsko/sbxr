@@ -1,0 +1,46 @@
+name: macOS keychain
+on:
+  workflow_call:
+  pull_request:
+  push:
+    branches: [main, "stage1/**"]
+permissions:
+  contents: read
+concurrency:
+  group: keychain-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  keychain:
+    name: isolated keychain lifecycle and helper identity
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CI: "true"
+      SBXR_KEYCHAIN_TESTS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          minimum_release_age: 7d
+          cache: false
+          install_args: go
+      - name: Install and verify the pinned helper bytes
+        run: tasks/keychain-helper "$RUNNER_TEMP/sbxr-keychain-helper"
+      - name: Build the final helper artifact twice
+        run: |
+          mkdir -p artifacts/keychain-helper
+          packaging/build-keychain-helper artifacts/keychain-helper/sbxr-keychain-helper
+          packaging/build-keychain-helper artifacts/keychain-helper/sbxr-keychain-helper-rebuild
+          cmp artifacts/keychain-helper/sbxr-keychain-helper artifacts/keychain-helper/sbxr-keychain-helper-rebuild
+          shasum -a 256 artifacts/keychain-helper/sbxr-keychain-helper >artifacts/keychain-helper/sbxr-keychain-helper.sha256
+      - name: Exercise real no-UI lifecycle and helper identity transitions
+        run: go test -race -count=1 -v ./internal/platform/darwin/secretstore
+      - name: Upload the independently built final helper
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbxr-keychain-helper-darwin-arm64
+          path: artifacts/keychain-helper/
+          if-no-files-found: error
