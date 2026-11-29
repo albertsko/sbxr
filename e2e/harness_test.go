@@ -195,22 +195,23 @@ func newSuite() (*suite, error) {
 }
 
 func (s *suite) makeEnvironment() error {
+	runtimeDir := filepath.Join(s.root, "r")
+	if runtime.GOOS == "linux" && os.Getenv("XDG_RUNTIME_DIR") != "" {
+		runtimeDir = os.Getenv("XDG_RUNTIME_DIR")
+	}
+
 	directories := map[string]string{
 		"HOME":            filepath.Join(s.root, "h"),
 		"XDG_CONFIG_HOME": filepath.Join(s.root, "c"),
 		"XDG_STATE_HOME":  filepath.Join(s.root, "s"),
 		"XDG_CACHE_HOME":  filepath.Join(s.root, "k"),
-		"XDG_RUNTIME_DIR": filepath.Join(s.root, "r"),
+		"XDG_RUNTIME_DIR": runtimeDir,
 		"DOCKER_CONFIG":   filepath.Join(s.root, "d"),
 	}
 	for _, directory := range directories {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			return fmt.Errorf("create isolated directory %s: %w", directory, err)
 		}
-	}
-
-	if err := linkSystemdUserBus(directories["XDG_RUNTIME_DIR"]); err != nil {
-		return err
 	}
 
 	if err := copyDockerPluginSearchPaths(directories["DOCKER_CONFIG"]); err != nil {
@@ -363,34 +364,6 @@ func (s *suite) restoreSystemdUnitPath(ctx context.Context) error {
 	}
 
 	return restoreErr
-}
-
-func linkSystemdUserBus(runtimeDir string) error {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-
-	hostRuntime := os.Getenv("XDG_RUNTIME_DIR")
-	if hostRuntime == "" {
-		return nil
-	}
-
-	source := filepath.Join(hostRuntime, "bus")
-
-	_, err := os.Stat(source)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("inspect systemd user bus: %w", err)
-	}
-
-	if err := os.Symlink(source, filepath.Join(runtimeDir, "bus")); err != nil {
-		return fmt.Errorf("link systemd user bus into isolated runtime: %w", err)
-	}
-
-	return nil
 }
 
 func copyDockerPluginSearchPaths(destination string) error {
@@ -1115,24 +1088,37 @@ func (s *suite) waitForNoProcesses(ctx context.Context) error {
 func (s *suite) checkNoSockets() error {
 	var sockets []string
 
-	err := filepath.WalkDir(s.root, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
+	roots := []string{s.root}
 
-		info, err := entry.Info()
+	runtimeRoot := filepath.Join(environmentValue(s.env, "XDG_RUNTIME_DIR"), "sbxr")
+	if !strings.HasPrefix(runtimeRoot, s.root+string(filepath.Separator)) {
+		roots = append(roots, runtimeRoot)
+	}
+
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+
+			if walkErr != nil {
+				return walkErr
+			}
+
+			info, err := entry.Info()
+			if err != nil {
+				return fmt.Errorf("inspect possible socket %s: %w", path, err)
+			}
+
+			if info.Mode()&os.ModeSocket != 0 {
+				sockets = append(sockets, path)
+			}
+
+			return nil
+		})
 		if err != nil {
-			return fmt.Errorf("inspect possible socket %s: %w", path, err)
+			return fmt.Errorf("scan e2e sockets under %s: %w", root, err)
 		}
-
-		if info.Mode()&os.ModeSocket != 0 {
-			sockets = append(sockets, path)
-		}
-
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("scan e2e sockets: %w", err)
 	}
 
 	if len(sockets) != 0 {
@@ -1202,7 +1188,12 @@ func executePlain(
 	}
 
 	if err != nil {
-		return result, fmt.Errorf("%s %s: %w", executable, strings.Join(args, " "), err)
+		detail := strings.TrimSpace(result.stderr)
+		if detail == "" {
+			return result, fmt.Errorf("%s %s: %w", executable, strings.Join(args, " "), err)
+		}
+
+		return result, fmt.Errorf("%s %s: %w: %s", executable, strings.Join(args, " "), err, detail)
 	}
 
 	return result, nil
