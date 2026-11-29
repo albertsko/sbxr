@@ -35,7 +35,7 @@ type integrationDaemon struct {
 func startIntegrationDaemon(t *testing.T) *integrationDaemon {
 	t.Helper()
 
-	root := t.TempDir()
+	root := privateIntegrationRoot(t)
 
 	runtimeDir, err := os.MkdirTemp("", "s2c-*") //nolint:usetesting // t.TempDir's descriptive path exceeds the macOS Unix socket limit.
 	if err != nil {
@@ -98,6 +98,28 @@ func startIntegrationDaemon(t *testing.T) *integrationDaemon {
 	})
 
 	return daemon
+}
+
+func privateIntegrationRoot(t *testing.T) string {
+	t.Helper()
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.MkdirTemp(home, ".sbxr-cli-test-") //nolint:usetesting // t.TempDir may be below world-writable /tmp.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Errorf("remove CLI integration root: %v", err)
+		}
+	})
+
+	return root
 }
 
 func (d *integrationDaemon) serve() {

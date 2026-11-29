@@ -249,7 +249,12 @@ func TestExternalInvalidConfigIsRejected(t *testing.T) {
 func startTestDaemon(t *testing.T) (*Daemon, <-chan error) {
 	t.Helper()
 
-	root, err := os.MkdirTemp("", "sbxr-d-") //nolint:usetesting // t.TempDir can exceed the macOS Unix socket limit.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.MkdirTemp(home, ".sbxr-daemon-test-") //nolint:usetesting // t.TempDir may be below world-writable /tmp.
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +291,11 @@ func startTestDaemon(t *testing.T) (*Daemon, <-chan error) {
 	}
 
 	done := make(chan error, 1)
+	finished := make(chan struct{})
+
 	go func() {
+		defer close(finished)
+
 		done <- service.Serve(context.Background())
 	}()
 
@@ -295,8 +304,9 @@ func startTestDaemon(t *testing.T) (*Daemon, <-chan error) {
 		service.requestStop()
 
 		select {
-		case <-done:
-		default:
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Error("daemon did not stop during cleanup")
 		}
 	})
 
