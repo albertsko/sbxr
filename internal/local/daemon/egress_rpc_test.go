@@ -216,7 +216,7 @@ func TestJSONRPCEgressLifecycle(t *testing.T) {
 			DryRun: true,
 		},
 	)
-	if rpcErr.Code != jsonrpc.ErrorInvalidParams {
+	if rpcErr.Data.Code != api.ErrorCodePolicyDenied {
 		t.Fatalf("Egress.AllowLast fixed-deny error = %+v", rpcErr)
 	}
 

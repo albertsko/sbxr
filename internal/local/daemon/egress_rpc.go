@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -343,30 +342,34 @@ func (daemon *Daemon) allowLastEgress(
 	}
 
 	if !found {
-		return api.EgressAllowLastResult{}, invalidParams(fmt.Errorf(
-			"host VM %q has no denied destination to allow",
+		return api.EgressAllowLastResult{}, fmt.Errorf(
+			"%w: host VM %q has no denied destination to allow",
+			errNotFound,
 			request.Host,
-		))
+		)
 	}
 
 	switch event.Reason {
 	case policy.ReasonFixedDeny.String():
-		return api.EgressAllowLastResult{}, invalidParams(errors.New(
-			"the last denied flow is a fixed deny and cannot be allowed",
-		))
+		return api.EgressAllowLastResult{}, fmt.Errorf(
+			"%w: the last denied flow is a fixed deny and cannot be allowed",
+			errPolicyDeny,
+		)
 	case policy.ReasonConfigClosed.String():
-		return api.EgressAllowLastResult{}, invalidParams(errors.New(
-			"the last denied flow used a closed config; fix the host VM config first",
-		))
+		return api.EgressAllowLastResult{}, fmt.Errorf(
+			"%w: the last denied flow used a closed config; fix the host VM config first",
+			errPolicyDeny,
+		)
 	case policy.ReasonUnclassified.String():
-		return api.EgressAllowLastResult{}, invalidParams(errors.New(
-			"the last denied flow is unclassified and has no verified name; add an exact IP rule explicitly",
-		))
+		return api.EgressAllowLastResult{}, fmt.Errorf(
+			"%w: the last denied flow is unclassified and has no verified name; add an exact IP rule explicitly",
+			errPolicyDeny,
+		)
 	}
 
 	rule, err := narrowestAuditRule(event)
 	if err != nil {
-		return api.EgressAllowLastResult{}, invalidParams(err)
+		return api.EgressAllowLastResult{}, fmt.Errorf("%w: %w", errPolicyDeny, err)
 	}
 
 	mutation, err := daemon.mutateEgress(

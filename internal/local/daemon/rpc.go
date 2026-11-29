@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	errNotFound = errors.New("not found")
-	errConflict = errors.New("conflict")
+	errNotFound   = errors.New("not found")
+	errConflict   = errors.New("conflict")
+	errPolicyDeny = errors.New("policy denied")
 )
 
 func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) {
@@ -325,6 +326,8 @@ func rpcError(err error) *jsonrpc.Error {
 		code = api.ErrorCodeNotFound
 	case errors.Is(err, errConflict), errors.Is(err, config.ErrConcurrentChange), errors.Is(err, os.ErrExist):
 		code = api.ErrorCodeConflict
+	case errors.Is(err, errPolicyDeny):
+		code = api.ErrorCodePolicyDenied
 	case config.IsConfigError(err):
 		code = api.ErrorCodeConfigInvalid
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
