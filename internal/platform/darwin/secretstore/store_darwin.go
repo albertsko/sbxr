@@ -22,9 +22,9 @@ const (
 	defaultTimeout       = 5 * time.Second
 	helperName           = "sbxr-keychain-helper"
 	maxHelperResponse    = 1 << 20
-	helperVersion        = "1"
+	helperVersion        = "2"
 	helperProtocol       = 1
-	helperSHA256         = "a183b9da44bf47996f4b77ecc6f41717403bbb738808705fffc5e2431526f252"
+	helperSHA256         = "ed72c29ab858c5f768d332bd23b9ee7f29212c333b48016155bdd66da4fb2ee2"
 	supportedProtocolMin = 1
 	supportedProtocolMax = 1
 

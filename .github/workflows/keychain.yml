@@ -46,11 +46,15 @@ jobs:
           fi
           digest_line="$(shasum -a 256 "$first/sbxr-keychain-helper")"
           digest="${digest_line%% *}"
+          echo "Built helper SHA-256: $digest"
           test "$digest" = "$SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64"
           cp "$first/sbxr-keychain-helper" artifacts/keychain-helper/sbxr-keychain-helper
           shasum -a 256 artifacts/keychain-helper/sbxr-keychain-helper >artifacts/keychain-helper/sbxr-keychain-helper.sha256
       - name: Exercise real no-UI lifecycle and helper identity transitions
-        run: go test -race -count=1 -v ./internal/platform/darwin/secretstore
+        run: |
+          temp="$(mktemp -d "$HOME/.sbxr-kc-XXXXXXXX")"
+          trap 'rm -rf -- "$temp"' EXIT
+          TMPDIR="$temp" go test -race -count=1 -v ./internal/platform/darwin/secretstore
       - name: Upload the independently built final helper
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

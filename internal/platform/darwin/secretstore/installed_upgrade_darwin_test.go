@@ -487,7 +487,12 @@ func archiveEnvironment(home string) []string {
 func shortArchiveHome(t *testing.T) string {
 	t.Helper()
 
-	home, err := os.MkdirTemp("/private/tmp", "sbxr-kc-") //nolint:usetesting // t.TempDir can exceed the macOS Unix socket limit.
+	parent, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	home, err := os.MkdirTemp(parent, ".sx-") //nolint:usetesting // t.TempDir can exceed the macOS Unix socket limit.
 	if err != nil {
 		t.Fatal(err)
 	}

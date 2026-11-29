@@ -29,9 +29,9 @@ macos-arm64 = { asset_pattern = "apple-codesign-*-aarch64-apple-darwin.tar.gz" }
 
 [env]
 # macOS keychain helper
-SBXR_KEYCHAIN_HELPER_VERSION = "1"
+SBXR_KEYCHAIN_HELPER_VERSION = "2"
 SBXR_KEYCHAIN_HELPER_PROTOCOL = "1"
-SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64 = "a183b9da44bf47996f4b77ecc6f41717403bbb738808705fffc5e2431526f252"
+SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64 = "ed72c29ab858c5f768d332bd23b9ee7f29212c333b48016155bdd66da4fb2ee2"
 # end macOS keychain helper
 # libkrun
 LIBKRUN_VERSION = "1.19.8"
