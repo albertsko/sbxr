@@ -24,7 +24,7 @@ Status: accepted. Stage 3 lanes build against these contracts. Contracts 0003 an
 
 - TCP to port 443 or any port: the flow handler reads up to 16 KiB or 5 s from the guest, whichever comes first, and parses a TLS ClientHello (the SNI; with Encrypted Client Hello, the outer SNI) or an HTTP/1.x request line and `Host` header. Fragmented records are supported. A parse failure leaves the flow without a visible name.
 - A visible name counts only if the resolver served the destination address for that name to this host VM and the binding is still alive. Otherwise the flow is `unclassified`. A visible but unbound name is never replaced by another cached name.
-- Without a visible name, the name comes from the bindings for the destination address. If that address is bound to more than one name and the names do not all get the same verdict, the flow is `unclassified`.
+- Without a visible name, the name comes from the bindings for the destination address. If that address is bound to more than one name and the names do not all get the same verdict, the flow is `unclassified`. A flow with no visible name and no bound name is not `unclassified`: IP rules decide it, and without a matching IP rule it gets `default_deny` with name source `none`, so `allow --last` can propose the exact IP.
 - An `unclassified` flow is allowed only by an IP rule (after fixed denies and deny rules).
 - UDP other than DNS: only IP rules apply (`udp_domain_only` when only a domain rule would match), so QUIC to a domain falls back to TCP.
 - Plain HTTP: every request on a kept-alive connection is checked again.
