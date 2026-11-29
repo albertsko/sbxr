@@ -299,7 +299,9 @@ func TestDNSInterceptsArbitraryDestinations(t *testing.T) {
 
 	dns := startDNSServer(t)
 	releases := make(chan string, 4)
+	starts := make(chan struct{}, 4)
 	fixture := newActivityFixture(t, nil, dns.resolver(), func(kind string) func() {
+		starts <- struct{}{}
 		return func() { releases <- kind }
 	})
 	query := dnsQuery()
@@ -371,6 +373,12 @@ func TestDNSInterceptsArbitraryDestinations(t *testing.T) {
 
 	for range 2 {
 		select {
+		case <-starts:
+		case <-time.After(testTimeout):
+			t.Fatal("DNS activity was not acquired")
+		}
+
+		select {
 		case kind := <-releases:
 			if kind != "dns_queries" {
 				t.Fatalf("DNS counted as %q", kind)
@@ -378,6 +386,26 @@ func TestDNSInterceptsArbitraryDestinations(t *testing.T) {
 		case <-time.After(testTimeout):
 			t.Fatal("DNS activity survived the response on an idle socket")
 		}
+	}
+
+	if _, err := tcpConn.Write([]byte{0}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-starts:
+	case <-time.After(testTimeout):
+		t.Fatal("incomplete next DNS header did not acquire activity")
+	}
+
+	if err := tcpConn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-releases:
+	case <-time.After(testTimeout):
+		t.Fatal("incomplete DNS query survived connection close")
 	}
 
 	stats := fixture.host.Stats()

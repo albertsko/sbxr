@@ -455,10 +455,6 @@ func (s *Stack) handleTCPDNS(request *tcp.ForwarderRequest, id gvstack.Transport
 	}
 
 	guest := gonet.NewTCPConn(&queue, endpoint)
-	defer func() {
-		_ = guest.Close()
-	}()
-
 	s.serveTCPDNS(guest, id, release)
 }
 
@@ -495,18 +491,15 @@ func (s *Stack) handleUDP(request *udp.ForwarderRequest) bool {
 	go func() {
 		defer s.endFlow()
 
-		if id.LocalPort != 53 {
-			defer release()
-		}
-
-		defer func() {
-			_ = guest.Close()
-		}()
-
 		if id.LocalPort == 53 {
 			s.serveUDPDNS(guest, id, release)
 			return
 		}
+
+		defer release()
+		defer func() {
+			_ = guest.Close()
+		}()
 
 		s.stats.udpFlows.Add(1)
 		s.stats.dialAttempts.Add(1)
@@ -711,6 +704,8 @@ func resetReadDeadlines(first, second net.Conn, idle time.Duration) {
 
 func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID, release func()) {
 	defer func() {
+		_ = conn.Close()
+
 		if release != nil {
 			release()
 		}
@@ -718,7 +713,7 @@ func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID, relea
 
 	for {
 		var sizeBytes [2]byte
-		if _, err := io.ReadFull(conn, sizeBytes[:]); err != nil {
+		if _, err := io.ReadFull(conn, sizeBytes[:1]); err != nil {
 			return
 		}
 
@@ -727,6 +722,10 @@ func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID, relea
 			if release == nil {
 				return
 			}
+		}
+
+		if _, err := io.ReadFull(conn, sizeBytes[1:]); err != nil {
+			return
 		}
 
 		size := int(binary.BigEndian.Uint16(sizeBytes[:]))
@@ -762,6 +761,8 @@ func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID, relea
 
 func (s *Stack) serveUDPDNS(conn net.Conn, id gvstack.TransportEndpointID, release func()) {
 	defer func() {
+		_ = conn.Close()
+
 		if release != nil {
 			release()
 		}
