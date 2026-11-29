@@ -17,10 +17,12 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/albertsko/sbxr/e2e/internal/testclient"
@@ -90,6 +92,12 @@ type quicService struct {
 	cancel   context.CancelFunc
 	listener *quic.Listener
 	done     <-chan error
+}
+
+type physicalIPListener struct {
+	listener  net.Listener
+	address   *net.TCPAddr
+	allowedIP net.IP
 }
 
 // Start binds every service to hostIP. hostIP must be a non-loopback IPv4 address.
@@ -732,13 +740,92 @@ func listenTCP(ctx context.Context, hostIP string) (net.Listener, error) {
 
 func listenTCPPort(ctx context.Context, hostIP, port string) (net.Listener, error) {
 	listenConfig := net.ListenConfig{}
+	requestedAddress := net.JoinHostPort(hostIP, port)
+	portNumber, portErr := strconv.Atoi(port)
+	privilegedPort := portErr == nil && portNumber > 0 && portNumber < 1024
+	listenAddress := requestedAddress
 
-	listener, err := listenConfig.Listen(ctx, "tcp4", net.JoinHostPort(hostIP, port))
+	if runtime.GOOS == "darwin" && privilegedPort {
+		listenAddress = net.JoinHostPort("0.0.0.0", port)
+	}
+
+	listener, err := listenConfig.Listen(ctx, "tcp4", listenAddress)
 	if err != nil {
-		return nil, fmt.Errorf("listen on physical host address %s: %w", net.JoinHostPort(hostIP, port), err)
+		if runtime.GOOS == "linux" && privilegedPort && errors.Is(err, syscall.EACCES) {
+			return nil, fmt.Errorf(
+				"listen on physical host address %s: %w (Linux requires net.ipv4.ip_unprivileged_port_start=%s or lower, for example sudo sysctl -w net.ipv4.ip_unprivileged_port_start=%s)",
+				requestedAddress,
+				err,
+				port,
+				port,
+			)
+		}
+
+		return nil, fmt.Errorf("listen on physical host address %s: %w", requestedAddress, err)
+	}
+
+	if runtime.GOOS == "darwin" && privilegedPort {
+		restricted, restrictErr := newPhysicalIPListener(listener, net.ParseIP(hostIP))
+		if restrictErr != nil {
+			_ = listener.Close()
+
+			return nil, restrictErr
+		}
+
+		return restricted, nil
 	}
 
 	return listener, nil
+}
+
+func newPhysicalIPListener(listener net.Listener, allowedIP net.IP) (*physicalIPListener, error) {
+	boundAddress, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		return nil, fmt.Errorf("restrict physical host listener with address type %T", listener.Addr())
+	}
+
+	allowedIPv4 := allowedIP.To4()
+	if allowedIPv4 == nil || allowedIPv4.IsUnspecified() {
+		return nil, fmt.Errorf("restrict physical host listener to invalid IPv4 address %q", allowedIP)
+	}
+
+	return &physicalIPListener{
+		listener: listener,
+		address: &net.TCPAddr{
+			IP:   slices.Clone(allowedIPv4),
+			Port: boundAddress.Port,
+			Zone: "",
+		},
+		allowedIP: slices.Clone(allowedIPv4),
+	}, nil
+}
+
+func (listener *physicalIPListener) Accept() (net.Conn, error) {
+	for {
+		connection, err := listener.listener.Accept()
+		if err != nil {
+			return nil, fmt.Errorf("accept physical host connection: %w", err)
+		}
+
+		localAddress, ok := connection.LocalAddr().(*net.TCPAddr)
+		if ok && localAddress.IP.Equal(listener.allowedIP) {
+			return connection, nil
+		}
+
+		_ = connection.Close()
+	}
+}
+
+func (listener *physicalIPListener) Close() error {
+	if err := listener.listener.Close(); err != nil {
+		return fmt.Errorf("close physical host listener: %w", err)
+	}
+
+	return nil
+}
+
+func (listener *physicalIPListener) Addr() net.Addr {
+	return listener.address
 }
 
 func generateCertificate(hostIP net.IP) (tls.Certificate, []byte, error) {
@@ -763,6 +850,11 @@ func generateCertificate(hostIP net.IP) (tls.Certificate, []byte, error) {
 		return tls.Certificate{}, nil, fmt.Errorf("create test CA: %w", err)
 	}
 
+	caCertificate, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("parse test CA: %w", err)
+	}
+
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, nil, fmt.Errorf("generate test server key: %w", err)
@@ -785,7 +877,7 @@ func generateCertificate(hostIP net.IP) (tls.Certificate, []byte, error) {
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caTemplate, &leafKey.PublicKey, caKey)
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caCertificate, &leafKey.PublicKey, caKey)
 	if err != nil {
 		return tls.Certificate{}, nil, fmt.Errorf("create test server certificate: %w", err)
 	}
