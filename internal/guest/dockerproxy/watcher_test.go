@@ -175,8 +175,6 @@ func serveReconciles(
 			return
 		}
 
-		reconciled <- params.ContainerIDs
-
 		result, err := json.Marshal(guestapi.PortsReconcileResponse{})
 		if err != nil {
 			_ = connection.Close()
@@ -202,6 +200,8 @@ func serveReconciles(
 
 			return
 		}
+
+		reconciled <- params.ContainerIDs
 	}
 
 	done <- nil

@@ -61,6 +61,8 @@ type Proxy struct {
 	tunnelsWG sync.WaitGroup
 }
 
+type serverContextKey struct{}
+
 // New returns a Docker API proxy.
 func New(options Options) (*Proxy, error) {
 	if options.DockerSocket == "" {
@@ -114,12 +116,9 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 	serveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	if err := proxy.reconcilePorts(serveCtx); err != nil {
-		proxy.logger.DebugContext(serveCtx, "reconcile published ports on Docker proxy start", logKeyError, err)
-	}
-
 	servers := make([]*http.Server, 0, len(listeners))
 	results := make(chan error, len(listeners))
+	baseCtx := context.WithValue(serveCtx, serverContextKey{}, serveCtx)
 
 	var serversWG sync.WaitGroup
 
@@ -130,7 +129,7 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 		server.IdleTimeout = idleTimeout
 		server.MaxHeaderBytes = 1 << 20
 		server.BaseContext = func(net.Listener) context.Context {
-			return serveCtx
+			return baseCtx
 		}
 		servers = append(servers, server)
 
@@ -141,6 +140,15 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 
 	var watcherWG sync.WaitGroup
 	watcherWG.Go(func() {
+		if err := proxy.reconcilePorts(serveCtx); err != nil {
+			proxy.logger.DebugContext(
+				serveCtx,
+				"reconcile published ports on Docker proxy start",
+				logKeyError,
+				err,
+			)
+		}
+
 		proxy.watchEvents(serveCtx)
 	})
 
@@ -187,8 +195,11 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 
 // ServeHTTP forwards one Docker Engine API request.
 func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	if isUpgradeRequest(request) {
-		proxy.serveUpgrade(writer, request)
+	request, finish := detachRequestCancellation(request)
+	defer finish()
+
+	if isUpgradeRequest(request) || isStreamRequest(request) {
+		proxy.serveTunnel(writer, request)
 
 		return
 	}
@@ -477,6 +488,35 @@ func (proxy *Proxy) abortAdmission(parent context.Context, requestID string) {
 
 func detachedTimeout(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(parent), cleanupTimeout)
+}
+
+func detachRequestCancellation(request *http.Request) (*http.Request, func()) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(request.Context()))
+
+	stopServerCancel := func() bool { return true }
+	if serverCtx, ok := request.Context().Value(serverContextKey{}).(context.Context); ok {
+		stopServerCancel = context.AfterFunc(serverCtx, cancel)
+	}
+
+	return request.WithContext(ctx), func() {
+		stopServerCancel()
+		cancel()
+	}
+}
+
+func isStreamRequest(request *http.Request) bool {
+	path := strings.TrimSuffix(request.URL.Path, "/")
+
+	if strings.HasSuffix(path, "/events") {
+		return true
+	}
+
+	if !strings.Contains(path, "/containers/") {
+		return false
+	}
+
+	return strings.HasSuffix(path, "/logs") ||
+		strings.HasSuffix(path, "/stats")
 }
 
 func newRequestID() (string, error) {

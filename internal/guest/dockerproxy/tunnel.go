@@ -20,7 +20,7 @@ type tunnelResult struct {
 	clientToUpstream bool
 }
 
-func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Request) {
+func (proxy *Proxy) serveTunnel(writer http.ResponseWriter, request *http.Request) {
 	upstream, err := proxy.dialDocker(request.Context(), "", "")
 	if err != nil {
 		writeDockerError(writer, http.StatusBadGateway, err.Error())
@@ -39,7 +39,7 @@ func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Reque
 	outgoing.Host = request.Host
 	outgoing.Close = false
 
-	// Zero-length upgrades carry subsequent protocol bytes outside the HTTP body.
+	// Zero-length tunneled requests carry subsequent protocol bytes outside the HTTP body.
 	if outgoing.ContentLength == 0 {
 		outgoing.Body = nil
 	}
@@ -48,8 +48,8 @@ func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Reque
 	if err := outgoing.Write(upstream); err != nil {
 		_ = upstream.Close()
 
-		proxy.logger.DebugContext(request.Context(), "write upgraded Docker request", logKeyError, err)
-		writeDockerError(writer, http.StatusBadGateway, "write upgraded Docker request: "+err.Error())
+		proxy.logger.DebugContext(request.Context(), "write tunneled Docker request", logKeyError, err)
+		writeDockerError(writer, http.StatusBadGateway, "write tunneled Docker request: "+err.Error())
 
 		return
 	}
@@ -58,7 +58,7 @@ func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Reque
 	if err != nil {
 		_ = upstream.Close()
 
-		writeDockerError(writer, http.StatusInternalServerError, "hijack Docker connection: "+err.Error())
+		writeDockerError(writer, http.StatusInternalServerError, "hijack tunneled Docker connection: "+err.Error())
 
 		return
 	}
@@ -76,7 +76,7 @@ func (proxy *Proxy) serveUpgrade(writer http.ResponseWriter, request *http.Reque
 	defer func() { _ = tunnel.close() }()
 
 	if err := buffered.Flush(); err != nil {
-		proxy.logger.DebugContext(request.Context(), "flush upgraded Docker client", logKeyError, err)
+		proxy.logger.DebugContext(request.Context(), "flush tunneled Docker client", logKeyError, err)
 
 		return
 	}
@@ -124,7 +124,7 @@ func (proxy *Proxy) relayTunnel(
 			continue
 		}
 
-		proxy.logger.DebugContext(ctx, "relay upgraded Docker connection", logKeyError, result.err)
+		proxy.logger.DebugContext(ctx, "relay tunneled Docker connection", logKeyError, result.err)
 	}
 }
 
