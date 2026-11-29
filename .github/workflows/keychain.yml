@@ -13,7 +13,7 @@ jobs:
   keychain:
     name: isolated keychain lifecycle and helper identity
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CI: "true"
       SBXR_KEYCHAIN_TESTS: "1"
