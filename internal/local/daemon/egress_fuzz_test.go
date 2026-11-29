@@ -11,13 +11,13 @@ func FuzzCompileEgressPolicy(f *testing.F) {
 	f.Fuzz(func(t *testing.T, allow, deny string) {
 		effective := effectiveEgress([]string{allow}, []string{deny})
 
-		policy, err := compileEgressPolicy(effective)
+		policy, err := compileHostPolicy(effective, 1, nil)
 		if err != nil {
 			return
 		}
 
 		if policy == nil {
-			t.Fatal("compileEgressPolicy returned nil without an error")
+			t.Fatal("compileHostPolicy returned nil without an error")
 		}
 	})
 }

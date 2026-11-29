@@ -68,6 +68,7 @@ func (daemon *Daemon) reloadLoop(ctx context.Context) {
 func (daemon *Daemon) reloadAll(ctx context.Context) error {
 	configNames, configErr := daemon.configHostNames()
 	stateNames, stateErr := daemon.vms.Names(ctx)
+	dnsErr := daemon.reloadDNSUpstreams(ctx)
 
 	names := append(slices.Clone(configNames), stateNames...)
 	slices.Sort(names)
@@ -75,7 +76,7 @@ func (daemon *Daemon) reloadAll(ctx context.Context) error {
 
 	var errs []error
 
-	errs = append(errs, configErr, stateErr)
+	errs = append(errs, configErr, stateErr, dnsErr)
 
 	for _, name := range names {
 		actor, err := daemon.ensureHost(ctx, name)
@@ -187,7 +188,7 @@ func (daemon *Daemon) loadEffective(
 		return config.EffectiveHost{}, fmt.Errorf("resolve effective config for host VM %q: %w", name, err)
 	}
 
-	if _, err := compileEgressPolicy(effective); err != nil {
+	if _, err := compileHostPolicy(effective, 0, nil); err != nil {
 		return config.EffectiveHost{}, err
 	}
 

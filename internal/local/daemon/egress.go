@@ -6,201 +6,316 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"strconv"
+	"slices"
+	"sync"
 	"sync/atomic"
+	"time"
 
-	"github.com/albertsko/sbxr/internal/host/network/stack"
+	"github.com/albertsko/sbxr/internal/host/audit"
+	"github.com/albertsko/sbxr/internal/host/egress/policy"
+	"github.com/albertsko/sbxr/internal/host/network/flows"
+	"github.com/albertsko/sbxr/internal/host/network/link"
+	networkstack "github.com/albertsko/sbxr/internal/host/network/stack"
 	"github.com/albertsko/sbxr/internal/local/config"
+	"github.com/albertsko/sbxr/internal/logging"
 )
 
-var errDNSRefused = errors.New("DNS is refused until the Stage 3 resolver is available")
+const auditKindDNS = "dns"
 
-type egressPolicy struct {
-	allow []netip.Prefix
-	deny  []netip.Prefix
+type policyState struct {
+	current atomic.Pointer[policy.Policy]
 }
 
-type policyDialer struct {
-	policy          atomic.Pointer[egressPolicy]
-	loopback        map[netip.Addr]struct{}
-	publishedByPeer func(port uint16) bool
-	dialer          net.Dialer
+func newPolicyState(initial *policy.Policy) *policyState {
+	state := &policyState{current: atomic.Pointer[policy.Policy]{}}
+	state.current.Store(initial)
+
+	return state
 }
 
-func newPolicyDialer(loopback []netip.Addr, publishedByPeer func(uint16) bool) *policyDialer {
-	addresses := make(map[netip.Addr]struct{}, len(loopback))
-	for _, address := range loopback {
-		addresses[address.Unmap()] = struct{}{}
+func (state *policyState) Set(next *policy.Policy) {
+	state.current.Store(next)
+}
+
+func (state *policyState) DecideName(name string) (bool, string, string) {
+	decision := state.current.Load().Name(name)
+
+	return decision.Verdict == policy.VerdictAllow,
+		decision.Reason.String(),
+		decision.Rule
+}
+
+func (state *policyState) DecideAddr(addr netip.Addr) (bool, string, string) {
+	decision := state.current.Load().Addr(netip.AddrPortFrom(addr.Unmap(), 0))
+
+	return decision.Verdict == policy.VerdictAllow,
+		decision.Reason.String(),
+		decision.Rule
+}
+
+func (state *policyState) Name(name string) policy.Decision {
+	return state.current.Load().Name(name)
+}
+
+type numericDialer struct {
+	endpoint *link.Endpoint
+	dialer   net.Dialer
+}
+
+func (dialer *numericDialer) DialContext(
+	ctx context.Context,
+	network string,
+	address string,
+) (net.Conn, error) {
+	switch network {
+	case "tcp4", "tcp6", "udp4", "udp6":
+	default:
+		return nil, fmt.Errorf("egress network %q is not supported", network)
 	}
 
-	return &policyDialer{
-		policy:          atomic.Pointer[egressPolicy]{},
-		loopback:        addresses,
-		publishedByPeer: publishedByPeer,
-		dialer:          net.Dialer{},
-	}
-}
-
-func (d *policyDialer) SetPolicy(effective config.EffectiveHost) error {
-	policy, err := compileEgressPolicy(effective)
+	destination, err := netip.ParseAddrPort(address)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("egress destination must be a numeric IP and port: %w", err)
 	}
 
-	d.policy.Store(policy)
-
-	return nil
-}
-
-func (d *policyDialer) Close() {
-	d.policy.Store(nil)
-}
-
-func (d *policyDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	if network != "tcp4" && network != "tcp6" && network != "udp4" && network != "udp6" {
-		return nil, fmt.Errorf("egress network %q is denied", network)
+	if destination.Port() == 0 {
+		return nil, errors.New("egress destination port is zero")
 	}
 
-	host, portText, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, fmt.Errorf("parse egress destination %q: %w", address, err)
+	var (
+		conn    net.Conn
+		dialErr error
+	)
+
+	ran := dialer.endpoint.WithActive(func() {
+		conn, dialErr = dialer.dialer.DialContext(ctx, network, address)
+	})
+	if !ran {
+		return nil, errors.New("host VM network is not active")
 	}
 
-	destination, err := netip.ParseAddr(host)
-	if err != nil {
-		return nil, fmt.Errorf("egress destination must be an IP address: %q", host)
-	}
-
-	destination = destination.Unmap()
-
-	portValue, err := strconv.ParseUint(portText, 10, 16)
-	if err != nil || portValue == 0 {
-		return nil, fmt.Errorf("egress destination port is invalid: %q", portText)
-	}
-
-	port := uint16(portValue)
-	if d.fixedDeny(destination, port) {
-		return nil, fmt.Errorf("egress to fixed-deny destination %s is denied", netip.AddrPortFrom(destination, port))
-	}
-
-	policy := d.policy.Load()
-	if policy == nil || !policy.allows(destination) {
-		return nil, fmt.Errorf("egress to %s is denied by policy", netip.AddrPortFrom(destination, port))
-	}
-
-	conn, err := d.dialer.DialContext(ctx, network, address)
-	if err != nil {
-		return nil, fmt.Errorf("dial allowed egress destination %s: %w", address, err)
+	if dialErr != nil {
+		return nil, fmt.Errorf("dial numeric egress destination %s: %w", destination, dialErr)
 	}
 
 	return conn, nil
 }
 
-func (d *policyDialer) fixedDeny(address netip.Addr, port uint16) bool {
-	if address.IsLoopback() || address.IsUnspecified() {
-		return true
-	}
-
-	if _, ok := d.loopback[address]; ok {
-		return true
-	}
-
-	return d.publishedByPeer != nil && d.publishedByPeer(port)
+type dnsUpstreams struct {
+	mu         sync.RWMutex
+	override   []netip.AddrPort
+	overridden bool
 }
 
-func (policy *egressPolicy) allows(address netip.Addr) bool {
-	for _, denied := range policy.deny {
-		if denied.Contains(address) {
-			return false
-		}
+func newDNSUpstreams() *dnsUpstreams {
+	return &dnsUpstreams{
+		mu:         sync.RWMutex{},
+		override:   nil,
+		overridden: false,
 	}
-
-	for _, allowed := range policy.allow {
-		if allowed.Contains(address) {
-			return true
-		}
-	}
-
-	return false
 }
 
-func compileEgressPolicy(effective config.EffectiveHost) (*egressPolicy, error) {
-	allow, err := ipPrefixes(effective.Egress.Allow)
+func (upstreams *dnsUpstreams) SetOverride(servers []netip.AddrPort, overridden bool) {
+	upstreams.mu.Lock()
+	upstreams.override = slices.Clone(servers)
+	upstreams.overridden = overridden
+	upstreams.mu.Unlock()
+}
+
+func (upstreams *dnsUpstreams) Servers(
+	ctx context.Context,
+	name string,
+) ([]netip.AddrPort, error) {
+	upstreams.mu.RLock()
+
+	if upstreams.overridden {
+		servers := slices.Clone(upstreams.override)
+		upstreams.mu.RUnlock()
+
+		return servers, nil
+	}
+
+	upstreams.mu.RUnlock()
+
+	servers, err := systemDNSServers(ctx, name)
 	if err != nil {
-		return nil, fmt.Errorf("compile egress allow rules: %w", err)
+		return nil, fmt.Errorf("read physical-host DNS configuration: %w", err)
 	}
 
-	deny, err := ipPrefixes(effective.Egress.Deny)
-	if err != nil {
-		return nil, fmt.Errorf("compile egress deny rules: %w", err)
-	}
-
-	return &egressPolicy{allow: allow, deny: deny}, nil
+	return servers, nil
 }
 
-//nolint:unparam // Keep the error result for Stage 3 domain-rule compilation.
-func ipPrefixes(rules []config.Attributed[config.EgressRule]) ([]netip.Prefix, error) {
-	prefixes := make([]netip.Prefix, 0, len(rules))
-	for _, attributed := range rules {
-		rule := string(attributed.Value)
+func (daemon *Daemon) reloadDNSUpstreams(ctx context.Context) error {
+	global, err := config.NewGlobal(daemon.dirs.Config).Load(ctx)
+	if err != nil {
+		return fmt.Errorf("load global DNS configuration: %w", err)
+	}
 
-		if address, err := netip.ParseAddr(rule); err == nil {
-			bits := 128
-			if address.Is4() {
-				bits = 32
-			}
+	if global.Value.DNS == nil {
+		daemon.dns.SetOverride(nil, false)
 
-			prefixes = append(prefixes, netip.PrefixFrom(address.Unmap(), bits))
+		return nil
+	}
 
-			continue
-		}
-
-		prefix, err := netip.ParsePrefix(rule)
+	servers := make([]netip.AddrPort, 0, len(global.Value.DNS.Upstreams))
+	for _, value := range global.Value.DNS.Upstreams {
+		server, err := netip.ParseAddrPort(string(value))
 		if err != nil {
-			// Domain rules become useful in Stage 3. The refusing resolver keeps
-			// them closed during Stage 2, so they do not enter the IP matcher.
-			continue
+			return fmt.Errorf("parse DNS upstream %q: %w", value, err)
 		}
 
-		prefixes = append(prefixes, prefix.Masked())
+		servers = append(servers, server)
 	}
 
-	return prefixes, nil
+	daemon.dns.SetOverride(servers, true)
+
+	return nil
 }
 
-type refusingResolver struct{}
+func compileHostPolicy(
+	effective config.EffectiveHost,
+	generation uint64,
+	fixedDeny func(netip.AddrPort) bool,
+) (*policy.Policy, error) {
+	allow := make([]string, 0, len(effective.Egress.Allow))
+	for _, attributed := range effective.Egress.Allow {
+		allow = append(allow, string(attributed.Value))
+	}
 
-func (refusingResolver) Resolve(context.Context, stack.DNSQuery) ([]byte, error) {
-	return nil, errDNSRefused
+	deny := make([]string, 0, len(effective.Egress.Deny))
+	for _, attributed := range effective.Egress.Deny {
+		deny = append(deny, string(attributed.Value))
+	}
+
+	compiled, err := policy.Compile(policy.Options{
+		Allow:      allow,
+		Deny:       deny,
+		FixedDeny:  fixedDeny,
+		Generation: generation,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("compile egress policy: %w", err)
+	}
+
+	return compiled, nil
 }
 
-func physicalLoopbackAddresses() ([]netip.Addr, error) {
+func (daemon *Daemon) fixedDeny(dst netip.AddrPort) bool {
+	address := dst.Addr().Unmap()
+
+	if address.IsLoopback() ||
+		address.IsUnspecified() ||
+		address == networkstack.GatewayIPv4 ||
+		address == networkstack.GatewayIPv6 ||
+		slices.Contains(daemon.loopback, address) {
+		return true
+	}
+
+	return dst.Port() != 0 &&
+		daemon.isPublishedPort(dst.Port()) &&
+		slices.Contains(daemon.localAddresses, address)
+}
+
+func physicalHostAddresses() ([]netip.Addr, []netip.Addr, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
-		return nil, fmt.Errorf("list physical-host interfaces: %w", err)
+		return nil, nil, fmt.Errorf("list physical-host interfaces: %w", err)
 	}
 
-	var addresses []netip.Addr
+	var (
+		loopback []netip.Addr
+		local    []netip.Addr
+	)
 
 	for _, iface := range interfaces {
-		if iface.Flags&net.FlagLoopback == 0 {
-			continue
-		}
-
-		interfaceAddresses, err := iface.Addrs()
+		addresses, err := iface.Addrs()
 		if err != nil {
-			return nil, fmt.Errorf("list loopback interface %q addresses: %w", iface.Name, err)
+			return nil, nil, fmt.Errorf("list physical-host interface %q addresses: %w", iface.Name, err)
 		}
 
-		for _, value := range interfaceAddresses {
+		for _, value := range addresses {
 			prefix, err := netip.ParsePrefix(value.String())
 			if err != nil {
 				continue
 			}
 
-			addresses = append(addresses, prefix.Addr().Unmap())
+			address := prefix.Addr().Unmap()
+			if !slices.Contains(local, address) {
+				local = append(local, address)
+			}
+
+			if iface.Flags&net.FlagLoopback != 0 && !slices.Contains(loopback, address) {
+				loopback = append(loopback, address)
+			}
 		}
 	}
 
-	return addresses, nil
+	return loopback, local, nil
+}
+
+func (actor *host) auditFlow(event flows.Event) {
+	if event.Decision.Verdict != policy.VerdictDeny {
+		return
+	}
+
+	nameSource := event.NameSource
+	if nameSource == "" {
+		nameSource = "none"
+	}
+
+	actor.daemon.appendAudit(audit.Event{
+		ID:         0,
+		Time:       time.Time{},
+		Host:       actor.name,
+		Kind:       "flow",
+		Proto:      event.Proto,
+		Dst:        event.Dst.String(),
+		Name:       event.Name,
+		NameSource: nameSource,
+		Verdict:    event.Decision.Verdict.String(),
+		Reason:     event.Decision.Reason.String(),
+		Rule:       event.Decision.Rule,
+		Generation: event.Decision.Generation,
+		Count:      0,
+		Gap:        false,
+		Error:      "",
+	})
+}
+
+func (actor *host) auditDNS(
+	state *policyState,
+	name string,
+	_ uint16,
+	reason string,
+	rule string,
+) {
+	decision := state.Name(name)
+
+	actor.daemon.appendAudit(audit.Event{
+		ID:         0,
+		Time:       time.Time{},
+		Host:       actor.name,
+		Kind:       auditKindDNS,
+		Proto:      auditKindDNS,
+		Dst:        "",
+		Name:       name,
+		NameSource: "dns",
+		Verdict:    policy.VerdictDeny.String(),
+		Reason:     reason,
+		Rule:       rule,
+		Generation: decision.Generation,
+		Count:      0,
+		Gap:        false,
+		Error:      "",
+	})
+}
+
+func (daemon *Daemon) appendAudit(event audit.Event) {
+	if daemon.audit == nil {
+		return
+	}
+
+	if err := daemon.audit.Append(event); err != nil {
+		daemon.logger.Warn("append egress audit event failed", logging.Err(err))
+	}
 }

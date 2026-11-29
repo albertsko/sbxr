@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/host/audit"
 	"github.com/albertsko/sbxr/internal/host/layout"
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/state"
@@ -60,9 +61,13 @@ type Daemon struct {
 	started        time.Time
 	ownerUID       uint32
 	loopback       []netip.Addr
+	localAddresses []netip.Addr
+	audit          *audit.Log
+	dns            *dnsUpstreams
 
 	mu       sync.Mutex
 	hosts    map[string]*host
+	networks map[*networkRuntime]struct{}
 	serving  bool
 	stopping bool
 	stop     chan struct{}
@@ -111,7 +116,7 @@ func New(opts Options) (*Daemon, error) {
 		return nil, errors.New("daemon config, state, and runtime directories are required")
 	}
 
-	loopbackAddresses, err := physicalLoopbackAddresses()
+	loopbackAddresses, localAddresses, err := physicalHostAddresses()
 	if err != nil {
 		return nil, err
 	}
@@ -135,8 +140,12 @@ func New(opts Options) (*Daemon, error) {
 		started:        time.Time{},
 		ownerUID:       uint32(uid),
 		loopback:       loopbackAddresses,
+		localAddresses: localAddresses,
+		audit:          nil,
+		dns:            newDNSUpstreams(),
 		mu:             sync.Mutex{},
 		hosts:          make(map[string]*host),
+		networks:       make(map[*networkRuntime]struct{}),
 		serving:        false,
 		stopping:       false,
 		stop:           make(chan struct{}),
@@ -163,6 +172,23 @@ func (daemon *Daemon) Serve(ctx context.Context) error {
 	if err := daemon.ensureDirectories(); err != nil {
 		return err
 	}
+
+	auditLog, err := audit.Open(filepath.Join(daemon.dirs.State, "audit"), audit.Options{
+		MaxBytes: 0,
+		MaxFiles: 0,
+		Clock:    nil,
+		Logger:   daemon.logger,
+	})
+	if err != nil {
+		return fmt.Errorf("open egress audit log: %w", err)
+	}
+
+	daemon.audit = auditLog
+	defer func() {
+		if err := auditLog.Close(); err != nil {
+			daemon.logger.WarnContext(ctx, "egress audit log cleanup failed", logging.Err(err))
+		}
+	}()
 
 	lock, err := acquireDaemonLock(filepath.Join(daemon.dirs.Runtime, daemonLockName))
 	if err != nil {
@@ -446,14 +472,14 @@ func (daemon *Daemon) detachAll() {
 func (daemon *Daemon) isPublishedPort(port uint16) bool {
 	daemon.mu.Lock()
 
-	hosts := make([]*host, 0, len(daemon.hosts))
-	for _, actor := range daemon.hosts {
-		hosts = append(hosts, actor)
+	networks := make([]*networkRuntime, 0, len(daemon.networks))
+	for runtime := range daemon.networks {
+		networks = append(networks, runtime)
 	}
 	daemon.mu.Unlock()
 
-	for _, actor := range hosts {
-		for _, published := range actor.publishedPorts() {
+	for _, runtime := range networks {
+		for _, published := range runtime.publisher.Ports() {
 			if published.HostPort == port {
 				return true
 			}
@@ -461,6 +487,18 @@ func (daemon *Daemon) isPublishedPort(port uint16) bool {
 	}
 
 	return false
+}
+
+func (daemon *Daemon) registerNetwork(runtime *networkRuntime) {
+	daemon.mu.Lock()
+	daemon.networks[runtime] = struct{}{}
+	daemon.mu.Unlock()
+}
+
+func (daemon *Daemon) unregisterNetwork(runtime *networkRuntime) {
+	daemon.mu.Lock()
+	delete(daemon.networks, runtime)
+	daemon.mu.Unlock()
 }
 
 func closeAll(closers ...io.Closer) error {
