@@ -24,7 +24,7 @@ const (
 	maxHelperResponse    = 1 << 20
 	helperVersion        = "2"
 	helperProtocol       = 1
-	helperSHA256         = "4902dcc0a20c961828b320879c4a2dd5feb1b6825a9cfd5a8f4088ce6ed5e188"
+	helperSHA256         = "d998ce723e7dd87389f544ed7f736c5a9d7eac4844cdddeb89b5f73d66ae6b27"
 	supportedProtocolMin = 1
 	supportedProtocolMax = 1
 

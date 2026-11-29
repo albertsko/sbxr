@@ -59,6 +59,7 @@ type nativeAPI struct {
 	cfDataGetBytePtr             func(uintptr) *byte
 	cfDataGetLength              func(uintptr) int64
 	cfDictionaryCreateMutable    func(uintptr, int64, uintptr, uintptr) uintptr
+	cfDictionaryGetValue         func(uintptr, uintptr) uintptr
 	cfDictionarySetValue         func(uintptr, uintptr, uintptr)
 	cfRelease                    func(uintptr)
 	cfStringCreateWithCString    func(uintptr, string, uint32) uintptr
@@ -178,6 +179,7 @@ func openNativeAPI() (*nativeAPI, error) {
 			&api.cfDictionaryCreateMutable,
 		},
 		{coreFoundation, "CFDictionarySetValue", &api.cfDictionarySetValue},
+		{coreFoundation, "CFDictionaryGetValue", &api.cfDictionaryGetValue},
 		{coreFoundation, "CFRelease", &api.cfRelease},
 		{
 			coreFoundation,
@@ -388,9 +390,55 @@ func (api *nativeAPI) delete(
 	}
 	defer release()
 
+	// A legacy keychain can allow deletion even when the helper cannot read the item.
+	// Authorize a data read, then restrict deletion to that exact item reference.
+	result, code := api.authorizedItem(keychain, unlocked, service, account)
+	if code != "" {
+		return code
+	}
+	defer api.cfRelease(result)
+
+	item := api.cfDictionaryGetValue(result, api.constant(api.security, "kSecValueRef"))
+
+	data := api.cfDictionaryGetValue(result, api.constant(api.security, "kSecValueData"))
+	if item == 0 || data == 0 {
+		return codeUnavailable
+	}
+
+	items := api.cfArrayCreate(0, &item, 1, 0)
+	if items == 0 {
+		return codeUnavailable
+	}
+	defer api.cfRelease(items)
+
+	api.cfDictionarySetValue(query, api.constant(api.security, "kSecMatchItemList"), items)
+
 	status := api.secItemDelete(query)
 
 	return mapStatus(status, unlocked)
+}
+
+func (api *nativeAPI) authorizedItem(keychain uintptr, unlocked bool, service, account string) (uintptr, string) {
+	query, release, ok := api.query(keychain, service, account)
+	if !ok {
+		return 0, codeUnavailable
+	}
+	defer release()
+
+	yes := api.constant(api.coreFoundation, "kCFBooleanTrue")
+	api.cfDictionarySetValue(query, api.constant(api.security, "kSecReturnData"), yes)
+	api.cfDictionarySetValue(query, api.constant(api.security, "kSecReturnRef"), yes)
+
+	var result uintptr
+	if status := api.secItemCopyMatching(query, &result); status != errSecSuccess {
+		return 0, mapStatus(status, unlocked)
+	}
+
+	if result == 0 {
+		return 0, codeUnavailable
+	}
+
+	return result, ""
 }
 
 func (api *nativeAPI) query(
