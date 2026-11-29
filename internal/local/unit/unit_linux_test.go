@@ -34,6 +34,8 @@ func TestSystemdUnitLifetimeSettings(t *testing.T) {
 	}
 
 	content := string(manager.systemdUnit())
+	logPath := filepath.ToSlash(manager.logPath())
+
 	for _, required := range []string{
 		"Type=exec",
 		`ExecStart="` + executable + `" __daemon`,
@@ -41,9 +43,24 @@ func TestSystemdUnitLifetimeSettings(t *testing.T) {
 		"KillMode=process",
 		"TimeoutStopSec=30s",
 		"UMask=0077",
+		`StandardOutput=append:` + systemdEscapePath(logPath),
+		`StandardError=append:` + systemdEscapePath(logPath),
 	} {
 		if !strings.Contains(content, required) {
 			t.Errorf("systemd unit lacks %q:\n%s", required, content)
 		}
+	}
+}
+
+func TestSystemdEscapePath(t *testing.T) {
+	t.Parallel()
+
+	const (
+		path     = "/tmp/sbxr log%\"\\"
+		expected = `/tmp/sbxr\x20log%%\x22\x5c`
+	)
+
+	if actual := systemdEscapePath(path); actual != expected {
+		t.Fatalf("systemdEscapePath(%q) = %q, want %q", path, actual, expected)
 	}
 }

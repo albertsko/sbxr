@@ -155,10 +155,10 @@ SyslogIdentifier=sbxr
 
 	content.WriteString(`
 StandardOutput=append:`)
-	content.WriteString(systemdQuote(logPath))
+	content.WriteString(systemdEscapePath(logPath))
 	content.WriteString(`
 StandardError=append:`)
-	content.WriteString(systemdQuote(logPath))
+	content.WriteString(systemdEscapePath(logPath))
 	content.WriteString(`
 
 [Install]
@@ -176,4 +176,31 @@ func systemdQuote(value string) string {
 	).Replace(value)
 
 	return `"` + escaped + `"`
+}
+
+func systemdEscapePath(path string) string {
+	const hex = "0123456789abcdef"
+
+	var escaped strings.Builder
+	escaped.Grow(len(path))
+
+	for index := range len(path) {
+		character := path[index]
+
+		switch {
+		case character == '%':
+			escaped.WriteString("%%")
+		case character == '/' || character == '.' || character == '_' || character == '-',
+			character >= '0' && character <= '9',
+			character >= 'A' && character <= 'Z',
+			character >= 'a' && character <= 'z':
+			escaped.WriteByte(character)
+		default:
+			escaped.WriteString(`\x`)
+			escaped.WriteByte(hex[character>>4])
+			escaped.WriteByte(hex[character&0x0f])
+		}
+	}
+
+	return escaped.String()
 }
