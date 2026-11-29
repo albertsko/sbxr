@@ -136,7 +136,11 @@ func (log *Log) Append(event Event) error {
 	event.Time = now
 	event.Gap = false
 	event.Error = ""
+
 	event = sanitizeEvent(event)
+	if err := event.validateLifecycle(); err != nil {
+		return err
+	}
 
 	if event.Verdict == "deny" {
 		key := eventDenialKey(event)

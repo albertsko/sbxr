@@ -1,4 +1,4 @@
-// Package audit stores and streams private egress audit events.
+// Package audit stores and streams private egress and lifecycle audit events.
 package audit
 
 import (
@@ -19,7 +19,7 @@ const (
 
 var errInvalidEvent = errors.New("invalid audit event")
 
-// Event is one egress decision or an explicit record gap.
+// Event is one egress decision, lifecycle transition, or explicit record gap.
 //
 // Event deliberately has no fields for headers, URLs, request lines, bodies,
 // or secret values.
@@ -39,6 +39,14 @@ type Event struct {
 	Count      uint32    `json:"count"`
 	Gap        bool      `json:"gap,omitzero"`
 	Error      string    `json:"error,omitempty"`
+	//exhaustruct:optional
+	Attempt uint64 `json:"attempt,omitzero"`
+	//exhaustruct:optional
+	RuntimeEpoch uint64 `json:"runtime_epoch,omitzero"`
+	//exhaustruct:optional
+	Outcome LifecycleOutcome `json:"outcome,omitempty"`
+	//exhaustruct:optional
+	DurationMS uint64 `json:"duration_ms,omitzero"`
 }
 
 // Filter selects audit events. Empty fields match every value.
@@ -147,7 +155,12 @@ func parseEventLine(line []byte) (Event, error) {
 		return Event{}, fmt.Errorf("%w: count is zero", errInvalidEvent)
 	}
 
-	return sanitizeEvent(event), nil
+	event = sanitizeEvent(event)
+	if err := event.validateLifecycle(); err != nil {
+		return Event{}, err
+	}
+
+	return event, nil
 }
 
 type denialKey struct {
