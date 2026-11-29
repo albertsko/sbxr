@@ -31,6 +31,34 @@ systemctl restart sbxr-vm-ready.service
 systemctl is-active --quiet sbxr-vm-ready.service`)
 	waitForUnits(t, vm, func(obs guestapi.UnitActivity) bool { return obs.Changed > initial.Changed })
 	requireGuestCommand(t, vm, `set -eu
+printf '[Service]\nType=oneshot\nExecStart=/bin/true\nRemainAfterExit=yes\n' >/etc/systemd/system/sbxr-existing.service
+systemctl daemon-reload
+systemctl start sbxr-existing.service`)
+	waitForUnits(t, vm, func(obs guestapi.UnitActivity) bool { return obs.Changed >= initial.Changed+2 })
+
+	const invocation = `systemctl show --value -p InvocationID sbxr-guest.service`
+
+	requireGuestCommand(t, vm, invocation+` >/tmp/a2-agent-invocation && test -s /tmp/a2-agent-invocation`)
+	requireGuestCommand(t, vm, `systemd-run --quiet --on-active=1s /usr/bin/systemctl restart sbxr-guest.service`)
+
+	until := time.Now().Add(20 * time.Second)
+
+	for {
+		result := runGuestCommand(t, vm, `id=$(`+invocation+`); test -n "$id" && test "$id" != "$(cat /tmp/a2-agent-invocation)"`)
+
+		if result.err == nil && result.status == 0 {
+			break
+		}
+
+		if time.Now().After(until) {
+			t.Fatal("guest agent did not restart")
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	waitForUnits(t, vm, func(obs guestapi.UnitActivity) bool { return obs.Changed >= initial.Changed+2 })
+	requireGuestCommand(t, vm, `set -eu
 printf '\n# edited after load\n' >>/etc/systemd/system/sbxr-vm-ready.service.d/a2.conf
 test "$(systemctl show --value -p NeedDaemonReload sbxr-vm-ready.service)" = yes`)
 	waitForUnits(t, vm, func(obs guestapi.UnitActivity) bool { return obs.Pending > initial.Pending })

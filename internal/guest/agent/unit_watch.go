@@ -41,10 +41,16 @@ func (u *unitWatcher) observation() (guestapi.UnitActivity, bool) {
 }
 
 func (s *Server) watchUnits(ctx context.Context) {
-	var baseline map[string][sha256.Size]byte
+	baseline, err := readImageBaseline(ctx, s.config.Systemctl)
+	if err != nil {
+		s.logger.WarnContext(ctx, "guest unit image baseline unavailable", logKeyError, err)
+		return
+	}
+
+	s.units.baseline.Store(&baseline)
 
 	for ctx.Err() == nil {
-		err := s.unitSubscription(ctx, &baseline)
+		err := s.unitSubscription(ctx, baseline)
 		s.units.latest.Store(nil)
 		s.units.gaps.Add(1)
 		s.units.sequence.Add(1)
@@ -63,7 +69,7 @@ func (s *Server) watchUnits(ctx context.Context) {
 	}
 }
 
-func (s *Server) unitSubscription(ctx context.Context, baseline *map[string][sha256.Size]byte) error {
+func (s *Server) unitSubscription(ctx context.Context, baseline map[string][sha256.Size]byte) error {
 	conn, err := dbus.ConnectSystemBus(dbus.WithContext(ctx), dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
 	if err != nil {
 		return fmt.Errorf("connect systemd observer: %w", err)
@@ -93,7 +99,7 @@ func (s *Server) unitSubscription(ctx context.Context, baseline *map[string][sha
 }
 
 func (s *Server) reconcileUnitSignals(ctx context.Context, conn *dbus.Conn, signals <-chan *dbus.Signal,
-	baseline *map[string][sha256.Size]byte,
+	baseline map[string][sha256.Size]byte,
 ) error {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -173,7 +179,7 @@ func isUnitIdentityProperty(key string) bool {
 	}
 }
 
-func (s *Server) refreshUnits(ctx context.Context, baseline *map[string][sha256.Size]byte) error {
+func (s *Server) refreshUnits(ctx context.Context, baseline map[string][sha256.Size]byte) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
@@ -182,16 +188,7 @@ func (s *Server) refreshUnits(ctx context.Context, baseline *map[string][sha256.
 		return err
 	}
 
-	if *baseline == nil {
-		*baseline = make(map[string][sha256.Size]byte, len(records))
-		for _, record := range records {
-			(*baseline)[record.name] = record.identity
-		}
-
-		s.units.baseline.Store(baseline)
-	}
-
-	observation, err := s.classifyUnits(ctx, records, *baseline)
+	observation, err := s.classifyUnits(ctx, records, baseline)
 	if err != nil {
 		return err
 	}
