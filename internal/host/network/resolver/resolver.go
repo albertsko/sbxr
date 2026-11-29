@@ -14,7 +14,10 @@ import (
 	"github.com/miekg/dns"
 )
 
-const defaultQueryTimeout = 5 * time.Second
+const (
+	defaultQueryTimeout = 5 * time.Second
+	maxDNSWireSize      = 65535
+)
 
 var (
 	// ErrNoUpstreams indicates that the physical host has no DNS servers.
@@ -132,13 +135,22 @@ func (r *Resolver) Resolve(ctx context.Context, query stack.DNSQuery) ([]byte, e
 		return nil, result.err
 	}
 
-	if len(result.addresses) != 0 {
-		r.bindings.add(result.names, result.addresses, result.ttl)
-	}
-
 	wire, err := response.Pack()
 	if err != nil {
 		return nil, fmt.Errorf("pack DNS response: %w", err)
+	}
+
+	if len(wire) > maxDNSWireSize {
+		return nil, fmt.Errorf("%w: packed response has %d bytes", ErrInvalidResponse, len(wire))
+	}
+
+	check := new(dns.Msg)
+	if err := check.Unpack(wire); err != nil {
+		return nil, fmt.Errorf("%w: unpack packed response: %w", ErrInvalidResponse, err)
+	}
+
+	if len(result.addresses) != 0 {
+		r.bindings.add(result.names, result.addresses, result.ttl)
 	}
 
 	return wire, nil
