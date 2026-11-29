@@ -31,9 +31,15 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 		}
 
 		var response guestapi.Response
-		if request.Method == guestapi.MethodBindControl {
+
+		switch string(request.Method) {
+		case guestapi.MethodBindControl:
 			response = s.bindControl(conn, request)
-		} else {
+		case guestapi.MethodClockSample:
+			response = s.clockSample(conn, request)
+		case guestapi.MethodClockAdjust:
+			response = s.clockAdjust(conn, request)
+		default:
 			response = s.dispatch(ctx, request)
 		}
 

@@ -5,6 +5,8 @@ import (
 	"testing"
 )
 
+const activitySeedBoot = "boot"
+
 func FuzzUnitActivityFrame(f *testing.F) {
 	fuzzActivityFrame(f, UnitActivity{Count: 3, Transient: 1, Changed: 1, Pending: 1})
 }
@@ -17,12 +19,20 @@ func FuzzGuestActivityFrame(f *testing.F) {
 	var sample GuestActivity
 
 	sample.Version = ActivityVersion
-	sample.BootID = "boot"
+	sample.BootID = activitySeedBoot
 	sample.ObserverEpoch = 1
 	sample.Sequence = 7
 	sample.Reason = ActivityIncomplete
 	sample.Counts.Exec = 2
 	fuzzActivityFrame(f, sample)
+}
+
+func FuzzClockSampleRequest(f *testing.F) {
+	fuzzActivityFrame(f, ClockSampleRequest{BootID: activitySeedBoot, Token: "token", Nonce: "nonce"})
+}
+
+func FuzzClockSampleResponse(f *testing.F) {
+	fuzzActivityFrame(f, ClockSampleResponse{BootID: activitySeedBoot, Nonce: "nonce", UnixNano: 1})
 }
 
 func fuzzActivityFrame[T comparable](f *testing.F, sample T) {

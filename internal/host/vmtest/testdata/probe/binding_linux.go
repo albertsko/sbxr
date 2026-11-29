@@ -26,14 +26,16 @@ func checkLocalBinding() error {
 	}
 	var failures []error
 	for _, local := range []uint32{unix.VMADDR_CID_LOCAL, cid} {
-		if err := expectBindingDenied(local); err != nil {
-			failures = append(failures, fmt.Errorf("local binding on CID %d: %w", local, err))
+		for _, method := range []guestapi.Method{guestapi.MethodBindControl, guestapi.MethodClockSample, guestapi.MethodClockAdjust} {
+			if err := expectBindingDenied(local, method); err != nil {
+				failures = append(failures, fmt.Errorf("local %s on CID %d: %w", method, local, err))
+			}
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func expectBindingDenied(cid uint32) error {
+func expectBindingDenied(cid uint32, method guestapi.Method) error {
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("create vsock: %w", err)
@@ -58,7 +60,7 @@ func expectBindingDenied(cid uint32) error {
 	}
 	// Never supply a capability. The peer check must run before parameter validation.
 	if err := guestapi.WriteFrame(file, guestapi.Request{
-		ID: 1, Method: guestapi.MethodBindControl, Params: []byte("{}"),
+		ID: 1, Method: method, Params: []byte("{}"),
 	}); err != nil {
 		return err
 	}

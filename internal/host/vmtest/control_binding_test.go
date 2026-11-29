@@ -4,6 +4,7 @@ package vmtest
 
 import (
 	"testing"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 )
@@ -32,6 +33,15 @@ func TestHostControlBinding(t *testing.T) { //nolint:paralleltest // One VM owns
 
 	if err := vm.client.BindControl(t.Context(), info.BootID, guestclient.NewControlToken()); err == nil {
 		t.Fatal("control binding replaced an existing token")
+	}
+
+	if _, err := vm.client.ClockSample(t.Context(), info.BootID, guestclient.NewControlToken()); err == nil {
+		t.Fatal("clock sample accepted an unbound token")
+	}
+
+	sample, err := vm.client.ClockSample(t.Context(), info.BootID, token)
+	if err != nil || sample.Before(time.Unix(0, 0)) {
+		t.Fatalf("authenticated guest clock sample = %s, %v", sample, err)
 	}
 
 	t.Log(requireGuestCommand(t, vm, `timeout 20 /usr/libexec/sbxr/vm-probe check-local-binding`))

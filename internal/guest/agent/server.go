@@ -61,6 +61,7 @@ type Server struct {
 	activitySalt uint64
 	units        unitWatcher
 	controlKey   atomic.Pointer[[sha256.Size]byte]
+	clock        clockState
 	config       Config
 	logger       *slog.Logger
 	dockerClient *dockerHTTPClient
@@ -124,6 +125,7 @@ func New(config Config) *Server {
 		activitySalt:  binary.BigEndian.Uint64(salt[:]) &^ 1,
 		units:         unitWatcher{},
 		controlKey:    atomic.Pointer[[sha256.Size]byte]{},
+		clock:         clockState{},
 		config:        config,
 		logger:        config.Logger,
 		dockerClient:  newDockerHTTPClient(config.DockerSocket, config.InformationWait),
