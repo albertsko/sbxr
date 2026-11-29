@@ -1,0 +1,27 @@
+name: KVM probe
+
+on:
+  push:
+    branches: ["stage1/**"]
+    paths: [.github/workflows/kvm-probe.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kvm-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: linux-arm64 KVM probe
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Check /dev/kvm
+        run: |
+          uname -a
+          lscpu | head -20
+          ls -l /dev/kvm || true
+          sudo modprobe kvm 2>&1 || true
+          ls -l /dev/kvm
