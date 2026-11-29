@@ -3,6 +3,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
@@ -52,6 +54,7 @@ func DefaultConfig() Config {
 
 // Server serves control calls and shell streams.
 type Server struct {
+	controlKey   atomic.Pointer[[sha256.Size]byte]
 	config       Config
 	logger       *slog.Logger
 	dockerClient *dockerHTTPClient
@@ -108,6 +111,7 @@ func New(config Config) *Server {
 	}
 
 	return &Server{
+		controlKey:    atomic.Pointer[[sha256.Size]byte]{},
 		config:        config,
 		logger:        config.Logger,
 		dockerClient:  newDockerHTTPClient(config.DockerSocket, config.InformationWait),

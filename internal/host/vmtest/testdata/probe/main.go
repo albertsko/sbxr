@@ -21,6 +21,10 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "check-local-binding":
+		if err := checkLocalBinding(); err != nil {
+			fail("%v", err)
+		}
 	case "await-release":
 		listener, err := net.Listen("tcp4", "127.0.0.1:34001")
 		if err != nil {

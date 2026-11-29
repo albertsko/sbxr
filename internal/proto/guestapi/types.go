@@ -45,6 +45,18 @@ const (
 	MethodTrustReport   Method = "Trust.Report"
 )
 
+const MethodBindControl = "Control.Bind"
+
+// BindControlRequest establishes the host capability for one guest boot.
+type BindControlRequest struct {
+	BootID string `json:"boot_id"`
+	Token  string `json:"token"`
+}
+
+type BindControlResponse struct {
+	Bound bool `json:"bound"`
+}
+
 const (
 	MethodPortsAdmit     = "Ports.Admit"
 	MethodPortsCommit    = "Ports.Commit"

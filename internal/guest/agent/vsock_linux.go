@@ -147,6 +147,11 @@ type vsockConn struct {
 	remote vsockAddr
 }
 
+func isHostControlPeer(conn net.Conn) bool {
+	peer, ok := conn.(*vsockConn)
+	return ok && peer.remote.CID == unix.VMADDR_CID_HOST
+}
+
 func (c *vsockConn) Read(payload []byte) (int, error) {
 	//nolint:wrapcheck // Preserve os.File errors required by the net.Conn contract.
 	return c.file.Read(payload)

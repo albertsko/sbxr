@@ -30,7 +30,13 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 			return fmt.Errorf("read guestapi request: %w", err)
 		}
 
-		response := s.dispatch(ctx, request)
+		var response guestapi.Response
+		if request.Method == guestapi.MethodBindControl {
+			response = s.bindControl(conn, request)
+		} else {
+			response = s.dispatch(ctx, request)
+		}
+
 		if err := guestapi.WriteFrame(conn, response); err != nil {
 			return fmt.Errorf("write guestapi response: %w", err)
 		}
