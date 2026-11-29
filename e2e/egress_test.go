@@ -230,23 +230,24 @@ func testEgressLiveDeny(t *testing.T) {
 
 	egressRule(t, "deny", host, liveName)
 
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
+	resetCtx, resetCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	err := e2eSuite.testNetwork.WaitForHTTPSClose(resetCtx)
 
-	select {
-	case outcome := <-completed:
-		if outcome.err == nil {
-			t.Fatalf("live deny did not reset the held flow: %+v", outcome.result)
-		}
+	resetCancel()
 
-		requireResetFailure(t, outcome.result)
-	case <-timer.C:
+	if err != nil {
 		removeContainer()
 		<-completed
 
-		t.Fatal("live deny did not reset the held flow within 2s")
+		t.Fatalf("live deny did not close the held flow within 2s: %v", err)
 	}
 
+	outcome := <-completed
+	if outcome.err == nil {
+		t.Fatalf("live deny did not reset the held flow: %+v", outcome.result)
+	}
+
+	requireResetFailure(t, outcome.result)
 	requireDenied(t, host, "deny_rule", "sni")
 }
 
