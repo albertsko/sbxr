@@ -1,0 +1,754 @@
+// Package testnet runs the real network services used by the e2e suite.
+package testnet
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/albertsko/sbxr/e2e/internal/testclient"
+	"github.com/miekg/dns"
+	quic "github.com/quic-go/quic-go"
+)
+
+const (
+	// Zone is the authoritative suffix served by Network.
+	Zone = "e2e.sbxr.test."
+
+	HTTPSName = "https." + Zone
+	DoHName   = "doh." + Zone
+	DoTName   = "dot." + Zone
+	QUICName  = "quic." + Zone
+
+	httpBody  = "sbxr-e2e-http-ok"
+	httpsBody = "sbxr-e2e-https-ok"
+)
+
+// Addresses lists every test service endpoint.
+type Addresses struct {
+	HTTP  string
+	HTTPS string
+	DNS   string
+	DoH   string
+	DoT   string
+	QUIC  string
+}
+
+// Network owns the test CA and all real test services.
+type Network struct {
+	HostIP    string
+	Addresses Addresses
+	CAPEM     []byte
+
+	services []service
+}
+
+type service interface {
+	close(context.Context) error
+}
+
+type httpService struct {
+	server *http.Server
+	done   <-chan error
+}
+
+type dnsService struct {
+	server *dns.Server
+	done   <-chan error
+}
+
+type quicService struct {
+	cancel   context.CancelFunc
+	listener *quic.Listener
+	done     <-chan error
+}
+
+// Start binds every service to hostIP. hostIP must be a non-loopback IPv4 address.
+func Start(ctx context.Context, hostIP string) (*Network, error) {
+	ip := net.ParseIP(hostIP)
+	if ip == nil || ip.To4() == nil || ip.IsLoopback() || ip.IsUnspecified() {
+		return nil, fmt.Errorf("test network requires a non-loopback IPv4 address, got %q", hostIP)
+	}
+
+	certificate, caPEM, err := generateCertificate(ip)
+	if err != nil {
+		return nil, err
+	}
+
+	tlsConfig := &tls.Config{ //nolint:exhaustruct_v5 // The fixture needs only its certificate, ALPNs, and TLS floor.
+		Certificates: []tls.Certificate{certificate},
+		NextProtos:   []string{"h2", "http/1.1"},
+		MinVersion:   tls.VersionTLS13,
+	}
+	handler := dns.HandlerFunc(answer(hostIP))
+
+	network := &Network{
+		HostIP:    hostIP,
+		Addresses: Addresses{},
+		CAPEM:     caPEM,
+		services:  nil,
+	}
+	ready := false
+
+	defer func() {
+		if !ready {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = network.Close(closeCtx)
+
+			cancel()
+		}
+	}()
+
+	network.Addresses.HTTP, err = network.startHTTP(ctx, hostIP, false, tlsConfig, http.HandlerFunc(serveHTTP))
+	if err != nil {
+		return nil, err
+	}
+
+	network.Addresses.HTTPS, err = network.startHTTP(ctx, hostIP, true, tlsConfig, http.HandlerFunc(serveHTTPS))
+	if err != nil {
+		return nil, err
+	}
+
+	network.Addresses.DoH, err = network.startHTTP(ctx, hostIP, true, tlsConfig, dohHandler(handler))
+	if err != nil {
+		return nil, err
+	}
+
+	network.Addresses.DoT, err = network.startDoT(ctx, hostIP, tlsConfig, handler)
+	if err != nil {
+		return nil, err
+	}
+
+	network.Addresses.DNS, err = network.startDNS(ctx, hostIP, handler)
+	if err != nil {
+		return nil, err
+	}
+
+	network.Addresses.QUIC, err = network.startQUIC(ctx, hostIP, tlsConfig)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := network.Probe(ctx); err != nil {
+		return nil, err
+	}
+
+	ready = true
+
+	return network, nil
+}
+
+// Close stops every test service.
+func (network *Network) Close(ctx context.Context) error {
+	var closeErr error
+
+	for _, runningService := range slices.Backward(network.services) {
+		if err := runningService.close(ctx); err != nil {
+			closeErr = errors.Join(closeErr, err)
+		}
+	}
+
+	network.services = nil
+
+	return closeErr
+}
+
+// Probe reaches every service once from the physical host.
+func (network *Network) Probe(ctx context.Context) error {
+	probes := []struct {
+		name    string
+		options testclient.Options
+		check   func(testclient.Result) bool
+	}{
+		{
+			name:    "plain HTTP",
+			options: clientOptions(testclient.ModeHTTP, network.Addresses.HTTP, "", "http."+Zone, nil),
+			check: func(result testclient.Result) bool {
+				return result.Status == http.StatusOK && result.Body == httpBody
+			},
+		},
+		{
+			name: "HTTPS",
+			options: clientOptions(
+				testclient.ModeHTTPS,
+				network.Addresses.HTTPS,
+				strings.TrimSuffix(HTTPSName, "."),
+				strings.TrimSuffix(HTTPSName, "."),
+				network.CAPEM,
+			),
+			check: func(result testclient.Result) bool {
+				return result.Status == http.StatusOK && result.Body == httpsBody
+			},
+		},
+		{
+			name:    "DoH without SNI",
+			options: clientOptions(testclient.ModeDoH, network.Addresses.DoH, "", "", network.CAPEM),
+			check: func(result testclient.Result) bool {
+				return result.Status == http.StatusOK && len(result.Body) != 0
+			},
+		},
+		{
+			name: "DoT",
+			options: clientOptions(
+				testclient.ModeDoT,
+				network.Addresses.DoT,
+				strings.TrimSuffix(DoTName, "."),
+				"",
+				network.CAPEM,
+			),
+			check: func(result testclient.Result) bool {
+				return strings.Contains(result.Body, "answer."+Zone)
+			},
+		},
+		{
+			name: "QUIC",
+			options: clientOptions(
+				testclient.ModeQUIC,
+				network.Addresses.QUIC,
+				strings.TrimSuffix(QUICName, "."),
+				"",
+				network.CAPEM,
+			),
+			check: func(result testclient.Result) bool {
+				return result.Body == "quic-ok"
+			},
+		},
+	}
+
+	for _, probe := range probes {
+		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		result, err := testclient.Run(probeCtx, probe.options)
+
+		cancel()
+
+		if err != nil {
+			return fmt.Errorf("probe %s: %w", probe.name, err)
+		}
+
+		if !probe.check(result) {
+			return fmt.Errorf("probe %s returned unexpected result: %+v", probe.name, result)
+		}
+	}
+
+	for _, networkType := range []string{"udp", "tcp"} {
+		client := &dns.Client{ //nolint:exhaustruct_v5 // The probe needs only a transport and overall timeout.
+			Net:     networkType,
+			Timeout: 5 * time.Second,
+		}
+		query := new(dns.Msg)
+		query.SetQuestion("answer."+Zone, dns.TypeA)
+
+		response, _, err := client.ExchangeContext(ctx, query, network.Addresses.DNS)
+		if err != nil {
+			return fmt.Errorf("probe authoritative DNS over %s: %w", networkType, err)
+		}
+
+		if response.Rcode != dns.RcodeSuccess || len(response.Answer) != 1 {
+			return fmt.Errorf("probe authoritative DNS over %s returned %s with %d answers", networkType, dns.RcodeToString[response.Rcode], len(response.Answer))
+		}
+	}
+
+	return nil
+}
+
+func clientOptions(mode, address, name, host string, caPEM []byte) testclient.Options {
+	return testclient.Options{
+		Mode:    mode,
+		Address: address,
+		Name:    name,
+		Host:    host,
+		CAPEM:   caPEM,
+		ECH:     false,
+		CID:     0,
+		Port:    0,
+		Payload: "",
+	}
+}
+
+// PhysicalHostIP returns a private, non-loopback IPv4 address of this machine.
+func PhysicalHostIP(ctx context.Context) (string, error) {
+	dialer := net.Dialer{}
+
+	connection, err := dialer.DialContext(ctx, "udp4", "192.0.2.1:80")
+	if err == nil {
+		defer func() {
+			_ = connection.Close()
+		}()
+
+		address, ok := connection.LocalAddr().(*net.UDPAddr)
+		if ok && address.IP.IsPrivate() && !address.IP.IsLoopback() {
+			return address.IP.String(), nil
+		}
+	}
+
+	addresses, interfacesErr := net.InterfaceAddrs()
+	if interfacesErr != nil {
+		return "", fmt.Errorf("list physical host addresses: %w", interfacesErr)
+	}
+
+	for _, address := range addresses {
+		ip, _, parseErr := net.ParseCIDR(address.String())
+		if parseErr == nil && ip.To4() != nil && ip.IsPrivate() && !ip.IsLoopback() {
+			return ip.String(), nil
+		}
+	}
+
+	return "", errors.New("no non-loopback private IPv4 address found")
+}
+
+func (network *Network) startHTTP(
+	ctx context.Context,
+	hostIP string,
+	encrypted bool,
+	tlsConfig *tls.Config,
+	handler http.Handler,
+) (string, error) {
+	listener, err := listenTCP(ctx, hostIP)
+	if err != nil {
+		return "", err
+	}
+
+	if encrypted {
+		listener = tls.NewListener(listener, tlsConfig.Clone())
+	}
+
+	server := &http.Server{ //nolint:exhaustruct_v5 // HTTP defaults are intentional except for bounded fixture timeouts.
+		Handler:           handler,
+		ReadTimeout:       10 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+	}
+	done := make(chan error, 1)
+
+	go func() {
+		done <- server.Serve(listener)
+	}()
+
+	network.services = append(network.services, &httpService{server: server, done: done})
+
+	return listener.Addr().String(), nil
+}
+
+func (network *Network) startDoT(
+	ctx context.Context,
+	hostIP string,
+	tlsConfig *tls.Config,
+	handler dns.Handler,
+) (string, error) {
+	listener, err := listenTCP(ctx, hostIP)
+	if err != nil {
+		return "", err
+	}
+
+	tlsListener := tls.NewListener(listener, tlsConfig.Clone())
+	server := &dns.Server{ //nolint:exhaustruct_v5 // The fixture supplies an activated TLS listener and bounded timeouts.
+		Listener:     tlsListener,
+		Handler:      handler,
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 10 * time.Second,
+	}
+	done := make(chan error, 1)
+
+	go func() {
+		done <- server.ActivateAndServe()
+	}()
+
+	network.services = append(network.services, &dnsService{server: server, done: done})
+
+	return listener.Addr().String(), nil
+}
+
+func (network *Network) startDNS(ctx context.Context, hostIP string, handler dns.Handler) (string, error) {
+	listener, err := listenTCP(ctx, hostIP)
+	if err != nil {
+		return "", err
+	}
+
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		_ = listener.Close()
+
+		return "", fmt.Errorf("parse authoritative DNS address: %w", err)
+	}
+
+	listenConfig := net.ListenConfig{}
+
+	packetConnection, err := listenConfig.ListenPacket(ctx, "udp4", net.JoinHostPort(hostIP, port))
+	if err != nil {
+		_ = listener.Close()
+
+		return "", fmt.Errorf("listen for authoritative DNS UDP: %w", err)
+	}
+
+	tcpServer := &dns.Server{ //nolint:exhaustruct_v5 // The fixture supplies one activated TCP listener.
+		Listener:     listener,
+		Handler:      handler,
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 10 * time.Second,
+	}
+	udpServer := &dns.Server{ //nolint:exhaustruct_v5 // The fixture supplies one activated UDP socket.
+		PacketConn:   packetConnection,
+		Handler:      handler,
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 10 * time.Second,
+	}
+	tcpDone := make(chan error, 1)
+	udpDone := make(chan error, 1)
+
+	go func() {
+		tcpDone <- tcpServer.ActivateAndServe()
+	}()
+	go func() {
+		udpDone <- udpServer.ActivateAndServe()
+	}()
+
+	network.services = append(
+		network.services,
+		&dnsService{server: tcpServer, done: tcpDone},
+		&dnsService{server: udpServer, done: udpDone},
+	)
+
+	return listener.Addr().String(), nil
+}
+
+func (network *Network) startQUIC(ctx context.Context, hostIP string, tlsConfig *tls.Config) (string, error) {
+	listenConfig := net.ListenConfig{}
+
+	packetConnection, err := listenConfig.ListenPacket(ctx, "udp4", net.JoinHostPort(hostIP, "0"))
+	if err != nil {
+		return "", fmt.Errorf("listen for QUIC: %w", err)
+	}
+
+	quicTLS := tlsConfig.Clone()
+	quicTLS.NextProtos = []string{"sbxr-e2e"}
+
+	listener, err := quic.Listen(packetConnection, quicTLS, nil)
+	if err != nil {
+		_ = packetConnection.Close()
+
+		return "", fmt.Errorf("start QUIC listener: %w", err)
+	}
+
+	serveCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+
+	go func() {
+		done <- serveQUIC(serveCtx, listener)
+	}()
+
+	network.services = append(network.services, &quicService{cancel: cancel, listener: listener, done: done})
+
+	return packetConnection.LocalAddr().String(), nil
+}
+
+func serveHTTP(response http.ResponseWriter, _ *http.Request) {
+	response.Header().Set("Content-Type", "text/plain")
+	response.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(response, httpBody)
+}
+
+func serveHTTPS(response http.ResponseWriter, _ *http.Request) {
+	response.Header().Set("Content-Type", "text/plain")
+	response.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(response, httpsBody)
+}
+
+func dohHandler(handler dns.Handler) http.Handler {
+	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		wire, err := readDoHQuery(request)
+		if err != nil {
+			http.Error(response, err.Error(), http.StatusBadRequest)
+
+			return
+		}
+
+		query := new(dns.Msg)
+		if err := query.Unpack(wire); err != nil {
+			http.Error(response, "invalid DNS message", http.StatusBadRequest)
+
+			return
+		}
+
+		writer := &dohWriter{message: nil}
+		handler.ServeDNS(writer, query)
+
+		if writer.message == nil {
+			http.Error(response, "DNS handler returned no message", http.StatusInternalServerError)
+
+			return
+		}
+
+		wire, err = writer.message.Pack()
+		if err != nil {
+			http.Error(response, "encode DNS response", http.StatusInternalServerError)
+
+			return
+		}
+
+		response.Header().Set("Content-Type", "application/dns-message")
+		response.WriteHeader(http.StatusOK)
+		_, _ = response.Write(wire)
+	})
+}
+
+func readDoHQuery(request *http.Request) ([]byte, error) {
+	if request.Method == http.MethodGet {
+		value := request.URL.Query().Get("dns")
+		if value == "" {
+			return nil, errors.New("missing dns query parameter")
+		}
+
+		wire, err := base64.RawURLEncoding.DecodeString(value)
+		if err != nil {
+			return nil, fmt.Errorf("decode dns query parameter: %w", err)
+		}
+
+		return wire, nil
+	}
+
+	if request.Method != http.MethodPost {
+		return nil, fmt.Errorf("unsupported DoH method %s", request.Method)
+	}
+
+	wire, err := io.ReadAll(io.LimitReader(request.Body, 65536))
+	if err != nil {
+		return nil, fmt.Errorf("read DoH request: %w", err)
+	}
+
+	return wire, nil
+}
+
+type dohWriter struct {
+	message *dns.Msg
+}
+
+func (writer *dohWriter) LocalAddr() net.Addr              { return &net.TCPAddr{} }
+func (writer *dohWriter) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
+func (writer *dohWriter) Close() error                     { return nil }
+func (writer *dohWriter) TsigStatus() error                { return nil }
+func (writer *dohWriter) TsigTimersOnly(bool)              {}
+func (writer *dohWriter) Hijack()                          {}
+func (writer *dohWriter) Write(buffer []byte) (int, error) { return len(buffer), nil }
+func (writer *dohWriter) WriteMsg(message *dns.Msg) error {
+	writer.message = message.Copy()
+	return nil
+}
+
+func answer(hostIP string) func(dns.ResponseWriter, *dns.Msg) {
+	return func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Authoritative = true
+
+		for _, question := range request.Question {
+			name := strings.ToLower(dns.Fqdn(question.Name))
+			if !dns.IsSubDomain(Zone, name) {
+				response.Rcode = dns.RcodeNameError
+
+				break
+			}
+
+			switch question.Qtype {
+			case dns.TypeA:
+				record, err := dns.NewRR(fmt.Sprintf("%s 30 IN A %s", name, hostIP))
+				if err != nil {
+					response.Rcode = dns.RcodeServerFailure
+
+					break
+				}
+
+				response.Answer = append(response.Answer, record)
+			case dns.TypeAAAA:
+			default:
+			}
+		}
+
+		_ = writer.WriteMsg(response)
+	}
+}
+
+func serveQUIC(ctx context.Context, listener *quic.Listener) error {
+	var group sync.WaitGroup
+	defer group.Wait()
+
+	for {
+		connection, err := listener.Accept(ctx)
+		if errors.Is(err, quic.ErrServerClosed) || errors.Is(err, context.Canceled) {
+			return nil
+		}
+
+		if err != nil {
+			return fmt.Errorf("accept QUIC connection: %w", err)
+		}
+
+		group.Go(func() {
+			serveQUICConnection(ctx, connection)
+		})
+	}
+}
+
+func serveQUICConnection(ctx context.Context, connection *quic.Conn) {
+	stream, err := connection.AcceptStream(ctx)
+	if err != nil {
+		return
+	}
+	defer func() {
+		_ = stream.Close()
+	}()
+
+	payload, err := io.ReadAll(io.LimitReader(stream, 4097))
+	if err != nil || len(payload) > 4096 {
+		return
+	}
+
+	_, _ = stream.Write(payload)
+}
+
+func listenTCP(ctx context.Context, hostIP string) (net.Listener, error) {
+	listenConfig := net.ListenConfig{}
+
+	listener, err := listenConfig.Listen(ctx, "tcp4", net.JoinHostPort(hostIP, "0"))
+	if err != nil {
+		return nil, fmt.Errorf("listen on physical host address %s: %w", hostIP, err)
+	}
+
+	return listener, nil
+}
+
+func generateCertificate(hostIP net.IP) (tls.Certificate, []byte, error) {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("generate test CA key: %w", err)
+	}
+
+	now := time.Now()
+	caTemplate := &x509.Certificate{ //nolint:exhaustruct_v5 // Certificate templates intentionally set only issuance fields.
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "sbxr e2e test CA"}, //nolint:exhaustruct_v5 // The fixture needs only a common name.
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("create test CA: %w", err)
+	}
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("generate test server key: %w", err)
+	}
+
+	leafTemplate := &x509.Certificate{ //nolint:exhaustruct_v5 // Certificate templates intentionally set only issuance fields.
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: strings.TrimSuffix(HTTPSName, ".")}, //nolint:exhaustruct_v5 // The fixture needs only a common name.
+		DNSNames: []string{
+			strings.TrimSuffix(HTTPSName, "."),
+			strings.TrimSuffix(DoHName, "."),
+			strings.TrimSuffix(DoTName, "."),
+			strings.TrimSuffix(QUICName, "."),
+		},
+		IPAddresses: []net.IP{hostIP},
+		NotBefore:   now.Add(-time.Hour),
+		NotAfter:    now.Add(24 * time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, caTemplate, &leafKey.PublicKey, caKey)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("create test server certificate: %w", err)
+	}
+
+	leafKeyDER, err := x509.MarshalPKCS8PrivateKey(leafKey)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("marshal test server key: %w", err)
+	}
+
+	certificate, err := tls.X509KeyPair(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: leafDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Headers: nil, Bytes: leafKeyDER}),
+	)
+	if err != nil {
+		return tls.Certificate{}, nil, fmt.Errorf("load test server key pair: %w", err)
+	}
+
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: nil, Bytes: caDER})
+
+	return certificate, caPEM, nil
+}
+
+func (service *httpService) close(ctx context.Context) error {
+	shutdownErr := service.server.Shutdown(ctx)
+	serveErr := <-service.done
+
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("serve HTTP fixture: %w", serveErr))
+	}
+
+	return shutdownErr
+}
+
+func (service *dnsService) close(ctx context.Context) error {
+	shutdownErr := service.server.ShutdownContext(ctx)
+
+	serveErr := <-service.done
+	if serveErr != nil {
+		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("serve DNS fixture: %w", serveErr))
+	}
+
+	return shutdownErr
+}
+
+func (service *quicService) close(ctx context.Context) error {
+	service.cancel()
+
+	closeErr := service.listener.Close()
+
+	select {
+	case serveErr := <-service.done:
+		if serveErr != nil {
+			closeErr = errors.Join(closeErr, fmt.Errorf("serve QUIC fixture: %w", serveErr))
+		}
+	case <-ctx.Done():
+		closeErr = errors.Join(closeErr, fmt.Errorf("wait for QUIC fixture: %w", ctx.Err()))
+	}
+
+	return closeErr
+}
+
+// Port returns the numeric port in address.
+func Port(address string) (int, error) {
+	_, value, err := net.SplitHostPort(address)
+	if err != nil {
+		return 0, fmt.Errorf("split address %q: %w", address, err)
+	}
+
+	port, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("parse port in %q: %w", address, err)
+	}
+
+	return port, nil
+}
