@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tool="$1"
+shift
+if [[ "${tool##*/}" == link ]]; then
+	if [[ "${1:-}" == -V=full ]]; then
+		version="$("$SBXR_BUILD_LINKER" -V=full)"
+		printf '%s sbxr-helper-v2\n' "$version"
+		exit 0
+	fi
+	exec "$SBXR_BUILD_LINKER" "$@"
+fi
+exec "$tool" "$@"
