@@ -186,6 +186,7 @@ func newRootCommand(deps *commandDeps) (*cobra.Command, *globalFlags) {
 	root.AddCommand(
 		newInitCommand(deps, flags),
 		newHostCommand(deps, flags),
+		newEgressCommand(deps, flags),
 		newEnvCommand(deps, flags),
 		newConfigCommand(deps, flags),
 		newDaemonCommand(deps, flags),

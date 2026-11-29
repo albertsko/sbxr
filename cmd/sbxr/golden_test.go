@@ -13,13 +13,13 @@ func TestHostStatusGolden(t *testing.T) {
 	t.Parallel()
 
 	host := api.Host{
-		Name:         "dev",
+		Name:         testHostName,
 		State:        api.HostStateRunning,
 		ConfigStatus: api.ConfigStatusPendingRestart,
 		ConfigError:  "",
 		Failure:      "",
 		PublishedPorts: []api.PublishedPort{{
-			Protocol:      "tcp",
+			Protocol:      testProtocolTCP,
 			HostPort:      8080,
 			ContainerPort: 80,
 			ContainerID:   "0123456789ab",

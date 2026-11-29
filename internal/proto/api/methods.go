@@ -4,18 +4,24 @@ package api
 type Method string
 
 const (
-	MethodDaemonStatus Method = "Daemon.Status"
-	MethodDaemonStop   Method = "Daemon.Stop"
-	MethodHostCreate   Method = "Host.Create"
-	MethodHostList     Method = "Host.List"
-	MethodHostStatus   Method = "Host.Status"
-	MethodHostStart    Method = "Host.Start"
-	MethodHostStop     Method = "Host.Stop"
-	MethodHostRemove   Method = "Host.Remove"
-	MethodHostUse      Method = "Host.Use"
-	MethodHostShell    Method = "Host.Shell"
-	MethodConfigWrite  Method = "Config.Write"
-	MethodConfigStatus Method = "Config.Status"
+	MethodDaemonStatus    Method = "Daemon.Status"
+	MethodDaemonStop      Method = "Daemon.Stop"
+	MethodHostCreate      Method = "Host.Create"
+	MethodHostList        Method = "Host.List"
+	MethodHostStatus      Method = "Host.Status"
+	MethodHostStart       Method = "Host.Start"
+	MethodHostStop        Method = "Host.Stop"
+	MethodHostRemove      Method = "Host.Remove"
+	MethodHostUse         Method = "Host.Use"
+	MethodHostShell       Method = "Host.Shell"
+	MethodConfigWrite     Method = "Config.Write"
+	MethodConfigStatus    Method = "Config.Status"
+	MethodEgressList      Method = "Egress.List"
+	MethodEgressAllow     Method = "Egress.Allow"
+	MethodEgressDeny      Method = "Egress.Deny"
+	MethodEgressRemove    Method = "Egress.Remove"
+	MethodEgressDenied    Method = "Egress.Denied"
+	MethodEgressAllowLast Method = "Egress.AllowLast"
 )
 
 // String returns the wire name of m.

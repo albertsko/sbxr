@@ -14,3 +14,5 @@
 |   77 | Policy denied      | `policy_denied`      | A configured security policy denied the request.                                 |
 
 Daemon JSON-RPC errors carry the value from the "Error code" column in `error.data.code`. Local CLI failures use the same categories.
+
+For `sbxr egress allow --last`, no denied event exits 66. A fixed deny, closed config, or unclassified denial without a bound name exits 77. Invalid egress rule syntax exits 64. Config validation and concurrent config edit failures exit 65 and 73.

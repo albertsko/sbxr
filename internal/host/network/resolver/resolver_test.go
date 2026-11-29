@@ -1,0 +1,775 @@
+package resolver
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/albertsko/sbxr/internal/host/network/stack"
+	"github.com/miekg/dns"
+)
+
+const (
+	testReasonAllow   = "allow_rule"
+	testReasonDeny    = "deny_rule"
+	testReasonDefault = "default_deny"
+	testTransportUDP  = "udp"
+	blockedTestName   = "blocked.test"
+	cnameTestName     = "cname.test"
+	dnameTestName     = "host.old.test"
+	svcbTestName      = "alias-svc.test"
+)
+
+func TestResolverRefusesKnownDenyBeforeUpstream(t *testing.T) {
+	t.Parallel()
+
+	var (
+		upstreamCalls atomic.Int32
+		refusedCalls  atomic.Int32
+	)
+
+	resolver := newTestResolver(t, Options{
+		Host: "dev",
+		DecideName: func(string) (bool, string, string) {
+			return false, testReasonDeny, blockedTestName
+		},
+		DecideAddr: allowEveryAddress,
+		Upstreams: func(context.Context, string) ([]netip.AddrPort, error) {
+			upstreamCalls.Add(1)
+			return nil, errors.New("must not be called")
+		},
+		OnRefused: func(name string, qtype uint16, reason, rule string) {
+			refusedCalls.Add(1)
+
+			if name != blockedTestName ||
+				qtype != dns.TypeA ||
+				reason != testReasonDeny ||
+				rule != blockedTestName {
+				t.Errorf(
+					"refusal = (%q, %d, %q, %q), want blocked A deny",
+					name,
+					qtype,
+					reason,
+					rule,
+				)
+			}
+		},
+	})
+
+	response := resolveQuery(t, resolver, blockedTestName, dns.TypeA)
+	if response.Rcode != dns.RcodeRefused {
+		t.Fatalf("rcode = %s, want REFUSED", dns.RcodeToString[response.Rcode])
+	}
+
+	if got := upstreamCalls.Load(); got != 0 {
+		t.Errorf("upstream calls = %d, want 0", got)
+	}
+
+	if got := refusedCalls.Load(); got != 1 {
+		t.Errorf("refused calls = %d, want 1", got)
+	}
+}
+
+func TestResolverRetriesTruncatedUDPOverTCP(t *testing.T) {
+	t.Parallel()
+
+	var (
+		udpQueries atomic.Int32
+		tcpQueries atomic.Int32
+	)
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.RecursionAvailable = true
+
+		if writer.RemoteAddr().Network() == testTransportUDP {
+			udpQueries.Add(1)
+
+			response.Truncated = true
+		} else {
+			tcpQueries.Add(1)
+
+			response.Answer = []dns.RR{aRecord("retry.test", "192.0.2.10", 120)}
+		}
+
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	resolver := newTestResolver(t, testOptions(upstream))
+	response := resolveQuery(t, resolver, "retry.test", dns.TypeA)
+
+	if response.Truncated {
+		t.Fatal("response remains truncated after TCP retry")
+	}
+
+	if got := udpQueries.Load(); got != 1 {
+		t.Errorf("UDP queries = %d, want 1", got)
+	}
+
+	if got := tcpQueries.Load(); got != 1 {
+		t.Errorf("TCP queries = %d, want 1", got)
+	}
+
+	if !resolver.Bound("retry.test", netip.MustParseAddr("192.0.2.10")) {
+		t.Error("served address is not bound")
+	}
+}
+
+func TestResolverFollowsAliasChains(t *testing.T) {
+	t.Parallel()
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.RecursionAvailable = true
+
+		switch canonicalName(request.Question[0].Name) {
+		case cnameTestName:
+			response.Answer = []dns.RR{
+				cnameRecord(cnameTestName, "target.test", 50),
+				aRecord("target.test", "192.0.2.11", 30),
+			}
+		case dnameTestName:
+			response.Answer = []dns.RR{
+				dnameRecord("old.test", "new.test", 20),
+				cnameRecord(dnameTestName, "host.new.test", 25),
+				aRecord("host.new.test", "192.0.2.12", 10),
+			}
+		case svcbTestName:
+			response.Answer = []dns.RR{
+				httpsRecord(
+					svcbTestName,
+					0,
+					"service.test",
+					40,
+				),
+				httpsRecord(
+					"service.test",
+					1,
+					".",
+					15,
+					&dns.SVCBIPv4Hint{Hint: []net.IP{net.ParseIP("192.0.2.13").To4()}},
+				),
+			}
+		}
+
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	resolver := newTestResolver(t, testOptions(upstream))
+	tests := []struct {
+		name      string
+		qtype     uint16
+		addr      netip.Addr
+		boundName []string
+	}{
+		{
+			name:      cnameTestName,
+			qtype:     dns.TypeA,
+			addr:      netip.MustParseAddr("192.0.2.11"),
+			boundName: []string{cnameTestName, "target.test"},
+		},
+		{
+			name:      dnameTestName,
+			qtype:     dns.TypeA,
+			addr:      netip.MustParseAddr("192.0.2.12"),
+			boundName: []string{"host.new.test", dnameTestName},
+		},
+		{
+			name:      svcbTestName,
+			qtype:     dns.TypeHTTPS,
+			addr:      netip.MustParseAddr("192.0.2.13"),
+			boundName: []string{svcbTestName, "service.test"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			response := resolveQuery(t, resolver, test.name, test.qtype)
+			if response.Rcode != dns.RcodeSuccess {
+				t.Fatalf("rcode = %s, want NOERROR", dns.RcodeToString[response.Rcode])
+			}
+
+			if got := resolver.NamesFor(test.addr); !slices.Equal(got, test.boundName) {
+				t.Errorf("NamesFor(%s) = %v, want %v", test.addr, got, test.boundName)
+			}
+		})
+	}
+}
+
+func TestResolverRefusesDeniedAlias(t *testing.T) {
+	t.Parallel()
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = []dns.RR{
+			cnameRecord("allowed.test", "denied.test", 60),
+			aRecord("denied.test", "192.0.2.14", 60),
+		}
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	opts := testOptions(upstream)
+	opts.DecideName = func(name string) (bool, string, string) {
+		if name == "denied.test" {
+			return false, testReasonDeny, "denied.test"
+		}
+
+		return true, testReasonAllow, "allowed.test"
+	}
+	resolver := newTestResolver(t, opts)
+
+	response := resolveQuery(t, resolver, "allowed.test", dns.TypeA)
+	if response.Rcode != dns.RcodeRefused {
+		t.Fatalf("rcode = %s, want REFUSED", dns.RcodeToString[response.Rcode])
+	}
+
+	if resolver.Bound("allowed.test", netip.MustParseAddr("192.0.2.14")) {
+		t.Error("denied alias address was bound")
+	}
+}
+
+func TestResolverStripsECHMandatoryAndSignature(t *testing.T) {
+	t.Parallel()
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.AuthenticatedData = true
+		response.Answer = []dns.RR{
+			httpsRecord(
+				"ech.test",
+				1,
+				".",
+				60,
+				&dns.SVCBMandatory{Code: []dns.SVCBKey{
+					dns.SVCB_ALPN,
+					dns.SVCB_ECHCONFIG,
+				}},
+				&dns.SVCBAlpn{Alpn: []string{"h2"}},
+				&dns.SVCBECHConfig{ECH: []byte{0, 2, 0xfe, 0x0d}},
+			),
+			rrsigRecord("ech.test", dns.TypeHTTPS),
+			rrsigRecord("ech.test", dns.TypeA),
+		}
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	resolver := newTestResolver(t, testOptions(upstream))
+	response := resolveQuery(t, resolver, "ech.test", dns.TypeHTTPS)
+
+	if response.AuthenticatedData {
+		t.Error("AD is set after ECH rewrite")
+	}
+
+	var https *dns.HTTPS
+
+	signatures := make(map[uint16]bool)
+
+	for _, record := range response.Answer {
+		switch typed := record.(type) {
+		case *dns.HTTPS:
+			https = typed
+		case *dns.RRSIG:
+			signatures[typed.TypeCovered] = true
+		}
+	}
+
+	if https == nil {
+		t.Fatal("HTTPS record is absent")
+	}
+
+	for _, value := range https.Value {
+		if value.Key() == dns.SVCB_ECHCONFIG {
+			t.Error("ECH parameter remains")
+		}
+
+		if mandatory, ok := value.(*dns.SVCBMandatory); ok &&
+			slices.Contains(mandatory.Code, dns.SVCB_ECHCONFIG) {
+			t.Error("mandatory still names ECH")
+		}
+	}
+
+	if signatures[dns.TypeHTTPS] {
+		t.Error("RRSIG over changed HTTPS RRset remains")
+	}
+
+	if !signatures[dns.TypeA] {
+		t.Error("unrelated RRSIG was removed")
+	}
+}
+
+func TestResolverIPOnlyExceptionRequiresAllAddresses(t *testing.T) {
+	t.Parallel()
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = []dns.RR{
+			aRecord("mixed.test", "192.0.2.20", 60),
+			aRecord("mixed.test", "192.0.2.21", 60),
+		}
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	opts := testOptions(upstream)
+	opts.DecideName = defaultDenyName
+	opts.DecideAddr = func(addr netip.Addr) (bool, string, string) {
+		if addr == netip.MustParseAddr("192.0.2.20") {
+			return true, testReasonAllow, "192.0.2.20"
+		}
+
+		return false, testReasonDefault, ""
+	}
+	resolver := newTestResolver(t, opts)
+
+	response := resolveQuery(t, resolver, "mixed.test", dns.TypeA)
+	if response.Rcode != dns.RcodeRefused {
+		t.Fatalf("rcode = %s, want REFUSED", dns.RcodeToString[response.Rcode])
+	}
+
+	if got := resolver.NamesFor(netip.MustParseAddr("192.0.2.20")); len(got) != 0 {
+		t.Errorf("allowed part of refused mixed answer was bound to %v", got)
+	}
+}
+
+func TestResolverIPOnlyExceptionAllowsEntireAddressSet(t *testing.T) {
+	t.Parallel()
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = []dns.RR{
+			aRecord("allowed-addresses.test", "192.0.2.22", 60),
+			aRecord("allowed-addresses.test", "192.0.2.23", 60),
+		}
+
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	opts := testOptions(upstream)
+	opts.DecideName = defaultDenyName
+	opts.DecideAddr = allowEveryAddress
+	resolver := newTestResolver(t, opts)
+
+	response := resolveQuery(t, resolver, "allowed-addresses.test", dns.TypeA)
+	if response.Rcode != dns.RcodeSuccess {
+		t.Fatalf("rcode = %s, want NOERROR", dns.RcodeToString[response.Rcode])
+	}
+
+	for _, address := range []string{"192.0.2.22", "192.0.2.23"} {
+		if !resolver.Bound("allowed-addresses.test", netip.MustParseAddr(address)) {
+			t.Errorf("allowed address %s was not bound", address)
+		}
+	}
+}
+
+func TestResolverIPOnlyExceptionRequiresNonemptyAnswer(t *testing.T) {
+	t.Parallel()
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	opts := testOptions(upstream)
+	opts.DecideName = defaultDenyName
+	resolver := newTestResolver(t, opts)
+
+	response := resolveQuery(t, resolver, "empty.test", dns.TypeA)
+	if response.Rcode != dns.RcodeRefused {
+		t.Fatalf("rcode = %s, want REFUSED", dns.RcodeToString[response.Rcode])
+	}
+}
+
+func TestResolverZeroTTLAndForgedAdditional(t *testing.T) {
+	t.Parallel()
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+
+		name := canonicalName(request.Question[0].Name)
+		switch name {
+		case "zero.test":
+			response.Answer = []dns.RR{aRecord(name, "192.0.2.30", 0)}
+		case "additional.test":
+			response.Answer = []dns.RR{aRecord(name, "192.0.2.31", 60)}
+			response.Extra = []dns.RR{aRecord(name, "198.51.100.31", 3600)}
+		}
+
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	resolver := newTestResolver(t, testOptions(upstream))
+
+	_ = resolveQuery(t, resolver, "zero.test", dns.TypeA)
+	if resolver.Bound("zero.test", netip.MustParseAddr("192.0.2.30")) {
+		t.Error("zero-TTL answer was bound")
+	}
+
+	_ = resolveQuery(t, resolver, "additional.test", dns.TypeA)
+	if !resolver.Bound("additional.test", netip.MustParseAddr("192.0.2.31")) {
+		t.Error("answer address was not bound")
+	}
+
+	if resolver.Bound("additional.test", netip.MustParseAddr("198.51.100.31")) {
+		t.Error("forged additional address was bound")
+	}
+}
+
+func TestResolverBindingUsesMinimumChainTTL(t *testing.T) {
+	t.Parallel()
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = []dns.RR{
+			cnameRecord("ttl.test", "ttl-target.test", 60),
+			aRecord("ttl-target.test", "192.0.2.24", 10),
+		}
+
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	now := time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC)
+	opts := testOptions(upstream)
+	opts.Clock = func() time.Time { return now }
+	resolver := newTestResolver(t, opts)
+	addr := netip.MustParseAddr("192.0.2.24")
+
+	_ = resolveQuery(t, resolver, "ttl.test", dns.TypeA)
+	now = now.Add(9 * time.Second)
+
+	if !resolver.Bound("ttl.test", addr) {
+		t.Fatal("binding expired before minimum chain TTL")
+	}
+
+	now = now.Add(time.Second)
+
+	if resolver.Bound("ttl.test", addr) {
+		t.Error("binding survived beyond minimum chain TTL")
+	}
+}
+
+func TestResolverSharedAddressKeepsBothNames(t *testing.T) {
+	t.Parallel()
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = []dns.RR{
+			aRecord(request.Question[0].Name, "192.0.2.40", 60),
+		}
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	resolver := newTestResolver(t, testOptions(upstream))
+	_ = resolveQuery(t, resolver, "one.test", dns.TypeA)
+	_ = resolveQuery(t, resolver, "two.test", dns.TypeA)
+
+	addr := netip.MustParseAddr("192.0.2.40")
+
+	want := []string{"one.test", "two.test"}
+	if got := resolver.NamesFor(addr); !slices.Equal(got, want) {
+		t.Errorf("NamesFor(%s) = %v, want %v", addr, got, want)
+	}
+}
+
+func TestResolverNeverBindsTruncatedTCPResponse(t *testing.T) {
+	t.Parallel()
+
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(writer dns.ResponseWriter, request *dns.Msg) {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Truncated = true
+		response.Answer = []dns.RR{aRecord("truncated.test", "192.0.2.50", 60)}
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	resolver := newTestResolver(t, testOptions(upstream))
+	request := queryMessage(t, "truncated.test", dns.TypeA)
+
+	_, err := resolver.Resolve(t.Context(), stack.DNSQuery{
+		Transport: testTransportUDP,
+		Message:   request,
+	})
+	if !errors.Is(err, ErrInvalidResponse) {
+		t.Fatalf("Resolve() error = %v, want ErrInvalidResponse", err)
+	}
+
+	if resolver.Bound("truncated.test", netip.MustParseAddr("192.0.2.50")) {
+		t.Error("truncated answer was bound")
+	}
+}
+
+func TestBindingStoreExpiryCapAndFlush(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC)
+	store := newBindingStore(func() time.Time { return now }, 4)
+	addr := netip.MustParseAddr("192.0.2.60")
+
+	store.add([]string{"short.test"}, []netip.Addr{addr}, 10*time.Second)
+	store.add([]string{"capped.test"}, []netip.Addr{addr}, 2*time.Hour)
+
+	if !store.bound("short.test", addr) || !store.bound("capped.test", addr) {
+		t.Fatal("fresh bindings are absent")
+	}
+
+	now = now.Add(10 * time.Second)
+
+	if store.bound("short.test", addr) {
+		t.Error("binding remains at its expiry time")
+	}
+
+	if !store.bound("capped.test", addr) {
+		t.Error("capped binding expired too early")
+	}
+
+	now = now.Add(59*time.Minute + 50*time.Second)
+
+	if store.bound("capped.test", addr) {
+		t.Error("binding exceeded the one-hour cap")
+	}
+
+	store.add([]string{"flush.test"}, []netip.Addr{addr}, time.Minute)
+	store.flush()
+
+	if store.bound("flush.test", addr) {
+		t.Error("binding remains after flush")
+	}
+}
+
+func TestBindingStoreEvictsLeastRecentlyUsed(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC)
+	store := newBindingStore(func() time.Time { return now }, 2)
+	addr := netip.MustParseAddr("192.0.2.61")
+
+	store.add([]string{"one.test"}, []netip.Addr{addr}, time.Minute)
+	store.add([]string{"two.test"}, []netip.Addr{addr}, time.Minute)
+
+	if !store.bound("one.test", addr) {
+		t.Fatal("first binding is absent")
+	}
+
+	store.add([]string{"three.test"}, []netip.Addr{addr}, time.Minute)
+
+	if store.bound("two.test", addr) {
+		t.Error("least recently used binding was not evicted")
+	}
+
+	if !store.bound("one.test", addr) || !store.bound("three.test", addr) {
+		t.Error("recent bindings were evicted")
+	}
+
+	if got := len(store.entries); got > 2 {
+		t.Errorf("binding store size = %d, want at most 2", got)
+	}
+}
+
+func newTestResolver(t *testing.T, opts Options) *Resolver {
+	t.Helper()
+
+	resolver, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return resolver
+}
+
+func testOptions(upstream netip.AddrPort) Options {
+	return Options{
+		Host: "dev",
+		DecideName: func(string) (bool, string, string) {
+			return true, testReasonAllow, "*.test"
+		},
+		DecideAddr: func(netip.Addr) (bool, string, string) {
+			return false, testReasonDefault, ""
+		},
+		Upstreams: func(context.Context, string) ([]netip.AddrPort, error) {
+			return []netip.AddrPort{upstream}, nil
+		},
+	}
+}
+
+func defaultDenyName(string) (bool, string, string) {
+	return false, testReasonDefault, ""
+}
+
+func allowEveryAddress(netip.Addr) (bool, string, string) {
+	return true, testReasonAllow, "0.0.0.0/0"
+}
+
+func resolveQuery(t *testing.T, resolver *Resolver, name string, qtype uint16) *dns.Msg {
+	t.Helper()
+
+	wire, err := resolver.Resolve(t.Context(), stack.DNSQuery{
+		Transport: testTransportUDP,
+		Message:   queryMessage(t, name, qtype),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response := new(dns.Msg)
+	if err := response.Unpack(wire); err != nil {
+		t.Fatal(err)
+	}
+
+	return response
+}
+
+func queryMessage(t *testing.T, name string, qtype uint16) []byte {
+	t.Helper()
+
+	request := new(dns.Msg)
+	request.SetQuestion(dns.Fqdn(name), qtype)
+	request.RecursionDesired = true
+
+	wire, err := request.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return wire
+}
+
+func startRealDNSServer(t *testing.T, handler dns.Handler) netip.AddrPort {
+	t.Helper()
+
+	tcpListener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	port := tcpListener.Addr().(*net.TCPAddr).Port
+
+	udpConnection, err := net.ListenUDP(
+		"udp4",
+		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port},
+	)
+	if err != nil {
+		_ = tcpListener.Close()
+
+		t.Fatal(err)
+	}
+
+	tcpServer := &dns.Server{Listener: tcpListener, Handler: handler}
+	udpServer := &dns.Server{PacketConn: udpConnection, Handler: handler}
+
+	serverErrors := make(chan error, 2)
+	go func() {
+		serverErrors <- tcpServer.ActivateAndServe()
+	}()
+	go func() {
+		serverErrors <- udpServer.ActivateAndServe()
+	}()
+
+	t.Cleanup(func() {
+		if err := udpServer.Shutdown(); err != nil {
+			t.Errorf("shut down UDP DNS server: %v", err)
+		}
+
+		if err := tcpServer.Shutdown(); err != nil {
+			t.Errorf("shut down TCP DNS server: %v", err)
+		}
+
+		for range 2 {
+			if err := <-serverErrors; err != nil {
+				t.Errorf("serve DNS: %v", err)
+			}
+		}
+	})
+
+	return netip.MustParseAddrPort(tcpListener.Addr().String())
+}
+
+func aRecord(name, address string, ttl uint32) *dns.A {
+	return &dns.A{
+		Hdr: dns.RR_Header{
+			Name:   dns.Fqdn(name),
+			Rrtype: dns.TypeA,
+			Class:  dns.ClassINET,
+			Ttl:    ttl,
+		},
+		A: net.ParseIP(address).To4(),
+	}
+}
+
+func cnameRecord(name, target string, ttl uint32) *dns.CNAME {
+	return &dns.CNAME{
+		Hdr: dns.RR_Header{
+			Name:   dns.Fqdn(name),
+			Rrtype: dns.TypeCNAME,
+			Class:  dns.ClassINET,
+			Ttl:    ttl,
+		},
+		Target: dns.Fqdn(target),
+	}
+}
+
+func dnameRecord(name, target string, ttl uint32) *dns.DNAME {
+	return &dns.DNAME{
+		Hdr: dns.RR_Header{
+			Name:   dns.Fqdn(name),
+			Rrtype: dns.TypeDNAME,
+			Class:  dns.ClassINET,
+			Ttl:    ttl,
+		},
+		Target: dns.Fqdn(target),
+	}
+}
+
+func httpsRecord(
+	name string,
+	priority uint16,
+	target string,
+	ttl uint32,
+	values ...dns.SVCBKeyValue,
+) *dns.HTTPS {
+	return &dns.HTTPS{
+		Hdr: dns.RR_Header{
+			Name:   dns.Fqdn(name),
+			Rrtype: dns.TypeHTTPS,
+			Class:  dns.ClassINET,
+			Ttl:    ttl,
+		},
+		Priority: priority,
+		Target:   dns.Fqdn(target),
+		Value:    values,
+	}
+}
+
+func rrsigRecord(name string, covered uint16) *dns.RRSIG {
+	return &dns.RRSIG{
+		Hdr: dns.RR_Header{
+			Name:   dns.Fqdn(name),
+			Rrtype: dns.TypeRRSIG,
+			Class:  dns.ClassINET,
+			Ttl:    60,
+		},
+		TypeCovered: covered,
+		Algorithm:   dns.RSASHA256,
+		Labels:      2,
+		OrigTtl:     60,
+		Expiration:  uint32(time.Now().Add(time.Hour).Unix()),
+		Inception:   uint32(time.Now().Add(-time.Hour).Unix()),
+		KeyTag:      1,
+		SignerName:  dns.Fqdn(name),
+		Signature:   "AA==",
+	}
+}

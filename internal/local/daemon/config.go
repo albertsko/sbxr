@@ -68,6 +68,7 @@ func (daemon *Daemon) reloadLoop(ctx context.Context) {
 func (daemon *Daemon) reloadAll(ctx context.Context) error {
 	configNames, configErr := daemon.configHostNames()
 	stateNames, stateErr := daemon.vms.Names(ctx)
+	dnsErr := daemon.reloadDNSUpstreams(ctx)
 
 	names := append(slices.Clone(configNames), stateNames...)
 	slices.Sort(names)
@@ -75,7 +76,7 @@ func (daemon *Daemon) reloadAll(ctx context.Context) error {
 
 	var errs []error
 
-	errs = append(errs, configErr, stateErr)
+	errs = append(errs, configErr, stateErr, dnsErr)
 
 	for _, name := range names {
 		actor, err := daemon.ensureHost(ctx, name)
@@ -187,7 +188,7 @@ func (daemon *Daemon) loadEffective(
 		return config.EffectiveHost{}, fmt.Errorf("resolve effective config for host VM %q: %w", name, err)
 	}
 
-	if _, err := compileEgressPolicy(effective); err != nil {
+	if _, err := compileHostPolicy(effective, 0, nil); err != nil {
 		return config.EffectiveHost{}, err
 	}
 
@@ -228,7 +229,7 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		defaultHost := hostName
 		global, err = config.NewGlobalDocument(
 			filepath.Join(daemon.dirs.Config, "config.yaml"),
-			config.GlobalConfig{Version: config.CurrentVersion, DefaultHost: &defaultHost, Defaults: nil},
+			config.GlobalConfig{Version: config.CurrentVersion, DefaultHost: &defaultHost, Defaults: nil, DNS: nil},
 		)
 		globalCreated = true
 	}
@@ -334,21 +335,7 @@ func loadOrCreateHostDocument(
 		return nil, false, fmt.Errorf("load preexisting host VM config: %w", err)
 	}
 
-	hostDocument, err = config.NewHostDocument(hostPath, config.HostConfig{
-		Version:         config.CurrentVersion,
-		CPUs:            nil,
-		Memory:          nil,
-		Disk:            nil,
-		IdleTimeout:     nil,
-		Shares:          nil,
-		RegistryMirrors: nil,
-		Presets:         nil,
-		Egress:          nil,
-		Ports:           nil,
-		Credentials:     nil,
-		CAKeyStore:      nil,
-		CATrust:         nil,
-	})
+	hostDocument, err = config.NewHostDocument(hostPath, config.NewHostConfig())
 	if err != nil {
 		return nil, false, fmt.Errorf("create host VM config document: %w", err)
 	}

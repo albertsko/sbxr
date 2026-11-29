@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	errNotFound = errors.New("not found")
-	errConflict = errors.New("conflict")
+	errNotFound   = errors.New("not found")
+	errConflict   = errors.New("conflict")
+	errPolicyDeny = errors.New("policy denied")
 )
 
 func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) {
@@ -58,12 +59,22 @@ func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) 
 			return
 		}
 
-		if request.Method == api.MethodHostShell {
-			if err := daemon.serveShell(ctx, conn, writer, request); err != nil {
-				daemon.logger.DebugContext(ctx, "host shell relay ended", logging.Err(err))
-			}
+		handled, end, streamErr := daemon.handleStreamingRequest(
+			ctx,
+			conn,
+			writer,
+			request,
+		)
+		if streamErr != nil {
+			daemon.logger.DebugContext(ctx, "daemon stream ended", logging.Err(streamErr))
+		}
 
+		if end {
 			return
+		}
+
+		if handled {
+			continue
 		}
 
 		result, callErr := daemon.dispatch(ctx, request)
@@ -86,7 +97,37 @@ func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) 
 	}
 }
 
-//nolint:cyclop,gocognit // The switch is the protocol's auditable method allowlist.
+func (daemon *Daemon) handleStreamingRequest(
+	ctx context.Context,
+	conn *net.UnixConn,
+	writer *jsonrpc.Writer,
+	request jsonrpc.Request,
+) (bool, bool, error) {
+	switch request.Method { //nolint:exhaustive // Only streaming methods are handled here.
+	case api.MethodHostShell:
+		return true, true, daemon.serveShell(ctx, conn, writer, request)
+	case api.MethodEgressDenied:
+		var params api.EgressDeniedRequest
+		if err := request.DecodeParams(&params); err != nil {
+			writeErr := writer.WriteError(request.ID, rpcError(invalidParams(err)))
+			if writeErr != nil {
+				return true, true, fmt.Errorf("write streaming request error: %w", writeErr)
+			}
+
+			return true, false, nil
+		}
+
+		if !params.Follow {
+			return false, false, nil
+		}
+
+		return true, true, daemon.serveDeniedEgressFollow(ctx, conn, writer, request, params)
+	default:
+		return false, false, nil
+	}
+}
+
+//nolint:cyclop,gocognit,funlen // The switch is the protocol's auditable method allowlist.
 func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (any, error) {
 	switch request.Method {
 	case api.MethodDaemonStatus:
@@ -200,6 +241,58 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 
 		return daemon.configStatus(), nil
 
+	case api.MethodEgressList:
+		var params api.EgressListRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.listEgress(params.Host)
+
+	case api.MethodEgressAllow:
+		var params api.EgressAllowRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.allowEgress(ctx, params)
+
+	case api.MethodEgressDeny:
+		var params api.EgressDenyRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.denyEgress(ctx, params)
+
+	case api.MethodEgressRemove:
+		var params api.EgressRemoveRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.removeEgress(ctx, params)
+
+	case api.MethodEgressDenied:
+		var params api.EgressDeniedRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		if params.Follow {
+			return nil, errors.New("Egress.Denied follow must use the streaming dispatcher")
+		}
+
+		return daemon.deniedEgress(ctx, params)
+
+	case api.MethodEgressAllowLast:
+		var params api.EgressAllowLastRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return daemon.allowLastEgress(ctx, params)
+
 	case api.MethodHostShell:
 		return nil, errors.New("Host.Shell must use the streaming dispatcher")
 
@@ -233,6 +326,8 @@ func rpcError(err error) *jsonrpc.Error {
 		code = api.ErrorCodeNotFound
 	case errors.Is(err, errConflict), errors.Is(err, config.ErrConcurrentChange), errors.Is(err, os.ErrExist):
 		code = api.ErrorCodeConflict
+	case errors.Is(err, errPolicyDeny):
+		code = api.ErrorCodePolicyDenied
 	case config.IsConfigError(err):
 		code = api.ErrorCodeConfigInvalid
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

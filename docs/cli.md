@@ -76,6 +76,34 @@ Prints:
 export DOCKER_CONTEXT=sbxr-<name>
 ```
 
+## Egress commands
+
+Egress commands use `--host <name>` or `default_host` from `config.yaml`. Rules may be exact domains, wildcard domains such as `*.example.com`, IP addresses, or CIDR prefixes.
+
+### `sbxr egress list [--host <name>]`
+
+Lists the effective allow and deny rules, policy generation, and source of each rule.
+
+### `sbxr egress allow <rule> [--host <name>] [--dry-run]`
+
+Adds an allow rule to the host file. `--dry-run` returns the canonical config diff without writing.
+
+`sbxr egress allow --last` proposes and adds the narrowest rule for the last denied flow. It uses the verified name when available and otherwise uses the exact IP address. It refuses fixed denies, a closed config, and unclassified denials without a bound name.
+
+### `sbxr egress deny <rule> [--host <name>] [--dry-run]`
+
+Adds a deny rule to the host file. Deny rules take precedence over allow rules.
+
+### `sbxr egress remove <rule> [--host <name>] [--dry-run]`
+
+Removes a rule from the host file.
+
+### `sbxr egress denied [--host <name>] [--follow]`
+
+Shows denied audit events. Use `--kind`, `--proto`, or `--reason` to filter events, `--cursor` to continue after an audit ID, and `--limit` to bound historical results.
+
+`--follow` prints historical and new events as NDJSON, one event per line. This stream format applies with or without `--json`.
+
 ## Configuration commands
 
 Read-only configuration commands work without the daemon. Commands that write configuration call the daemon's validated `Config.Write` method.
@@ -142,6 +170,8 @@ Stops every host VM and the daemon, then removes the daemon user unit.
 |   70 | `assertion_failure`  | An internal invariant failed.                                                 |
 |   73 | `conflict`           | The requested state conflicts with an existing resource or concurrent change. |
 |   77 | `policy_denied`      | A configured security policy denied the request.                              |
+
+For `egress allow --last`, exit 66 means no denied event exists. Exit 77 means the last denial cannot be overridden safely. Invalid rule syntax exits 64. A config validation failure exits 65, and a concurrent config edit exits 73.
 
 JSON errors are written to stderr:
 

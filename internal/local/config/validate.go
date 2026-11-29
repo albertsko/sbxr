@@ -64,6 +64,10 @@ func ValidateGlobal(value *GlobalConfig) error {
 		errs = append(errs, validateDefaults(value.Defaults))
 	}
 
+	if value.DNS != nil {
+		errs = append(errs, validateDNS(value.DNS))
+	}
+
 	return errors.Join(errs...)
 }
 
@@ -125,6 +129,31 @@ func validateDefaults(value *Defaults) error {
 
 	errs = append(errs, validateResources(value.CPUs, value.Memory, value.DiskCap, value.IdleTimeout))
 	errs = append(errs, validateRegistryMirrors(value.RegistryMirrors))
+
+	return errors.Join(errs...)
+}
+
+func validateDNS(value *DNSConfig) error {
+	if len(value.Upstreams) == 0 {
+		return errors.New("dns.upstreams must contain at least one IP:port endpoint")
+	}
+
+	var errs []error
+
+	seen := make(map[DNSUpstream]struct{}, len(value.Upstreams))
+	for _, upstream := range value.Upstreams {
+		endpoint, err := netip.ParseAddrPort(string(upstream))
+		if err != nil || endpoint.Port() == 0 || endpoint.Addr().Zone() != "" {
+			errs = append(errs, fmt.Errorf("dns upstream %q must be an IP:port endpoint with a nonzero port", upstream))
+			continue
+		}
+
+		if _, ok := seen[upstream]; ok {
+			errs = append(errs, fmt.Errorf("dns upstream %q is listed more than once", upstream))
+		}
+
+		seen[upstream] = struct{}{}
+	}
 
 	return errors.Join(errs...)
 }

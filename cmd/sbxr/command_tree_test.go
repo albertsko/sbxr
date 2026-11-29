@@ -11,7 +11,9 @@ import (
 
 const (
 	testHostCommand = "host"
+	testHostName    = "dev"
 	testPlainCobra  = "SBXR_PLAIN_COBRA=1"
+	testProtocolTCP = "tcp"
 	testTermDumb    = "TERM=dumb"
 )
 
@@ -41,7 +43,7 @@ func TestCommandTree(t *testing.T) {
 		names = append(names, command.Name())
 	}
 
-	want := []string{"config", "daemon", "doctor", "env", testHostCommand, "init"}
+	want := []string{"config", "daemon", "doctor", "egress", "env", testHostCommand, "init"}
 	for _, name := range want {
 		if !slices.Contains(names, name) {
 			t.Errorf("root commands = %v, want %q", names, name)
@@ -66,6 +68,10 @@ func TestCommandTree(t *testing.T) {
 		{path: "config edit", flag: "editor"},
 		{path: "config fmt", flag: "check"},
 		{path: "config show", flag: "effective"},
+		{path: "egress list", flag: testHostCommand},
+		{path: "egress allow", flag: "dry-run"},
+		{path: "egress allow", flag: "last"},
+		{path: "egress denied", flag: "follow"},
 	}
 	for _, testCase := range flagCases {
 		command, _, err := root.Find(strings.Fields(testCase.path))

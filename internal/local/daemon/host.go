@@ -20,9 +20,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/host/egress/policy"
 	"github.com/albertsko/sbxr/internal/host/fdkeeper"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/network/flows"
 	"github.com/albertsko/sbxr/internal/host/network/link"
+	"github.com/albertsko/sbxr/internal/host/network/resolver"
 	networkstack "github.com/albertsko/sbxr/internal/host/network/stack"
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/local/config"
@@ -55,6 +58,8 @@ type host struct {
 	failure      string
 	vm           state.VM
 	effective    *config.EffectiveHost
+	egressPolicy *policy.Policy
+	egressGen    uint64
 	network      *networkRuntime
 	docker       io.Closer
 	closed       bool
@@ -64,7 +69,9 @@ type networkRuntime struct {
 	lease      *fdkeeper.Lease
 	endpoint   *link.Endpoint
 	stack      *networkstack.Stack
-	dialer     *policyDialer
+	policy     *policyState
+	flows      *flows.Handler
+	resolver   *resolver.Resolver
 	publisher  Publisher
 	hostServer io.Closer
 }
@@ -121,10 +128,12 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 			GuestBootID:    "",
 			Processes:      []state.ProcessIdentity{},
 		},
-		effective: nil,
-		network:   nil,
-		docker:    nil,
-		closed:    false,
+		effective:    nil,
+		egressPolicy: policy.Closed(1),
+		egressGen:    1,
+		network:      nil,
+		docker:       nil,
+		closed:       false,
 	}
 
 	persisted, err := daemon.vms.Load(ctx, name)
@@ -194,13 +203,6 @@ func (actor *host) status() api.Host {
 	}
 }
 
-func (actor *host) publishedPorts() []api.PublishedPort {
-	actor.mu.Lock()
-	defer actor.mu.Unlock()
-
-	return actor.publishedPortsLocked()
-}
-
 func (actor *host) publishedPortsLocked() []api.PublishedPort {
 	if actor.network == nil || actor.network.publisher == nil {
 		return []api.PublishedPort{}
@@ -214,14 +216,29 @@ func (actor *host) applyConfig(effective config.EffectiveHost) error {
 	defer actor.mu.Unlock()
 
 	pendingRestart := actor.effective != nil && restartFingerprint(*actor.effective) != restartFingerprint(effective)
+	policyChanged := actor.effective == nil || !sameEgress(actor.effective.Egress, effective.Egress)
+
+	nextPolicy := actor.egressPolicy
+
+	nextGeneration := actor.egressGen
+	if policyChanged {
+		nextGeneration++
+
+		var err error
+
+		nextPolicy, err = compileHostPolicy(effective, nextGeneration, actor.daemon.fixedDeny)
+		if err != nil {
+			return err
+		}
+	}
 
 	if actor.network != nil {
 		if err := actor.network.publisher.SetPolicy(effective.Ports.Allow.Value, effective.Ports.Deny.Value); err != nil {
 			return fmt.Errorf("apply published port policy: %w", err)
 		}
 
-		if err := actor.network.dialer.SetPolicy(effective); err != nil {
-			return err
+		if policyChanged {
+			actor.network.SetPolicy(nextPolicy)
 		}
 
 		if actor.network.endpoint.State() != link.StateActive {
@@ -233,6 +250,8 @@ func (actor *host) applyConfig(effective config.EffectiveHost) error {
 
 	effectiveCopy := effective
 	actor.effective = &effectiveCopy
+	actor.egressPolicy = nextPolicy
+	actor.egressGen = nextGeneration
 
 	actor.configError = ""
 	if pendingRestart && actor.lifecycle == api.HostStateRunning {
@@ -252,9 +271,14 @@ func (actor *host) rejectConfig(err error) {
 	actor.configError = err.Error()
 
 	if actor.effective == nil && actor.network != nil {
-		actor.network.dialer.Close()
-		_ = actor.network.endpoint.SetState(link.StateClosed)
+		actor.egressGen++
+		actor.egressPolicy = policy.Closed(actor.egressGen)
+		actor.network.SetPolicy(actor.egressPolicy)
 	}
+}
+
+func sameEgress(left, right config.EffectiveEgress) bool {
+	return slices.Equal(left.Allow, right.Allow) && slices.Equal(left.Deny, right.Deny)
 }
 
 func restartFingerprint(effective config.EffectiveHost) string {
@@ -363,16 +387,10 @@ func (actor *host) startLocked(ctx context.Context) error {
 	}
 
 	actor.network = network
+	actor.daemon.registerNetwork(network)
 
 	actor.vm.Processes = []state.ProcessIdentity{keeper, vmProcess}
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
-		_ = actor.closeNetworkLocked()
-		_ = actor.terminateProcessesLocked(ctx)
-
-		return actor.failStartLocked(err)
-	}
-
-	if err := actor.network.dialer.SetPolicy(*actor.effective); err != nil {
 		_ = actor.closeNetworkLocked()
 		_ = actor.terminateProcessesLocked(ctx)
 
@@ -657,12 +675,47 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 		return nil, fmt.Errorf("attach host VM network descriptor: %w", err)
 	}
 
-	dialer := newPolicyDialer(actor.daemon.loopback, actor.daemon.isPublishedPort)
+	policyState := newPolicyState(actor.egressPolicy)
+
+	hostResolver, err := resolver.New(resolver.Options{
+		Host:       actor.name,
+		DecideName: policyState.DecideName,
+		DecideAddr: policyState.DecideAddr,
+		Upstreams:  actor.daemon.dns.Servers,
+		OnRefused: func(name string, qtype uint16, reason, rule string) {
+			actor.auditDNS(policyState, name, qtype, reason, rule)
+		},
+		Clock:  nil,
+		Logger: actor.logger,
+	})
+	if err != nil {
+		endpoint.Close()
+
+		return nil, fmt.Errorf("create host VM resolver: %w", err)
+	}
+
+	flowHandler, err := flows.New(flows.Options{
+		Host:                  actor.name,
+		Dialer:                &numericDialer{endpoint: endpoint, dialer: net.Dialer{}},
+		Policy:                actor.egressPolicy,
+		Bound:                 hostResolver.Bound,
+		NamesFor:              hostResolver.NamesFor,
+		OnDecision:            actor.auditFlow,
+		ClassificationTimeout: 0,
+		DialTimeout:           0,
+		UDPIdleTimeout:        0,
+	})
+	if err != nil {
+		endpoint.Close()
+
+		return nil, fmt.Errorf("create host VM egress flow handler: %w", err)
+	}
 
 	hostStack, err := networkstack.New(ctx, networkstack.Options{
 		Link:            endpoint,
-		Dialer:          dialer,
-		Resolver:        refusingResolver{},
+		Dialer:          nil,
+		FlowHandler:     flowHandler,
+		Resolver:        hostResolver,
 		TCPMaxInFlight:  0,
 		DialTimeout:     0,
 		ResolverTimeout: 0,
@@ -719,14 +772,16 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 		lease:      lease,
 		endpoint:   endpoint,
 		stack:      hostStack,
-		dialer:     dialer,
+		policy:     policyState,
+		flows:      flowHandler,
+		resolver:   hostResolver,
 		publisher:  publisher,
 		hostServer: hostServer,
 	}, nil
 }
 
 func (runtime *networkRuntime) Close() error {
-	runtime.dialer.Close()
+	runtime.SetPolicy(policy.Closed(0))
 	_ = runtime.endpoint.SetState(link.StateClosed)
 	err := closeAll(runtime.hostServer, runtime.publisher)
 	runtime.stack.Close()
@@ -738,6 +793,12 @@ func (runtime *networkRuntime) Close() error {
 	}
 
 	return errors.Join(err, leaseErr)
+}
+
+func (runtime *networkRuntime) SetPolicy(next *policy.Policy) {
+	runtime.flows.UpdatePolicy(next)
+	runtime.policy.Set(next)
+	runtime.resolver.Flush()
 }
 
 func (actor *host) adopt(ctx context.Context) error {
@@ -783,17 +844,13 @@ func (actor *host) adopt(ctx context.Context) error {
 	}
 
 	actor.network = network
+	actor.daemon.registerNetwork(network)
 
-	if actor.effective != nil {
-		if err := network.dialer.SetPolicy(*actor.effective); err != nil {
-			_ = actor.closeNetworkLocked()
-			return err
-		}
+	network.resolver.Flush()
 
-		if err := network.endpoint.SetState(link.StateActive); err != nil {
-			_ = actor.closeNetworkLocked()
-			return fmt.Errorf("activate adopted host VM network: %w", err)
-		}
+	if err := network.endpoint.SetState(link.StateActive); err != nil {
+		_ = actor.closeNetworkLocked()
+		return fmt.Errorf("activate adopted host VM network: %w", err)
 	}
 
 	actor.lifecycle = api.HostStateRunning
@@ -977,6 +1034,7 @@ func (actor *host) closeNetworkLocked() error {
 
 	network := actor.network
 	actor.network = nil
+	actor.daemon.unregisterNetwork(network)
 
 	return network.Close()
 }
@@ -1097,7 +1155,9 @@ func (actor *host) close() error {
 	actor.mu.Unlock()
 
 	var networkErr error
+
 	if network != nil {
+		actor.daemon.unregisterNetwork(network)
 		networkErr = network.Close()
 	}
 
@@ -1120,6 +1180,7 @@ func (actor *host) detach() {
 	actor.mu.Unlock()
 
 	if network != nil {
+		actor.daemon.unregisterNetwork(network)
 		_ = network.Close()
 	}
 
