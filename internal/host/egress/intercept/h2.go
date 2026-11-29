@@ -23,6 +23,7 @@ import (
 const (
 	h2FrameHeaderBytes = 9
 	h2DefaultFrameSize = 16 << 10
+	h2MaxHeaderFrames  = 32
 )
 
 type h2GateConn struct {
@@ -56,6 +57,12 @@ type h2RequestMeta struct {
 	path      string
 	protocol  string
 	header    http.Header
+}
+
+type h2ValidatedFrame struct {
+	raw      []byte
+	streamID uint32
+	request  *h2RequestMeta
 }
 
 func (p *Proxy) serveH2(ctx context.Context, conn net.Conn, flow Flow) error {
@@ -97,9 +104,22 @@ func (p *Proxy) serveH2(ctx context.Context, conn net.Conn, flow Flow) error {
 }
 
 func newH2GateConn(conn net.Conn, flow Flow, maxHeader int, timeout time.Duration, onReject func(error)) *h2GateConn {
+	gate := newH2Gate(
+		bufio.NewReaderSize(conn, h2DefaultFrameSize+h2FrameHeaderBytes),
+		flow,
+		maxHeader,
+		timeout,
+		onReject,
+	)
+	gate.Conn = conn
+
+	return gate
+}
+
+func newH2Gate(reader *bufio.Reader, flow Flow, maxHeader int, timeout time.Duration, onReject func(error)) *h2GateConn {
 	gate := &h2GateConn{
-		Conn:      conn,
-		reader:    bufio.NewReaderSize(conn, h2DefaultFrameSize+h2FrameHeaderBytes),
+		Conn:      nil,
+		reader:    reader,
 		flow:      flow,
 		maxHeader: maxHeader,
 		timeout:   timeout,
@@ -190,44 +210,71 @@ func (c *h2GateConn) readFrameBlock() ([]byte, error) {
 		_ = c.SetReadDeadline(time.Time{})
 	}()
 
-	frame, err := c.readRawFrame()
+	validated, err := c.readValidatedFrame()
 	if err != nil {
 		return nil, err
+	}
+
+	return validated.raw, nil
+}
+
+func (c *h2GateConn) readValidatedFrame() (h2ValidatedFrame, error) {
+	frame, err := c.readRawFrame()
+	if err != nil {
+		return h2ValidatedFrame{}, err
 	}
 
 	if frame.frameType != byte(http2.FrameHeaders) {
-		return frame.raw, nil
+		return h2ValidatedFrame{
+			raw:      frame.raw,
+			streamID: 0,
+			request:  nil,
+		}, nil
 	}
 
 	if frame.streamID == 0 || frame.streamID%2 == 0 || frame.streamID <= c.maxStream {
-		return nil, errRequestTrailers
+		return h2ValidatedFrame{}, errRequestTrailers
 	}
 
 	raw := bytes.Clone(frame.raw)
+	if len(raw) > maxH2BufferedHeaderBytes(c.maxHeader) {
+		return h2ValidatedFrame{}, errHeader
+	}
 
 	block, err := headerBlockFragment(frame)
 	if err != nil {
-		return nil, err
+		return h2ValidatedFrame{}, err
 	}
 
 	compressedBytes := len(block)
 	if compressedBytes > c.maxHeader {
-		return nil, errHeader
+		return h2ValidatedFrame{}, errHeader
 	}
+
+	headerFrames := 1
 
 	for frame.flags&byte(http2.FlagHeadersEndHeaders) == 0 {
 		continuation, err := c.readRawFrame()
 		if err != nil {
-			return nil, err
+			return h2ValidatedFrame{}, err
+		}
+
+		headerFrames++
+		if headerFrames > h2MaxHeaderFrames {
+			return h2ValidatedFrame{}, errHeader
 		}
 
 		if continuation.frameType != byte(http2.FrameContinuation) || continuation.streamID != frame.streamID {
-			return nil, errHeader
+			return h2ValidatedFrame{}, errHeader
 		}
 
 		compressedBytes += len(continuation.payload)
 		if compressedBytes > c.maxHeader {
-			return nil, errHeader
+			return h2ValidatedFrame{}, errHeader
+		}
+
+		if len(raw)+len(continuation.raw) > maxH2BufferedHeaderBytes(c.maxHeader) {
+			return h2ValidatedFrame{}, errHeader
 		}
 
 		raw = append(raw, continuation.raw...)
@@ -237,16 +284,24 @@ func (c *h2GateConn) readFrameBlock() ([]byte, error) {
 
 	meta, err := c.decodeRequest(block)
 	if err != nil {
-		return nil, err
+		return h2ValidatedFrame{}, err
 	}
 
 	if err := validateH2Meta(meta, c.flow.SNI, c.flow.Destination); err != nil {
-		return nil, err
+		return h2ValidatedFrame{}, err
 	}
 
 	c.maxStream = frame.streamID
 
-	return raw, nil
+	return h2ValidatedFrame{
+		raw:      raw,
+		streamID: frame.streamID,
+		request:  &meta,
+	}, nil
+}
+
+func maxH2BufferedHeaderBytes(maxHeader int) int {
+	return maxHeader + h2DefaultFrameSize + h2MaxHeaderFrames*h2FrameHeaderBytes
 }
 
 func (c *h2GateConn) readRawFrame() (h2RawFrame, error) {
