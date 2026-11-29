@@ -47,7 +47,9 @@ var oakleyGroup2Prime = mustBigInt(
 	"FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1" +
 		"29024E088A67CC74020BBEA63B139B22514A08798E3404DD" +
 		"EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245" +
-		"E485B576625E7EC6F44C42E9A63A3620FFFFFFFFFFFFFFFF",
+		"E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED" +
+		"EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381" +
+		"FFFFFFFFFFFFFFFF",
 )
 
 // Options configures a native secret store.
@@ -81,12 +83,13 @@ func (failure *Failure) ReasonCode() string {
 type Store struct {
 	mu sync.RWMutex
 
-	namespace  string
-	timeout    time.Duration
-	connection *dbus.Conn
-	session    dbus.ObjectPath
-	key        []byte
-	closed     bool
+	namespace        string
+	timeout          time.Duration
+	connection       *dbus.Conn
+	cancelConnection context.CancelFunc
+	session          dbus.ObjectPath
+	key              []byte
+	closed           bool
 }
 
 type secret struct {
@@ -110,25 +113,39 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	openCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	connection, err := dbus.ConnectSessionBus(dbus.WithContext(openCtx))
+	connectionCtx, cancelConnection := context.WithCancel(context.WithoutCancel(ctx))
+	stopTimeout := context.AfterFunc(openCtx, cancelConnection)
+	defer stopTimeout()
+
+	connection, err := dbus.ConnectSessionBus(dbus.WithContext(connectionCtx))
 	if err != nil {
+		cancelConnection()
 		return nil, contextOrFailure(openCtx, failureUnavailable)
 	}
 
 	session, key, err := openEncryptedSession(openCtx, connection)
 	if err != nil {
+		cancelConnection()
 		_ = connection.Close()
 		return nil, err
 	}
 
+	if !stopTimeout() || openCtx.Err() != nil {
+		cancelConnection()
+		_ = connection.Close()
+		clear(key)
+		return nil, contextOrFailure(openCtx, failureTimeout)
+	}
+
 	return &Store{
-		mu:         sync.RWMutex{},
-		namespace:  opts.Namespace,
-		timeout:    timeout,
-		connection: connection,
-		session:    session,
-		key:        key,
-		closed:     false,
+		mu:               sync.RWMutex{},
+		namespace:        opts.Namespace,
+		timeout:          timeout,
+		connection:       connection,
+		cancelConnection: cancelConnection,
+		session:          session,
+		key:              key,
+		closed:           false,
 	}, nil
 }
 
@@ -338,6 +355,7 @@ func (store *Store) Close() error {
 
 	store.closed = true
 	clear(store.key)
+	defer store.cancelConnection()
 
 	if err := store.connection.Close(); err != nil {
 		return fmt.Errorf("close secret store connection: %w", err)
@@ -425,7 +443,11 @@ func openEncryptedSession(
 
 	shared := new(big.Int).Exp(serverPublic, private, oakleyGroup2Prime)
 
-	key, err := hkdf.Key(sha256.New, shared.Bytes(), nil, "", 16)
+	// RFC 2631 retains leading zeroes in the field-sized shared secret.
+	secretBytes := shared.FillBytes(make([]byte, 128))
+	defer clear(secretBytes)
+
+	key, err := hkdf.Key(sha256.New, secretBytes, nil, "", 16)
 	if err != nil {
 		return "", nil, &Failure{Code: failureUnavailable}
 	}

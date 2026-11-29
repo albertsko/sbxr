@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -189,19 +190,21 @@ func TestStoreRealGnomeKeyring(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	call := connection.Object(serviceName, collection).CallWithContext(
+	call := connection.Object(serviceName, servicePath).CallWithContext(
 		t.Context(),
-		collectionIface+".Lock",
+		serviceInterface+".Lock",
 		0,
+		[]dbus.ObjectPath{collection},
 	)
 
+	var locked []dbus.ObjectPath
 	var prompt dbus.ObjectPath
-	if err := call.Store(&prompt); err != nil {
+	if err := call.Store(&locked, &prompt); err != nil {
 		t.Fatal(err)
 	}
 
-	if prompt != noPromptPath {
-		t.Fatalf("test setup Lock() returned prompt %q", prompt)
+	if prompt != noPromptPath || !slices.Contains(locked, collection) {
+		t.Fatalf("test setup Lock() returned locked=%v prompt=%q", locked, prompt)
 	}
 
 	if _, err := store.Read(t.Context(), service, account); failureCode(err) != "locked" {
