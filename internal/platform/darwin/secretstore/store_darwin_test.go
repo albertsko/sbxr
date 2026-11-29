@@ -41,6 +41,15 @@ func TestPinnedHelperArtifactDataOnly(t *testing.T) {
 		t.Fatalf("pinned helper digest = %s, want %s", digest, helperSHA256)
 	}
 
+	artifactBytes, err := os.ReadFile(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if bytes.Contains(artifactBytes, []byte("/Users/")) {
+		t.Fatal("pinned helper contains a local /Users/ path")
+	}
+
 	artifactIdentity, err := testHelperArtifact(artifact)
 	if err != nil {
 		t.Fatal(err)
@@ -103,6 +112,29 @@ func TestPinnedHelperArtifactDataOnly(t *testing.T) {
 
 	if strings.Contains(source, "/usr/bin/security") || strings.Contains(source, "os/exec") {
 		t.Fatal("helper source contains a forbidden security-tool fallback")
+	}
+
+	builder, err := os.ReadFile(filepath.Join(root, "packaging", "build-keychain-helper"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, required := range []string{
+		"GOOS=darwin",
+		"GOARCH=arm64",
+		"CGO_ENABLED=0",
+		"-trimpath",
+		"-buildvcs=false",
+		"-ldflags='-s -w -buildid='",
+	} {
+		if !strings.Contains(string(builder), required) {
+			t.Fatalf("helper builder is missing %q", required)
+		}
+	}
+
+	if bytes.Contains(builder, []byte("codesign")) ||
+		bytes.Contains(builder, []byte("sign-keychain-helper")) {
+		t.Fatal("helper builder applies an extra code signature")
 	}
 }
 
@@ -515,22 +547,17 @@ func buildHelperWithMarker(t *testing.T, marker string) string {
 		"build",
 		"-trimpath",
 		"-buildvcs=false",
-		"-ldflags=-buildid= -X main.helperBuildMarker="+marker,
+		"-ldflags=-s -w -buildid= -X main.helperBuildMarker="+marker,
 		"-o",
 		helperPath,
 		"./internal/platform/darwin/secretstore/cmd/sbxr-keychain-helper",
 	)
 
+	command.Env = append(os.Environ(), "CGO_ENABLED=0")
+
 	command.Dir = root
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("build helper: %v\n%s", err, output)
-	}
-
-	sign := exec.CommandContext(t.Context(), filepath.Join(root, "packaging", "sign-keychain-helper"), helperPath)
-
-	sign.Dir = root
-	if output, err := sign.CombinedOutput(); err != nil {
-		t.Fatalf("ad hoc sign helper: %v\n%s", err, output)
 	}
 
 	return helperPath

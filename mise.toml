@@ -8,7 +8,7 @@ minimum_release_age = "7d"
 includes = ["tasks"]
 
 [tools]
-go = "latest"
+go = "1.27.4"
 "github:golangci/golangci-lint" = "2.15.0"
 "github:goreleaser/goreleaser" = "2.20.2"
 "github:jdx/hk" = "2.12.0"
@@ -31,7 +31,7 @@ macos-arm64 = { asset_pattern = "apple-codesign-*-aarch64-apple-darwin.tar.gz" }
 # macOS keychain helper
 SBXR_KEYCHAIN_HELPER_VERSION = "1"
 SBXR_KEYCHAIN_HELPER_PROTOCOL = "1"
-SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64 = "fad3332244f621a7579dd44db75c75fdbc3ac3d71787486a87fecfb9d44a2ba6"
+SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64 = "a183b9da44bf47996f4b77ecc6f41717403bbb738808705fffc5e2431526f252"
 # end macOS keychain helper
 # libkrun
 LIBKRUN_VERSION = "1.19.8"

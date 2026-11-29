@@ -30,10 +30,24 @@ jobs:
         run: tasks/keychain-helper "$RUNNER_TEMP/sbxr-keychain-helper"
       - name: Build the final helper artifact twice
         run: |
+          first="$(mktemp -d "$RUNNER_TEMP/sbxr-helper-first.XXXXXX")"
+          second="$(mktemp -d "$RUNNER_TEMP/sbxr-helper-second.XXXXXX")"
+          trap 'rm -rf -- "$first" "$second"' EXIT
+          mkdir -p "$first/cache" "$first/tmp" "$second/cache" "$second/tmp"
           mkdir -p artifacts/keychain-helper
-          packaging/build-keychain-helper artifacts/keychain-helper/sbxr-keychain-helper
-          packaging/build-keychain-helper artifacts/keychain-helper/sbxr-keychain-helper-rebuild
-          cmp artifacts/keychain-helper/sbxr-keychain-helper artifacts/keychain-helper/sbxr-keychain-helper-rebuild
+          GOCACHE="$first/cache" GOTMPDIR="$first/tmp" \
+            packaging/build-keychain-helper "$first/sbxr-keychain-helper"
+          GOCACHE="$second/cache" GOTMPDIR="$second/tmp" \
+            packaging/build-keychain-helper "$second/sbxr-keychain-helper"
+          cmp "$first/sbxr-keychain-helper" "$second/sbxr-keychain-helper"
+          if strings "$first/sbxr-keychain-helper" | grep -F '/Users/'; then
+            echo "helper contains a local /Users/ path" >&2
+            exit 1
+          fi
+          digest_line="$(shasum -a 256 "$first/sbxr-keychain-helper")"
+          digest="${digest_line%% *}"
+          test "$digest" = "$SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64"
+          cp "$first/sbxr-keychain-helper" artifacts/keychain-helper/sbxr-keychain-helper
           shasum -a 256 artifacts/keychain-helper/sbxr-keychain-helper >artifacts/keychain-helper/sbxr-keychain-helper.sha256
       - name: Exercise real no-UI lifecycle and helper identity transitions
         run: go test -race -count=1 -v ./internal/platform/darwin/secretstore
