@@ -62,7 +62,12 @@ jobs:
       - run: mise run image:build --arch amd64
       - run: mise run build
       - run: mise run test:e2e:images
-      - run: mise run test:e2e
+      - name: Run E2E with a fixture root on the disposable Linux host
+        run: |
+          root="$(sudo mktemp /etc/ssl/certs/sbxr-e2e-XXXXXXXX.pem)"
+          trap 'sudo rm -f -- "$root"' EXIT
+          sudo chown "$(id -u):$(id -g)" "$root"
+          SBXR_E2E_HOST_ROOT_FILE="$root" mise run test:e2e
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
