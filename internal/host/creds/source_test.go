@@ -391,7 +391,6 @@ func TestFileSourceDoesNotReadSymlinkSwapTarget(t *testing.T) {
 			t.Fatalf("Resolve() read swapped target %q", value)
 		}
 	}
-
 }
 
 func TestFileSourceMissing(t *testing.T) {
