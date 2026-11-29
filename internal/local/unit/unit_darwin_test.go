@@ -4,12 +4,16 @@ package unit
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLaunchdPlistLifetimeSettings(t *testing.T) {
@@ -50,6 +54,37 @@ func TestLaunchdPlistLifetimeSettings(t *testing.T) {
 	} {
 		if !strings.Contains(string(plist), required) {
 			t.Errorf("launchd plist lacks %q:\n%s", required, plist)
+		}
+	}
+}
+
+func TestBootoutDeadline(t *testing.T) {
+	t.Parallel()
+
+	manager := &Manager{label: "dev.sbxr.deadline"}
+
+	var commandArgs []string
+
+	// A nonexistent launchd label fails immediately, so it cannot exercise the --wait deadline.
+	err := manager.bootoutWithTimeout(t.Context(), time.Nanosecond, func(ctx context.Context, args ...string) error {
+		commandArgs = slices.Clone(args)
+
+		<-ctx.Done()
+
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("bootout error = %v, want context deadline exceeded", err)
+	}
+
+	expectedArgs := []string{"bootout", "--wait", manager.service()}
+	if !slices.Equal(commandArgs, expectedArgs) {
+		t.Errorf("launchctl args = %q, want %q", commandArgs, expectedArgs)
+	}
+
+	for _, required := range []string{manager.service(), "daemon did not exit"} {
+		if !strings.Contains(err.Error(), required) {
+			t.Errorf("bootout error lacks %q: %v", required, err)
 		}
 	}
 }

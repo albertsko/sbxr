@@ -15,7 +15,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const launchdBootoutTimeout = 60 * time.Second
+
+type launchctlCommand func(context.Context, ...string) error
 
 func (manager *Manager) install(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(manager.logPath()), 0o700); err != nil {
@@ -143,7 +148,29 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 }
 
 func (manager *Manager) bootout(ctx context.Context) error {
-	return manager.command(ctx, "bootout", "--wait", manager.service())
+	return manager.bootoutWithTimeout(ctx, launchdBootoutTimeout, manager.command)
+}
+
+func (manager *Manager) bootoutWithTimeout(
+	ctx context.Context,
+	timeout time.Duration,
+	command launchctlCommand,
+) error {
+	stopCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	service := manager.service()
+
+	err := command(stopCtx, "bootout", "--wait", service)
+	if err == nil {
+		return nil
+	}
+
+	if errors.Is(stopCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("launchd service %s daemon did not exit before shutdown deadline: %w", service, stopCtx.Err())
+	}
+
+	return err
 }
 
 func (manager *Manager) command(ctx context.Context, args ...string) error {
