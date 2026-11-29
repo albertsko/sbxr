@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/netip"
 	"slices"
@@ -338,14 +337,14 @@ func (daemon *Daemon) allowLastEgress(
 	ctx context.Context,
 	request api.EgressAllowLastRequest,
 ) (api.EgressAllowLastResult, error) {
-	event, found, err := daemon.lastDeniedFlow(ctx, request.Host)
+	event, found, err := daemon.lastDenied(request.Host)
 	if err != nil {
 		return api.EgressAllowLastResult{}, err
 	}
 
 	if !found {
 		return api.EgressAllowLastResult{}, invalidParams(fmt.Errorf(
-			"host VM %q has no denied flow to allow",
+			"host VM %q has no denied destination to allow",
 			request.Host,
 		))
 	}
@@ -389,37 +388,14 @@ func (daemon *Daemon) allowLastEgress(
 	}, nil
 }
 
-func (daemon *Daemon) lastDeniedFlow(
-	ctx context.Context,
-	hostName string,
-) (audit.Event, bool, error) {
+func (daemon *Daemon) lastDenied(hostName string) (audit.Event, bool, error) {
 	if _, ok := daemon.host(hostName); !ok {
 		return audit.Event{}, false, fmt.Errorf("%w: host VM %q", errNotFound, hostName)
 	}
 
-	events, _, err := daemon.audit.Query(
-		ctx,
-		audit.Filter{
-			Host:    hostName,
-			Kind:    auditKindFlow,
-			Proto:   "",
-			Verdict: policy.VerdictDeny.String(),
-			Reason:  "",
-		},
-		0,
-		math.MaxInt,
-	)
-	if err != nil {
-		return audit.Event{}, false, fmt.Errorf("query last denied flow: %w", err)
-	}
+	event, found := daemon.audit.LastDenied(hostName)
 
-	for _, event := range slices.Backward(events) {
-		if !event.Gap && event.Kind == auditKindFlow {
-			return event, true, nil
-		}
-	}
-
-	return audit.Event{}, false, nil
+	return event, found, nil
 }
 
 func narrowestAuditRule(event audit.Event) (string, error) {
@@ -449,7 +425,7 @@ func auditEventHasVerifiedName(event audit.Event) bool {
 
 	switch event.Reason {
 	case policy.ReasonDefaultDeny.String():
-		return true
+		return event.Kind == auditKindDNS || event.Kind == auditKindFlow
 	case policy.ReasonDenyRule.String():
 		if event.Rule == "" {
 			return false

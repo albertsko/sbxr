@@ -180,6 +180,8 @@ func TestJSONRPCEgressLifecycle(t *testing.T) {
 		t.Fatalf("Egress.Denied result = %+v", auditResult)
 	}
 
+	service.appendAudit(testDNSAuditEvent(testBlockedName, policy.ReasonDefaultDeny.String()))
+
 	var allowLast api.EgressAllowLastResult
 	callRPC(
 		t,
@@ -359,6 +361,11 @@ func TestNarrowestAuditRuleUsesOnlyVerifiedNames(t *testing.T) {
 			expect: testBlockedName,
 		},
 		{
+			name:   "DNS default denial",
+			event:  testDNSAuditEvent(testBlockedName, policy.ReasonDefaultDeny.String()),
+			expect: testBlockedName,
+		},
+		{
 			name: "verified domain denial",
 			event: func() audit.Event {
 				event := testAuditEvent(
@@ -436,6 +443,26 @@ func testAuditEvent(dst, name, nameSource, reason string) audit.Event {
 		Dst:        dst,
 		Name:       name,
 		NameSource: nameSource,
+		Verdict:    policy.VerdictDeny.String(),
+		Reason:     reason,
+		Rule:       "",
+		Generation: 3,
+		Count:      0,
+		Gap:        false,
+		Error:      "",
+	}
+}
+
+func testDNSAuditEvent(name, reason string) audit.Event {
+	return audit.Event{
+		ID:         0,
+		Time:       time.Time{},
+		Host:       testHostName,
+		Kind:       auditKindDNS,
+		Proto:      auditKindDNS,
+		Dst:        "",
+		Name:       name,
+		NameSource: auditKindDNS,
 		Verdict:    policy.VerdictDeny.String(),
 		Reason:     reason,
 		Rule:       "",
