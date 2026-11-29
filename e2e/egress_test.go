@@ -33,11 +33,12 @@ const (
 var securityHostSequence atomic.Uint32
 
 type deniedRecord struct {
-	ID         uint64
-	Host       string
-	Reason     string
-	NameSource string
-	Name       string
+	ID          uint64
+	Host        string
+	Reason      string
+	NameSource  string
+	Name        string
+	Destination string
 }
 
 type asyncResult struct {
@@ -337,13 +338,23 @@ func testIPv6Denied(t *testing.T) {
 
 	host := newSecurityHost(t)
 	port := fixturePort(t, e2eSuite.testNetwork.Addresses.HTTPS)
-	result := runClientFailure(t, host, clientInvocation{
+	gatewayResult := runClientFailure(t, host, clientInvocation{
 		mode:        testclient.ModeHTTPS,
 		address:     net.JoinHostPort("fd00:5b58::1", port),
 		hostNetwork: true,
 	})
-	requireResetFailure(t, result)
+	requireResetFailure(t, gatewayResult)
 	requireDenied(t, host, "fixed_deny", "none")
+
+	const globalAddress = "[2001:db8::1]:443"
+
+	globalResult := runClientFailure(t, host, clientInvocation{
+		mode:        testclient.ModeHTTPS,
+		address:     globalAddress,
+		hostNetwork: true,
+	})
+	requireResetFailure(t, globalResult)
+	requireDeniedDestination(t, host, "default_deny", "none", globalAddress)
 }
 
 func testDoHByNameDenied(t *testing.T) {
@@ -795,6 +806,11 @@ func egressRuleCleanup(t *testing.T, action, host, rule string) {
 
 func requireDenied(t *testing.T, host, reason, nameSource string) {
 	t.Helper()
+	requireDeniedDestination(t, host, reason, nameSource, "")
+}
+
+func requireDeniedDestination(t *testing.T, host, reason, nameSource, destination string) {
+	t.Helper()
 
 	result := e2eSuite.cli(t, "egress", "denied", "--host", host, "--json")
 
@@ -811,7 +827,10 @@ func requireDenied(t *testing.T, host, reason, nameSource string) {
 	found := false
 
 	for _, record := range matches {
-		if record.Host != host || record.Reason != reason || record.NameSource != nameSource {
+		if record.Host != host ||
+			record.Reason != reason ||
+			record.NameSource != nameSource ||
+			(destination != "" && record.Destination != destination) {
 			continue
 		}
 
@@ -823,10 +842,11 @@ func requireDenied(t *testing.T, host, reason, nameSource string) {
 
 	if !found {
 		t.Fatalf(
-			"egress denied has no host=%q reason=%q name_source=%q record:\n%s",
+			"egress denied has no host=%q reason=%q name_source=%q dst=%q record:\n%s",
 			host,
 			reason,
 			nameSource,
+			destination,
 			result.stdout,
 		)
 	}
@@ -845,11 +865,12 @@ func collectDeniedRecords(value any, records *[]deniedRecord) {
 		host, hasHost := typed["host"].(string)
 		if hasReason && hasNameSource && hasHost {
 			*records = append(*records, deniedRecord{
-				ID:         jsonUint64(typed["id"]),
-				Host:       host,
-				Reason:     reason,
-				NameSource: nameSource,
-				Name:       jsonString(typed["name"]),
+				ID:          jsonUint64(typed["id"]),
+				Host:        host,
+				Reason:      reason,
+				NameSource:  nameSource,
+				Name:        jsonString(typed["name"]),
+				Destination: jsonString(typed["dst"]),
 			})
 		}
 
