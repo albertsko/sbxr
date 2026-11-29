@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
@@ -20,19 +21,28 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/albertsko/sbxr/e2e/internal/registry"
+	"github.com/albertsko/sbxr/e2e/internal/testnet"
 	"github.com/google/go-containerregistry/pkg/crane"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
 )
 
 const (
 	compileOnlyPattern = "XXX_NONE"
 	commandTimeout     = 5 * time.Minute
 	cleanupTimeout     = 30 * time.Second
+	clientRepository   = "sbxr/e2e-client"
+	clientTag          = "stage3"
+	linuxOS            = "linux"
 )
 
 var (
@@ -41,23 +51,25 @@ var (
 )
 
 type suite struct {
-	repoRoot       string
-	artifactDir    string
-	root           string
-	binary         string
-	env            []string
-	hostIP         string
-	registryAddr   string
-	registryURL    string
-	registry       *registry.Server
-	images         map[string]string
-	hosts          []string
-	removedHosts   map[string]bool
-	initialized    bool
-	systemdLink    string
-	primaryHost    string
-	secondaryHost  string
-	commandRecords bytes.Buffer
+	repoRoot         string
+	artifactDir      string
+	root             string
+	binary           string
+	env              []string
+	hostIP           string
+	registryAddr     string
+	registryURL      string
+	registry         *registry.Server
+	testNetwork      *testnet.Network
+	images           map[string]string
+	hosts            []string
+	removedHosts     map[string]bool
+	initialized      bool
+	systemdLink      string
+	primaryHost      string
+	secondaryHost    string
+	commandRecordsMu sync.Mutex
+	commandRecords   bytes.Buffer
 }
 
 type commandResult struct {
@@ -110,7 +122,13 @@ func TestMain(m *testing.M) {
 
 func compileOnlyRun() bool {
 	runFlag := flag.Lookup("test.run")
-	return runFlag != nil && runFlag.Value.String() == compileOnlyPattern
+	if runFlag == nil {
+		return false
+	}
+
+	pattern := runFlag.Value.String()
+
+	return pattern == compileOnlyPattern || pattern == "^$"
 }
 
 func newSuite() (*suite, error) {
@@ -163,6 +181,10 @@ func newSuite() (*suite, error) {
 			_ = s.registry.Close(context.Background())
 		}
 
+		if s.testNetwork != nil {
+			_ = s.testNetwork.Close(context.Background())
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 		_ = s.removeSystemdUnitLink(ctx)
 
@@ -183,7 +205,19 @@ func newSuite() (*suite, error) {
 		return nil, err
 	}
 
+	if err := s.startTestNetwork(); err != nil {
+		return nil, err
+	}
+
 	if err := s.preloadImages(); err != nil {
+		return nil, err
+	}
+
+	if err := s.buildClientImage(); err != nil {
+		return nil, err
+	}
+
+	if err := s.writeGlobalConfig(); err != nil {
 		return nil, err
 	}
 
@@ -194,7 +228,7 @@ func newSuite() (*suite, error) {
 
 func (s *suite) makeEnvironment() error {
 	runtimeDir := filepath.Join(s.root, "r")
-	if runtime.GOOS == "linux" && os.Getenv("XDG_RUNTIME_DIR") != "" {
+	if runtime.GOOS == linuxOS && os.Getenv("XDG_RUNTIME_DIR") != "" {
 		runtimeDir = os.Getenv("XDG_RUNTIME_DIR")
 	}
 
@@ -240,7 +274,7 @@ func (s *suite) makeEnvironment() error {
 }
 
 func (s *suite) configureSystemdUnitLink() error {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != linuxOS {
 		return nil
 	}
 
@@ -395,9 +429,9 @@ func (s *suite) startRegistry() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	hostIP, err := physicalHostIP(ctx)
+	hostIP, err := testnet.PhysicalHostIP(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("resolve physical host address: %w", err)
 	}
 
 	listenConfig := net.ListenConfig{}
@@ -428,6 +462,20 @@ func (s *suite) startRegistry() error {
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("registry readiness returned %s", response.Status)
 	}
+
+	return nil
+}
+
+func (s *suite) startTestNetwork() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	network, err := testnet.Start(ctx, s.hostIP)
+	if err != nil {
+		return fmt.Errorf("start test network: %w", err)
+	}
+
+	s.testNetwork = network
 
 	return nil
 }
@@ -471,6 +519,190 @@ func (s *suite) preloadImages() error {
 		}
 
 		s.images[repository] = locked.repository + ":" + locked.tag
+	}
+
+	return nil
+}
+
+func (s *suite) buildClientImage() error {
+	binaryPath := filepath.Join(s.root, "sbxr-e2e-client")
+	buildEnvironment := environmentMap(s.env)
+	buildEnvironment["CGO_ENABLED"] = "0"
+	buildEnvironment["GOARCH"] = runtime.GOARCH
+	buildEnvironment["GOOS"] = linuxOS
+
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(
+		ctx,
+		"go",
+		"-C",
+		filepath.Join(s.repoRoot, "e2e"),
+		"build",
+		"-trimpath",
+		"-ldflags=-s -w",
+		"-o",
+		binaryPath,
+		"./cmd/sbxr-e2e-client",
+	)
+	cmd.Dir = s.repoRoot
+	cmd.Env = sortedEnvironment(buildEnvironment)
+
+	var (
+		stdout bytes.Buffer
+		stderr bytes.Buffer
+	)
+
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+
+	s.recordCommand(fmt.Sprintf("$ %s\n%s%s", strings.Join(cmd.Args, " "), stdout.String(), stderr.String()))
+
+	if ctx.Err() != nil {
+		return fmt.Errorf("build e2e client timed out: %w", ctx.Err())
+	}
+
+	if err != nil {
+		return fmt.Errorf("build Linux e2e client: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+
+	layerPath := filepath.Join(s.root, "e2e-client-layer.tar")
+	if err := writeClientLayer(layerPath, binaryPath, s.testNetwork.CAPEM); err != nil {
+		return err
+	}
+
+	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return os.Open(layerPath)
+	}, tarball.WithCompressedCaching)
+	if err != nil {
+		return fmt.Errorf("create e2e client image layer: %w", err)
+	}
+
+	image, err := mutate.AppendLayers(empty.Image, layer)
+	if err != nil {
+		return fmt.Errorf("append e2e client image layer: %w", err)
+	}
+
+	config, err := image.ConfigFile()
+	if err != nil {
+		return fmt.Errorf("read e2e client image config: %w", err)
+	}
+
+	config.Architecture = runtime.GOARCH
+	config.OS = linuxOS
+	config.Config = v1.Config{
+		Entrypoint: []string{"/sbxr-e2e-client"},
+		User:       "0:0",
+	}
+
+	image, err = mutate.ConfigFile(image, config)
+	if err != nil {
+		return fmt.Errorf("set e2e client image config: %w", err)
+	}
+
+	destination := s.registryAddr + "/" + clientRepository + ":" + clientTag
+	pushCtx, pushCancel := context.WithTimeout(context.Background(), commandTimeout)
+	pushErr := crane.Push(image, destination, crane.Insecure, crane.WithContext(pushCtx))
+
+	pushCancel()
+
+	if pushErr != nil {
+		return fmt.Errorf("push e2e client image to %s: %w", destination, pushErr)
+	}
+
+	s.images[clientRepository] = "docker.io/" + clientRepository + ":" + clientTag
+
+	return nil
+}
+
+func writeClientLayer(path, binaryPath string, caPEM []byte) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create e2e client image layer: %w", err)
+	}
+
+	writer := tar.NewWriter(file)
+
+	writeErr := addFileToLayer(writer, "sbxr-e2e-client", binaryPath, 0o555)
+	if writeErr == nil {
+		writeErr = addBytesToLayer(writer, "test-ca.pem", caPEM, 0o444)
+	}
+
+	closeWriterErr := writer.Close()
+	closeFileErr := file.Close()
+
+	if err := errors.Join(writeErr, closeWriterErr, closeFileErr); err != nil {
+		return fmt.Errorf("write e2e client image layer: %w", err)
+	}
+
+	return nil
+}
+
+func addFileToLayer(writer *tar.Writer, name, path string, mode int64) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open layer source %s: %w", path, err)
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("stat layer source %s: %w", path, err)
+	}
+
+	if err := writer.WriteHeader(&tar.Header{
+		Name:     name,
+		Mode:     mode,
+		Size:     info.Size(),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		return fmt.Errorf("write layer header %s: %w", name, err)
+	}
+
+	if _, err := io.Copy(writer, file); err != nil {
+		return fmt.Errorf("write layer content %s: %w", name, err)
+	}
+
+	return nil
+}
+
+func addBytesToLayer(writer *tar.Writer, name string, content []byte, mode int64) error {
+	if err := writer.WriteHeader(&tar.Header{
+		Name:     name,
+		Mode:     mode,
+		Size:     int64(len(content)),
+		Typeflag: tar.TypeReg,
+	}); err != nil {
+		return fmt.Errorf("write layer header %s: %w", name, err)
+	}
+
+	if _, err := writer.Write(content); err != nil {
+		return fmt.Errorf("write layer content %s: %w", name, err)
+	}
+
+	return nil
+}
+
+func (s *suite) writeGlobalConfig() error {
+	configDirectory := filepath.Join(environmentValue(s.env, "XDG_CONFIG_HOME"), "sbxr")
+	if err := os.MkdirAll(configDirectory, 0o700); err != nil {
+		return fmt.Errorf("create global config directory: %w", err)
+	}
+
+	content := fmt.Sprintf(`# yaml-language-server: $schema=https://schemas.sbxr.dev/v1/config.json
+version: 1
+dns:
+  upstreams:
+    - %q
+`, s.testNetwork.Addresses.DNS)
+
+	path := filepath.Join(configDirectory, "config.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return fmt.Errorf("write global test config: %w", err)
 	}
 
 	return nil
@@ -547,34 +779,6 @@ func readImageLocks(path string) ([]imageLock, error) {
 	return locks, nil
 }
 
-func physicalHostIP(ctx context.Context) (string, error) {
-	dialer := net.Dialer{}
-
-	connection, err := dialer.DialContext(ctx, "udp4", "192.0.2.1:80")
-	if err == nil {
-		defer connection.Close()
-
-		address, ok := connection.LocalAddr().(*net.UDPAddr)
-		if ok && address.IP.IsPrivate() && !address.IP.IsLoopback() {
-			return address.IP.String(), nil
-		}
-	}
-
-	addresses, interfacesErr := net.InterfaceAddrs()
-	if interfacesErr != nil {
-		return "", fmt.Errorf("list physical host addresses: %w", interfacesErr)
-	}
-
-	for _, address := range addresses {
-		ip, _, parseErr := net.ParseCIDR(address.String())
-		if parseErr == nil && ip.To4() != nil && ip.IsPrivate() && !ip.IsLoopback() {
-			return ip.String(), nil
-		}
-	}
-
-	return "", errors.New("no non-loopback private IPv4 address found for the registry")
-}
-
 func (s *suite) run(t *testing.T, executable string, args ...string) commandResult {
 	t.Helper()
 
@@ -622,7 +826,7 @@ func (s *suite) execute(
 	err := cmd.Run()
 
 	record := fmt.Sprintf("$ %s %s\n%s%s", executable, strings.Join(args, " "), stdout.String(), stderr.String())
-	s.commandRecords.WriteString(record)
+	s.recordCommand(record)
 
 	result := commandResult{stdout: stdout.String(), stderr: stderr.String()}
 	if ctx.Err() != nil {
@@ -773,33 +977,46 @@ func environmentValue(environment []string, key string) string {
 	return ""
 }
 
+func (s *suite) recordCommand(record string) {
+	s.commandRecordsMu.Lock()
+	defer s.commandRecordsMu.Unlock()
+
+	s.commandRecords.WriteString(record)
+}
+
+func (s *suite) commandLog() []byte {
+	s.commandRecordsMu.Lock()
+	defer s.commandRecordsMu.Unlock()
+
+	return bytes.Clone(s.commandRecords.Bytes())
+}
+
 func (s *suite) collectArtifacts() error {
 	if err := os.MkdirAll(s.artifactDir, 0o755); err != nil {
 		return fmt.Errorf("create artifact directory: %w", err)
 	}
 
 	var collectionErr error
-	if err := os.WriteFile(filepath.Join(s.artifactDir, "commands.log"), s.commandRecords.Bytes(), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.artifactDir, "commands.log"), s.commandLog(), 0o600); err != nil {
 		collectionErr = errors.Join(collectionErr, err)
 	}
 
+	if s.testNetwork != nil {
+		data, err := json.MarshalIndent(s.testNetwork.Addresses, "", "  ")
+		if err != nil {
+			collectionErr = errors.Join(collectionErr, err)
+		} else if err := os.WriteFile(filepath.Join(s.artifactDir, "test-network.json"), append(data, '\n'), 0o600); err != nil {
+			collectionErr = errors.Join(collectionErr, err)
+		}
+	}
+
 	for _, host := range s.hosts {
-		result, err := s.execute(context.Background(), cleanupTimeout, nil, s.binary, "host", "status", host, "--json")
-		if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-status.log"), result, err); writeErr != nil {
-			collectionErr = errors.Join(collectionErr, writeErr)
+		if s.removedHosts[host] {
+			continue
 		}
 
-		result, err = s.execute(
-			context.Background(),
-			cleanupTimeout,
-			strings.NewReader("journalctl --no-pager -o short-precise\nexit\n"),
-			s.binary,
-			"host",
-			"shell",
-			host,
-		)
-		if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-journal.log"), result, err); writeErr != nil {
-			collectionErr = errors.Join(collectionErr, writeErr)
+		if err := s.collectHostArtifacts(host); err != nil {
+			collectionErr = errors.Join(collectionErr, err)
 		}
 	}
 
@@ -810,6 +1027,42 @@ func (s *suite) collectArtifacts() error {
 
 	stateRoot := environmentValue(s.env, "XDG_STATE_HOME")
 	if err := copyDiagnosticFiles(stateRoot, filepath.Join(s.artifactDir, "state")); err != nil {
+		collectionErr = errors.Join(collectionErr, err)
+	}
+
+	return collectionErr
+}
+
+func (s *suite) collectHostArtifacts(host string) error {
+	if err := os.MkdirAll(s.artifactDir, 0o755); err != nil {
+		return fmt.Errorf("create artifact directory: %w", err)
+	}
+
+	var collectionErr error
+
+	result, err := s.execute(context.Background(), cleanupTimeout, nil, s.binary, "host", "status", host, "--json")
+	if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-status.log"), result, err); writeErr != nil {
+		collectionErr = errors.Join(collectionErr, writeErr)
+	}
+
+	result, err = s.execute(
+		context.Background(),
+		cleanupTimeout,
+		strings.NewReader("journalctl --no-pager -o short-precise\nexit\n"),
+		s.binary,
+		"host",
+		"shell",
+		host,
+	)
+	if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-journal.log"), result, err); writeErr != nil {
+		collectionErr = errors.Join(collectionErr, writeErr)
+	}
+
+	destinationRoot := filepath.Join(s.artifactDir, "state", "hosts", host)
+	if err := copyDiagnosticFiles(
+		filepath.Join(environmentValue(s.env, "XDG_STATE_HOME"), "sbxr", "hosts", host),
+		destinationRoot,
+	); err != nil {
 		collectionErr = errors.Join(collectionErr, err)
 	}
 
@@ -925,6 +1178,12 @@ func (s *suite) cleanup() error {
 
 	if s.registry != nil {
 		if err := s.registry.Close(ctx); err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+		}
+	}
+
+	if s.testNetwork != nil {
+		if err := s.testNetwork.Close(ctx); err != nil {
 			cleanupErr = errors.Join(cleanupErr, err)
 		}
 	}

@@ -34,6 +34,8 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 	}{
 		{name: "initialize", run: testInitialize},
 		{name: "golden_path", run: testGoldenPath},
+		{name: "egress_golden_path", run: testEgressGoldenPath},
+		{name: "egress_bypass_security", run: testEgressBypassSecurity},
 		{name: "docker_workflows", run: testDockerWorkflows},
 		{name: "port_policy", run: testPortPolicy},
 		{name: "stopped_host_wakes", run: testStoppedHostWakes},
