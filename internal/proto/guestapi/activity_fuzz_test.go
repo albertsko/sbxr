@@ -9,6 +9,10 @@ func FuzzUnitActivityFrame(f *testing.F) {
 	fuzzActivityFrame(f, UnitActivity{Count: 3, Transient: 1, Changed: 1, Pending: 1})
 }
 
+func FuzzEnginePeersFrame(f *testing.F) {
+	fuzzActivityFrame(f, EnginePeers{Direct: 1})
+}
+
 func fuzzActivityFrame[T comparable](f *testing.F, sample T) {
 	f.Helper()
 

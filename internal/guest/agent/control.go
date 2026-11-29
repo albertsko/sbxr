@@ -54,6 +54,8 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 	}
 
 	switch request.Method {
+	case guestapi.MethodEnginePeers:
+		return s.enginePeers(ctx, request)
 	case guestapi.MethodUnitActivity:
 		if err := decodeParams(request.Params, &struct{}{}); err != nil {
 			return errorResponse(request.ID, errorInvalidRequest, err.Error())
