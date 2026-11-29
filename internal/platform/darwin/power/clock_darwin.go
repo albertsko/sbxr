@@ -119,6 +119,11 @@ func (api *clockAPI) close() error {
 func scaleMachTicks(ticks uint64, timebase machTimebaseInfo) (time.Duration, error) {
 	denominator := uint64(timebase.denom)
 	numerator := uint64(timebase.numer)
+
+	if denominator == 0 || numerator == 0 {
+		return 0, errors.New("mach timebase is invalid")
+	}
+
 	whole := ticks / denominator
 	remainder := ticks % denominator
 

@@ -27,28 +27,7 @@ func Watch(ctx context.Context, onEvent func(Event)) error {
 		return fmt.Errorf("watch power events: %w", err)
 	}
 
-	timer := time.NewTimer(reconnectDelay)
-	defer timer.Stop()
-
-	for {
-		err := watchConnection(ctx, onEvent)
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err == nil {
-			return errors.New("logind power observer stopped without an error")
-		}
-
-		onEvent(EventCoverageLost)
-
-		timer.Reset(reconnectDelay)
-
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-timer.C:
-		}
-	}
+	return watchWithReconnect(ctx, onEvent, watchConnection, reconnectDelay)
 }
 
 func watchConnection(ctx context.Context, onEvent func(Event)) (err error) {
@@ -96,6 +75,11 @@ func watchConnection(ctx context.Context, onEvent func(Event)) (err error) {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-connection.Context().Done():
+			return fmt.Errorf(
+				"system bus connection closed: %w",
+				connection.Context().Err(),
+			)
 		case signal, open := <-signals:
 			if !open {
 				return errors.New("system bus closed the logind signal channel")

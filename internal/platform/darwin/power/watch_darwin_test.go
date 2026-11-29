@@ -153,6 +153,12 @@ func TestScaleMachTicks(t *testing.T) {
 			timebase: machTimebaseInfo{numer: 2, denom: 1},
 			wantErr:  true,
 		},
+		{
+			name:     "zero denominator",
+			ticks:    1,
+			timebase: machTimebaseInfo{numer: 1, denom: 0},
+			wantErr:  true,
+		},
 	}
 
 	for _, test := range tests {
