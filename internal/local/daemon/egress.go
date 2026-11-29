@@ -20,7 +20,12 @@ import (
 	"github.com/albertsko/sbxr/internal/logging"
 )
 
-const auditKindDNS = "dns"
+const (
+	auditKindDNS        = "dns"
+	auditKindFlow       = "flow"
+	auditNameSourceNone = "none"
+	auditProtoTCP       = "tcp"
+)
 
 type policyState struct {
 	current atomic.Pointer[policy.Policy]
@@ -260,14 +265,14 @@ func (actor *host) auditFlow(event flows.Event) {
 
 	nameSource := event.NameSource
 	if nameSource == "" {
-		nameSource = "none"
+		nameSource = auditNameSourceNone
 	}
 
 	actor.daemon.appendAudit(audit.Event{
 		ID:         0,
 		Time:       time.Time{},
 		Host:       actor.name,
-		Kind:       "flow",
+		Kind:       auditKindFlow,
 		Proto:      event.Proto,
 		Dst:        event.Dst.String(),
 		Name:       event.Name,

@@ -140,7 +140,7 @@ func TestAuditMappingAlwaysSetsNameSource(t *testing.T) {
 	actor := &host{daemon: daemon, name: "dev"}
 
 	actor.auditFlow(flows.Event{
-		Proto:      "tcp",
+		Proto:      auditProtoTCP,
 		Dst:        netip.MustParseAddrPort("192.0.2.80:443"),
 		Name:       "",
 		NameSource: "",
