@@ -20,12 +20,15 @@ func TestGuestUnitActivity(t *testing.T) { //nolint:paralleltest // One VM owns 
 
 	initial := waitForUnits(t, vm, func(guestapi.UnitActivity) bool { return true })
 	requireGuestCommand(t, vm, `systemd-run --quiet --unit=sbxr-unit-test /usr/bin/sleep 60
-systemd-run --quiet --unit=sbxr-timer-test --on-active=30s /usr/bin/true`)
+systemd-run --quiet --unit=sbxr-timer-test --on-active=30s /usr/bin/docker ps`)
 	waitForUnits(t, vm, func(obs guestapi.UnitActivity) bool { return obs.Transient >= initial.Transient+2 })
 	requireGuestCommand(t, vm, `set -eu
 systemctl stop sbxr-timer-test.timer sbxr-unit-test.service
 mkdir -p /etc/systemd/system/sbxr-vm-ready.service.d
 printf '[Service]\nRemainAfterExit=yes\n' >/etc/systemd/system/sbxr-vm-ready.service.d/a2.conf
+systemctl show -p NeedDaemonReload sbxr-vm-ready.service`)
+	waitForUnits(t, vm, func(obs guestapi.UnitActivity) bool { return obs.Pending > initial.Pending })
+	requireGuestCommand(t, vm, `set -eu
 systemctl daemon-reload
 systemctl restart sbxr-vm-ready.service
 systemctl is-active --quiet sbxr-vm-ready.service`)

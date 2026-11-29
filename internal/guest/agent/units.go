@@ -26,7 +26,8 @@ type unitRecord struct {
 }
 
 func readUnits(ctx context.Context, systemctl string) ([]unitRecord, error) {
-	cmd := exec.CommandContext(ctx, systemctl, "show", "--all", "--no-pager", "--property="+unitProperties, "*")
+	cmd := exec.CommandContext(ctx, systemctl, "show", "--all", "--no-pager", "--property="+unitProperties,
+		"*.service", "*.scope", "*.socket", "*.timer", "*.path")
 
 	out, err := cmd.StdoutPipe()
 	if err != nil {

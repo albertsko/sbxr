@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -16,9 +18,23 @@ import (
 const systemdBus = "org.freedesktop.systemd1"
 
 type unitWatcher struct {
-	latest   atomic.Pointer[guestapi.UnitActivity]
+	latest   atomic.Pointer[unitReading]
 	sequence atomic.Uint64
 	gaps     atomic.Uint64
+}
+
+type unitReading struct {
+	value guestapi.UnitActivity
+	at    time.Time
+}
+
+func (u *unitWatcher) observation() (guestapi.UnitActivity, bool) {
+	reading := u.latest.Load()
+	if reading == nil || time.Since(reading.at) > 3*time.Second {
+		return guestapi.UnitActivity{}, false
+	}
+
+	return reading.value, true
 }
 
 func (s *Server) watchUnits(ctx context.Context) {
@@ -96,16 +112,63 @@ func (s *Server) reconcileUnitSignals(ctx context.Context, conn *dbus.Conn, sign
 
 			switch signal.Name {
 			case systemdBus + ".Manager.UnitNew", systemdBus + ".Manager.UnitRemoved",
-				systemdBus + ".Manager.Reloading", systemdBus + ".Manager.UnitFilesChanged",
-				"org.freedesktop.DBus.Properties.PropertiesChanged":
+				systemdBus + ".Manager.Reloading", systemdBus + ".Manager.UnitFilesChanged":
 				s.units.latest.Store(nil)
 				s.units.sequence.Add(1)
+			case "org.freedesktop.DBus.Properties.PropertiesChanged":
+				if unitIdentityChanged(signal) {
+					s.units.latest.Store(nil)
+					s.units.sequence.Add(1)
+				}
 			}
 		case <-tick.C:
 			if err := s.refreshUnits(ctx, baseline); err != nil {
 				return err
 			}
 		}
+	}
+}
+
+func unitIdentityChanged(signal *dbus.Signal) bool {
+	if len(signal.Body) != 3 {
+		return true
+	}
+
+	if signal.Body[0] != systemdBus+".Unit" {
+		return false
+	}
+
+	changed, ok := signal.Body[1].(map[string]dbus.Variant)
+	if !ok {
+		return true
+	}
+
+	invalidated, ok := signal.Body[2].([]string)
+	if !ok {
+		return true
+	}
+
+	for _, key := range invalidated {
+		if isUnitIdentityProperty(key) {
+			return true
+		}
+	}
+
+	for key := range changed {
+		if isUnitIdentityProperty(key) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isUnitIdentityProperty(key string) bool {
+	switch key {
+	case "Id", "ActiveState", "Transient", "NeedDaemonReload", "FragmentPath", "SourcePath", "DropInPaths":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -126,8 +189,13 @@ func (s *Server) refreshUnits(ctx context.Context, baseline *map[string][sha256.
 	}
 
 	var observation guestapi.UnitActivity
+	_, testImageErr := os.Stat("/usr/lib/systemd/system/sbxr-vm-ready.service")
 
 	for _, record := range records {
+		if !isWorkUnit(record.name) {
+			continue
+		}
+
 		if record.pending {
 			observation.Pending++
 		}
@@ -137,6 +205,7 @@ func (s *Server) refreshUnits(ctx context.Context, baseline *map[string][sha256.
 		}
 
 		identity, known := (*baseline)[record.name]
+
 		changed := record.active && !record.transient && (!known || identity != record.identity)
 		if changed {
 			observation.Changed++
@@ -144,13 +213,28 @@ func (s *Server) refreshUnits(ctx context.Context, baseline *map[string][sha256.
 
 		if record.pending || changed || record.active && record.transient {
 			observation.Count++
+			if testImageErr == nil {
+				s.logger.InfoContext(ctx, "A2 unit classification", "unit", record.name, "transient", record.transient,
+					"new", !known, "modified", known && identity != record.identity, "pending_reload", record.pending)
+			}
 		}
 	}
 
-	previous := s.units.latest.Swap(&observation)
-	if previous != nil && *previous != observation {
+	previous := s.units.latest.Swap(&unitReading{value: observation, at: time.Now()})
+	if previous != nil && previous.value != observation {
 		s.units.sequence.Add(1)
 	}
 
 	return nil
+}
+
+func isWorkUnit(name string) bool {
+	switch filepath.Ext(name) {
+	case ".scope":
+		return name != "init.scope" // PID 1 owns this permanent manager scope.
+	case ".service", ".socket", ".timer", ".path":
+		return true
+	default:
+		return false
+	}
 }

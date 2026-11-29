@@ -107,6 +107,7 @@ func (s *Server) addSession(id string, session *shellSession) bool {
 	}
 
 	s.sessions[id] = session
+	s.shellSequence++
 	close(s.sessionChange)
 	s.sessionChange = make(chan struct{})
 
@@ -119,6 +120,7 @@ func (s *Server) removeSession(id string, session *shellSession) {
 
 	if s.sessions[id] == session {
 		delete(s.sessions, id)
+		s.shellSequence++
 		close(s.sessionChange)
 		s.sessionChange = make(chan struct{})
 	}

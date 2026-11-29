@@ -6,6 +6,22 @@ import (
 	"testing"
 )
 
+func TestWorkUnitTypes(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"job.service", "init-worker.scope", "work.socket", "work.timer", "work.path"} {
+		if !isWorkUnit(name) {
+			t.Errorf("%s must be observed", name)
+		}
+	}
+
+	for _, name := range []string{"init.scope", "etc.mount", "docker0.device", "work.swap", "work.target", "work.slice", "work.automount"} {
+		if isWorkUnit(name) {
+			t.Errorf("%s is not independent user work", name)
+		}
+	}
+}
+
 func TestEffectiveUnitIdentity(t *testing.T) {
 	t.Parallel()
 

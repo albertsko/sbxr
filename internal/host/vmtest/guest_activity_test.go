@@ -23,8 +23,6 @@ func TestProxyActivityIPC(t *testing.T) { //nolint:paralleltest // One VM owns t
 	info := waitForGuest(t, vm)
 	defer shutdownVM(t, vm)
 
-	t.Log(requireGuestCommand(t, vm, `systemctl show '*' -p Id,Transient,ActiveState | awk 'BEGIN{RS="";FS="\n"}/Transient=yes/ && /ActiveState=active/ {print}'`))
-
 	initial := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Connections == 0 })
 	if initial.BootID != info.BootID || initial.Complete {
 		t.Fatalf("unexpected partial observation: %+v", initial)

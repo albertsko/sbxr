@@ -32,6 +32,8 @@ Do not equate client EOF with build completion. Prove completion against the pin
 
 ## G3. Conditional idle shutdown
 
+Classify systemd units by the work they own or can start. A `.service` or `.scope` can own processes. An active `.socket`, `.timer`, or `.path` can schedule future service work even when no process runs. Count transient, new, or changed active/activating units of those types, and block on their pending definition reloads. Exclude `init.scope`: systemd places PID 1 itself there for the manager's lifetime. A mount, device, swap, target, slice, or automount describes runtime state or groups other units, not independent user work. Do not treat a new network device or changed mount table as a workload. See [systemd.scope(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.scope.html) and [systemd.special(7)](https://www.freedesktop.org/software/systemd/man/latest/systemd.special.html).
+
 `PrepareIdleStop` carries expected boot ID, observer epoch, and mutation sequence. The guest closes new public admission, checks admitted work and authoritative engine state, and returns a short-lived, one-use fence tied to those identities. Busy or unknown returns no usable fence.
 
 After preparation, the host compares zero host activity, unchanged host sequence, guest freshness/identity, configuration revision, and lifecycle epoch under the admission lock. A new host operation before this commit invalidates the candidate even if that operation already ended.

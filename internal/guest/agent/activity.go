@@ -24,32 +24,59 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
+	before := s.localActivityMark()
 	observation, err := s.proxyObservation(ctx)
 	if err != nil {
 		return errorResponse(request.ID, errorInternal, "guest proxy observation unavailable")
 	}
 
 	observation.ObserverEpoch ^= s.activitySalt
-	observation.ObserverEpoch ^= s.units.gaps.Load() << 1
-	observation.Sequence += s.units.sequence.Load()
 	observation.BootID = boot
 	// Partial sources can explain activity. They cannot authorize shutdown.
 	observation.Complete = false
 
 	if count, err := shellScopeCount(); err == nil && !s.config.UnscopedShell {
-		observation.Counts.HostShell = count
+		observation.Counts.HostShell = max(count, before.streams)
+	} else {
+		observation.Reason = "shell_scope_unavailable"
 	}
 
-	if units := s.units.latest.Load(); units != nil {
+	if units, ok := s.units.observation(); ok {
 		observation.Counts.HostShell = max(observation.Counts.HostShell, units.Count)
+	} else {
+		observation.Reason = "unit_observer_unavailable"
 	}
 
 	if peers, err := enginePeerCount(ctx, s.config.Systemctl); err == nil {
 		combined := uint64(observation.Counts.Connections) + uint64(peers)
 		observation.Counts.Connections = uint32(min(combined, math.MaxUint32))
+	} else {
+		observation.Reason = "private_ingress_unavailable"
+	}
+
+	after := s.localActivityMark()
+	observation.ObserverEpoch ^= after.gaps << 1
+	observation.Sequence += after.unitSequence + after.shellSequence
+	if before != after {
+		observation.Reason = "inventory_changed"
 	}
 
 	return resultResponse(request.ID, observation)
+}
+
+type localActivityMark struct {
+	gaps, unitSequence, shellSequence uint64
+	streams                           uint32
+}
+
+func (s *Server) localActivityMark() localActivityMark {
+	s.sessionsMu.Lock()
+	defer s.sessionsMu.Unlock()
+
+	return localActivityMark{
+		gaps: s.units.gaps.Load(), unitSequence: s.units.sequence.Load(), shellSequence: s.shellSequence,
+		streams: uint32(min(uint64(len(s.sessions)), math.MaxUint32)),
+	}
 }
 
 func (s *Server) proxyObservation(ctx context.Context) (guestapi.GuestActivity, error) {
