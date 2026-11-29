@@ -31,6 +31,7 @@ func ValidateAuthority(authority, sni string, destination netip.AddrPort) error 
 	if !destination.IsValid() || destination.Port() != 443 {
 		return errAuthority
 	}
+
 	if err := validateDNSName(sni); err != nil {
 		return errAuthority
 	}
@@ -39,9 +40,11 @@ func ValidateAuthority(authority, sni string, destination netip.AddrPort) error 
 	if err != nil {
 		return errAuthority
 	}
+
 	if port != 443 || !strings.EqualFold(host, sni) {
 		return errAuthority
 	}
+
 	return nil
 }
 
@@ -51,6 +54,7 @@ func ValidateH1Head(head []byte, sni string, destination netip.AddrPort) error {
 	if err != nil {
 		return err
 	}
+
 	return ValidateAuthority(parsed.authority, sni, destination)
 }
 
@@ -59,6 +63,7 @@ func ValidateH2(authority, scheme string, header http.Header, sni string, destin
 	if scheme != "https" {
 		return errScheme
 	}
+
 	if authority == "" {
 		return errAuthority
 	}
@@ -67,13 +72,16 @@ func ValidateH2(authority, scheme string, header http.Header, sni string, destin
 		if strings.EqualFold(name, "Host") {
 			return errAuthority
 		}
+
 		if strings.HasPrefix(name, ":") || !httpguts.ValidHeaderFieldName(name) {
 			return errHeader
 		}
 	}
+
 	if err := validateCommonHeaders(header); err != nil {
 		return err
 	}
+
 	return ValidateAuthority(authority, sni, destination)
 }
 
@@ -81,7 +89,6 @@ type h1Head struct {
 	method      string
 	target      string
 	authority   string
-	header      http.Header
 	bodyLength  int64
 	chunkedBody bool
 }
@@ -90,9 +97,11 @@ func parseH1Head(head []byte) (h1Head, error) {
 	if len(head) == 0 || len(head) > maxRequestHeaderBytes {
 		return h1Head{}, errHeader
 	}
+
 	if !strings.HasSuffix(string(head), "\r\n\r\n") {
 		return h1Head{}, errHeader
 	}
+
 	if containsBareLF(head) {
 		return h1Head{}, errHeader
 	}
@@ -106,9 +115,11 @@ func parseH1Head(head []byte) (h1Head, error) {
 	if len(requestLine) != 3 || requestLine[0] == "" || requestLine[1] == "" || requestLine[2] != "HTTP/1.1" {
 		return h1Head{}, errRequestTarget
 	}
+
 	if !httpguts.ValidHeaderFieldName(requestLine[0]) || requestLine[0] == http.MethodConnect {
 		return h1Head{}, errMethod
 	}
+
 	if err := validateOriginTarget(requestLine[1]); err != nil {
 		return h1Head{}, err
 	}
@@ -116,27 +127,34 @@ func parseH1Head(head []byte) (h1Head, error) {
 	header := make(http.Header, len(lines)-1)
 	hostCount := 0
 	authority := ""
+
 	for _, line := range lines[1:] {
 		if line == "" || line[0] == ' ' || line[0] == '\t' {
 			return h1Head{}, errHeader
 		}
+
 		name, value, ok := strings.Cut(line, ":")
 		if !ok || !httpguts.ValidHeaderFieldName(name) {
 			return h1Head{}, errHeader
 		}
+
 		value = strings.TrimSpace(value)
 		if !httpguts.ValidHeaderFieldValue(value) {
 			return h1Head{}, errHeader
 		}
+
 		if strings.EqualFold(name, "Host") {
 			hostCount++
 			authority = value
 		}
+
 		header.Add(name, value)
 	}
+
 	if hostCount != 1 || authority == "" {
 		return h1Head{}, errAuthority
 	}
+
 	if err := validateCommonHeaders(header); err != nil {
 		return h1Head{}, err
 	}
@@ -145,11 +163,11 @@ func parseH1Head(head []byte) (h1Head, error) {
 	if err != nil {
 		return h1Head{}, err
 	}
+
 	return h1Head{
 		method:      requestLine[0],
 		target:      requestLine[1],
 		authority:   authority,
-		header:      header,
 		bodyLength:  bodyLength,
 		chunkedBody: chunked,
 	}, nil
@@ -162,22 +180,30 @@ func splitAuthority(authority string) (string, uint16, error) {
 
 	host := authority
 	port := uint16(443)
+
 	if strings.Contains(authority, ":") {
-		var portText string
-		var err error
+		var (
+			portText string
+			err      error
+		)
+
 		host, portText, err = net.SplitHostPort(authority)
 		if err != nil || portText == "" {
 			return "", 0, errAuthority
 		}
+
 		n, err := strconv.ParseUint(portText, 10, 16)
 		if err != nil || n == 0 {
 			return "", 0, errAuthority
 		}
+
 		port = uint16(n)
 	}
+
 	if err := validateDNSName(host); err != nil {
 		return "", 0, errAuthority
 	}
+
 	return host, port, nil
 }
 
@@ -185,25 +211,31 @@ func validateDNSName(name string) error {
 	if name == "" || len(name) > 253 || !isASCII(name) || strings.HasSuffix(name, ".") {
 		return errAuthority
 	}
+
 	if _, err := netip.ParseAddr(name); err == nil {
 		return errAuthority
 	}
+
 	ascii, err := idna.Lookup.ToASCII(name)
 	if err != nil || !strings.EqualFold(ascii, name) {
 		return errAuthority
 	}
+
 	for label := range strings.SplitSeq(name, ".") {
 		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return errAuthority
 		}
+
 		for i := range len(label) {
 			c := label[i]
 			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' {
 				continue
 			}
+
 			return errAuthority
 		}
 	}
+
 	return nil
 }
 
@@ -211,10 +243,12 @@ func validateOriginTarget(target string) error {
 	if !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") {
 		return errRequestTarget
 	}
+
 	parsed, err := url.ParseRequestURI(target)
 	if err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.User != nil || parsed.Fragment != "" {
 		return errRequestTarget
 	}
+
 	return nil
 }
 
@@ -222,36 +256,48 @@ func validateCommonHeaders(header http.Header) error {
 	if hasHeader(header, "Trailer") {
 		return errRequestTrailers
 	}
+
 	if hasHeader(header, "Upgrade") || headerToken(header.Values("Connection"), "upgrade") {
 		return errConnection
 	}
-	if len(header.Values("Content-Length")) > 1 || len(header.Values("Transfer-Encoding")) > 1 {
+
+	contentLength := valuesFold(header, "Content-Length")
+
+	transferEncoding := valuesFold(header, "Transfer-Encoding")
+	if len(contentLength) > 1 || len(transferEncoding) > 1 {
 		return errFraming
 	}
-	if hasHeader(header, "Transfer-Encoding") && hasHeader(header, "Content-Length") {
+
+	if len(transferEncoding) > 0 && len(contentLength) > 0 {
 		return errFraming
 	}
+
 	return nil
 }
 
 func requestFraming(header http.Header) (int64, bool, error) {
-	if values := header.Values("Transfer-Encoding"); len(values) > 0 {
+	if values := valuesFold(header, "Transfer-Encoding"); len(values) > 0 {
 		if len(values) != 1 || !strings.EqualFold(strings.TrimSpace(values[0]), "chunked") {
 			return 0, false, errFraming
 		}
+
 		return -1, true, nil
 	}
-	if values := header.Values("Content-Length"); len(values) > 0 {
+
+	if values := valuesFold(header, "Content-Length"); len(values) > 0 {
 		value := strings.TrimSpace(values[0])
 		if value == "" || strings.HasPrefix(value, "+") || strings.HasPrefix(value, "-") {
 			return 0, false, errFraming
 		}
+
 		length, err := strconv.ParseInt(value, 10, 63)
 		if err != nil {
 			return 0, false, errFraming
 		}
+
 		return length, false, nil
 	}
+
 	return 0, false, nil
 }
 
@@ -263,6 +309,7 @@ func headerToken(values []string, target string) bool {
 			}
 		}
 	}
+
 	return false
 }
 
@@ -272,6 +319,7 @@ func hasHeader(header http.Header, target string) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -281,6 +329,7 @@ func containsBareLF(value []byte) bool {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -291,5 +340,6 @@ func isASCII(value string) bool {
 			return false
 		}
 	}
+
 	return true
 }

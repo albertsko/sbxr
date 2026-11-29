@@ -1,3 +1,4 @@
+//nolint:goconst // Repeated literals keep parser fixtures readable as wire examples.
 package intercept
 
 import (
@@ -39,6 +40,7 @@ func TestValidateAuthority(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
 			err := ValidateAuthority(tt.authority, tt.sni, tt.dest)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ValidateAuthority(%q, %q, %v) error = %v, want error %t", tt.authority, tt.sni, tt.dest, err, tt.wantErr)
@@ -51,6 +53,7 @@ func TestValidateH1Head(t *testing.T) {
 	t.Parallel()
 
 	const valid = "GET /path?q=1 HTTP/1.1\r\nHost: credential.test\r\n\r\n"
+
 	tests := []struct {
 		name    string
 		head    string
@@ -83,6 +86,7 @@ func TestValidateH1Head(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
 			err := ValidateH1Head([]byte(tt.head), "credential.test", testDestination)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ValidateH1Head() error = %v, want error %t", err, tt.wantErr)
@@ -114,6 +118,7 @@ func TestValidateH2(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
 			err := ValidateH2(tt.authority, tt.scheme, tt.header, "credential.test", testDestination)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ValidateH2() error = %v, want error %t", err, tt.wantErr)
@@ -132,6 +137,7 @@ func FuzzValidateAuthority(f *testing.F) {
 		if err != nil {
 			dest = netip.AddrPort{}
 		}
+
 		if ValidateAuthority(authority, sni, dest) != nil {
 			return
 		}
@@ -140,9 +146,11 @@ func FuzzValidateAuthority(f *testing.F) {
 		if err != nil {
 			t.Fatalf("accepted authority no longer parses: %v", err)
 		}
+
 		if port != 443 || !dest.IsValid() || dest.Port() != 443 {
 			t.Fatalf("accepted non-HTTPS authority %q or destination %v", authority, dest)
 		}
+
 		if err := validateDNSName(host); err != nil {
 			t.Fatalf("accepted invalid DNS name %q: %v", host, err)
 		}
@@ -158,6 +166,7 @@ func FuzzValidateH1Head(f *testing.F) {
 		if len(head) > maxRequestHeaderBytes+1 {
 			return
 		}
+
 		if ValidateH1Head(head, "credential.test", testDestination) != nil {
 			return
 		}
@@ -166,6 +175,7 @@ func FuzzValidateH1Head(f *testing.F) {
 		if err != nil {
 			t.Fatalf("accepted head no longer parses: %v", err)
 		}
+
 		if parsed.method == http.MethodConnect || parsed.target == "" || parsed.authority == "" {
 			t.Fatalf("accepted unsupported head: method=%q target=%q authority=%q", parsed.method, parsed.target, parsed.authority)
 		}

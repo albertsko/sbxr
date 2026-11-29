@@ -1,3 +1,4 @@
+//nolint:goconst,paralleltest // Real socket tests run serially to keep security timeouts deterministic.
 package intercept
 
 import (
@@ -33,7 +34,7 @@ type spikeH2Conn struct {
 func TestH2ServeConnWireVisibility(t *testing.T) {
 	t.Run("missing authority reaches handler as empty", func(t *testing.T) {
 		client := newSpikeH2Conn(t)
-		client.writeHeaders(t, 1, true,
+		client.writeHeaders(t, true,
 			hpack.HeaderField{Name: ":method", Value: http.MethodGet},
 			hpack.HeaderField{Name: ":scheme", Value: "https"},
 			hpack.HeaderField{Name: ":path", Value: "/"},
@@ -47,7 +48,7 @@ func TestH2ServeConnWireVisibility(t *testing.T) {
 
 	t.Run("regular Host remains in request headers", func(t *testing.T) {
 		client := newSpikeH2Conn(t)
-		client.writeHeaders(t, 1, true,
+		client.writeHeaders(t, true,
 			hpack.HeaderField{Name: ":method", Value: http.MethodGet},
 			hpack.HeaderField{Name: ":scheme", Value: "https"},
 			hpack.HeaderField{Name: ":authority", Value: "credential.test"},
@@ -59,6 +60,7 @@ func TestH2ServeConnWireVisibility(t *testing.T) {
 		if got.host != "credential.test" {
 			t.Errorf("request host = %q, want %q", got.host, "credential.test")
 		}
+
 		if values := got.header.Values("Host"); len(values) != 1 || values[0] != "credential.test" {
 			t.Errorf("regular Host values = %q, want [credential.test]", values)
 		}
@@ -66,7 +68,7 @@ func TestH2ServeConnWireVisibility(t *testing.T) {
 
 	t.Run("duplicate pseudo-header is rejected before handler", func(t *testing.T) {
 		client := newSpikeH2Conn(t)
-		client.writeHeaders(t, 1, true,
+		client.writeHeaders(t, true,
 			hpack.HeaderField{Name: ":method", Value: http.MethodGet},
 			hpack.HeaderField{Name: ":scheme", Value: "https"},
 			hpack.HeaderField{Name: ":authority", Value: "credential.test"},
@@ -75,6 +77,7 @@ func TestH2ServeConnWireVisibility(t *testing.T) {
 		)
 
 		client.wantReset(t, 1)
+
 		select {
 		case got := <-client.seen:
 			t.Fatalf("handler received duplicate pseudo-header request: %+v", got)
@@ -84,13 +87,13 @@ func TestH2ServeConnWireVisibility(t *testing.T) {
 
 	t.Run("undeclared trailers are hidden from handler", func(t *testing.T) {
 		client := newSpikeH2Conn(t)
-		client.writeHeaders(t, 1, false,
+		client.writeHeaders(t, false,
 			hpack.HeaderField{Name: ":method", Value: http.MethodPost},
 			hpack.HeaderField{Name: ":scheme", Value: "https"},
 			hpack.HeaderField{Name: ":authority", Value: "credential.test"},
 			hpack.HeaderField{Name: ":path", Value: "/"},
 		)
-		client.writeHeaders(t, 1, true,
+		client.writeHeaders(t, true,
 			hpack.HeaderField{Name: "x-hidden-trailer", Value: "present-on-wire"},
 		)
 
@@ -98,6 +101,7 @@ func TestH2ServeConnWireVisibility(t *testing.T) {
 		if got.bodyErr != nil {
 			t.Fatalf("read request body: %v", got.bodyErr)
 		}
+
 		if len(got.trailer) != 0 {
 			t.Fatalf("request trailers = %v, want none", got.trailer)
 		}
@@ -107,15 +111,18 @@ func TestH2ServeConnWireVisibility(t *testing.T) {
 func newSpikeH2Conn(t *testing.T) *spikeH2Conn {
 	t.Helper()
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() {
 		_ = listener.Close()
 	})
 
-	clientConn, err := net.DialTimeout("tcp", listener.Addr().String(), spikeTimeout)
+	dialer := &net.Dialer{Timeout: spikeTimeout}
+
+	clientConn, err := dialer.DialContext(t.Context(), "tcp", listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,16 +130,20 @@ func newSpikeH2Conn(t *testing.T) *spikeH2Conn {
 	serverConn, err := listener.Accept()
 	if err != nil {
 		_ = clientConn.Close()
+
 		t.Fatal(err)
 	}
 
 	seen := make(chan spikeObservation, 1)
 	serverDone := make(chan struct{})
-	server := &http2.Server{}
+	server := &http2.Server{} //nolint:staticcheck // The contract requires ServeConn on an admitted connection.
+	testContext := t.Context()
+
 	go func() {
 		defer close(serverDone)
-		server.ServeConn(serverConn, &http2.ServeConnOpts{
-			Context: t.Context(),
+
+		server.ServeConn(serverConn, &http2.ServeConnOpts{ //nolint:staticcheck // The spike must test ServeConn wire behavior.
+			Context: testContext,
 			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				_, bodyErr := io.Copy(io.Discard, req.Body)
 				seen <- spikeObservation{
@@ -142,6 +153,7 @@ func newSpikeH2Conn(t *testing.T) *spikeH2Conn {
 					trailer: req.Trailer.Clone(),
 					bodyErr: bodyErr,
 				}
+
 				w.WriteHeader(http.StatusNoContent)
 			}),
 		})
@@ -150,6 +162,7 @@ func newSpikeH2Conn(t *testing.T) *spikeH2Conn {
 	t.Cleanup(func() {
 		_ = clientConn.Close()
 		_ = serverConn.Close()
+
 		select {
 		case <-serverDone:
 		case <-time.After(spikeTimeout):
@@ -160,6 +173,7 @@ func newSpikeH2Conn(t *testing.T) *spikeH2Conn {
 	if err := clientConn.SetDeadline(time.Now().Add(spikeTimeout)); err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err := io.WriteString(clientConn, http2.ClientPreface); err != nil {
 		t.Fatal(err)
 	}
@@ -175,20 +189,23 @@ func newSpikeH2Conn(t *testing.T) *spikeH2Conn {
 		seen:   seen,
 	}
 	client.encoder = hpack.NewEncoder(&client.block)
+
 	return client
 }
 
-func (c *spikeH2Conn) writeHeaders(t *testing.T, streamID uint32, endStream bool, fields ...hpack.HeaderField) {
+func (c *spikeH2Conn) writeHeaders(t *testing.T, endStream bool, fields ...hpack.HeaderField) {
 	t.Helper()
 
 	c.block.Reset()
+
 	for _, field := range fields {
 		if err := c.encoder.WriteField(field); err != nil {
 			t.Fatal(err)
 		}
 	}
+
 	if err := c.framer.WriteHeaders(http2.HeadersFrameParam{
-		StreamID:      streamID,
+		StreamID:      1,
 		BlockFragment: bytes.Clone(c.block.Bytes()),
 		EndStream:     endStream,
 		EndHeaders:    true,
@@ -217,13 +234,16 @@ func (c *spikeH2Conn) wantReset(t *testing.T, streamID uint32) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		reset, ok := frame.(*http2.RSTStreamFrame)
 		if !ok || reset.StreamID != streamID {
 			continue
 		}
+
 		if reset.ErrCode != http2.ErrCodeProtocol {
 			t.Fatalf("reset code = %v, want %v", reset.ErrCode, http2.ErrCodeProtocol)
 		}
+
 		return
 	}
 }
