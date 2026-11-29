@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/hostapi"
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/local/dockerctx"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
@@ -319,8 +320,8 @@ func disconnectDockerStream(
 		}
 	}
 
-	_ = response.Body.Close()
 	_ = connection.Close()
+	_ = response.Body.Close()
 }
 
 func waitGuestProxyUsage(
@@ -355,8 +356,8 @@ func markerValue(t *testing.T, output, marker string) string {
 	t.Helper()
 
 	for line := range strings.Lines(output) {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), marker); ok {
-			return value
+		if _, value, ok := strings.Cut(line, marker); ok {
+			return strings.TrimSpace(value)
 		}
 	}
 
@@ -386,6 +387,26 @@ type dockerVM struct {
 	consolePath  string
 	finished     bool
 }
+
+type dockerVMHostPublisher struct{}
+
+func (dockerVMHostPublisher) Admit(
+	context.Context,
+	string,
+	[]guestapi.PortRequest,
+) ([]guestapi.AdmittedPort, error) {
+	return nil, nil
+}
+
+func (dockerVMHostPublisher) Commit(string, string) error {
+	return nil
+}
+
+func (dockerVMHostPublisher) Abort(string) {}
+
+func (dockerVMHostPublisher) Release(string) {}
+
+func (dockerVMHostPublisher) Reconcile([]string) {}
 
 type dockerCommand struct {
 	t         *testing.T
@@ -425,6 +446,32 @@ func startDockerVM(t *testing.T, environment vmEnvironment, workDir string) *doc
 	consolePath := filepath.Join(environment.artifactDir, "dockerapi-serial.log")
 	agentSocket := filepath.Join(runDir, guestapi.AgentSocketName)
 	dockerSocket := filepath.Join(runDir, guestapi.DockerSocketName)
+	hostSocket := filepath.Join(runDir, guestapi.HostSocketName)
+
+	hostServer, err := hostapi.New(hostapi.Options{
+		SocketPath: hostSocket,
+		Publisher:  dockerVMHostPublisher{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hostDone := make(chan error, 1)
+
+	go func() {
+		hostDone <- hostServer.Serve(t.Context())
+	}()
+
+	t.Cleanup(func() {
+		if err := hostServer.Close(); err != nil {
+			t.Errorf("close Docker VM host API: %v", err)
+		}
+
+		if err := <-hostDone; err != nil {
+			t.Errorf("serve Docker VM host API: %v", err)
+		}
+	})
+
 	config := vmm.Config{
 		LibDir:       environment.libDir,
 		Kernel:       filepath.Join(environment.imageDir, "kernel"),
@@ -441,6 +488,7 @@ func startDockerVM(t *testing.T, environment vmEnvironment, workDir string) *doc
 		MAC:   "",
 		VsockPorts: []vmm.VsockPort{
 			{Port: guestapi.AgentPort, Path: agentSocket, Listen: true},
+			{Port: guestapi.HostPort, Path: hostSocket, Listen: false},
 			{Port: guestapi.DockerPort, Path: dockerSocket, Listen: true},
 		},
 		ConsolePath: consolePath,
