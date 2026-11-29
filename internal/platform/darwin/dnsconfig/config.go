@@ -124,6 +124,7 @@ type nativeAPI struct {
 	cfGetTypeID                       func(uintptr) uintptr
 	cfStringGetTypeID                 func() uintptr
 	cfArrayGetTypeID                  func() uintptr
+	cfDictionaryGetTypeID             func() uintptr
 	cfNumberGetTypeID                 func() uintptr
 	cfStringCreateWithCString         func(uintptr, string, uint32) uintptr
 	cfStringGetLength                 func(uintptr) int64
@@ -176,6 +177,7 @@ func openNativeAPI() (*nativeAPI, error) {
 		{coreFoundation, "CFGetTypeID", &api.cfGetTypeID},
 		{coreFoundation, "CFStringGetTypeID", &api.cfStringGetTypeID},
 		{coreFoundation, "CFArrayGetTypeID", &api.cfArrayGetTypeID},
+		{coreFoundation, "CFDictionaryGetTypeID", &api.cfDictionaryGetTypeID},
 		{coreFoundation, "CFNumberGetTypeID", &api.cfNumberGetTypeID},
 		{coreFoundation, "CFStringCreateWithCString", &api.cfStringCreateWithCString},
 		{coreFoundation, "CFStringGetLength", &api.cfStringGetLength},
@@ -241,12 +243,12 @@ func readDynamicStore() (config Config, err error) {
 	}
 	defer api.cfRelease(store)
 
-	global, err := api.copyDictionary(store, globalDNSKey)
+	global, found, err := api.copyDictionary(store, globalDNSKey)
 	if err != nil {
 		return Config{}, err
 	}
 
-	if global != 0 {
+	if found {
 		defer api.cfRelease(global)
 
 		config.Default, err = api.servers(global)
@@ -285,8 +287,12 @@ func (api *nativeAPI) scopes(store uintptr) ([]Scope, error) {
 	for index := range api.cfArrayGetCount(keys) {
 		key := api.cfArrayGetValueAtIndex(keys, index)
 
-		dictionary := api.scDynamicStoreCopyValue(store, key)
-		if dictionary == 0 {
+		dictionary, found, err := api.copyDictionaryValue(store, key)
+		if err != nil {
+			return nil, err
+		}
+
+		if !found {
 			continue
 		}
 
@@ -369,14 +375,28 @@ func (api *nativeAPI) servers(dictionary uintptr) ([]netip.AddrPort, error) {
 	return servers, nil
 }
 
-func (api *nativeAPI) copyDictionary(store uintptr, key string) (uintptr, error) {
+func (api *nativeAPI) copyDictionary(store uintptr, key string) (uintptr, bool, error) {
 	keyRef, err := api.makeString(key)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer api.cfRelease(keyRef)
 
-	return api.scDynamicStoreCopyValue(store, keyRef), nil
+	return api.copyDictionaryValue(store, keyRef)
+}
+
+func (api *nativeAPI) copyDictionaryValue(store, key uintptr) (uintptr, bool, error) {
+	dictionary := api.scDynamicStoreCopyValue(store, key)
+	if dictionary == 0 {
+		return 0, false, nil
+	}
+
+	if api.cfGetTypeID(dictionary) != api.cfDictionaryGetTypeID() {
+		api.cfRelease(dictionary)
+		return 0, false, errors.New("SCDynamicStore DNS value is not a dictionary")
+	}
+
+	return dictionary, true, nil
 }
 
 func (api *nativeAPI) stringArrayValue(dictionary uintptr, key string) ([]string, error) {
