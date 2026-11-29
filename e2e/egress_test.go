@@ -748,7 +748,7 @@ func removeSecurityHost(t *testing.T, host string) {
 
 	result, err := e2eSuite.execute(
 		context.Background(),
-		commandTimeout,
+		e2eSuite.commandTimeout,
 		nil,
 		e2eSuite.binary,
 		"host",
