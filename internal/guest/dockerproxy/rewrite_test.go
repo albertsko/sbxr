@@ -121,6 +121,7 @@ func TestRewriteExplicitBindings(t *testing.T) {
 		"HostConfig":{
 			"PortBindings":{
 				"80/tcp":[{"HostIp":"0.0.0.0","HostPort":""}],
+				"81/tcp":[{"HostIp":"","HostPort":"0"}],
 				"53/udp":[{"HostIp":"127.0.0.1","HostPort":"5353"}]
 			}
 		}
@@ -129,6 +130,7 @@ func TestRewriteExplicitBindings(t *testing.T) {
 	wantRequests := []guestapi.PortRequest{
 		{Protocol: guestapi.PortProtocolUDP, ContainerPort: 53, RequestedHostPort: 5353},
 		{Protocol: guestapi.PortProtocolTCP, ContainerPort: 80, RequestedHostPort: 0},
+		{Protocol: guestapi.PortProtocolTCP, ContainerPort: 81, RequestedHostPort: 0},
 	}
 	if got := request.portRequests(); !slices.Equal(got, wantRequests) {
 		t.Fatalf("port requests = %#v, want %#v", got, wantRequests)
@@ -141,6 +143,7 @@ func TestRewriteExplicitBindings(t *testing.T) {
 	body, err := request.marshal([]guestapi.AdmittedPort{
 		{Protocol: guestapi.PortProtocolUDP, ContainerPort: 53, HostPort: 5353},
 		{Protocol: guestapi.PortProtocolTCP, ContainerPort: 80, HostPort: 49152},
+		{Protocol: guestapi.PortProtocolTCP, ContainerPort: 81, HostPort: 49153},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +157,7 @@ func TestRewriteExplicitBindings(t *testing.T) {
 	bindings := decodedPortBindings(t, root)
 	assertBinding(t, bindings, "53/udp", "5353")
 	assertBinding(t, bindings, "80/tcp", "49152")
+	assertBinding(t, bindings, "81/tcp", "49153")
 }
 
 func TestRewritePublishAllPorts(t *testing.T) {

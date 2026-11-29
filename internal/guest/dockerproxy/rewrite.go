@@ -180,7 +180,7 @@ func (request *createRequest) addBinding(portKey string, object rawObject) error
 
 	requestedPort := uint16(0)
 
-	if hostPort != "" {
+	if hostPort != "" && hostPort != "0" {
 		port, err := strconv.ParseUint(hostPort, 10, 16)
 		if err != nil || port == 0 {
 			return fmt.Errorf("HostPort %q is not a port from 1 through 65535", hostPort)
