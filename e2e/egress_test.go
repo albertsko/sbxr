@@ -159,7 +159,6 @@ func testEgressLiveDeny(t *testing.T) {
 	containerName := fmt.Sprintf("sbxr-e2e-live-%x", os.Getpid())
 	command := dockerCommand(host,
 		"run",
-		"--rm",
 		"--name",
 		containerName,
 		"--pull=never",
@@ -176,6 +175,17 @@ func testEgressLiveDeny(t *testing.T) {
 		"20s",
 	)
 	completed := make(chan asyncResult, 1)
+	containerRemoved := false
+	removeContainer := func() {
+		if containerRemoved {
+			return
+		}
+
+		e2eSuite.dockerCleanup(t, host, "rm", "--force", containerName)
+
+		containerRemoved = true
+	}
+	t.Cleanup(removeContainer)
 
 	go func() {
 		result, err := e2eSuite.execute(t.Context(), e2eSuite.commandTimeout, nil, "docker", command...)
@@ -197,7 +207,7 @@ func testEgressLiveDeny(t *testing.T) {
 			break
 		}
 
-		e2eSuite.dockerCleanup(t, host, "rm", "--force", containerName)
+		removeContainer()
 
 		outcome := <-completed
 
@@ -231,7 +241,7 @@ func testEgressLiveDeny(t *testing.T) {
 
 		requireResetFailure(t, outcome.result)
 	case <-timer.C:
-		e2eSuite.dockerCleanup(t, host, "rm", "--force", containerName)
+		removeContainer()
 		<-completed
 
 		t.Fatal("live deny did not reset the held flow within 2s")
