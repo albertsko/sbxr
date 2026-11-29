@@ -19,7 +19,6 @@ import (
 var (
 	namePattern     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	byteSizePattern = regexp.MustCompile(`^[1-9][0-9]*(KiB|MiB|GiB|TiB)$`)
-	headerPattern   = regexp.MustCompile(`^[!#$%&'*+\-.^_` + "`" + `|~0-9A-Za-z]+$`)
 	domainPattern   = regexp.MustCompile(`^(\*\.)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
@@ -44,7 +43,7 @@ func ParsePresetName(value string) (PresetName, error) {
 // ParseCredentialName validates and returns a credential name.
 func ParseCredentialName(value string) (CredentialName, error) {
 	if !namePattern.MatchString(value) {
-		return "", fmt.Errorf("invalid credential name %q: use 1-63 lowercase letters, digits, and hyphens, starting with a letter", value)
+		return "", errors.New("invalid credential name: use 1-63 lowercase letters, digits, and hyphens, starting with a letter")
 	}
 
 	return CredentialName(value), nil
@@ -378,87 +377,4 @@ func validatePorts(policy *PortPolicy) error {
 	}
 
 	return errors.Join(errs...)
-}
-
-func validateCredentials(credentials []Credential) error {
-	var errs []error
-
-	seen := make(map[CredentialName]struct{}, len(credentials))
-
-	for _, credential := range credentials {
-		_, err := ParseCredentialName(string(credential.Name))
-		errs = append(errs, err)
-
-		if _, ok := seen[credential.Name]; ok {
-			errs = append(errs, fmt.Errorf("credential %q is listed more than once", credential.Name))
-		}
-
-		seen[credential.Name] = struct{}{}
-
-		if !domainPattern.MatchString(strings.ToLower(credential.Domain)) {
-			errs = append(errs, fmt.Errorf("credential %q domain %q is invalid", credential.Name, credential.Domain))
-		}
-
-		if !headerPattern.MatchString(credential.Header) {
-			errs = append(errs, fmt.Errorf("credential %q header %q is invalid", credential.Name, credential.Header))
-		}
-
-		if strings.Count(credential.Template, "{secret}") != 1 {
-			errs = append(errs, fmt.Errorf("credential %q template must contain {secret} exactly once", credential.Name))
-		}
-
-		if credential.TTL != nil {
-			ttl, err := time.ParseDuration(string(*credential.TTL))
-			if err != nil || ttl < 0 {
-				errs = append(errs, fmt.Errorf("credential %q ttl %q must be a non-negative duration", credential.Name, *credential.TTL))
-			}
-		}
-
-		errs = append(errs, validateCredentialSource(credential.Name, &credential.Source))
-	}
-
-	return errors.Join(errs...)
-}
-
-func validateCredentialSource(name CredentialName, source *CredentialSource) error {
-	count := 0
-	if source.Keychain != nil {
-		count++
-	}
-
-	if source.Command != nil {
-		count++
-	}
-
-	if source.File != nil {
-		count++
-	}
-
-	if count != 1 {
-		return fmt.Errorf("credential %q must configure exactly one of source.keychain, source.command, or source.file", name)
-	}
-
-	switch {
-	case source.Keychain != nil:
-		if source.Keychain.Service == "" || source.Keychain.Account == "" {
-			return fmt.Errorf("credential %q keychain service and account are required", name)
-		}
-	case source.Command != nil:
-		if len(source.Command.Argv) == 0 || source.Command.Argv[0] == "" || !filepath.IsAbs(source.Command.Argv[0]) {
-			return fmt.Errorf("credential %q command argv[0] must be an absolute path", name)
-		}
-
-		if source.Command.Timeout != nil {
-			timeout, err := time.ParseDuration(string(*source.Command.Timeout))
-			if err != nil || timeout <= 0 {
-				return fmt.Errorf("credential %q command timeout %q must be a positive duration", name, *source.Command.Timeout)
-			}
-		}
-	case source.File != nil:
-		if source.File.Path == "" || !filepath.IsAbs(source.File.Path) {
-			return fmt.Errorf("credential %q file path must be absolute", name)
-		}
-	}
-
-	return nil
 }
