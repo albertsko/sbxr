@@ -62,10 +62,14 @@ func NewWakeGroup() *WakeGroup {
 	}
 }
 
-// Join joins the current attempt or creates one daemon-owned attempt.
+// Join joins the current attempt or creates one daemon-owned attempt after the
+// lifecycle transition high-water mark.
 //
 // The boolean result reports whether the caller must execute the new attempt.
-func (group *WakeGroup) Join(at time.Time) (*WakeWaiter, bool, error) {
+func (group *WakeGroup) Join(
+	at time.Time,
+	after TransitionID,
+) (*WakeWaiter, bool, error) {
 	if at.IsZero() {
 		return nil, false, ErrInvalidTimestamp
 	}
@@ -74,6 +78,10 @@ func (group *WakeGroup) Join(at time.Time) (*WakeWaiter, bool, error) {
 	defer group.mu.Unlock()
 
 	if group.current != nil {
+		if after > group.current.id {
+			return nil, false, ErrInvalidState
+		}
+
 		if group.current.waiters >= MaxPendingWakeClients {
 			return nil, false, ErrQueueFull
 		}
@@ -85,6 +93,10 @@ func (group *WakeGroup) Join(at time.Time) (*WakeWaiter, bool, error) {
 
 	if at.Before(group.cooldownUntil) {
 		return nil, false, ErrWakeCooldown
+	}
+
+	if after > group.next {
+		group.next = after
 	}
 
 	if group.next == TransitionID(math.MaxUint64) {

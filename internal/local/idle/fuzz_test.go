@@ -106,6 +106,9 @@ func fuzzLifecycleInput(
 		input.Host = completeHostSnapshot(input.RuntimeEpoch)
 	case idle.EventRuntimeOff:
 		input.RuntimeEpoch = state.RuntimeEpoch
+		if state.Lifecycle == idle.LifecycleWaking && value&1 == 0 {
+			input.TransitionID = state.TransitionID
+		}
 	case idle.EventHostSnapshot:
 		input.Host = state.Host
 		input.Host.Sequence += idle.MutationSequence(value % 3)
@@ -144,6 +147,7 @@ func fuzzLifecycleInput(
 			ResolverGeneration: idle.ResolverGeneration(value),
 		}
 	case idle.EventFencePrepared:
+		input.TransitionID = state.Candidate.TransitionID
 		input.Host = state.Host
 		input.Host.Accepting = false
 		input.Fence = idle.Fence{
@@ -160,16 +164,33 @@ func fuzzLifecycleInput(
 		input.TransitionID = state.Fence.TransitionID
 		input.Succeeded = value&1 == 0
 		input.Reason = idle.ReasonStopFailed
-	case idle.EventWakeStarted, idle.EventWakeFinished:
+	case idle.EventWakeStarted:
 		input.Attempt = idle.AttemptResult{
 			TransitionID: state.TransitionID + 1,
-			Outcome:      idle.AttemptOutcome(value % 4),
+			Outcome:      idle.AttemptOutcomeNone,
 			Reason:       idle.ReasonNone,
 			StartedAt:    at,
+			FinishedAt:   time.Time{},
+		}
+	case idle.EventWakeFinished:
+		input.Attempt = idle.AttemptResult{
+			TransitionID: state.TransitionID,
+			Outcome:      idle.AttemptOutcome(value%3 + 1),
+			Reason:       idle.ReasonNone,
+			StartedAt:    state.LastWake.StartedAt,
 			FinishedAt:   at.Add(stepForFuzz(value)),
 		}
 		input.RuntimeEpoch = idle.RuntimeEpoch(value%4 + 1)
+		input.ConfigRevision = state.ConfigRevision
 		input.Host = completeHostSnapshot(input.RuntimeEpoch)
+	case idle.EventWakeIntentPersisted:
+		input.TransitionID = state.TransitionID
+		input.Succeeded = value&1 == 0
+	case idle.EventStopAbortFinished:
+		input.TransitionID = state.Candidate.TransitionID
+		input.Host = state.Host
+		input.Host.Accepting = true
+		input.Succeeded = value&1 == 0
 	}
 
 	return input
@@ -196,6 +217,37 @@ func assertLifecycleInvariants(t *testing.T, state idle.LifecycleState) {
 
 	if state.Timeout < 0 {
 		t.Fatalf("negative timeout %s", state.Timeout)
+	}
+
+	if state.RuntimeEpoch > state.LastRuntimeEpoch {
+		t.Fatalf("runtime epoch %d exceeds high-water mark %d", state.RuntimeEpoch, state.LastRuntimeEpoch)
+	}
+
+	if state.WakeIntentPersisted && state.Lifecycle != idle.LifecycleWaking {
+		t.Fatalf("persisted wake intent in lifecycle %s", state.Lifecycle)
+	}
+
+	if (state.Lifecycle == idle.LifecycleRunning || state.Lifecycle == idle.LifecycleStopping) &&
+		state.RuntimeEpoch == 0 {
+		t.Fatalf("lifecycle %s has zero runtime epoch", state.Lifecycle)
+	}
+
+	if state.Lifecycle == idle.LifecycleOff && state.Phase != idle.PhaseOff {
+		t.Fatalf("off lifecycle has phase %s", state.Phase)
+	}
+
+	if state.Lifecycle == idle.LifecycleWaking && state.RuntimeEpoch != 0 {
+		t.Fatalf("waking lifecycle has runtime epoch %d", state.RuntimeEpoch)
+	}
+
+	if state.Candidate.TransitionID != 0 &&
+		state.Lifecycle != idle.LifecycleRunning &&
+		state.Lifecycle != idle.LifecycleStopping {
+		t.Fatalf("lifecycle %s retains stop candidate %d", state.Lifecycle, state.Candidate.TransitionID)
+	}
+
+	if state.Fence.Token != "" && state.Lifecycle != idle.LifecycleStopping {
+		t.Fatalf("lifecycle %s retains stop fence", state.Lifecycle)
 	}
 
 	if state.Phase != idle.PhaseCountdown {

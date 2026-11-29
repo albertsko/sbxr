@@ -508,11 +508,11 @@ func (i *Phase) UnmarshalJSON(data []byte) error {
 	return err
 }
 
-const _EventName = "runtime_readyruntime_offhost_snapshotguest_snapshottimeout_changedtimer_firedcontinuityfence_preparedstop_intent_persistedstop_finishedwake_startedwake_finished"
+const _EventName = "runtime_readyruntime_offhost_snapshotguest_snapshottimeout_changedtimer_firedcontinuityfence_preparedstop_intent_persistedstop_finishedwake_startedwake_finishedwake_intent_persistedstop_abort_finished"
 
-var _EventIndex = [...]uint8{0, 13, 24, 37, 51, 66, 77, 87, 101, 122, 135, 147, 160}
+var _EventIndex = [...]uint8{0, 13, 24, 37, 51, 66, 77, 87, 101, 122, 135, 147, 160, 181, 200}
 
-const _EventLowerName = "runtime_readyruntime_offhost_snapshotguest_snapshottimeout_changedtimer_firedcontinuityfence_preparedstop_intent_persistedstop_finishedwake_startedwake_finished"
+const _EventLowerName = "runtime_readyruntime_offhost_snapshotguest_snapshottimeout_changedtimer_firedcontinuityfence_preparedstop_intent_persistedstop_finishedwake_startedwake_finishedwake_intent_persistedstop_abort_finished"
 
 func (i Event) String() string {
 	if i >= Event(len(_EventIndex)-1) {
@@ -537,9 +537,11 @@ func _EventNoOp() {
 	_ = x[EventStopFinished-(9)]
 	_ = x[EventWakeStarted-(10)]
 	_ = x[EventWakeFinished-(11)]
+	_ = x[EventWakeIntentPersisted-(12)]
+	_ = x[EventStopAbortFinished-(13)]
 }
 
-var _EventValues = []Event{EventRuntimeReady, EventRuntimeOff, EventHostSnapshot, EventGuestSnapshot, EventTimeoutChanged, EventTimerFired, EventContinuity, EventFencePrepared, EventStopIntentPersisted, EventStopFinished, EventWakeStarted, EventWakeFinished}
+var _EventValues = []Event{EventRuntimeReady, EventRuntimeOff, EventHostSnapshot, EventGuestSnapshot, EventTimeoutChanged, EventTimerFired, EventContinuity, EventFencePrepared, EventStopIntentPersisted, EventStopFinished, EventWakeStarted, EventWakeFinished, EventWakeIntentPersisted, EventStopAbortFinished}
 
 var _EventNameToValueMap = map[string]Event{
 	_EventName[0:13]:    EventRuntimeReady,
@@ -554,6 +556,8 @@ var _EventNameToValueMap = map[string]Event{
 	_EventName[122:135]: EventStopFinished,
 	_EventName[135:147]: EventWakeStarted,
 	_EventName[147:160]: EventWakeFinished,
+	_EventName[160:181]: EventWakeIntentPersisted,
+	_EventName[181:200]: EventStopAbortFinished,
 }
 
 var _EventLowerNameToValueMap = map[string]Event{
@@ -569,6 +573,8 @@ var _EventLowerNameToValueMap = map[string]Event{
 	_EventLowerName[122:135]: EventStopFinished,
 	_EventLowerName[135:147]: EventWakeStarted,
 	_EventLowerName[147:160]: EventWakeFinished,
+	_EventLowerName[160:181]: EventWakeIntentPersisted,
+	_EventLowerName[181:200]: EventStopAbortFinished,
 }
 
 var _EventNames = []string{
@@ -584,6 +590,8 @@ var _EventNames = []string{
 	_EventName[122:135],
 	_EventName[135:147],
 	_EventName[147:160],
+	_EventName[160:181],
+	_EventName[181:200],
 }
 
 // EventString retrieves an enum value from the enum constants string name.
@@ -638,11 +646,11 @@ func (i *Event) UnmarshalJSON(data []byte) error {
 	return err
 }
 
-const _EffectName = "noneprepare_idle_stopabort_idle_stoppersist_idle_stopcommit_idle_stopreconcile_stopstart_wake"
+const _EffectName = "noneprepare_idle_stopabort_idle_stoppersist_idle_stopcommit_idle_stopreconcile_stopstart_wakepersist_wakereconcile_wake"
 
-var _EffectIndex = [...]uint8{0, 4, 21, 36, 53, 69, 83, 93}
+var _EffectIndex = [...]uint8{0, 4, 21, 36, 53, 69, 83, 93, 105, 119}
 
-const _EffectLowerName = "noneprepare_idle_stopabort_idle_stoppersist_idle_stopcommit_idle_stopreconcile_stopstart_wake"
+const _EffectLowerName = "noneprepare_idle_stopabort_idle_stoppersist_idle_stopcommit_idle_stopreconcile_stopstart_wakepersist_wakereconcile_wake"
 
 func (i Effect) String() string {
 	if i >= Effect(len(_EffectIndex)-1) {
@@ -662,28 +670,34 @@ func _EffectNoOp() {
 	_ = x[EffectCommitIdleStop-(4)]
 	_ = x[EffectReconcileStop-(5)]
 	_ = x[EffectStartWake-(6)]
+	_ = x[EffectPersistWake-(7)]
+	_ = x[EffectReconcileWake-(8)]
 }
 
-var _EffectValues = []Effect{EffectNone, EffectPrepareIdleStop, EffectAbortIdleStop, EffectPersistIdleStop, EffectCommitIdleStop, EffectReconcileStop, EffectStartWake}
+var _EffectValues = []Effect{EffectNone, EffectPrepareIdleStop, EffectAbortIdleStop, EffectPersistIdleStop, EffectCommitIdleStop, EffectReconcileStop, EffectStartWake, EffectPersistWake, EffectReconcileWake}
 
 var _EffectNameToValueMap = map[string]Effect{
-	_EffectName[0:4]:   EffectNone,
-	_EffectName[4:21]:  EffectPrepareIdleStop,
-	_EffectName[21:36]: EffectAbortIdleStop,
-	_EffectName[36:53]: EffectPersistIdleStop,
-	_EffectName[53:69]: EffectCommitIdleStop,
-	_EffectName[69:83]: EffectReconcileStop,
-	_EffectName[83:93]: EffectStartWake,
+	_EffectName[0:4]:     EffectNone,
+	_EffectName[4:21]:    EffectPrepareIdleStop,
+	_EffectName[21:36]:   EffectAbortIdleStop,
+	_EffectName[36:53]:   EffectPersistIdleStop,
+	_EffectName[53:69]:   EffectCommitIdleStop,
+	_EffectName[69:83]:   EffectReconcileStop,
+	_EffectName[83:93]:   EffectStartWake,
+	_EffectName[93:105]:  EffectPersistWake,
+	_EffectName[105:119]: EffectReconcileWake,
 }
 
 var _EffectLowerNameToValueMap = map[string]Effect{
-	_EffectLowerName[0:4]:   EffectNone,
-	_EffectLowerName[4:21]:  EffectPrepareIdleStop,
-	_EffectLowerName[21:36]: EffectAbortIdleStop,
-	_EffectLowerName[36:53]: EffectPersistIdleStop,
-	_EffectLowerName[53:69]: EffectCommitIdleStop,
-	_EffectLowerName[69:83]: EffectReconcileStop,
-	_EffectLowerName[83:93]: EffectStartWake,
+	_EffectLowerName[0:4]:     EffectNone,
+	_EffectLowerName[4:21]:    EffectPrepareIdleStop,
+	_EffectLowerName[21:36]:   EffectAbortIdleStop,
+	_EffectLowerName[36:53]:   EffectPersistIdleStop,
+	_EffectLowerName[53:69]:   EffectCommitIdleStop,
+	_EffectLowerName[69:83]:   EffectReconcileStop,
+	_EffectLowerName[83:93]:   EffectStartWake,
+	_EffectLowerName[93:105]:  EffectPersistWake,
+	_EffectLowerName[105:119]: EffectReconcileWake,
 }
 
 var _EffectNames = []string{
@@ -694,6 +708,8 @@ var _EffectNames = []string{
 	_EffectName[53:69],
 	_EffectName[69:83],
 	_EffectName[83:93],
+	_EffectName[93:105],
+	_EffectName[105:119],
 }
 
 // EffectString retrieves an enum value from the enum constants string name.

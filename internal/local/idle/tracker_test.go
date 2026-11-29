@@ -258,6 +258,33 @@ func TestTrackerReopenIsTransitionScoped(t *testing.T) {
 	}
 }
 
+func TestTrackerSealedStopCannotReopen(t *testing.T) {
+	t.Parallel()
+
+	tracker := openCompleteTracker(t)
+
+	candidate := tracker.Snapshot()
+	if !tracker.TryCommitStop(candidate, 10) {
+		t.Fatal("commit transition 10")
+	}
+
+	if tracker.SealStop(1, 9) {
+		t.Fatal("stale transition sealed the stop")
+	}
+
+	if !tracker.SealStop(1, 10) {
+		t.Fatal("seal transition 10")
+	}
+
+	if tracker.Reopen(1, 10) {
+		t.Fatal("sealed transition reopened admission")
+	}
+
+	if _, err := tracker.Acquire(idle.KindHostRPC); !errors.Is(err, idle.ErrAdmissionClosed) {
+		t.Fatalf("Acquire() error = %v, want admission closed", err)
+	}
+}
+
 func TestActivityCounts(t *testing.T) {
 	t.Parallel()
 

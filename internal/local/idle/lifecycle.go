@@ -29,24 +29,26 @@ func NewLifecycleState(timeout time.Duration) (LifecycleState, error) {
 	}
 
 	return LifecycleState{
-		Lifecycle:          LifecycleOff,
-		Phase:              PhaseOff,
-		Reason:             ReasonNone,
-		RuntimeEpoch:       0,
-		ResolverGeneration: 0,
-		Host:               AdmissionSnapshot{},
-		Guest:              ActivitySnapshot{},
-		Timeout:            timeout,
-		ConfigRevision:     0,
-		QuietSince:         time.Time{},
-		Deadline:           time.Time{},
-		TimerEpoch:         0,
-		TransitionID:       0,
-		Candidate:          PrepareRequest{},
-		Fence:              Fence{},
-		LastWake:           AttemptResult{},
-		LastSuccessfulWake: AttemptResult{},
-		Suspended:          false,
+		Lifecycle:           LifecycleOff,
+		Phase:               PhaseOff,
+		Reason:              ReasonNone,
+		RuntimeEpoch:        0,
+		LastRuntimeEpoch:    0,
+		ResolverGeneration:  0,
+		Host:                AdmissionSnapshot{},
+		Guest:               ActivitySnapshot{},
+		Timeout:             timeout,
+		ConfigRevision:      0,
+		QuietSince:          time.Time{},
+		Deadline:            time.Time{},
+		TimerEpoch:          0,
+		TransitionID:        0,
+		Candidate:           PrepareRequest{},
+		Fence:               Fence{},
+		LastWake:            AttemptResult{},
+		LastSuccessfulWake:  AttemptResult{},
+		WakeIntentPersisted: false,
+		Suspended:           false,
 	}, nil
 }
 
@@ -95,6 +97,10 @@ func Transition(state LifecycleState, input LifecycleInput) (LifecycleResult, er
 		return wakeStarted(state, input), nil
 	case EventWakeFinished:
 		return wakeFinished(state, input), nil
+	case EventWakeIntentPersisted:
+		return wakeIntentPersisted(state, input), nil
+	case EventStopAbortFinished:
+		return stopAbortFinished(state, input), nil
 	}
 
 	return LifecycleResult{}, ErrInvalidEvent
@@ -142,24 +148,24 @@ func runtimeReady(state LifecycleState, input LifecycleInput) (LifecycleResult, 
 		return LifecycleResult{}, ErrInvalidState
 	}
 
+	if state.Lifecycle != LifecycleOff ||
+		input.RuntimeEpoch <= state.LastRuntimeEpoch ||
+		input.ConfigRevision < state.ConfigRevision ||
+		input.TransitionID != state.TransitionID ||
+		(input.TransitionID == 0 && state.LastRuntimeEpoch != 0) ||
+		(state.TransitionID != 0 && !state.WakeIntentPersisted) {
+		return result(state, EffectNone), nil
+	}
+
 	state.Lifecycle = LifecycleRunning
 	state.RuntimeEpoch = input.RuntimeEpoch
+	state.LastRuntimeEpoch = input.RuntimeEpoch
 	state.ConfigRevision = input.ConfigRevision
-	state.Host = input.Host
+	state.Host = normalizeHostSnapshot(input.Host, input.RuntimeEpoch)
 	state.Guest = ActivitySnapshot{}
+	state.WakeIntentPersisted = false
 	state.Suspended = false
 	clearProof(&state)
-
-	if state.Host.RuntimeEpoch != input.RuntimeEpoch || !state.Host.Reason.IsAReason() {
-		state.Host = AdmissionSnapshot{
-			RuntimeEpoch: input.RuntimeEpoch,
-			Sequence:     0,
-			Counts:       ActivityCounts{},
-			Accepting:    false,
-			Complete:     false,
-			Reason:       ReasonHostIncomplete,
-		}
-	}
 
 	if state.Timeout == 0 {
 		state.Phase = PhaseDisabled
@@ -173,8 +179,41 @@ func runtimeReady(state LifecycleState, input LifecycleInput) (LifecycleResult, 
 }
 
 func runtimeOff(state LifecycleState, input LifecycleInput) LifecycleResult {
-	if input.RuntimeEpoch != 0 && state.RuntimeEpoch != 0 && input.RuntimeEpoch != state.RuntimeEpoch {
+	if state.Lifecycle == LifecycleWaking {
+		if input.TransitionID == 0 ||
+			input.TransitionID != state.TransitionID ||
+			state.LastWake.TransitionID != state.TransitionID ||
+			!wakeNeedsReconciliation(state) ||
+			(input.RuntimeEpoch != 0 && input.RuntimeEpoch <= state.LastRuntimeEpoch) {
+			return result(state, EffectNone)
+		}
+
+		if input.RuntimeEpoch > state.LastRuntimeEpoch {
+			state.LastRuntimeEpoch = input.RuntimeEpoch
+		}
+
+		return markRuntimeOff(state)
+	}
+
+	if state.Lifecycle != LifecycleRunning && state.Lifecycle != LifecycleStopping {
 		return result(state, EffectNone)
+	}
+
+	if input.RuntimeEpoch == 0 || input.RuntimeEpoch != state.RuntimeEpoch {
+		return result(state, EffectNone)
+	}
+
+	if state.Lifecycle == LifecycleStopping &&
+		input.TransitionID != stopTransitionID(state) {
+		return result(state, EffectNone)
+	}
+
+	return markRuntimeOff(state)
+}
+
+func markRuntimeOff(state LifecycleState) LifecycleResult {
+	if state.RuntimeEpoch > state.LastRuntimeEpoch {
+		state.LastRuntimeEpoch = state.RuntimeEpoch
 	}
 
 	state.Lifecycle = LifecycleOff
@@ -187,6 +226,7 @@ func runtimeOff(state LifecycleState, input LifecycleInput) LifecycleResult {
 	state.Deadline = time.Time{}
 	state.Candidate = PrepareRequest{}
 	state.Fence = Fence{}
+	state.WakeIntentPersisted = false
 	state.Suspended = false
 	advanceTimerEpoch(&state)
 
@@ -296,6 +336,10 @@ func guestSnapshot(state LifecycleState, input LifecycleInput) LifecycleResult {
 }
 
 func timeoutChanged(state LifecycleState, input LifecycleInput) (LifecycleResult, error) {
+	if input.ConfigRevision <= state.ConfigRevision {
+		return result(state, EffectNone), nil
+	}
+
 	if input.Timeout < 0 {
 		return LifecycleResult{}, ErrInvalidTimeout
 	}
@@ -303,6 +347,22 @@ func timeoutChanged(state LifecycleState, input LifecycleInput) (LifecycleResult
 	wasDisabled := state.Timeout == 0
 	state.Timeout = input.Timeout
 	state.ConfigRevision = input.ConfigRevision
+
+	if state.Lifecycle == LifecycleStopping && state.Candidate.TransitionID != 0 {
+		if state.Reason != ReasonNotReady {
+			return result(state, EffectNone), nil
+		}
+
+		state.Phase = PhaseUnknown
+		state.Reason = ReasonConfigChanged
+
+		return LifecycleResult{
+			State:   state,
+			Effect:  EffectAbortIdleStop,
+			Prepare: state.Candidate,
+			Fence:   state.Fence,
+		}, nil
+	}
 
 	if state.Lifecycle != LifecycleRunning {
 		return result(state, EffectNone), nil
@@ -358,7 +418,20 @@ func continuityChanged(state LifecycleState, input LifecycleInput) LifecycleResu
 		event.At = input.At
 	}
 
-	state.ResolverGeneration = event.ResolverGeneration
+	if event.Kind == ContinuityResolverChanged {
+		if event.ResolverGeneration <= state.ResolverGeneration {
+			return result(state, EffectNone)
+		}
+
+		state.ResolverGeneration = event.ResolverGeneration
+
+		return result(state, EffectNone)
+	}
+
+	if event.ResolverGeneration > state.ResolverGeneration {
+		state.ResolverGeneration = event.ResolverGeneration
+	}
+
 	if state.Lifecycle != LifecycleRunning {
 		return result(state, EffectNone)
 	}
@@ -387,7 +460,15 @@ func continuityChanged(state LifecycleState, input LifecycleInput) LifecycleResu
 
 func fencePrepared(state LifecycleState, input LifecycleInput) LifecycleResult {
 	candidate := state.Candidate
-	if candidate.TransitionID == 0 {
+	if state.Lifecycle != LifecycleRunning ||
+		candidate.TransitionID == 0 ||
+		input.TransitionID == 0 ||
+		input.TransitionID != candidate.TransitionID {
+		if state.Lifecycle == LifecycleStopping &&
+			input.TransitionID == stopTransitionID(state) {
+			return result(state, EffectNone)
+		}
+
 		if input.Fence.Token != "" {
 			return LifecycleResult{
 				State:   state,
@@ -400,35 +481,48 @@ func fencePrepared(state LifecycleState, input LifecycleInput) LifecycleResult {
 		return result(state, EffectNone)
 	}
 
-	state.Host = input.Host
 	if !input.Succeeded || !validFence(state, input) {
-		effect := EffectNone
-		if input.Fence.Token != "" {
-			effect = EffectAbortIdleStop
+		reason := input.Reason
+		if reason == ReasonNone || reason == ReasonNotReady || !reason.IsAReason() {
+			reason = ReasonFenceRejected
 		}
 
-		state.Host.Accepting = true
-		state.Candidate = PrepareRequest{}
-		state.Fence = Fence{}
 		state.QuietSince = time.Time{}
 		state.Deadline = time.Time{}
 		state.Phase = PhaseUnknown
 
-		state.Reason = input.Reason
-		if state.Reason == ReasonNone || !state.Reason.IsAReason() {
-			state.Reason = ReasonFenceRejected
+		state.Reason = reason
+		if input.Fence.Token == "" {
+			state.Candidate = PrepareRequest{}
+			state.Fence = Fence{}
+			advanceTimerEpoch(&state)
+
+			return result(state, EffectNone)
 		}
+
+		state.Lifecycle = LifecycleStopping
+
+		state.Fence = input.Fence
+		if validAbortHost(input.Host, candidate) {
+			state.Host = input.Host
+		} else {
+			state.Host.Complete = false
+			state.Host.Reason = ReasonHostIncomplete
+		}
+
+		state.Host.Accepting = false
 
 		advanceTimerEpoch(&state)
 
 		return LifecycleResult{
 			State:   state,
-			Effect:  effect,
+			Effect:  EffectAbortIdleStop,
 			Prepare: PrepareRequest{},
 			Fence:   input.Fence,
 		}
 	}
 
+	state.Host = input.Host
 	state.Lifecycle = LifecycleStopping
 	state.Phase = PhaseUnknown
 	state.Reason = ReasonNotReady
@@ -447,6 +541,7 @@ func fencePrepared(state LifecycleState, input LifecycleInput) LifecycleResult {
 
 func stopIntentPersisted(state LifecycleState, input LifecycleInput) LifecycleResult {
 	if state.Lifecycle != LifecycleStopping ||
+		state.Reason != ReasonNotReady ||
 		input.TransitionID == 0 ||
 		input.TransitionID != state.Fence.TransitionID ||
 		input.TransitionID != state.Candidate.TransitionID {
@@ -465,12 +560,8 @@ func stopIntentPersisted(state LifecycleState, input LifecycleInput) LifecycleRe
 	}
 
 	fence := state.Fence
-	state.Lifecycle = LifecycleRunning
 	state.Phase = PhaseUnknown
 	state.Reason = ReasonStopFailed
-	state.Host.Accepting = true
-	state.Candidate = PrepareRequest{}
-	state.Fence = Fence{}
 
 	return LifecycleResult{
 		State:   state,
@@ -480,8 +571,46 @@ func stopIntentPersisted(state LifecycleState, input LifecycleInput) LifecycleRe
 	}
 }
 
+func stopAbortFinished(state LifecycleState, input LifecycleInput) LifecycleResult {
+	if state.Lifecycle != LifecycleStopping ||
+		state.Candidate.TransitionID == 0 ||
+		state.Reason == ReasonNotReady ||
+		input.TransitionID == 0 ||
+		input.TransitionID != state.Candidate.TransitionID {
+		return result(state, EffectNone)
+	}
+
+	if !input.Succeeded || !validReopenedHost(input.Host, state.RuntimeEpoch) {
+		state.Phase = PhaseUnknown
+		state.Reason = ReasonStopFailed
+
+		return result(state, EffectReconcileStop)
+	}
+
+	reason := state.Reason
+	if reason == ReasonNone || reason == ReasonNotReady || !reason.IsAReason() {
+		reason = ReasonStopFailed
+	}
+
+	state.Lifecycle = LifecycleRunning
+	state.Phase = PhaseUnknown
+	state.Reason = reason
+	state.Host = input.Host
+	state.Candidate = PrepareRequest{}
+	state.Fence = Fence{}
+	advanceTimerEpoch(&state)
+
+	if state.Timeout == 0 {
+		state.Phase = PhaseDisabled
+		state.Reason = ReasonNone
+	}
+
+	return result(state, EffectNone)
+}
+
 func stopFinished(state LifecycleState, input LifecycleInput) LifecycleResult {
 	if state.Lifecycle != LifecycleStopping ||
+		state.Candidate.TransitionID != 0 ||
 		input.TransitionID == 0 ||
 		input.TransitionID != state.Fence.TransitionID {
 		return result(state, EffectNone)
@@ -512,8 +641,18 @@ func stopFinished(state LifecycleState, input LifecycleInput) LifecycleResult {
 	return result(state, EffectReconcileStop)
 }
 
+func stopTransitionID(state LifecycleState) TransitionID {
+	if state.Candidate.TransitionID != 0 {
+		return state.Candidate.TransitionID
+	}
+
+	return state.Fence.TransitionID
+}
+
 func wakeStarted(state LifecycleState, input LifecycleInput) LifecycleResult {
-	if state.Lifecycle != LifecycleOff || input.Attempt.TransitionID == 0 {
+	if state.Lifecycle != LifecycleOff ||
+		input.Attempt.TransitionID == 0 ||
+		input.Attempt.TransitionID <= state.TransitionID {
 		return result(state, EffectNone)
 	}
 
@@ -530,39 +669,93 @@ func wakeStarted(state LifecycleState, input LifecycleInput) LifecycleResult {
 	state.Reason = ReasonNone
 	state.TransitionID = input.Attempt.TransitionID
 	state.LastWake = input.Attempt
+	state.WakeIntentPersisted = false
 
-	return result(state, EffectStartWake)
+	return result(state, EffectPersistWake)
+}
+
+func wakeIntentPersisted(state LifecycleState, input LifecycleInput) LifecycleResult {
+	if state.Lifecycle != LifecycleWaking ||
+		input.TransitionID == 0 ||
+		input.TransitionID != state.TransitionID ||
+		state.WakeIntentPersisted {
+		return result(state, EffectNone)
+	}
+
+	if input.Succeeded {
+		state.WakeIntentPersisted = true
+
+		return result(state, EffectStartWake)
+	}
+
+	attempt := state.LastWake
+	attempt.Outcome = AttemptOutcomeFailed
+	attempt.Reason = ReasonWakeFailed
+	attempt.FinishedAt = input.At
+	state.Lifecycle = LifecycleOff
+	state.Phase = PhaseOff
+	state.Reason = ReasonWakeFailed
+	state.LastWake = attempt
+
+	return result(state, EffectNone)
 }
 
 func wakeFinished(state LifecycleState, input LifecycleInput) LifecycleResult {
 	if state.Lifecycle != LifecycleWaking ||
+		!state.WakeIntentPersisted ||
 		input.Attempt.TransitionID == 0 ||
 		input.Attempt.TransitionID != state.TransitionID {
 		return result(state, EffectNone)
 	}
 
-	input.Attempt = normalizeAttemptResult(input.Attempt)
-
-	state.LastWake = input.Attempt
-	if input.Attempt.Outcome != AttemptOutcomeReady || input.RuntimeEpoch == 0 {
-		state.Lifecycle = LifecycleOff
-		state.Phase = PhaseOff
-		state.Reason = wakeReason(input.Attempt)
-		state.RuntimeEpoch = 0
-		state.Host = AdmissionSnapshot{}
-		state.Guest = ActivitySnapshot{}
-
+	if state.LastWake.TransitionID == input.Attempt.TransitionID &&
+		(state.LastWake.Outcome == AttemptOutcomeFailed ||
+			state.LastWake.Outcome == AttemptOutcomeTimedOut) {
 		return result(state, EffectNone)
 	}
 
+	input.Attempt = normalizeAttemptResult(input.Attempt)
+
+	if input.Attempt.Outcome != AttemptOutcomeReady {
+		state.LastWake = input.Attempt
+		state.Phase = PhaseUnknown
+		state.Reason = wakeReason(input.Attempt)
+
+		return result(state, EffectReconcileWake)
+	}
+
+	if input.RuntimeEpoch == 0 || input.RuntimeEpoch <= state.LastRuntimeEpoch {
+		state.Phase = PhaseUnknown
+		state.Reason = ReasonIdentityMismatch
+
+		return result(state, EffectReconcileWake)
+	}
+
+	if input.ConfigRevision != state.ConfigRevision {
+		state.Phase = PhaseUnknown
+		state.Reason = ReasonConfigChanged
+
+		return result(state, EffectReconcileWake)
+	}
+
+	if reason := wakeHostReason(input.Host, input.RuntimeEpoch); reason != ReasonNone {
+		state.Phase = PhaseUnknown
+		state.Reason = reason
+
+		return result(state, EffectReconcileWake)
+	}
+
+	state.LastWake = input.Attempt
 	state.Lifecycle = LifecycleRunning
 	state.Phase = PhaseUnknown
 	state.Reason = ReasonGuestUnavailable
 	state.RuntimeEpoch = input.RuntimeEpoch
+	state.LastRuntimeEpoch = input.RuntimeEpoch
 	state.Host = input.Host
 	state.Guest = ActivitySnapshot{}
 	state.Suspended = false
 	state.LastSuccessfulWake = input.Attempt
+	state.WakeIntentPersisted = false
 	clearProof(&state)
 
 	if state.Timeout == 0 {
@@ -704,6 +897,22 @@ func validFence(state LifecycleState, input LifecycleInput) bool {
 		guestSnapshotFresh(state.Guest, input.At)
 }
 
+func validAbortHost(snapshot AdmissionSnapshot, candidate PrepareRequest) bool {
+	return snapshot.RuntimeEpoch == candidate.RuntimeEpoch &&
+		snapshot.Sequence == candidate.HostSequence &&
+		snapshot.Reason.IsAReason() &&
+		((snapshot.Complete && snapshot.Reason == ReasonNone) ||
+			(!snapshot.Complete && snapshot.Reason != ReasonNone))
+}
+
+func validReopenedHost(snapshot AdmissionSnapshot, runtime RuntimeEpoch) bool {
+	return snapshot.RuntimeEpoch == runtime &&
+		snapshot.Accepting &&
+		snapshot.Reason.IsAReason() &&
+		((snapshot.Complete && snapshot.Reason == ReasonNone) ||
+			(!snapshot.Complete && snapshot.Reason != ReasonNone))
+}
+
 func guestSnapshotFresh(snapshot ActivitySnapshot, at time.Time) bool {
 	if snapshot.ReceivedAt.IsZero() || at.Before(snapshot.ReceivedAt) {
 		return false
@@ -753,6 +962,15 @@ func wakeReason(attempt AttemptResult) Reason {
 	return ReasonWakeFailed
 }
 
+func wakeNeedsReconciliation(state LifecycleState) bool {
+	if state.LastWake.Outcome == AttemptOutcomeFailed ||
+		state.LastWake.Outcome == AttemptOutcomeTimedOut {
+		return true
+	}
+
+	return state.Phase == PhaseUnknown && state.Reason != ReasonNone
+}
+
 func normalizeAttemptResult(attempt AttemptResult) AttemptResult {
 	if !attempt.Outcome.IsAAttemptOutcome() || attempt.Outcome == AttemptOutcomeNone {
 		attempt.Outcome = AttemptOutcomeFailed
@@ -772,6 +990,49 @@ func normalizeAttemptResult(attempt AttemptResult) AttemptResult {
 	}
 
 	return attempt
+}
+
+func wakeHostReason(snapshot AdmissionSnapshot, runtime RuntimeEpoch) Reason {
+	if snapshot.RuntimeEpoch != runtime {
+		return ReasonIdentityMismatch
+	}
+
+	if !snapshot.Reason.IsAReason() {
+		return ReasonHostIncomplete
+	}
+
+	if !snapshot.Complete {
+		if snapshot.Reason == ReasonNone {
+			return ReasonHostIncomplete
+		}
+
+		return snapshot.Reason
+	}
+
+	if snapshot.Reason != ReasonNone {
+		return snapshot.Reason
+	}
+
+	if !snapshot.Accepting {
+		return ReasonNotReady
+	}
+
+	return ReasonNone
+}
+
+func normalizeHostSnapshot(snapshot AdmissionSnapshot, runtime RuntimeEpoch) AdmissionSnapshot {
+	if snapshot.RuntimeEpoch == runtime && snapshot.Reason.IsAReason() {
+		return snapshot
+	}
+
+	return AdmissionSnapshot{
+		RuntimeEpoch: runtime,
+		Sequence:     0,
+		Counts:       ActivityCounts{},
+		Accepting:    false,
+		Complete:     false,
+		Reason:       ReasonHostIncomplete,
+	}
 }
 
 func addActivityCounts(left, right ActivityCounts) (ActivityCounts, bool) {

@@ -90,6 +90,8 @@ const (
 	EventStopFinished                     // stop_finished
 	EventWakeStarted                      // wake_started
 	EventWakeFinished                     // wake_finished
+	EventWakeIntentPersisted              // wake_intent_persisted
+	EventStopAbortFinished                // stop_abort_finished
 )
 
 // Effect tells the coordinator which operation to perform outside its lock.
@@ -103,6 +105,8 @@ const (
 	EffectCommitIdleStop                // commit_idle_stop
 	EffectReconcileStop                 // reconcile_stop
 	EffectStartWake                     // start_wake
+	EffectPersistWake                   // persist_wake
+	EffectReconcileWake                 // reconcile_wake
 )
 
 // AttemptOutcome is the bounded terminal result of one shared wake.
@@ -251,24 +255,26 @@ type StatusSnapshot struct {
 
 // LifecycleState is the complete pure transition state.
 type LifecycleState struct {
-	Lifecycle          Lifecycle
-	Phase              Phase
-	Reason             Reason
-	RuntimeEpoch       RuntimeEpoch
-	ResolverGeneration ResolverGeneration
-	Host               AdmissionSnapshot
-	Guest              ActivitySnapshot
-	Timeout            time.Duration
-	ConfigRevision     ConfigRevision
-	QuietSince         time.Time
-	Deadline           time.Time
-	TimerEpoch         TimerEpoch
-	TransitionID       TransitionID
-	Candidate          PrepareRequest
-	Fence              Fence
-	LastWake           AttemptResult
-	LastSuccessfulWake AttemptResult
-	Suspended          bool
+	Lifecycle           Lifecycle
+	Phase               Phase
+	Reason              Reason
+	RuntimeEpoch        RuntimeEpoch
+	LastRuntimeEpoch    RuntimeEpoch
+	ResolverGeneration  ResolverGeneration
+	Host                AdmissionSnapshot
+	Guest               ActivitySnapshot
+	Timeout             time.Duration
+	ConfigRevision      ConfigRevision
+	QuietSince          time.Time
+	Deadline            time.Time
+	TimerEpoch          TimerEpoch
+	TransitionID        TransitionID
+	Candidate           PrepareRequest
+	Fence               Fence
+	LastWake            AttemptResult
+	LastSuccessfulWake  AttemptResult
+	WakeIntentPersisted bool
+	Suspended           bool
 }
 
 // LifecycleInput is one explicit timestamped input to the pure transition function.

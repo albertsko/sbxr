@@ -16,7 +16,7 @@ func TestWakeGroupSharesOneResult(t *testing.T) {
 	start := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	group := idle.NewWakeGroup()
 
-	leader, starts, err := group.Join(start)
+	leader, starts, err := group.Join(start, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestWakeGroupSharesOneResult(t *testing.T) {
 		t.Fatal("first waiter is not the leader")
 	}
 
-	follower, starts, err := group.Join(start.Add(time.Millisecond))
+	follower, starts, err := group.Join(start.Add(time.Millisecond), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,18 +62,51 @@ func TestWakeGroupSharesOneResult(t *testing.T) {
 	}
 }
 
+func TestWakeGroupStartsAfterLifecycleTransition(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	group := idle.NewWakeGroup()
+
+	leader, starts, err := group.Join(start, 41)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !starts || leader.TransitionID() != 42 {
+		t.Fatalf("leader = starts:%t transition:%d, want true/42", starts, leader.TransitionID())
+	}
+
+	follower, starts, err := group.Join(start, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if starts || follower.TransitionID() != 42 {
+		t.Fatalf("follower = starts:%t transition:%d, want false/42", starts, follower.TransitionID())
+	}
+
+	if _, _, err := group.Join(start, 43); !errors.Is(err, idle.ErrInvalidState) {
+		t.Fatalf("Join(newer transition) error = %v, want invalid state", err)
+	}
+
+	if !group.Complete(42, idle.AttemptOutcomeReady, idle.ReasonNone, start.Add(time.Second)) {
+		t.Fatal("complete transition 42")
+	}
+}
+
 func TestWakeGroupCancellationDoesNotCancelAttempt(t *testing.T) {
 	t.Parallel()
 
 	start := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	group := idle.NewWakeGroup()
 
-	leader, _, err := group.Join(start)
+	leader, _, err := group.Join(start, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	follower, _, err := group.Join(start)
+	follower, _, err := group.Join(start, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +140,7 @@ func TestWakeGroupBoundsQueue(t *testing.T) {
 	waiters := make([]*idle.WakeWaiter, 0, idle.MaxPendingWakeClients)
 
 	for range idle.MaxPendingWakeClients {
-		waiter, _, err := group.Join(start)
+		waiter, _, err := group.Join(start, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,7 +148,7 @@ func TestWakeGroupBoundsQueue(t *testing.T) {
 		waiters = append(waiters, waiter)
 	}
 
-	if _, _, err := group.Join(start); !errors.Is(err, idle.ErrQueueFull) {
+	if _, _, err := group.Join(start, 0); !errors.Is(err, idle.ErrQueueFull) {
 		t.Fatalf("full queue error = %v, want queue full", err)
 	}
 
@@ -134,7 +167,7 @@ func TestWakeGroupFailureCooldown(t *testing.T) {
 	start := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	group := idle.NewWakeGroup()
 
-	first, starts, err := group.Join(start)
+	first, starts, err := group.Join(start, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,11 +180,11 @@ func TestWakeGroupFailureCooldown(t *testing.T) {
 		t.Fatal("complete failed attempt")
 	}
 
-	if _, _, err := group.Join(start.Add(1500 * time.Millisecond)); !errors.Is(err, idle.ErrWakeCooldown) {
+	if _, _, err := group.Join(start.Add(1500*time.Millisecond), 0); !errors.Is(err, idle.ErrWakeCooldown) {
 		t.Fatalf("cooldown join error = %v, want wake cooldown", err)
 	}
 
-	next, starts, err := group.Join(start.Add(2 * time.Second))
+	next, starts, err := group.Join(start.Add(2*time.Second), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +204,7 @@ func TestWakeGroupIgnoresStaleCompletion(t *testing.T) {
 	start := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	group := idle.NewWakeGroup()
 
-	waiter, _, err := group.Join(start)
+	waiter, _, err := group.Join(start, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +237,7 @@ func TestWakeGroupConcurrentFollowers(t *testing.T) {
 	waiters := make([]*idle.WakeWaiter, 0, followerCount)
 
 	for range followerCount {
-		waiter, _, err := group.Join(start)
+		waiter, _, err := group.Join(start, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -247,7 +280,7 @@ func TestWakeGroupRejectsInvalidCompletion(t *testing.T) {
 	start := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	group := idle.NewWakeGroup()
 
-	waiter, _, err := group.Join(start)
+	waiter, _, err := group.Join(start, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

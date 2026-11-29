@@ -14,7 +14,7 @@ var (
 	ErrCounterOverflow = errors.New("idle activity counter overflow")
 	// ErrInvalidKind means an activity kind is outside the fixed set.
 	ErrInvalidKind = errors.New("invalid idle activity kind")
-	// ErrInvalidRuntime means a runtime epoch is zero or did not change.
+	// ErrInvalidRuntime means a runtime epoch is zero or is not newer.
 	ErrInvalidRuntime = errors.New("invalid idle runtime epoch")
 )
 
@@ -58,7 +58,7 @@ func NewTracker() *Tracker {
 	}
 }
 
-// Open begins admission for runtime and invalidates leases from older runtimes.
+// Open begins admission for a newer runtime and invalidates older leases.
 func (tracker *Tracker) Open(runtime RuntimeEpoch) error {
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
@@ -178,6 +178,24 @@ func (tracker *Tracker) TryCommitStop(expected AdmissionSnapshot, transition Tra
 
 	tracker.accepting = false
 	tracker.draining = transition
+
+	return true
+}
+
+// SealStop makes a durably committed stop impossible to reopen.
+func (tracker *Tracker) SealStop(runtime RuntimeEpoch, transition TransitionID) bool {
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+
+	if runtime == 0 ||
+		runtime != tracker.runtime ||
+		transition == 0 ||
+		transition != tracker.draining ||
+		tracker.accepting {
+		return false
+	}
+
+	tracker.draining = 0
 
 	return true
 }
