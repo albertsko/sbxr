@@ -41,14 +41,19 @@
         },
         "domain": {
           "type": "string",
+          "maxLength": 254,
+          "minLength": 1,
           "x-sbxr-apply": "live"
         },
         "header": {
           "type": "string",
+          "minLength": 1,
           "x-sbxr-apply": "live"
         },
         "template": {
           "type": "string",
+          "maxLength": 16392,
+          "minLength": 9,
           "x-sbxr-apply": "live"
         },
         "source": {
@@ -132,6 +137,7 @@
       "properties": {
         "path": {
           "type": "string",
+          "minLength": 1,
           "x-sbxr-apply": "live"
         }
       },
@@ -145,10 +151,12 @@
       "properties": {
         "service": {
           "type": "string",
+          "minLength": 1,
           "x-sbxr-apply": "live"
         },
         "account": {
           "type": "string",
+          "minLength": 1,
           "x-sbxr-apply": "live"
         }
       },
