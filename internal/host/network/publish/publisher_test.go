@@ -108,7 +108,23 @@ func TestUDPRelayKeepsClientsSeparate(t *testing.T) {
 
 	echo := startUDPEcho(t)
 	guestDialer := &realGuestDialer{udpAddress: echo.address()}
-	publisher := newPublisher(t, guestDialer.dial)
+
+	var active atomic.Int32
+
+	publisher := publish.New(publish.Options{
+		DialGuest: guestDialer.dial,
+		AcquireActivity: func(kind string) func() {
+			if kind != "published_udp" {
+				t.Errorf("unexpected activity %q", kind)
+			}
+
+			active.Add(1)
+
+			return func() { active.Add(-1) }
+		},
+	})
+
+	t.Cleanup(func() { _ = publisher.Close() })
 
 	admitted := admitOne(t, publisher, "udp-request", guestapi.PortProtocolUDP, 0)
 	guestDialer.expectedPort.Store(uint32(admitted.HostPort))
@@ -121,9 +137,17 @@ func TestUDPRelayKeepsClientsSeparate(t *testing.T) {
 	first := listenUDPClient(t)
 	second := listenUDPClient(t)
 
+	if active.Load() != 0 {
+		t.Fatal("bound listener counted before first packet")
+	}
+
 	assertUDPEcho(t, first, "udp4", server, []byte("first-client"))
 	assertUDPEcho(t, second, "udp4", server, []byte("second-client"))
 	assertUDPEcho(t, first, "udp4", server, []byte("first-client-again"))
+
+	if got := active.Load(); got != 2 {
+		t.Fatalf("active UDP peers = %d, want 2", got)
+	}
 
 	if publisher.Active()[0].IPv6 {
 		var listenConfig net.ListenConfig
@@ -140,6 +164,12 @@ func TestUDPRelayKeepsClientsSeparate(t *testing.T) {
 		ipv6Server := net.JoinHostPort("::1", strconv.Itoa(int(admitted.HostPort)))
 		assertUDPEcho(t, ipv6Client, "udp6", ipv6Server, []byte("ipv6-client"))
 	}
+
+	publisher.Release("container-udp")
+
+	if got := active.Load(); got != 0 {
+		t.Fatalf("active UDP peers after release = %d", got)
+	}
 }
 
 func TestReleaseClosesActiveTCPRelay(t *testing.T) {
@@ -147,7 +177,29 @@ func TestReleaseClosesActiveTCPRelay(t *testing.T) {
 
 	echo := startTCPEcho(t)
 	guestDialer := &realGuestDialer{tcpAddress: echo.address()}
-	publisher := newPublisher(t, guestDialer.dial)
+
+	var active atomic.Int32
+
+	publisher := publish.New(publish.Options{
+		DialGuest: func(ctx context.Context, network string, port uint16) (net.Conn, error) {
+			if active.Load() != 1 {
+				t.Error("published TCP activity missing during backend dial")
+			}
+
+			return guestDialer.dial(ctx, network, port)
+		},
+		AcquireActivity: func(kind string) func() {
+			if kind != "published_tcp" {
+				t.Errorf("unexpected activity %q", kind)
+			}
+
+			active.Add(1)
+
+			return func() { active.Add(-1) }
+		},
+	})
+
+	t.Cleanup(func() { _ = publisher.Close() })
 
 	admitted := admitOne(t, publisher, "active-relay", guestapi.PortProtocolTCP, 0)
 	guestDialer.expectedPort.Store(uint32(admitted.HostPort))
@@ -182,6 +234,10 @@ func TestReleaseClosesActiveTCPRelay(t *testing.T) {
 	}
 
 	publisher.Release("active-container")
+
+	if active.Load() != 0 {
+		t.Fatal("TCP relay survived binding release")
+	}
 
 	if _, err := conn.Read(make([]byte, 1)); err == nil {
 		t.Fatal("active relay remained open after Release()")

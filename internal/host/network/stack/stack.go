@@ -73,6 +73,9 @@ type Resolver interface {
 
 // Options configures a Stack.
 type Options struct {
+	// AcquireActivity runs before dispatch. A nil release refuses the flow.
+	//exhaustruct:optional
+	AcquireActivity func(string) func()
 	Link            *link.Endpoint
 	Dialer          Dialer
 	FlowHandler     FlowHandler
@@ -95,11 +98,12 @@ type Stats struct {
 
 // Stack owns a gVisor network stack and its forwarding goroutines.
 type Stack struct {
-	link        *link.Endpoint
-	netstack    *gvstack.Stack
-	dialer      Dialer
-	flowHandler FlowHandler
-	resolver    Resolver
+	acquireActivity func(string) func()
+	link            *link.Endpoint
+	netstack        *gvstack.Stack
+	dialer          Dialer
+	flowHandler     FlowHandler
+	resolver        Resolver
 
 	dialTimeout     time.Duration
 	resolverTimeout time.Duration
@@ -190,7 +194,13 @@ func New(ctx context.Context, opts Options) (*Stack, error) {
 
 	stackCtx, cancel := context.WithCancel(ctx)
 
+	acquire := opts.AcquireActivity
+	if acquire == nil {
+		acquire = func(string) func() { return func() {} }
+	}
+
 	s := &Stack{
+		acquireActivity: acquire,
 		link:            opts.Link,
 		netstack:        netstack,
 		dialer:          opts.Dialer,
@@ -381,9 +391,23 @@ func (s *Stack) handleTCP(request *tcp.ForwarderRequest) {
 
 	id := request.ID()
 	if id.LocalPort == 53 {
-		s.handleTCPDNS(request, id)
+		release := s.acquireActivity("dns_queries")
+		if release == nil {
+			request.Complete(true)
+			return
+		}
+
+		s.handleTCPDNS(request, id, release)
+
 		return
 	}
+
+	release := s.acquireActivity("egress_tcp")
+	if release == nil {
+		request.Complete(true)
+		return
+	}
+	defer release()
 
 	var queue waiter.Queue
 
@@ -419,13 +443,14 @@ func (s *Stack) handleTCP(request *tcp.ForwarderRequest) {
 	}
 }
 
-func (s *Stack) handleTCPDNS(request *tcp.ForwarderRequest, id gvstack.TransportEndpointID) {
+func (s *Stack) handleTCPDNS(request *tcp.ForwarderRequest, id gvstack.TransportEndpointID, release func()) {
 	var queue waiter.Queue
 
 	endpoint, tcpErr := request.CreateEndpoint(&queue)
 	request.Complete(false)
 
 	if tcpErr != nil {
+		release()
 		return
 	}
 
@@ -434,7 +459,7 @@ func (s *Stack) handleTCPDNS(request *tcp.ForwarderRequest, id gvstack.Transport
 		_ = guest.Close()
 	}()
 
-	s.serveTCPDNS(guest, id)
+	s.serveTCPDNS(guest, id, release)
 }
 
 func (s *Stack) handleUDP(request *udp.ForwarderRequest) bool {
@@ -444,11 +469,24 @@ func (s *Stack) handleUDP(request *udp.ForwarderRequest) bool {
 
 	id := request.ID()
 
+	kind := "egress_udp"
+	if id.LocalPort == 53 {
+		kind = "dns_queries"
+	}
+
+	release := s.acquireActivity(kind)
+	if release == nil {
+		s.endFlow()
+		return true
+	}
+
 	var queue waiter.Queue
 
 	endpoint, udpErr := request.CreateEndpoint(&queue)
 	if udpErr != nil {
+		release()
 		s.endFlow()
+
 		return false
 	}
 
@@ -456,12 +494,17 @@ func (s *Stack) handleUDP(request *udp.ForwarderRequest) bool {
 
 	go func() {
 		defer s.endFlow()
+
+		if id.LocalPort != 53 {
+			defer release()
+		}
+
 		defer func() {
 			_ = guest.Close()
 		}()
 
 		if id.LocalPort == 53 {
-			s.serveUDPDNS(guest, id)
+			s.serveUDPDNS(guest, id, release)
 			return
 		}
 
@@ -666,11 +709,24 @@ func resetReadDeadlines(first, second net.Conn, idle time.Duration) {
 	_ = second.SetReadDeadline(deadline)
 }
 
-func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID) {
+func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID, release func()) {
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+
 	for {
 		var sizeBytes [2]byte
 		if _, err := io.ReadFull(conn, sizeBytes[:]); err != nil {
 			return
+		}
+
+		if release == nil {
+			release = s.acquireActivity("dns_queries")
+			if release == nil {
+				return
+			}
 		}
 
 		size := int(binary.BigEndian.Uint16(sizeBytes[:]))
@@ -698,10 +754,19 @@ func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID) {
 		if err := writeFull(conn, response); err != nil {
 			return
 		}
+
+		release()
+		release = nil
 	}
 }
 
-func (s *Stack) serveUDPDNS(conn net.Conn, id gvstack.TransportEndpointID) {
+func (s *Stack) serveUDPDNS(conn net.Conn, id gvstack.TransportEndpointID, release func()) {
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+
 	buf := make([]byte, maxDNSMessageSize)
 
 	for {
@@ -714,6 +779,13 @@ func (s *Stack) serveUDPDNS(conn net.Conn, id gvstack.TransportEndpointID) {
 			return
 		}
 
+		if release == nil {
+			release = s.acquireActivity("dns_queries")
+			if release == nil {
+				return
+			}
+		}
+
 		response, err := s.resolve("udp", id, buf[:n])
 		if err != nil || len(response) == 0 || len(response) > maxDNSMessageSize {
 			return
@@ -723,6 +795,9 @@ func (s *Stack) serveUDPDNS(conn net.Conn, id gvstack.TransportEndpointID) {
 		if err != nil || written != len(response) {
 			return
 		}
+
+		release()
+		release = nil
 	}
 }
 

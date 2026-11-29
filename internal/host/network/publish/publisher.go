@@ -68,6 +68,9 @@ func CodeOf(err error) ErrorCode {
 
 // Options configures a Publisher.
 type Options struct {
+	// AcquireActivity runs before dispatch. A nil release refuses this relay.
+	//exhaustruct:optional
+	AcquireActivity  func(string) func()
 	Allow            []PortRange
 	Deny             []PortRange
 	DialGuest        func(ctx context.Context, network string, port uint16) (net.Conn, error)
@@ -89,6 +92,7 @@ type Binding struct {
 
 // Publisher owns loopback listeners and their guest relays.
 type Publisher struct {
+	acquireActivity  func(string) func()
 	dialGuest        func(context.Context, string, uint16) (net.Conn, error)
 	logger           *slog.Logger
 	admissionTimeout time.Duration
@@ -126,7 +130,13 @@ func New(opts Options) *Publisher {
 		opts.MaxUDPSessions = defaultMaxUDPSessions
 	}
 
+	acquire := opts.AcquireActivity
+	if acquire == nil {
+		acquire = func(string) func() { return func() {} }
+	}
+
 	return &Publisher{
+		acquireActivity:  acquire,
 		dialGuest:        opts.DialGuest,
 		logger:           logger,
 		admissionTimeout: opts.AdmissionTimeout,
@@ -749,6 +759,7 @@ type udpSessionKey struct {
 }
 
 type udpSession struct {
+	writes sync.WaitGroup
 	key    udpSessionKey
 	socket net.PacketConn
 	client net.Addr
