@@ -284,7 +284,12 @@ func responseFor(request guestapi.Request) (jsontext.Value, error) {
 		result = guestapi.PortsReleaseResponse{}
 	case guestapi.MethodPortsReconcile:
 		result = guestapi.PortsReconcileResponse{}
-	case guestapi.MethodPing, guestapi.MethodInfo, guestapi.MethodShutdown:
+	case guestapi.MethodPing,
+		guestapi.MethodInfo,
+		guestapi.MethodShutdown,
+		guestapi.MethodTrustSnapshot,
+		guestapi.MethodTrustUpdate,
+		guestapi.MethodTrustReport:
 		return nil, errors.New("unexpected agent method")
 	default:
 		return nil, errors.New("unexpected method")

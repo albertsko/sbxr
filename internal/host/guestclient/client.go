@@ -14,7 +14,10 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
-const callTimeout = 5 * time.Second
+const (
+	callTimeout      = 5 * time.Second
+	trustCallTimeout = 30 * time.Second
+)
 
 // Client calls one guest agent through its host-side unix socket.
 type Client struct {
@@ -78,8 +81,54 @@ func (c *Client) Shutdown(ctx context.Context) error {
 	return nil
 }
 
+// UpdateTrust publishes one complete public trust snapshot inside the guest.
+func (c *Client) UpdateTrust(
+	ctx context.Context,
+	snapshot guestapi.TrustSnapshot,
+) (guestapi.TrustUpdateResponse, error) {
+	var response guestapi.TrustUpdateResponse
+	if err := c.callWithTimeout(
+		ctx,
+		trustCallTimeout,
+		guestapi.MethodTrustUpdate,
+		snapshot,
+		&response,
+	); err != nil {
+		return guestapi.TrustUpdateResponse{}, err
+	}
+
+	return response, nil
+}
+
+// TrustReport returns public trust metadata for one guest container.
+func (c *Client) TrustReport(
+	ctx context.Context,
+	containerID string,
+) (guestapi.TrustReportResponse, error) {
+	var response guestapi.TrustReportResponse
+	if err := c.call(
+		ctx,
+		guestapi.MethodTrustReport,
+		guestapi.TrustReportRequest{ContainerID: containerID},
+		&response,
+	); err != nil {
+		return guestapi.TrustReportResponse{}, err
+	}
+
+	return response, nil
+}
+
 func (c *Client) call(ctx context.Context, method guestapi.Method, params, result any) error {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	return c.callWithTimeout(ctx, callTimeout, method, params, result)
+}
+
+func (c *Client) callWithTimeout(
+	ctx context.Context,
+	timeout time.Duration,
+	method guestapi.Method,
+	params, result any,
+) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", c.socketPath)

@@ -21,10 +21,14 @@ func TestVMsWriteLoadAndRemove(t *testing.T) {
 	}
 
 	want := VM{
-		Generation:     3,
-		DesiredRunning: true,
-		GuestBootID:    "guest-boot",
-		Processes:      []ProcessIdentity{identity},
+		HostID:                "019adf54-fbf2-73ea-921d-f8f853e2905c",
+		CAProvisionPending:    true,
+		CAProvisionStore:      "keychain",
+		Generation:            3,
+		CAPublishedGeneration: 2,
+		DesiredRunning:        true,
+		GuestBootID:           "guest-boot",
+		Processes:             []ProcessIdentity{identity},
 	}
 
 	if err := repository.Write(t.Context(), "dev-1", want); err != nil {

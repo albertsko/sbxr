@@ -74,6 +74,15 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 		}
 
 		return resultResponse(request.ID, guestapi.ShutdownResponse{Accepted: true})
+	case guestapi.MethodTrustUpdate, guestapi.MethodTrustReport:
+		response, err := s.forwardTrust(ctx, request)
+		if err != nil {
+			return errorResponse(request.ID, errorInternal, "guest trust manager is unavailable")
+		}
+
+		return response
+	case guestapi.MethodTrustSnapshot:
+		return errorResponse(request.ID, errorUnknownMethod, fmt.Sprintf("unknown method %q", request.Method))
 	default:
 		return errorResponse(request.ID, errorUnknownMethod, fmt.Sprintf("unknown method %q", request.Method))
 	}

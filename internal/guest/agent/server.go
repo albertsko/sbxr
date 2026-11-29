@@ -28,9 +28,11 @@ type Config struct {
 	MaxConnections  int
 	BootIDPath      string
 	DockerSocket    string
+	TrustSocket     string
 	Shell           string
 	Systemctl       string
 	InformationWait time.Duration
+	TrustWait       time.Duration
 }
 
 // DefaultConfig returns the production guest-agent options.
@@ -40,9 +42,11 @@ func DefaultConfig() Config {
 		MaxConnections:  defaultMaxConnections,
 		BootIDPath:      "/proc/sys/kernel/random/boot_id",
 		DockerSocket:    "/var/run/docker.sock",
+		TrustSocket:     "/run/sbxr/trust-control.sock",
 		Shell:           "/bin/bash",
 		Systemctl:       "/usr/bin/systemctl",
 		InformationWait: 2 * time.Second,
+		TrustWait:       30 * time.Second,
 	}
 }
 
@@ -83,6 +87,10 @@ func New(config Config) *Server {
 		config.DockerSocket = defaults.DockerSocket
 	}
 
+	if config.TrustSocket == "" {
+		config.TrustSocket = defaults.TrustSocket
+	}
+
 	if config.Shell == "" {
 		config.Shell = defaults.Shell
 	}
@@ -93,6 +101,10 @@ func New(config Config) *Server {
 
 	if config.InformationWait <= 0 {
 		config.InformationWait = defaults.InformationWait
+	}
+
+	if config.TrustWait <= 0 {
+		config.TrustWait = defaults.TrustWait
 	}
 
 	return &Server{

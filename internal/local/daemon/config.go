@@ -215,12 +215,6 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		return api.HostCreateResult{}, err
 	}
 
-	removeCreatedHostConfig := func() {
-		if hostCreated {
-			_ = os.Remove(hostPath)
-		}
-	}
-
 	globalRepository := config.NewGlobal(daemon.dirs.Config)
 	global, err := globalRepository.Load(ctx)
 	globalCreated := false
@@ -235,34 +229,38 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 	}
 
 	if err != nil {
-		removeCreatedHostConfig()
+		removeCreatedHostConfig(hostCreated, hostPath)
+
 		return api.HostCreateResult{}, fmt.Errorf("load or create global config: %w", err)
 	}
 
 	if !globalCreated && global.Value.DefaultHost == nil {
 		global, err = config.EditGlobal(global, config.Edit{Path: "/default_host", Value: hostName, Delete: false})
 		if err != nil {
-			removeCreatedHostConfig()
+			removeCreatedHostConfig(hostCreated, hostPath)
+
 			return api.HostCreateResult{}, fmt.Errorf("set default host VM: %w", err)
 		}
 	}
 
 	if globalCreated || global.Value.DefaultHost != nil && *global.Value.DefaultHost == hostName {
 		if _, err := globalRepository.Write(ctx, global, false); err != nil {
-			removeCreatedHostConfig()
+			removeCreatedHostConfig(hostCreated, hostPath)
+
 			return api.HostCreateResult{}, fmt.Errorf("write global config: %w", err)
 		}
 	}
 
 	effective, err := daemon.loadEffective(ctx, name, global, hostDocument, nil)
 	if err != nil {
-		removeCreatedHostConfig()
+		removeCreatedHostConfig(hostCreated, hostPath)
+
 		return api.HostCreateResult{}, err
 	}
 
 	diskCap, err := parseByteSize(effective.Disk.Value)
 	if err != nil || diskCap > math.MaxInt64 {
-		removeCreatedHostConfig()
+		removeCreatedHostConfig(hostCreated, hostPath)
 
 		if err == nil {
 			err = fmt.Errorf("data disk cap %s exceeds int64", effective.Disk.Value)
@@ -272,44 +270,114 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 	}
 
 	if _, err := daemon.vms.CreateDataDisk(ctx, name, int64(diskCap)); err != nil {
-		removeCreatedHostConfig()
+		removeCreatedHostConfig(hostCreated, hostPath)
+
 		return api.HostCreateResult{}, fmt.Errorf("create host VM data disk: %w", err)
 	}
 
-	if err := daemon.vms.Write(ctx, name, state.VM{
-		Generation:     1,
-		DesiredRunning: false,
-		GuestBootID:    "",
-		Processes:      []state.ProcessIdentity{},
-	}); err != nil {
+	hostID, err := newHostID()
+	if err != nil {
 		_ = daemon.vms.Remove(ctx, name)
 
-		removeCreatedHostConfig()
+		removeCreatedHostConfig(hostCreated, hostPath)
+
+		return api.HostCreateResult{}, err
+	}
+
+	initialState := state.VM{
+		HostID:                hostID,
+		CAProvisionPending:    true,
+		CAProvisionStore:      string(effective.CAKeyStore.Value),
+		Generation:            1,
+		CAPublishedGeneration: 0,
+		DesiredRunning:        false,
+		GuestBootID:           "",
+		Processes:             []state.ProcessIdentity{},
+	}
+	if err := daemon.vms.Write(ctx, name, initialState); err != nil {
+		_ = daemon.vms.Remove(ctx, name)
+
+		removeCreatedHostConfig(hostCreated, hostPath)
 
 		return api.HostCreateResult{}, fmt.Errorf("write initial host VM state: %w", err)
 	}
 
-	actor, err := daemon.ensureHost(ctx, name)
+	hostPaths, err := daemon.vms.Paths(name)
 	if err != nil {
 		_ = daemon.vms.Remove(ctx, name)
 
-		removeCreatedHostConfig()
+		removeCreatedHostConfig(hostCreated, hostPath)
+
+		return api.HostCreateResult{}, fmt.Errorf("resolve host VM state paths: %w", err)
+	}
+
+	if err := provisionCA(ctx, hostPaths, hostID, effective.CAKeyStore.Value); err != nil {
+		_ = cleanupProvisionedCA(context.WithoutCancel(ctx), hostPaths, hostID)
+		_ = daemon.vms.Remove(ctx, name)
+
+		removeCreatedHostConfig(hostCreated, hostPath)
+
+		return api.HostCreateResult{}, err
+	}
+
+	initialState.CAProvisionPending = false
+	initialState.CAProvisionStore = ""
+
+	if err := daemon.vms.Write(ctx, name, initialState); err != nil {
+		_ = cleanupProvisionedCA(context.WithoutCancel(ctx), hostPaths, hostID)
+		_ = daemon.vms.Remove(ctx, name)
+
+		removeCreatedHostConfig(hostCreated, hostPath)
+
+		return api.HostCreateResult{}, fmt.Errorf("complete host VM CA provision transition: %w", err)
+	}
+
+	actor, err := daemon.ensureHost(ctx, name)
+	if err != nil {
+		_ = cleanupProvisionedCA(context.WithoutCancel(ctx), hostPaths, hostID)
+		_ = daemon.vms.Remove(ctx, name)
+
+		removeCreatedHostConfig(hostCreated, hostPath)
+
+		return api.HostCreateResult{}, err
+	}
+
+	if err := actor.initializeCreatedState(ctx, initialState); err != nil {
+		_ = actor.removeCA(context.WithoutCancel(ctx))
+		_ = actor.close()
+
+		daemon.removeHost(name)
+
+		_ = daemon.vms.Remove(ctx, name)
+
+		removeCreatedHostConfig(hostCreated, hostPath)
 
 		return api.HostCreateResult{}, err
 	}
 
 	if err := actor.applyConfig(effective); err != nil {
+		_ = actor.removeCA(context.WithoutCancel(ctx))
+		_ = actor.close()
+
+		daemon.removeHost(name)
+
+		_ = daemon.vms.Remove(ctx, name)
+
+		removeCreatedHostConfig(hostCreated, hostPath)
+
 		return api.HostCreateResult{}, err
 	}
 
 	dockerPath := filepath.Join(daemon.dockerRuntimeDir(name), guestapi.DockerSocketName)
 	if err := daemon.hooks.CreateDockerContext(ctx, name, "unix://"+dockerPath); err != nil {
+		_ = actor.removeCA(context.WithoutCancel(ctx))
 		_ = actor.close()
 
 		daemon.removeHost(name)
+
 		_ = daemon.vms.Remove(ctx, name)
 
-		removeCreatedHostConfig()
+		removeCreatedHostConfig(hostCreated, hostPath)
 
 		return api.HostCreateResult{}, fmt.Errorf("create Docker context: %w", err)
 	}
@@ -318,6 +386,12 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		Host:          actor.status(),
 		DockerContext: "sbxr-" + name,
 	}, nil
+}
+
+func removeCreatedHostConfig(created bool, path string) {
+	if created {
+		_ = os.Remove(path)
+	}
 }
 
 func loadOrCreateHostDocument(
@@ -359,6 +433,10 @@ func (daemon *Daemon) removeHostVM(ctx context.Context, name string) (api.HostRe
 
 	if err := daemon.hooks.RemoveDockerContext(ctx, name); err != nil {
 		return api.HostRemoveResult{}, fmt.Errorf("remove Docker context: %w", err)
+	}
+
+	if err := actor.removeCA(ctx); err != nil {
+		return api.HostRemoveResult{}, err
 	}
 
 	if err := actor.close(); err != nil {

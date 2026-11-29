@@ -12,7 +12,9 @@ import (
 
 	"github.com/albertsko/sbxr/internal/guest/agent"
 	"github.com/albertsko/sbxr/internal/guest/dockerproxy"
+	"github.com/albertsko/sbxr/internal/guest/dockerproxy/trust"
 	"github.com/albertsko/sbxr/internal/guest/hostclient"
+	"github.com/albertsko/sbxr/internal/host/roots"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
@@ -22,6 +24,8 @@ const (
 	dockerdCommand   = "dockerd"
 	dockerSocketPath = "/var/run/docker.sock"
 	dockerGroup      = "docker"
+	trustStateDir    = "/var/lib/sbxr/container-trust"
+	trustControlPath = "/run/sbxr/trust-control.sock"
 )
 
 func main() {
@@ -74,12 +78,44 @@ func runAgent(ctx context.Context, logger *slog.Logger) error {
 func runProxy(ctx context.Context, logger *slog.Logger) error {
 	host := hostclient.New(hostclient.Options{})
 
-	proxy, err := dockerproxy.New(dockerproxy.Options{
+	imageSource := dockerproxy.NewImageSource("")
+	defer imageSource.Close()
+
+	manager, err := trust.New(trust.Options{
+		StateDir:   trustStateDir,
+		MozillaPEM: roots.PEM(),
+		Inspect:    imageSource.Inspect,
+		Roots:      imageSource.Roots,
+	})
+	if err != nil {
+		return fmt.Errorf("configure container trust manager: %w", err)
+	}
+	defer func() { _ = manager.Close() }()
+
+	proxyOptions := dockerproxy.Options{
 		DockerSocket:  "",
 		HostClient:    host,
 		Logger:        logger,
 		MaxCreateBody: 0,
-	})
+	}
+
+	snapshot, snapshotErr := host.TrustSnapshot(ctx)
+	if snapshotErr == nil {
+		if _, err := manager.Update(ctx, trust.Snapshot{
+			Generation: snapshot.Generation,
+			CAPEM:      snapshot.CAPEM,
+			Inject:     snapshot.Inject,
+		}); err != nil {
+			return fmt.Errorf("publish initial container trust: %w", err)
+		}
+	} else if remote, ok := errors.AsType[*hostclient.RemoteError](snapshotErr); ok &&
+		remote.Code == "unavailable" {
+		logger.WarnContext(ctx, "public trust is unavailable; container creation remains fail closed")
+	} else {
+		return fmt.Errorf("fetch public trust snapshot: %w", snapshotErr)
+	}
+
+	proxy, err := dockerproxy.NewWithTrust(proxyOptions, manager)
 	if err != nil {
 		return fmt.Errorf("configure Docker API proxy: %w", err)
 	}
@@ -96,9 +132,39 @@ func runProxy(ctx context.Context, logger *slog.Logger) error {
 	}
 	defer func() { _ = vsockListener.Close() }()
 
-	if err := proxy.Serve(ctx, unixListener, vsockListener); err != nil {
+	trustListener, err := listenTrustControl(ctx, trustControlPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = trustListener.Close() }()
+
+	serveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	results := make(chan error, 2)
+	go func() {
+		results <- proxy.Serve(serveCtx, unixListener, vsockListener)
+	}()
+	go func() {
+		results <- serveTrustControl(serveCtx, trustListener, manager)
+	}()
+
+	firstErr := <-results
+
+	cancel()
+
+	secondErr := <-results
+	if err := errors.Join(serveError(firstErr), serveError(secondErr)); err != nil {
 		return fmt.Errorf("serve Docker API proxy: %w", err)
 	}
 
 	return nil
+}
+
+func serveError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+
+	return err
 }

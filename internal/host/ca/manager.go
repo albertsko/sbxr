@@ -28,6 +28,14 @@ const (
 	operationRemove    = "remove"
 
 	reasonStoreUnavailable   = "store_unavailable"
+	reasonLocked             = "locked"
+	reasonApprovalRequired   = "approval_required"
+	reasonHelperIntegrity    = "helper_integrity"
+	reasonProtocolMismatch   = "protocol_mismatch"
+	reasonLaunchFailure      = "launch_failure"
+	reasonMissing            = "missing"
+	reasonTimeout            = "timeout"
+	reasonUnavailable        = "unavailable"
 	reasonCleanupPending     = "cleanup_pending"
 	reasonPendingPublication = "pending_publication"
 	reasonMigrationPending   = "migration_pending"
@@ -180,7 +188,7 @@ func (manager *Manager) Provision(
 	}
 
 	if err := store.Create(ctx, manager.hostID, public.Generation, key); err != nil {
-		manager.reason = reasonStoreUnavailable
+		manager.reason = storeFailureReason(err)
 		return Public{}, fmt.Errorf("create CA key: %w", err)
 	}
 
@@ -314,7 +322,7 @@ func (manager *Manager) Rotate(ctx context.Context) (Public, error) {
 
 	store := manager.stores[journal.TargetStore]
 	if err := store.Create(ctx, manager.hostID, generation, key); err != nil {
-		degradeErr := manager.degrade(reasonStoreUnavailable)
+		degradeErr := manager.degrade(storeFailureReason(err))
 
 		return Public{}, errors.Join(
 			fmt.Errorf("create rotated CA key: %w", err),
@@ -408,7 +416,7 @@ func (manager *Manager) Leaf(
 
 	key, err := store.Read(ctx, manager.hostID, generation)
 	if err != nil {
-		degradeErr := manager.degrade(reasonStoreUnavailable)
+		degradeErr := manager.degrade(storeFailureReason(err))
 
 		return tls.Certificate{}, errors.Join(
 			fmt.Errorf("read CA key for leaf: %w", err),
@@ -559,7 +567,7 @@ func (manager *Manager) migrate(
 	}
 
 	if err := manager.completeMigration(ctx, journal); err != nil {
-		manager.reason = reasonStoreUnavailable
+		manager.reason = storeFailureReason(err)
 		return Public{}, err
 	}
 
@@ -663,13 +671,13 @@ func (manager *Manager) checkLocked(
 
 	store := manager.stores[manager.state.ActiveStore]
 	if err := store.Check(ctx, manager.hostID, generation); err != nil {
-		degradeErr := manager.degrade(reasonStoreUnavailable)
+		degradeErr := manager.degrade(storeFailureReason(err))
 		return errors.Join(fmt.Errorf("check CA key: %w", err), degradeErr)
 	}
 
 	key, err := store.Read(ctx, manager.hostID, generation)
 	if err != nil {
-		degradeErr := manager.degrade(reasonStoreUnavailable)
+		degradeErr := manager.degrade(storeFailureReason(err))
 
 		return errors.Join(
 			fmt.Errorf("read CA key during check: %w", err),
@@ -721,7 +729,7 @@ func (manager *Manager) load(ctx context.Context) error {
 
 	key, err := store.Read(ctx, manager.hostID, state.Generation)
 	if err != nil {
-		degradeErr := manager.degrade(reasonStoreUnavailable)
+		degradeErr := manager.degrade(storeFailureReason(err))
 		return errors.Join(fmt.Errorf("read active CA key: %w", err), degradeErr)
 	}
 	defer clear(key)
@@ -796,6 +804,31 @@ func (manager *Manager) degrade(reason string) error {
 	}
 
 	return nil
+}
+
+type storeReasoner interface {
+	ReasonCode() string
+}
+
+func storeFailureReason(err error) string {
+	var reasoner storeReasoner
+	if !errors.As(err, &reasoner) {
+		return reasonStoreUnavailable
+	}
+
+	switch reasoner.ReasonCode() {
+	case reasonLocked,
+		reasonApprovalRequired,
+		reasonHelperIntegrity,
+		reasonProtocolMismatch,
+		reasonLaunchFailure,
+		reasonMissing,
+		reasonTimeout,
+		reasonUnavailable:
+		return reasoner.ReasonCode()
+	default:
+		return reasonStoreUnavailable
+	}
 }
 
 func clonePublic(public Public) Public {
