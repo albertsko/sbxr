@@ -262,10 +262,6 @@ func physicalHostAddresses() ([]netip.Addr, []netip.Addr, error) {
 }
 
 func (actor *host) auditFlow(event flows.Event) {
-	if event.Decision.Verdict != policy.VerdictDeny {
-		return
-	}
-
 	nameSource := event.NameSource
 	if nameSource == "" {
 		nameSource = auditNameSourceNone

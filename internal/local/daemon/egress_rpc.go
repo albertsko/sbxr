@@ -11,6 +11,7 @@ import (
 
 	"github.com/albertsko/sbxr/internal/host/audit"
 	"github.com/albertsko/sbxr/internal/host/egress/policy"
+	"github.com/albertsko/sbxr/internal/host/network/flows"
 	"github.com/albertsko/sbxr/internal/local/config"
 	"github.com/albertsko/sbxr/internal/local/jsonrpc"
 	"github.com/albertsko/sbxr/internal/proto/api"
@@ -349,6 +350,13 @@ func (daemon *Daemon) allowLastEgress(
 		)
 	}
 
+	if event.Kind == auditKindCredential {
+		return api.EgressAllowLastResult{}, fmt.Errorf(
+			"%w: the last denial is a credential safety failure; fix the credential or request instead of adding an egress rule",
+			errPolicyDeny,
+		)
+	}
+
 	switch event.Reason {
 	case policy.ReasonFixedDeny.String():
 		return api.EgressAllowLastResult{}, fmt.Errorf(
@@ -363,6 +371,14 @@ func (daemon *Daemon) allowLastEgress(
 	case policy.ReasonUnclassified.String():
 		return api.EgressAllowLastResult{}, fmt.Errorf(
 			"%w: the last denied flow is unclassified and has no verified name; add an exact IP rule explicitly",
+			errPolicyDeny,
+		)
+	case flows.ReasonCredentialHTTPS,
+		flows.ReasonCredentialECH,
+		flows.ReasonCredentialUnbound,
+		flows.ReasonCredentialTLS:
+		return api.EgressAllowLastResult{}, fmt.Errorf(
+			"%w: the last denial is a credential safety failure; fix the credential or request instead of adding an egress rule",
 			errPolicyDeny,
 		)
 	}
