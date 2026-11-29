@@ -26,9 +26,11 @@ func (s *suite) configureHostTrust() error {
 	if err == nil && (!info.Mode().IsRegular() || info.Size() != 0) {
 		err = errors.New("fixture root must be an empty regular file")
 	}
+
 	if err == nil {
 		_, err = file.Write(s.testNetwork.CAPEM)
 	}
+
 	if err := errors.Join(err, file.Close()); err != nil {
 		return fmt.Errorf("install fixture root: %w", err)
 	}

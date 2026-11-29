@@ -114,6 +114,7 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	defer cancel()
 
 	connectionCtx, cancelConnection := context.WithCancel(context.WithoutCancel(ctx))
+
 	stopTimeout := context.AfterFunc(openCtx, cancelConnection)
 	defer stopTimeout()
 
@@ -126,14 +127,19 @@ func Open(ctx context.Context, opts Options) (*Store, error) {
 	session, key, err := openEncryptedSession(openCtx, connection)
 	if err != nil {
 		cancelConnection()
+
 		_ = connection.Close()
+
 		return nil, err
 	}
 
 	if !stopTimeout() || openCtx.Err() != nil {
 		cancelConnection()
+
 		_ = connection.Close()
+
 		clear(key)
+
 		return nil, contextOrFailure(openCtx, failureTimeout)
 	}
 
@@ -354,6 +360,7 @@ func (store *Store) Close() error {
 	}
 
 	store.closed = true
+
 	clear(store.key)
 	defer store.cancelConnection()
 

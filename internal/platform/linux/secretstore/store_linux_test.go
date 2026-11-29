@@ -197,8 +197,10 @@ func TestStoreRealGnomeKeyring(t *testing.T) {
 		[]dbus.ObjectPath{collection},
 	)
 
-	var locked []dbus.ObjectPath
-	var prompt dbus.ObjectPath
+	var (
+		locked []dbus.ObjectPath
+		prompt dbus.ObjectPath
+	)
 	if err := call.Store(&locked, &prompt); err != nil {
 		t.Fatal(err)
 	}
