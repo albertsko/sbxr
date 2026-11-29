@@ -8,6 +8,25 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+// NewHostConfig returns the safe initial configuration for a new host VM.
+func NewHostConfig() HostConfig {
+	return HostConfig{
+		Version:         CurrentVersion,
+		CPUs:            nil,
+		Memory:          nil,
+		Disk:            nil,
+		IdleTimeout:     nil,
+		Shares:          nil,
+		RegistryMirrors: nil,
+		Presets:         []PresetName{"registries"},
+		Egress:          nil,
+		Ports:           nil,
+		Credentials:     nil,
+		CAKeyStore:      nil,
+		CATrust:         nil,
+	}
+}
+
 // NewGlobalDocument creates a validated global config document for path.
 func NewGlobalDocument(path string, value GlobalConfig) (*Document[GlobalConfig], error) {
 	return newDocument(path, value, ParseGlobal, GlobalKind)

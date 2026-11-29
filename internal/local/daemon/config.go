@@ -228,7 +228,7 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		defaultHost := hostName
 		global, err = config.NewGlobalDocument(
 			filepath.Join(daemon.dirs.Config, "config.yaml"),
-			config.GlobalConfig{Version: config.CurrentVersion, DefaultHost: &defaultHost, Defaults: nil},
+			config.GlobalConfig{Version: config.CurrentVersion, DefaultHost: &defaultHost, Defaults: nil, DNS: nil},
 		)
 		globalCreated = true
 	}
@@ -334,21 +334,7 @@ func loadOrCreateHostDocument(
 		return nil, false, fmt.Errorf("load preexisting host VM config: %w", err)
 	}
 
-	hostDocument, err = config.NewHostDocument(hostPath, config.HostConfig{
-		Version:         config.CurrentVersion,
-		CPUs:            nil,
-		Memory:          nil,
-		Disk:            nil,
-		IdleTimeout:     nil,
-		Shares:          nil,
-		RegistryMirrors: nil,
-		Presets:         nil,
-		Egress:          nil,
-		Ports:           nil,
-		Credentials:     nil,
-		CAKeyStore:      nil,
-		CATrust:         nil,
-	})
+	hostDocument, err = config.NewHostDocument(hostPath, config.NewHostConfig())
 	if err != nil {
 		return nil, false, fmt.Errorf("create host VM config document: %w", err)
 	}

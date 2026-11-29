@@ -129,6 +129,7 @@ func initializeConfig(ctx context.Context, configDir string) error {
 		Version:     config.CurrentVersion,
 		DefaultHost: nil,
 		Defaults:    nil,
+		DNS:         nil,
 	})
 	if err != nil {
 		return configError("create initial global config", err)

@@ -258,7 +258,7 @@ func (d *integrationDaemon) handleHostCreate(writer *jsonrpc.Writer, request jso
 
 	document, err := config.NewHostDocument(
 		filepath.Join(d.dirs.Config, "hosts", params.Name+".yaml"),
-		config.HostConfig{Version: config.CurrentVersion},
+		config.NewHostConfig(),
 	)
 	if err != nil {
 		d.writeRPCError(writer, request.ID, api.ErrorCodeConfigInvalid, err.Error())
