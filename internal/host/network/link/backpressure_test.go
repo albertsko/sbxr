@@ -1,9 +1,13 @@
 package link
 
 import (
+	"bytes"
+	"context"
 	"encoding/binary"
+	"net"
 	"os"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -27,7 +31,20 @@ func TestEndpointReturnsBackpressureWhenQueueFills(t *testing.T) {
 	}
 
 	host := os.NewFile(uintptr(descriptors[0]), "backpressure-host")
-	peer := os.NewFile(uintptr(descriptors[1]), "backpressure-peer")
+	peerFile := os.NewFile(uintptr(descriptors[1]), "backpressure-peer")
+
+	peerConnection, err := net.FileConn(peerFile)
+	_ = peerFile.Close()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	peer, ok := peerConnection.(*net.UnixConn)
+	if !ok {
+		_ = peerConnection.Close()
+		t.Fatalf("peer connection type = %T, want *net.UnixConn", peerConnection)
+	}
 
 	t.Cleanup(func() {
 		_ = peer.Close()
@@ -37,33 +54,15 @@ func TestEndpointReturnsBackpressureWhenQueueFills(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	endpoint.raw.mu.RLock()
-
-	if err := endpoint.raw.attachment.conn.SetWriteBuffer(1024); err != nil {
-		endpoint.raw.mu.RUnlock()
-		t.Fatal(err)
-	}
-
-	endpoint.raw.mu.RUnlock()
-
 	if err := endpoint.SetState(StateActive); err != nil {
 		t.Fatal(err)
 	}
 
 	frame := maximumIPv4Frame()
+	backpressure := false
 
 	for range 10_000 {
-		packetOptions := gvstack.PacketBufferOptions{}
-		packetOptions.Payload = buffer.MakeWithData(frame)
-		packet := gvstack.NewPacketBuffer(packetOptions)
-
-		var packets gvstack.PacketBufferList
-		packets.PushBack(packet)
-
-		_, writeErr := endpoint.raw.WritePackets(packets)
-
-		packet.DecRef()
-
+		writeErr := writeTestFrame(endpoint.raw, frame)
 		if writeErr == nil {
 			continue
 		}
@@ -76,10 +75,81 @@ func TestEndpointReturnsBackpressureWhenQueueFills(t *testing.T) {
 			t.Fatal("queue-full drop was not counted")
 		}
 
-		return
+		backpressure = true
+
+		break
 	}
 
-	t.Fatal("outbound queue did not apply backpressure")
+	if !backpressure {
+		t.Fatal("outbound queue did not apply backpressure")
+	}
+
+	sentinel := append([]byte(nil), frame...)
+	sentinel[len(sentinel)-1] = 1
+
+	received := make(chan error, 1)
+	go func() {
+		buf := make([]byte, MaxFrameSize)
+		for {
+			n, readErr := peer.Read(buf)
+			if readErr != nil {
+				received <- readErr
+				return
+			}
+
+			if bytes.Equal(buf[:n], sentinel) {
+				received <- nil
+				return
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		writeErr := writeTestFrame(endpoint.raw, sentinel)
+		if writeErr == nil {
+			break
+		}
+
+		if _, ok := writeErr.(*tcpip.ErrNoBufferSpace); !ok {
+			t.Fatalf("WritePackets() recovery error = %s, want no buffer space", writeErr)
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatal("outbound queue did not recover from socket backpressure")
+		case <-ticker.C:
+		}
+	}
+
+	select {
+	case err := <-received:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("sentinel frame was not delivered after socket backpressure")
+	}
+}
+
+func writeTestFrame(endpoint *rawEndpoint, frame []byte) tcpip.Error {
+	packetOptions := gvstack.PacketBufferOptions{}
+	packetOptions.Payload = buffer.MakeWithData(frame)
+
+	packet := gvstack.NewPacketBuffer(packetOptions)
+	defer packet.DecRef()
+
+	var packets gvstack.PacketBufferList
+	packets.PushBack(packet)
+
+	_, err := endpoint.WritePackets(packets)
+
+	return err
 }
 
 func maximumIPv4Frame() []byte {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/buffer"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -17,7 +18,10 @@ import (
 	gvstack "gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
-const defaultQueueDepth = 128
+const (
+	defaultQueueDepth  = 128
+	writeRetryInterval = time.Millisecond
+)
 
 var (
 	// GuestMAC is the C2 guest Ethernet address.
@@ -514,24 +518,52 @@ func (e *rawEndpoint) writeLoop(a *attachment) {
 				continue
 			}
 
-			n, err := a.conn.Write(frame)
-			if err != nil {
-				if stopped(a.stop) {
-					return
-				}
-
-				e.stats.outbound.io.Add(1)
-
+			if !e.writeFrame(a, frame) {
 				return
 			}
+		}
+	}
+}
 
+func (e *rawEndpoint) writeFrame(a *attachment, frame []byte) bool {
+	var retry *time.Ticker
+	defer func() {
+		if retry != nil {
+			retry.Stop()
+		}
+	}()
+
+	for {
+		n, err := a.conn.Write(frame)
+		if err == nil {
 			if n != len(frame) {
 				e.stats.outbound.io.Add(1)
-				continue
+				return false
 			}
 
 			e.stats.sentFrames.Add(1)
 			e.stats.sentBytes.Add(uint64(len(frame)))
+
+			return true
+		}
+
+		if stopped(a.stop) {
+			return false
+		}
+
+		if !errors.Is(err, unix.ENOBUFS) {
+			e.stats.outbound.io.Add(1)
+			return false
+		}
+
+		if retry == nil {
+			retry = time.NewTicker(writeRetryInterval)
+		}
+
+		select {
+		case <-a.stop:
+			return false
+		case <-retry.C:
 		}
 	}
 }
