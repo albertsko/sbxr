@@ -242,7 +242,7 @@ func testInvalidConfigKeepsPolicy(t *testing.T) {
 
 	for {
 		status = e2eSuite.cli(t, "host", "status", host, "--json")
-		if strings.Contains(strings.ToLower(status.stdout), "invalid") {
+		if strings.Contains(status.stdout, `"config_status":"rejected"`) {
 			break
 		}
 
