@@ -50,7 +50,11 @@ func runBuildTrustGate(t *testing.T) {
 
 	writeCredentialSource(t, credentialPath, secret)
 	addCredential(t, host, credentialPath, "0")
+	egressRule(t, "allow", host, passthroughName)
+	egressRule(t, "allow", host, liveName)
 	t.Cleanup(func() {
+		egressRuleCleanup(t, "remove", host, liveName)
+		egressRuleCleanup(t, "remove", host, passthroughName)
 		removeCredentialCleanup(t, host)
 		e2eSuite.testNetwork.ExpectHTTPSCredential("", "")
 	})
