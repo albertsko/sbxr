@@ -480,7 +480,17 @@ func testBuildKitCASecret(t *testing.T) {
 func testCompose(t *testing.T) {
 	t.Helper()
 
-	projectDirectory := t.TempDir()
+	// Bake grants file reads beneath Docker's working directory, not beneath --file.
+	projectDirectory, err := os.MkdirTemp(e2eSuite.repoRoot, ".sbxr-compose-") //nolint:usetesting // t.TempDir is outside the Bake working directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.RemoveAll(projectDirectory); err != nil {
+			t.Error(err)
+		}
+	})
 
 	buildDirectory := filepath.Join(projectDirectory, "build")
 	if err := os.Mkdir(buildDirectory, 0o700); err != nil {
