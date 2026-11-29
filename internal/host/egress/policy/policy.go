@@ -147,7 +147,7 @@ func (p *Policy) Flow(flow Flow) Decision {
 	case ProtoUDP:
 		return p.udpFlow(dst.Addr(), names, unclassified)
 	default:
-		if rule, ok := firstAddrMatch(p.deny, dst.Addr()); ok {
+		if rule, ok := firstFlowMatch(p.deny, dst.Addr(), names, true); ok {
 			return p.decision(VerdictDeny, ReasonDenyRule, rule.String())
 		}
 
@@ -176,7 +176,7 @@ func (p *Policy) tcpFlow(addr netip.Addr, names []string, unclassified bool) Dec
 }
 
 func (p *Policy) udpFlow(addr netip.Addr, names []string, unclassified bool) Decision {
-	if rule, ok := firstAddrMatch(p.deny, addr); ok {
+	if rule, ok := firstFlowMatch(p.deny, addr, names, true); ok {
 		return p.decision(VerdictDeny, ReasonDenyRule, rule.String())
 	}
 

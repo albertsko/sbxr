@@ -43,9 +43,11 @@ func TestFlowPrecedenceMatrix(t *testing.T) {
 		{name: "domain deny blocks an ambiguous allow", proto: ProtoTCP, dst: testAddrPort, names: []string{testGoodName, testBlockedName}, allow: []string{testGoodName}, deny: []string{testBlockedName}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testBlockedName},
 		{name: "different names with allow verdict agree", proto: ProtoTCP, dst: testAddrPort, names: []string{"a.example", testBName}, allow: []string{testBName, "a.example"}, want: VerdictAllow, wantReason: ReasonAllowRule, wantRule: testBName},
 
-		// E3: UDP ignores domain rules and requires an IP allow.
+		// E3: UDP domain allows never authorize, but every matching deny still wins.
 		{name: "UDP IP deny beats IP allow", proto: ProtoUDP, dst: testAddrPort, names: []string{testGoodName}, allow: []string{testIPv4}, deny: []string{testIPv4Prefix}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testIPv4Prefix},
-		{name: "UDP IP allow ignores domain deny", proto: ProtoUDP, dst: testAddrPort, names: []string{testBlockedName}, allow: []string{testIPv4}, deny: []string{testBlockedName}, want: VerdictAllow, wantReason: ReasonAllowRule, wantRule: testIPv4},
+		{name: "UDP exact domain deny beats CIDR allow", proto: ProtoUDP, dst: testAddrPort, names: []string{testBlockedName}, allow: []string{testIPv4Prefix}, deny: []string{testBlockedName}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testBlockedName},
+		{name: "UDP wildcard domain deny beats CIDR allow", proto: ProtoUDP, dst: testAddrPort, names: []string{"deep.blocked.example"}, allow: []string{testIPv4Prefix}, deny: []string{"*.blocked.example"}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: "*.blocked.example"},
+		{name: "UDP denied name among bindings beats CIDR allow", proto: ProtoUDP, dst: testAddrPort, names: []string{testGoodName, testBlockedName}, allow: []string{testIPv4Prefix}, deny: []string{testBlockedName}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testBlockedName},
 		{name: "UDP domain allow alone suggests TCP", proto: ProtoUDP, dst: testAddrPort, names: []string{testGoodName}, allow: []string{testGoodName}, want: VerdictDeny, wantReason: ReasonUDPDomainOnly},
 		{name: "UDP ambiguous names remain unclassified", proto: ProtoUDP, dst: testAddrPort, names: []string{testGoodName, testOtherName}, allow: []string{testGoodName}, want: VerdictDeny, wantReason: ReasonUnclassified},
 		{name: "UDP without a name is unclassified", proto: ProtoUDP, dst: testAddrPort, want: VerdictDeny, wantReason: ReasonUnclassified},
@@ -54,6 +56,7 @@ func TestFlowPrecedenceMatrix(t *testing.T) {
 		// Address normalization closes IPv4-mapped IPv6 bypasses.
 		{name: "mapped destination matches IPv4 deny", proto: ProtoTCP, dst: "[::ffff:192.0.2.1]:443", names: []string{testGoodName}, allow: []string{testGoodName}, deny: []string{testIPv4Prefix}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testIPv4Prefix},
 		{name: "unknown protocol honors IP deny", proto: Proto(200), dst: testAddrPort, deny: []string{testIPv4}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testIPv4},
+		{name: "unknown protocol honors domain deny", proto: Proto(200), dst: testAddrPort, names: []string{testBlockedName}, allow: []string{testIPv4Prefix}, deny: []string{testBlockedName}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testBlockedName},
 		{name: "unknown protocol cannot use IP allow", proto: Proto(200), dst: testAddrPort, allow: []string{testIPv4}, want: VerdictDeny, wantReason: ReasonUnclassified},
 	}
 
@@ -200,6 +203,8 @@ func TestCompileRejectsInvalidRule(t *testing.T) {
 func FuzzFlowDecision(f *testing.F) {
 	f.Add(testGoodName, testBlockedName, testGoodName, testIPv4, uint8(ProtoTCP), false)
 	f.Add(testIPv4Prefix, testIPv4, "", "::ffff:192.0.2.1", uint8(ProtoUDP), false)
+	f.Add(testIPv4Prefix, testBlockedName, testBlockedName, testIPv4, uint8(ProtoUDP), false)
+	f.Add(testIPv4Prefix, testBlockedName, testBlockedName, testIPv4, uint8(200), false)
 	f.Add("", testIPv4Prefix, testInvalidName, testIPv4, uint8(ProtoTCP), true)
 
 	f.Fuzz(func(t *testing.T, allowText, denyText, name, addrText string, protoValue uint8, fixed bool) {
@@ -260,12 +265,12 @@ func FuzzFlowDecision(f *testing.F) {
 
 		denyMatches := denyText != "" && denyRule.matchesAddr(addr)
 
-		if Proto(protoValue) == ProtoTCP && name != "" {
+		if denyText != "" && name != "" {
 			normalized, normalizeErr := NormalizeName(name)
 			denyMatches = denyMatches || normalizeErr == nil && denyRule.matchesName(normalized)
 		}
 
-		if denyMatches && (Proto(protoValue) == ProtoTCP || Proto(protoValue) == ProtoUDP || denyRule.matchesAddr(addr)) {
+		if denyMatches {
 			if decision.Verdict != VerdictDeny || decision.Reason != ReasonDenyRule {
 				t.Fatalf("matching deny rule %q lost: %+v", denyRule.String(), decision)
 			}
