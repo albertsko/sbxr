@@ -24,7 +24,6 @@ import (
 const (
 	busyboxRepository   = "library/busybox"
 	helloRepository     = "testcontainers/helloworld"
-	ryukRepository      = "testcontainers/ryuk"
 	disallowedHostPort  = 19080
 	publishedPortTarget = "8080/tcp"
 )
@@ -786,10 +785,15 @@ COPY --from=trust-check /proof /sbxr-build-proof
 		t.Fatalf("Testcontainers trust report = %+v", report)
 	}
 
-	result = e2eSuite.docker(t, e2eSuite.primaryHost, "ps", "--format", "{{.Image}}")
-
-	ryukImage := strings.TrimPrefix(e2eSuite.images[ryukRepository], "docker.io/")
-	if !strings.Contains(result.stdout, ryukImage) {
+	result = e2eSuite.docker(
+		t,
+		e2eSuite.primaryHost,
+		"ps",
+		"--filter",
+		"label=org.testcontainers.ryuk=true",
+		"--quiet",
+	)
+	if strings.TrimSpace(result.stdout) == "" {
 		t.Fatalf("Testcontainers Ryuk is not running: %s", result.stdout)
 	}
 
