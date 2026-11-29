@@ -15,3 +15,12 @@ func (c *Client) ShellScopes(ctx context.Context) (uint32, error) {
 
 	return result.Populated, nil
 }
+
+// UnitActivity reports transient, changed and reload-pending guest units.
+func (c *Client) UnitActivity(ctx context.Context) (guestapi.UnitActivity, error) {
+	var result guestapi.UnitActivity
+
+	err := c.call(ctx, guestapi.MethodUnitActivity, struct{}{}, &result)
+
+	return result, err
+}

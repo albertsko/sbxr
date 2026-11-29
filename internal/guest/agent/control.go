@@ -54,6 +54,17 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 	}
 
 	switch request.Method {
+	case guestapi.MethodUnitActivity:
+		if err := decodeParams(request.Params, &struct{}{}); err != nil {
+			return errorResponse(request.ID, errorInvalidRequest, err.Error())
+		}
+
+		units := s.units.latest.Load()
+		if units == nil {
+			return errorResponse(request.ID, errorInternal, "guest unit observation unavailable")
+		}
+
+		return resultResponse(request.ID, *units)
 	case guestapi.MethodShellScopes:
 		if err := decodeParams(request.Params, &struct{}{}); err != nil {
 			return errorResponse(request.ID, errorInvalidRequest, err.Error())

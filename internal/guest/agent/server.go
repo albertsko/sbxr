@@ -56,6 +56,7 @@ func DefaultConfig() Config {
 
 // Server serves control calls and shell streams.
 type Server struct {
+	units        unitWatcher
 	controlKey   atomic.Pointer[[sha256.Size]byte]
 	config       Config
 	logger       *slog.Logger
@@ -113,6 +114,7 @@ func New(config Config) *Server {
 	}
 
 	return &Server{
+		units:         unitWatcher{},
 		controlKey:    atomic.Pointer[[sha256.Size]byte]{},
 		config:        config,
 		logger:        config.Logger,
@@ -131,6 +133,18 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	defer stopClose()
 	defer func() { _ = listener.Close() }()
 	defer s.dockerClient.CloseIdleConnections()
+
+	if listener.Addr().Network() == "vsock" {
+		watchCtx, cancel := context.WithCancel(ctx)
+
+		var watchers sync.WaitGroup
+		watchers.Go(func() { s.watchUnits(watchCtx) })
+
+		defer func() {
+			cancel()
+			watchers.Wait()
+		}()
+	}
 
 	slots := make(chan struct{}, s.config.MaxConnections)
 
