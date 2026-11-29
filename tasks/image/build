@@ -129,6 +129,21 @@ output_dir() {
 	printf '%s/sbxr/deps/image/%s/linux-%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}" "$(input_key "$target_arch")" "$target_arch"
 }
 
+# Each input change adds a cache entry of about 1.4 GiB. Keep the newest entries, and keep any
+# entry used in the last two hours, because a running VM test (at most 80 minutes) may still read it.
+prune_cache() {
+	local root="$1" current="$2" entry
+	local -i kept=0
+	while IFS= read -r entry; do
+		[[ -n "$entry" && "$entry" != "$current" ]] || continue
+		if ((kept < 4)) || [[ -n "$(find "$entry" -maxdepth 0 -mmin -120)" ]]; then
+			kept+=1
+			continue
+		fi
+		rm -rf -- "$entry"
+	done < <(find "$root" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -exec ls -dt {} + 2>/dev/null)
+}
+
 guest_stage=""
 temp_builder=""
 cleanup() {
@@ -165,12 +180,23 @@ elif [[ "$no_cache" == true ]]; then
 	docker buildx create --name "$builder" --driver docker-container \
 		--driver-opt "image=$BUILDKIT_IMAGE" >/dev/null
 else
-	builder=sbxr-image
+	# The shared builder bounds its cache so repeated builds cannot fill the Docker host's disk.
+	# Change the name suffix when the BuildKit configuration changes, so the builder is recreated.
+	builder=sbxr-image-gc1
 	builder_info="$(docker buildx inspect "$builder" 2>/dev/null || true)"
 	if [[ "$builder_info" != *"image=\"$BUILDKIT_IMAGE\""* ]]; then
 		docker buildx rm --force "$builder" >/dev/null 2>&1 || true
+		buildkitd_config="$(mktemp "${TMPDIR:-/tmp}/sbxr-buildkitd.XXXXXX")"
+		cat >"$buildkitd_config" <<-'EOF'
+			[worker.oci]
+			  gc = true
+			  reservedSpace = "10GB"
+			  maxUsedSpace = "40GB"
+			  minFreeSpace = "15GB"
+		EOF
 		docker buildx create --name "$builder" --driver docker-container \
-			--driver-opt "image=$BUILDKIT_IMAGE" >/dev/null
+			--driver-opt "image=$BUILDKIT_IMAGE" --buildkitd-config "$buildkitd_config" >/dev/null
+		rm -f "$buildkitd_config"
 	fi
 fi
 
@@ -250,6 +276,7 @@ for target_arch in "${arches[@]}"; do
 
 	if [[ "$no_cache" == false && -z "$out" && -f "$dest/SHA256SUMS" ]]; then
 		if (cd "$dest" && sha256sum --check --quiet SHA256SUMS); then
+			touch "$(dirname "$dest")"
 			printf 'image: %s: cached\n' "$target_arch" >&2
 			printf '%s\n' "$dest"
 			continue
@@ -265,5 +292,7 @@ for target_arch in "${arches[@]}"; do
 	mv "$work/out" "$dest"
 	rm -rf "$work"
 	work=""
+	touch "$parent"
+	prune_cache "$(dirname "$parent")" "$parent"
 	printf '%s\n' "$dest"
 done
