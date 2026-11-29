@@ -23,11 +23,12 @@ type binding struct {
 }
 
 type bindingStore struct {
-	mu       sync.Mutex
-	clock    func() time.Time
-	max      int
-	sequence uint64
-	entries  map[bindingKey]binding
+	mu         sync.Mutex
+	clock      func() time.Time
+	max        int
+	sequence   uint64
+	generation Generation
+	entries    map[bindingKey]binding
 }
 
 func newBindingStore(clock func() time.Time, maxEntries int) *bindingStore {
@@ -41,9 +42,18 @@ func newBindingStore(clock func() time.Time, maxEntries int) *bindingStore {
 }
 
 func (s *bindingStore) add(names []string, addresses []netip.Addr, ttl time.Duration) {
+	s.addForGeneration(0, names, addresses, ttl)
+}
+
+func (s *bindingStore) addForGeneration(
+	generation Generation,
+	names []string,
+	addresses []netip.Addr,
+	ttl time.Duration,
+) bool {
 	ttl = min(ttl, maxBindingTTL)
 	if ttl <= 0 {
-		return
+		return s.ensureGeneration(generation)
 	}
 
 	now := s.clock()
@@ -51,6 +61,10 @@ func (s *bindingStore) add(names []string, addresses []netip.Addr, ttl time.Dura
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if !s.ensureGenerationLocked(generation) {
+		return false
+	}
 
 	s.removeExpiredLocked(now)
 
@@ -65,6 +79,8 @@ func (s *bindingStore) add(names []string, addresses []netip.Addr, ttl time.Dura
 			}
 		}
 	}
+
+	return true
 }
 
 func (s *bindingStore) namesFor(addr netip.Addr) []string {
@@ -117,6 +133,39 @@ func (s *bindingStore) flush() {
 	defer s.mu.Unlock()
 
 	clear(s.entries)
+}
+
+func (s *bindingStore) ensureGeneration(generation Generation) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.ensureGenerationLocked(generation)
+}
+
+func (s *bindingStore) ensureGenerationLocked(generation Generation) bool {
+	if generation == 0 {
+		return s.generation == 0
+	}
+
+	if generation < s.generation {
+		return false
+	}
+
+	if generation == s.generation {
+		return true
+	}
+
+	clear(s.entries)
+	s.generation = generation
+
+	return true
+}
+
+func (s *bindingStore) currentGeneration() Generation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.generation
 }
 
 func (s *bindingStore) removeExpiredLocked(now time.Time) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,23 +30,24 @@ var (
 
 // Options configures a Resolver.
 type Options struct {
-	Host       string
-	DecideName func(name string) (allow bool, reason, rule string)
-	DecideAddr func(addr netip.Addr) (allow bool, reason, rule string)
-	Upstreams  func(ctx context.Context, name string) ([]netip.AddrPort, error)
-	OnRefused  func(name string, qtype uint16, reason, rule string)
-	Clock      func() time.Time
-	Logger     *slog.Logger
+	Host            string
+	DecideName      func(name string) (allow bool, reason, rule string)
+	DecideAddr      func(addr netip.Addr) (allow bool, reason, rule string)
+	Upstreams       func(ctx context.Context, name string) ([]netip.AddrPort, error)
+	SelectUpstreams func(ctx context.Context, name string) (Selection, error)
+	OnRefused       func(name string, qtype uint16, reason, rule string)
+	Clock           func() time.Time
+	Logger          *slog.Logger
 }
 
 // Resolver forwards DNS queries and records the answers it served.
 type Resolver struct {
-	decideName func(name string) (allow bool, reason, rule string)
-	decideAddr func(addr netip.Addr) (allow bool, reason, rule string)
-	upstreams  func(ctx context.Context, name string) ([]netip.AddrPort, error)
-	onRefused  func(name string, qtype uint16, reason, rule string)
-	adapter    wireAdapter
-	bindings   *bindingStore
+	decideName      func(name string) (allow bool, reason, rule string)
+	decideAddr      func(addr netip.Addr) (allow bool, reason, rule string)
+	selectUpstreams func(ctx context.Context, name string) (Selection, error)
+	onRefused       func(name string, qtype uint16, reason, rule string)
+	adapter         wireAdapter
+	bindings        *bindingStore
 }
 
 // New returns a resolver for one host VM.
@@ -62,8 +64,12 @@ func New(opts Options) (*Resolver, error) {
 		return nil, errors.New("resolver address decision function is nil")
 	}
 
-	if opts.Upstreams == nil {
-		return nil, errors.New("resolver upstream function is nil")
+	if opts.Upstreams == nil && opts.SelectUpstreams == nil {
+		return nil, errors.New("resolver upstream selector is nil")
+	}
+
+	if opts.Upstreams != nil && opts.SelectUpstreams != nil {
+		return nil, errors.New("resolver has both legacy and generation-aware upstream selectors")
 	}
 
 	clock := opts.Clock
@@ -76,13 +82,21 @@ func New(opts Options) (*Resolver, error) {
 		onRefused = func(string, uint16, string, string) {}
 	}
 
+	selectUpstreams := opts.SelectUpstreams
+	if selectUpstreams == nil {
+		selectUpstreams = func(ctx context.Context, name string) (Selection, error) {
+			servers, err := opts.Upstreams(ctx, name)
+			return Selection{Servers: servers, Generation: 0}, err
+		}
+	}
+
 	return &Resolver{
-		decideName: opts.DecideName,
-		decideAddr: opts.DecideAddr,
-		upstreams:  opts.Upstreams,
-		onRefused:  onRefused,
-		adapter:    newWireAdapter(),
-		bindings:   newBindingStore(clock, maxBindingEntries),
+		decideName:      opts.DecideName,
+		decideAddr:      opts.DecideAddr,
+		selectUpstreams: selectUpstreams,
+		onRefused:       onRefused,
+		adapter:         newWireAdapter(),
+		bindings:        newBindingStore(clock, maxBindingEntries),
 	}, nil
 }
 
@@ -108,16 +122,22 @@ func (r *Resolver) Resolve(ctx context.Context, query stack.DNSQuery) ([]byte, e
 	queryCtx, cancel := context.WithTimeout(ctx, defaultQueryTimeout)
 	defer cancel()
 
-	upstreams, err := r.upstreams(queryCtx, name)
+	selection, err := r.selectUpstreams(queryCtx, name)
 	if err != nil {
 		return nil, fmt.Errorf("select DNS upstreams for %s: %w", name, err)
 	}
 
-	if len(upstreams) == 0 {
+	selection.Servers = slices.Clone(selection.Servers)
+
+	if len(selection.Servers) == 0 {
 		return nil, ErrNoUpstreams
 	}
 
-	response, err := r.exchange(queryCtx, request, upstreams)
+	if !r.bindings.ensureGeneration(selection.Generation) {
+		return nil, ErrGenerationChanged
+	}
+
+	response, err := r.exchange(queryCtx, request, selection.Servers)
 	if err != nil {
 		return nil, err
 	}
@@ -149,8 +169,24 @@ func (r *Resolver) Resolve(ctx context.Context, query stack.DNSQuery) ([]byte, e
 		return nil, fmt.Errorf("%w: unpack packed response: %w", ErrInvalidResponse, err)
 	}
 
-	if len(result.addresses) != 0 {
-		r.bindings.add(result.names, result.addresses, result.ttl)
+	current, err := r.selectUpstreams(queryCtx, name)
+	if err != nil {
+		return nil, fmt.Errorf("recheck DNS upstreams for %s: %w", name, err)
+	}
+
+	if current.Generation != selection.Generation {
+		r.bindings.ensureGeneration(current.Generation)
+
+		return nil, ErrGenerationChanged
+	}
+
+	if !r.bindings.addForGeneration(
+		selection.Generation,
+		result.names,
+		result.addresses,
+		result.ttl,
+	) {
+		return nil, ErrGenerationChanged
 	}
 
 	return wire, nil
@@ -220,6 +256,18 @@ func (r *Resolver) Bound(name string, addr netip.Addr) bool {
 // Flush removes every DNS binding.
 func (r *Resolver) Flush() {
 	r.bindings.flush()
+}
+
+// Refresh advances the effective resolver generation and flushes old bindings.
+//
+// Refresh returns false for a stale generation.
+func (r *Resolver) Refresh(generation Generation) bool {
+	return r.bindings.ensureGeneration(generation)
+}
+
+// Generation returns the latest resolver generation observed by this resolver.
+func (r *Resolver) Generation() Generation {
+	return r.bindings.currentGeneration()
 }
 
 func validateRequest(request *dns.Msg) error {

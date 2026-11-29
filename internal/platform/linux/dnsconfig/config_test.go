@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const privateDomain = "private.test"
+
 func TestParseResolvConf(t *testing.T) {
 	t.Parallel()
 
@@ -152,6 +154,58 @@ func TestWatchPathDetectsAtomicTargetReplacement(t *testing.T) {
 	}
 }
 
+func TestWatchPathReportsFailureAndRecovery(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.conf")
+	path := filepath.Join(dir, "resolv.conf")
+
+	writeFile(t, target, "nameserver 192.0.2.57\n")
+
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	changed := make(chan struct{}, 2)
+	watchDone := make(chan error, 1)
+	ready := make(chan struct{})
+
+	go func() {
+		watchDone <- watchPathReady(
+			ctx,
+			path,
+			filepath.Join(dir, "missing"),
+			func() { changed <- struct{}{} },
+			ready,
+		)
+	}()
+
+	<-ready
+
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+
+	waitForWatchChange(t, changed, watchDone, "read failure")
+
+	writeFile(t, target, "nameserver 192.0.2.58\n")
+
+	waitForWatchChange(t, changed, watchDone, "read recovery")
+
+	cancel()
+
+	select {
+	case err := <-watchDone:
+		if err != nil {
+			t.Fatalf("watch returned an error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for watch shutdown")
+	}
+}
+
 func TestServersForUsesLongestScopeWithoutDefaultLeak(t *testing.T) {
 	t.Parallel()
 
@@ -161,7 +215,7 @@ func TestServersForUsesLongestScopeWithoutDefaultLeak(t *testing.T) {
 		Default: []netip.AddrPort{defaultServer},
 		Scoped: []Scope{
 			{
-				Domains: []string{"private.test"},
+				Domains: []string{privateDomain},
 				Servers: []netip.AddrPort{privateServer},
 			},
 			{
@@ -202,10 +256,58 @@ func TestParseRejectsInvalidNameserver(t *testing.T) {
 	}
 }
 
+func TestConfigsEqualIncludesScopedResolvers(t *testing.T) {
+	t.Parallel()
+
+	defaultServer := netip.MustParseAddrPort("192.0.2.1:53")
+	scopedServer := netip.MustParseAddrPort("192.0.2.2:53")
+	left := Config{
+		Default: []netip.AddrPort{defaultServer},
+		Scoped: []Scope{{
+			Domains: []string{privateDomain},
+			Servers: []netip.AddrPort{scopedServer},
+		}},
+	}
+	right := Config{
+		Default: []netip.AddrPort{defaultServer},
+		Scoped: []Scope{{
+			Domains: []string{privateDomain},
+			Servers: []netip.AddrPort{scopedServer},
+		}},
+	}
+
+	if !configsEqual(left, right) {
+		t.Fatal("identical scoped configurations compare unequal")
+	}
+
+	right.Scoped[0].Servers[0] = netip.MustParseAddrPort("192.0.2.3:53")
+
+	if configsEqual(left, right) {
+		t.Fatal("scoped server change compares equal")
+	}
+}
+
 func writeFile(t *testing.T, path, contents string) {
 	t.Helper()
 
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func waitForWatchChange(
+	t *testing.T,
+	changed <-chan struct{},
+	watchDone <-chan error,
+	transition string,
+) {
+	t.Helper()
+
+	select {
+	case <-changed:
+	case err := <-watchDone:
+		t.Fatalf("watch ended before %s notification: %v", transition, err)
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s notification", transition)
 	}
 }

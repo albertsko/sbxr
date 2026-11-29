@@ -63,6 +63,37 @@ func TestServersForUsesLongestScopedResolver(t *testing.T) {
 	}
 }
 
+func TestConfigsEqualIncludesScopedResolvers(t *testing.T) {
+	t.Parallel()
+
+	defaultServer := netip.MustParseAddrPort("192.0.2.1:53")
+	scopedServer := netip.MustParseAddrPort("192.0.2.2:53")
+	left := Config{
+		Default: []netip.AddrPort{defaultServer},
+		Scoped: []Scope{{
+			Domains: []string{"private.test"},
+			Servers: []netip.AddrPort{scopedServer},
+		}},
+	}
+	right := Config{
+		Default: []netip.AddrPort{defaultServer},
+		Scoped: []Scope{{
+			Domains: []string{"private.test"},
+			Servers: []netip.AddrPort{scopedServer},
+		}},
+	}
+
+	if !configsEqual(left, right) {
+		t.Fatal("identical scoped configurations compare unequal")
+	}
+
+	right.Scoped[0].Domains[0] = "other.test"
+
+	if configsEqual(left, right) {
+		t.Fatal("scoped domain change compares equal")
+	}
+}
+
 func scutilDefaultServers(output []byte) ([]netip.AddrPort, error) {
 	type resolver struct {
 		domain  bool

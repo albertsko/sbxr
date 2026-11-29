@@ -47,7 +47,7 @@ func Read(ctx context.Context) (Config, error) {
 	return readDynamicStore()
 }
 
-// Watch calls onChange when SCDynamicStore DNS state changes.
+// Watch calls onChange when effective DNS state or read availability changes.
 func Watch(ctx context.Context, onChange func()) error {
 	if onChange == nil {
 		return errors.New("DNS configuration change callback is nil")
@@ -61,6 +61,8 @@ func Watch(ctx context.Context, onChange func()) error {
 	ticker := time.NewTicker(resolverPollInterval)
 	defer ticker.Stop()
 
+	available := true
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -68,7 +70,22 @@ func Watch(ctx context.Context, onChange func()) error {
 		case <-ticker.C:
 			current, err := Read(ctx)
 			if err != nil {
-				return err
+				if available {
+					available = false
+
+					onChange()
+				}
+
+				continue
+			}
+
+			if !available {
+				available = true
+				previous = current
+
+				onChange()
+
+				continue
 			}
 
 			if configsEqual(previous, current) {

@@ -513,6 +513,212 @@ func TestResolverNeverBindsTruncatedTCPResponse(t *testing.T) {
 	}
 }
 
+func TestResolverSwitchesEffectiveOverrideGeneration(t *testing.T) {
+	t.Parallel()
+
+	const name = "override-generation.test"
+
+	firstAddr := netip.MustParseAddr("192.0.2.52")
+	secondAddr := netip.MustParseAddr("192.0.2.53")
+
+	var firstQueries atomic.Int32
+
+	firstUpstream := startRealDNSServer(t, dns.HandlerFunc(func(
+		writer dns.ResponseWriter,
+		request *dns.Msg,
+	) {
+		firstQueries.Add(1)
+
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = []dns.RR{aRecord(name, firstAddr.String(), 60)}
+		_ = writer.WriteMsg(response)
+	}))
+
+	var secondQueries atomic.Int32
+
+	secondUpstream := startRealDNSServer(t, dns.HandlerFunc(func(
+		writer dns.ResponseWriter,
+		request *dns.Msg,
+	) {
+		secondQueries.Add(1)
+
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = []dns.RR{aRecord(name, secondAddr.String(), 60)}
+		_ = writer.WriteMsg(response)
+	}))
+
+	tracker := NewTracker()
+
+	_, _, err := tracker.Update(Configuration{
+		Default:     []netip.AddrPort{firstUpstream},
+		Scoped:      nil,
+		Override:    nil,
+		OverrideSet: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	opts := testOptions(firstUpstream)
+	opts.Upstreams = nil
+	opts.SelectUpstreams = func(context.Context, string) (Selection, error) {
+		return tracker.Select(name)
+	}
+	resolver := newTestResolver(t, opts)
+
+	firstResponse := resolveQuery(t, resolver, name, dns.TypeA)
+	assertAResponse(t, firstResponse, firstAddr)
+
+	generation, changed, err := tracker.Update(Configuration{
+		Default:     []netip.AddrPort{firstUpstream},
+		Scoped:      nil,
+		Override:    []netip.AddrPort{secondUpstream},
+		OverrideSet: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !changed {
+		t.Fatal("override update did not advance the resolver generation")
+	}
+
+	if !resolver.Refresh(generation) {
+		t.Fatalf("Refresh(%d) rejected a newer generation", generation)
+	}
+
+	if resolver.Bound(name, firstAddr) {
+		t.Error("old generation binding survived override refresh")
+	}
+
+	secondResponse := resolveQuery(t, resolver, name, dns.TypeA)
+	assertAResponse(t, secondResponse, secondAddr)
+
+	if firstQueries.Load() != 1 {
+		t.Errorf("first upstream queries = %d, want 1", firstQueries.Load())
+	}
+
+	if secondQueries.Load() != 1 {
+		t.Errorf("second upstream queries = %d, want 1", secondQueries.Load())
+	}
+
+	if !resolver.Bound(name, secondAddr) {
+		t.Error("new override generation address was not bound")
+	}
+}
+
+func TestResolverRejectsReplyFromOldGeneration(t *testing.T) {
+	t.Parallel()
+
+	queryStarted := make(chan struct{})
+	releaseReply := make(chan struct{})
+	upstream := startRealDNSServer(t, dns.HandlerFunc(func(
+		writer dns.ResponseWriter,
+		request *dns.Msg,
+	) {
+		select {
+		case <-queryStarted:
+		default:
+			close(queryStarted)
+		}
+
+		<-releaseReply
+
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = []dns.RR{
+			aRecord("generation.test", "192.0.2.51", 60),
+		}
+		_ = writer.WriteMsg(response) // A canceled test client needs no server-side retry.
+	}))
+
+	var generation atomic.Uint64
+	generation.Store(1)
+
+	opts := testOptions(upstream)
+	opts.Upstreams = nil
+	opts.SelectUpstreams = func(context.Context, string) (Selection, error) {
+		return Selection{
+			Servers:    []netip.AddrPort{upstream},
+			Generation: Generation(generation.Load()),
+		}, nil
+	}
+	resolver := newTestResolver(t, opts)
+	result := make(chan error, 1)
+	query := queryMessage(t, "generation.test", dns.TypeA)
+
+	go func() {
+		_, err := resolver.Resolve(t.Context(), stack.DNSQuery{
+			Transport: testTransportUDP,
+			Message:   query,
+		})
+		result <- err
+	}()
+
+	select {
+	case <-queryStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for DNS query")
+	}
+
+	generation.Store(2)
+
+	if !resolver.Refresh(2) {
+		t.Fatal("Refresh(2) rejected a newer generation")
+	}
+
+	close(releaseReply)
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, ErrGenerationChanged) {
+			t.Fatalf("Resolve() error = %v, want ErrGenerationChanged", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for DNS result")
+	}
+
+	if resolver.Bound("generation.test", netip.MustParseAddr("192.0.2.51")) {
+		t.Error("reply from old resolver generation populated bindings")
+	}
+
+	if got := resolver.Generation(); got != 2 {
+		t.Errorf("resolver generation = %d, want 2", got)
+	}
+
+	if resolver.Refresh(1) {
+		t.Error("Refresh(1) accepted a stale generation")
+	}
+
+	if resolver.Refresh(0) {
+		t.Error("Refresh(0) downgraded a generation-aware resolver to legacy mode")
+	}
+}
+
+func assertAResponse(t *testing.T, response *dns.Msg, want netip.Addr) {
+	t.Helper()
+
+	if len(response.Answer) != 1 {
+		t.Fatalf("answer count = %d, want 1", len(response.Answer))
+	}
+
+	record, ok := response.Answer[0].(*dns.A)
+	if !ok {
+		t.Fatalf("answer type = %T, want *dns.A", response.Answer[0])
+	}
+
+	got, ok := netip.AddrFromSlice(record.A)
+	if !ok {
+		t.Fatalf("answer address = %v, want %s", record.A, want)
+	}
+
+	if got.Unmap() != want {
+		t.Errorf("answer address = %s, want %s", got.Unmap(), want)
+	}
+}
+
 func TestBindingStoreExpiryCapAndFlush(t *testing.T) {
 	t.Parallel()
 
