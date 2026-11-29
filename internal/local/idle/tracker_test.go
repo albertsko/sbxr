@@ -95,7 +95,7 @@ func TestTrackerShortActivityInvalidatesCandidate(t *testing.T) {
 		t.Fatal("release short activity")
 	}
 
-	if tracker.TryCommitStop(candidate) {
+	if tracker.TryCommitStop(candidate, 1) {
 		t.Fatal("committed a candidate from before short activity")
 	}
 }
@@ -131,7 +131,7 @@ func TestTrackerCommitLinearizesWithAcquire(t *testing.T) {
 		})
 		wg.Go(func() {
 			<-start
-			committed.Store(tracker.TryCommitStop(candidate))
+			committed.Store(tracker.TryCommitStop(candidate, 1))
 		})
 
 		close(start)
@@ -205,6 +205,56 @@ func TestTrackerRejectsInvalidInputs(t *testing.T) {
 
 	if _, err := tracker.Acquire(idle.KindAttach); !errors.Is(err, idle.ErrAdmissionClosed) {
 		t.Fatalf("Acquire(closed) error = %v, want admission closed", err)
+	}
+}
+
+func TestTrackerRejectsRuntimeRegression(t *testing.T) {
+	t.Parallel()
+
+	tracker := openCompleteTracker(t)
+	if err := tracker.Open(2); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := tracker.Open(1); !errors.Is(err, idle.ErrInvalidRuntime) {
+		t.Fatalf("Open(older runtime) error = %v, want invalid runtime", err)
+	}
+
+	snapshot := tracker.Snapshot()
+	if snapshot.RuntimeEpoch != 2 {
+		t.Fatalf("runtime = %d, want 2", snapshot.RuntimeEpoch)
+	}
+}
+
+func TestTrackerReopenIsTransitionScoped(t *testing.T) {
+	t.Parallel()
+
+	tracker := openCompleteTracker(t)
+
+	candidate := tracker.Snapshot()
+	if !tracker.TryCommitStop(candidate, 10) {
+		t.Fatal("commit transition 10")
+	}
+
+	if tracker.Reopen(1, 9) {
+		t.Fatal("stale transition reopened admission")
+	}
+
+	if _, err := tracker.Acquire(idle.KindDockerConnections); !errors.Is(err, idle.ErrAdmissionClosed) {
+		t.Fatalf("Acquire() error = %v, want admission closed", err)
+	}
+
+	if !tracker.Reopen(1, 10) {
+		t.Fatal("current transition did not reopen admission")
+	}
+
+	next := tracker.Snapshot()
+	if !tracker.TryCommitStop(next, 11) {
+		t.Fatal("commit transition 11")
+	}
+
+	if tracker.Reopen(1, 10) {
+		t.Fatal("delayed transition 10 reopened transition 11")
 	}
 }
 

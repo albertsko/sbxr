@@ -31,6 +31,7 @@ type Tracker struct {
 	accepting bool
 	complete  bool
 	reason    Reason
+	draining  TransitionID
 }
 
 // Lease holds one activity admission until Release retires it.
@@ -53,6 +54,7 @@ func NewTracker() *Tracker {
 		accepting: false,
 		complete:  false,
 		reason:    ReasonNotReady,
+		draining:  0,
 	}
 }
 
@@ -61,7 +63,7 @@ func (tracker *Tracker) Open(runtime RuntimeEpoch) error {
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 
-	if runtime == 0 || runtime == tracker.runtime {
+	if runtime == 0 || runtime <= tracker.runtime {
 		return ErrInvalidRuntime
 	}
 
@@ -71,6 +73,7 @@ func (tracker *Tracker) Open(runtime RuntimeEpoch) error {
 	tracker.accepting = true
 	tracker.complete = false
 	tracker.reason = ReasonHostIncomplete
+	tracker.draining = 0
 
 	return nil
 }
@@ -158,32 +161,41 @@ func (tracker *Tracker) Snapshot() AdmissionSnapshot {
 	return tracker.snapshot()
 }
 
-// TryCommitStop closes admission only if expected still matches a complete,
-// accepting, and empty current snapshot.
-func (tracker *Tracker) TryCommitStop(expected AdmissionSnapshot) bool {
+// TryCommitStop binds closed admission to transition only if expected still
+// matches a complete, accepting, and empty current snapshot.
+func (tracker *Tracker) TryCommitStop(expected AdmissionSnapshot, transition TransitionID) bool {
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 
 	current := tracker.snapshot()
-	if current != expected || !current.Accepting || !current.Complete || !current.Counts.Empty() {
+	if transition == 0 ||
+		current != expected ||
+		!current.Accepting ||
+		!current.Complete ||
+		!current.Counts.Empty() {
 		return false
 	}
 
 	tracker.accepting = false
+	tracker.draining = transition
 
 	return true
 }
 
 // Reopen resumes admission after an uncommitted stop is abandoned.
-func (tracker *Tracker) Reopen(runtime RuntimeEpoch) bool {
+func (tracker *Tracker) Reopen(runtime RuntimeEpoch, transition TransitionID) bool {
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 
-	if runtime == 0 || runtime != tracker.runtime {
+	if runtime == 0 ||
+		runtime != tracker.runtime ||
+		transition == 0 ||
+		transition != tracker.draining {
 		return false
 	}
 
 	tracker.accepting = true
+	tracker.draining = 0
 
 	return true
 }
@@ -198,6 +210,7 @@ func (tracker *Tracker) Close(runtime RuntimeEpoch) bool {
 	}
 
 	tracker.accepting = false
+	tracker.draining = 0
 
 	return true
 }
