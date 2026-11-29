@@ -8,8 +8,11 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/albertsko/sbxr/e2e/internal/testclient"
 )
 
 func TestNetworkStartsAndEveryServiceAnswers(t *testing.T) {
@@ -48,6 +51,34 @@ func TestNetworkStartsAndEveryServiceAnswers(t *testing.T) {
 		if address == "" {
 			t.Errorf("%s address is empty", name)
 		}
+	}
+
+	network.ClearHTTPSRequests()
+
+	result, err := testclient.Run(
+		ctx,
+		clientOptions(
+			testclient.ModeHTTPS,
+			network.Addresses.HTTPS,
+			strings.TrimSuffix(HTTPSName, "."),
+			strings.TrimSuffix(HTTPSName, "."),
+			network.CAPEM,
+		),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if result.Status != 200 {
+		t.Fatalf("HTTPS status = %d, want 200", result.Status)
+	}
+
+	if err := network.WaitForHTTPSRequest(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := network.WaitForHTTPSClose(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

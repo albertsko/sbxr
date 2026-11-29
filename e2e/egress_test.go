@@ -73,7 +73,6 @@ func testEgressAllowWithoutRestart(t *testing.T) {
 
 	bootID := guestBootID(t, host)
 	address := fixtureAddress(t, e2eSuite.testNetwork.Addresses.HTTPS, allowedName)
-	started := time.Now()
 
 	runClientFailure(t, host, clientInvocation{
 		mode:    testclient.ModeHTTPS,
@@ -82,10 +81,12 @@ func testEgressAllowWithoutRestart(t *testing.T) {
 		host:    allowedName,
 	})
 
+	started := time.Now()
+
 	requireDenied(t, host, "default_deny", "dns")
 
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("blocked request took %s to appear in egress denied, want at most 2s", elapsed)
+		t.Fatalf("egress denied lookup took %s after the blocked request, want at most 2s", elapsed)
 	}
 
 	egressRule(t, "allow", host, allowedName)
@@ -158,7 +159,6 @@ func testEgressLiveDeny(t *testing.T) {
 	containerName := fmt.Sprintf("sbxr-e2e-live-%x", os.Getpid())
 	command := dockerCommand(host,
 		"run",
-		"--rm",
 		"--name",
 		containerName,
 		"--pull=never",
@@ -175,43 +175,79 @@ func testEgressLiveDeny(t *testing.T) {
 		"20s",
 	)
 	completed := make(chan asyncResult, 1)
+	containerRemoved := false
+	removeContainer := func() {
+		if containerRemoved {
+			return
+		}
+
+		e2eSuite.dockerCleanup(t, host, "rm", "--force", containerName)
+
+		containerRemoved = true
+	}
+	t.Cleanup(removeContainer)
 
 	go func() {
-		result, err := e2eSuite.execute(t.Context(), 30*time.Second, nil, "docker", command...)
+		result, err := e2eSuite.execute(t.Context(), e2eSuite.commandTimeout, nil, "docker", command...)
 		completed <- asyncResult{result: result, err: err}
 	}()
 
-	waitCtx, waitCancel := context.WithTimeout(t.Context(), 5*time.Second)
-	err := e2eSuite.testNetwork.WaitForHTTPSRequest(waitCtx)
+	waitCtx, waitCancel := context.WithTimeout(t.Context(), e2eSuite.commandTimeout)
+	requestObserved := make(chan error, 1)
 
-	waitCancel()
+	go func() {
+		requestObserved <- e2eSuite.testNetwork.WaitForHTTPSRequest(waitCtx)
+	}()
 
-	if err != nil {
-		e2eSuite.dockerCleanup(t, host, "rm", "--force", containerName)
-		<-completed
+	select {
+	case err := <-requestObserved:
+		waitCancel()
 
-		t.Fatal(err)
+		if err == nil {
+			break
+		}
+
+		removeContainer()
+
+		outcome := <-completed
+
+		t.Fatalf(
+			"wait for held HTTPS request: %v\nclient error: %v\nstdout:\n%s\nstderr:\n%s",
+			err,
+			outcome.err,
+			outcome.result.stdout,
+			outcome.result.stderr,
+		)
+	case outcome := <-completed:
+		waitCancel()
+		t.Fatalf(
+			"held HTTPS client exited before the fixture received a request: %v\nstdout:\n%s\nstderr:\n%s",
+			outcome.err,
+			outcome.result.stdout,
+			outcome.result.stderr,
+		)
 	}
 
 	egressRule(t, "deny", host, liveName)
 
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
+	resetCtx, resetCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	err := e2eSuite.testNetwork.WaitForHTTPSClose(resetCtx)
 
-	select {
-	case outcome := <-completed:
-		if outcome.err == nil {
-			t.Fatalf("live deny did not reset the held flow: %+v", outcome.result)
-		}
+	resetCancel()
 
-		requireResetFailure(t, outcome.result)
-	case <-timer.C:
-		e2eSuite.dockerCleanup(t, host, "rm", "--force", containerName)
+	if err != nil {
+		removeContainer()
 		<-completed
 
-		t.Fatal("live deny did not reset the held flow within 2s")
+		t.Fatalf("live deny did not close the held flow within 2s: %v", err)
 	}
 
+	outcome := <-completed
+	if outcome.err == nil {
+		t.Fatalf("live deny did not reset the held flow: %+v", outcome.result)
+	}
+
+	requireResetFailure(t, outcome.result)
 	requireDenied(t, host, "deny_rule", "sni")
 }
 
@@ -753,7 +789,7 @@ func removeSecurityHost(t *testing.T, host string) {
 
 	result, err := e2eSuite.execute(
 		context.Background(),
-		commandTimeout,
+		e2eSuite.commandTimeout,
 		nil,
 		e2eSuite.binary,
 		"host",

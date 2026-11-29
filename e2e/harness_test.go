@@ -38,12 +38,12 @@ import (
 )
 
 const (
-	compileOnlyPattern = "XXX_NONE"
-	commandTimeout     = 5 * time.Minute
-	cleanupTimeout     = 30 * time.Second
-	clientRepository   = "sbxr/e2e-client"
-	clientTag          = "stage3"
-	linuxOS            = "linux"
+	compileOnlyPattern    = "XXX_NONE"
+	defaultCommandTimeout = 5 * time.Minute
+	cleanupTimeout        = 30 * time.Second
+	clientRepository      = "sbxr/e2e-client"
+	clientTag             = "stage3"
+	linuxOS               = "linux"
 )
 
 var (
@@ -70,6 +70,7 @@ type suite struct {
 	systemdLink      string
 	primaryHost      string
 	secondaryHost    string
+	commandTimeout   time.Duration
 	commandRecordsMu sync.Mutex
 	commandRecords   bytes.Buffer
 }
@@ -134,6 +135,11 @@ func compileOnlyRun() bool {
 }
 
 func newSuite() (*suite, error) {
+	commandTimeout, err := commandTimeoutFromEnvironment()
+	if err != nil {
+		return nil, err
+	}
+
 	repoRoot, err := filepath.Abs("..")
 	if err != nil {
 		return nil, fmt.Errorf("resolve repository root: %w", err)
@@ -163,13 +169,14 @@ func newSuite() (*suite, error) {
 	}
 
 	s := &suite{
-		repoRoot:      repoRoot,
-		artifactDir:   artifactDir,
-		root:          root,
-		images:        make(map[string]string),
-		removedHosts:  make(map[string]bool),
-		primaryHost:   fmt.Sprintf("e2e-%x", os.Getpid()),
-		secondaryHost: fmt.Sprintf("e2e-%x-b", os.Getpid()),
+		repoRoot:       repoRoot,
+		artifactDir:    artifactDir,
+		root:           root,
+		images:         make(map[string]string),
+		removedHosts:   make(map[string]bool),
+		primaryHost:    fmt.Sprintf("e2e-%x", os.Getpid()),
+		secondaryHost:  fmt.Sprintf("e2e-%x-b", os.Getpid()),
+		commandTimeout: commandTimeout,
 	}
 	s.hosts = []string{s.primaryHost, s.secondaryHost}
 
@@ -232,6 +239,24 @@ func newSuite() (*suite, error) {
 	ready = true
 
 	return s, nil
+}
+
+func commandTimeoutFromEnvironment() (time.Duration, error) {
+	value := os.Getenv("SBXR_E2E_COMMAND_TIMEOUT")
+	if value == "" {
+		return defaultCommandTimeout, nil
+	}
+
+	timeout, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("parse SBXR_E2E_COMMAND_TIMEOUT %q: %w", value, err)
+	}
+
+	if timeout <= 0 {
+		return 0, fmt.Errorf("SBXR_E2E_COMMAND_TIMEOUT must be positive, got %q", value)
+	}
+
+	return timeout, nil
 }
 
 func (s *suite) makeEnvironment() error {
@@ -606,7 +631,7 @@ func (s *suite) preloadImages() error {
 
 		repository := strings.TrimPrefix(locked.repository, "docker.io/")
 		destination := s.registryAddr + "/" + repository + ":" + locked.tag
-		ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), s.commandTimeout)
 		pushErr := crane.Push(image, destination, crane.Insecure, crane.WithContext(ctx))
 
 		cancel()
@@ -628,7 +653,7 @@ func (s *suite) buildClientImage() error {
 	buildEnvironment["GOARCH"] = runtime.GOARCH
 	buildEnvironment["GOOS"] = linuxOS
 
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), s.commandTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(
@@ -700,7 +725,7 @@ func (s *suite) buildClientImage() error {
 	}
 
 	destination := s.registryAddr + "/" + clientRepository + ":" + clientTag
-	pushCtx, pushCancel := context.WithTimeout(context.Background(), commandTimeout)
+	pushCtx, pushCancel := context.WithTimeout(context.Background(), s.commandTimeout)
 	pushErr := crane.Push(image, destination, crane.Insecure, crane.WithContext(pushCtx))
 
 	pushCancel()
@@ -879,7 +904,7 @@ func readImageLocks(path string) ([]imageLock, error) {
 func (s *suite) run(t *testing.T, executable string, args ...string) commandResult {
 	t.Helper()
 
-	result, err := s.execute(t.Context(), commandTimeout, nil, executable, args...)
+	result, err := s.execute(t.Context(), s.commandTimeout, nil, executable, args...)
 	if err != nil {
 		t.Fatalf("%s %s failed: %v\nstdout:\n%s\nstderr:\n%s", executable, strings.Join(args, " "), err, result.stdout, result.stderr)
 	}
@@ -890,7 +915,7 @@ func (s *suite) run(t *testing.T, executable string, args ...string) commandResu
 func (s *suite) runFailure(t *testing.T, executable string, args ...string) commandResult {
 	t.Helper()
 
-	result, err := s.execute(t.Context(), commandTimeout, nil, executable, args...)
+	result, err := s.execute(t.Context(), s.commandTimeout, nil, executable, args...)
 	if err == nil {
 		t.Fatalf("%s %s unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s", executable, strings.Join(args, " "), result.stdout, result.stderr)
 	}

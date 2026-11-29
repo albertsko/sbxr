@@ -89,7 +89,9 @@ The user approved these on 2026-11-28.
 - **Q5** Config writes revalidate the path chain, file identity, and content just before the atomic rename, and refuse on any change. The docs state that a concurrent external editor can still race the final rename. Path security rules are unchanged.
 - **Q6** The fixed deny for "ports that other host VMs publish" covers those loopback endpoints and their local aliases.
 - **Q7** Real-VM tests run on GitHub hosted `ubuntu-latest` (Linux amd64 with KVM), on this Mac (macOS arm64), and in one Lima VM with nested virtualization (Linux arm64 KVM). At most one Lima instance runs at a time.
-  - Verification order for every stage: macOS arm64 locally first, then Linux amd64 in hosted CI after the push, then Linux arm64.
+  - Verification order for every stage: macOS arm64 locally first, then Linux amd64 in hosted CI after the push.
+  - Linux arm64 verification is deferred (user decision, 2026-11-29). It runs once, after the Stage 1 product implementation (Stages 1 to 6 of this plan) is complete, as one full pass of every gate in `sbxr-linux`. Until then, stages are done when macOS arm64 and hosted Linux amd64 pass. Linux arm64 code must still compile and lint in `mise run ci`. Stages 2 and 3 already passed some Linux arm64 gates: Stage 2 passed all of them, and Stage 3 passed every gate except `test:e2e`, which was stopped while test-timing fixes were in progress.
+  - `sbxr-linux` stays running as the BuildKit endpoint for `mise run image:build`.
   - Hosted `ubuntu-24.04-arm` runners have no KVM. A probe run on 2026-11-29 found no `/dev/kvm` on a Neoverse-N2 Azure VM with kernel `7.0.0-1020-azure`, even after `modprobe kvm`. Linux arm64 therefore runs in the Lima instance `sbxr-linux`.
   - `sbxr-linux` is the single Linux arm64 verification VM. It uses the Apple Virtualization framework (`vmType: vz`) with nested virtualization, and gets half of the Mac's CPUs and memory (6 CPUs and 12 GiB on the 12-CPU, 24 GiB development Mac).
 - **Q8** sbxr files no external issues. Each libkrun patch links to a decision record in `docs/decisions/` instead of an upstream issue.

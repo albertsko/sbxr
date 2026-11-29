@@ -65,6 +65,7 @@ type Network struct {
 	httpsHeader   string
 	httpsValue    string
 	httpsRequests chan HTTPSObservation
+	httpsClosed   chan struct{}
 }
 
 // HTTPSObservation is bounded fixture metadata that never contains a credential value.
@@ -128,6 +129,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		httpsHeader:   "",
 		httpsValue:    "",
 		httpsRequests: make(chan HTTPSObservation, 16),
+		httpsClosed:   make(chan struct{}, 16),
 	}
 	ready := false
 
@@ -147,6 +149,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		false,
 		tlsConfig,
 		http.HandlerFunc(serveHTTP),
+		nil,
 	)
 	if err != nil {
 		return nil, err
@@ -159,6 +162,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		true,
 		tlsConfig,
 		http.HandlerFunc(network.serveHTTPS),
+		network.recordHTTPSConnectionState,
 	)
 	if err != nil {
 		return nil, err
@@ -171,6 +175,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		true,
 		tlsConfig,
 		dohHandler(handler),
+		nil,
 	)
 	if err != nil {
 		return nil, err
@@ -204,9 +209,14 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 
 // ClearHTTPSRequests discards fixture request notifications recorded so far.
 func (network *Network) ClearHTTPSRequests() {
+	drainSignals(network.httpsRequests)
+	drainSignals(network.httpsClosed)
+}
+
+func drainSignals[T any](signals <-chan T) {
 	for {
 		select {
-		case <-network.httpsRequests:
+		case <-signals:
 		default:
 			return
 		}
@@ -220,6 +230,16 @@ func (network *Network) WaitForHTTPSRequest(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return fmt.Errorf("wait for HTTPS fixture request: %w", ctx.Err())
+	}
+}
+
+// WaitForHTTPSClose waits until the HTTPS fixture observes a closed connection.
+func (network *Network) WaitForHTTPSClose(ctx context.Context) error {
+	select {
+	case <-network.httpsClosed:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("wait for HTTPS fixture connection close: %w", ctx.Err())
 	}
 }
 
@@ -407,6 +427,7 @@ func (network *Network) startHTTP(
 	encrypted bool,
 	tlsConfig *tls.Config,
 	handler http.Handler,
+	connectionState func(net.Conn, http.ConnState),
 ) (string, error) {
 	listener, err := listenTCPPort(ctx, hostIP, port)
 	if err != nil {
@@ -423,6 +444,7 @@ func (network *Network) startHTTP(
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       30 * time.Second,
+		ConnState:         connectionState,
 	}
 	done := make(chan error, 1)
 
@@ -581,6 +603,17 @@ func (network *Network) serveHTTPS(response http.ResponseWriter, request *http.R
 	response.Header().Set("Content-Type", "text/plain")
 	response.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(response, httpsBody)
+}
+
+func (network *Network) recordHTTPSConnectionState(_ net.Conn, state http.ConnState) {
+	if state != http.StateClosed {
+		return
+	}
+
+	select {
+	case network.httpsClosed <- struct{}{}:
+	default:
+	}
 }
 
 func dohHandler(handler dns.Handler) http.Handler {
