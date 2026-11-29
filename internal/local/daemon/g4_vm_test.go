@@ -302,7 +302,12 @@ func requiredG4Path(t *testing.T, name string) string {
 func shortG4Dir(t *testing.T) string {
 	t.Helper()
 
-	dir, err := os.MkdirTemp("", "sbxr-g4-") //nolint:usetesting // t.TempDir can exceed the macOS Unix socket limit.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := os.MkdirTemp(home, ".sbxr-g4-") //nolint:usetesting // t.TempDir may be below world-writable /tmp.
 	if err != nil {
 		t.Fatal(err)
 	}
