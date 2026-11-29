@@ -14,14 +14,17 @@ func TestReadClocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	second, err := ReadClocks()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if first.Continuous < first.Awake {
+	if first.Continuous < first.Awake &&
+		first.Awake-first.Continuous > first.Uncertainty {
 		t.Errorf("first clock sample = %+v, continuous must include awake time", first)
 	}
+
 	if second.Continuous < first.Continuous || second.Awake < first.Awake {
 		t.Errorf("clock samples regressed: %v", []ClockSample{first, second})
 	}
@@ -61,6 +64,7 @@ func TestTimespecDuration(t *testing.T) {
 			if (err != nil) != test.wantErr {
 				t.Fatalf("timespecDuration() error = %v, wantErr %t", err, test.wantErr)
 			}
+
 			if got != test.want {
 				t.Errorf("timespecDuration() = %s, want %s", got, test.want)
 			}

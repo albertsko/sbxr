@@ -11,15 +11,16 @@ import (
 
 // ClockSample is one paired physical-host monotonic clock reading.
 type ClockSample struct {
-	Continuous time.Duration
-	Awake      time.Duration
+	Continuous  time.Duration
+	Awake       time.Duration
+	Uncertainty time.Duration
 }
 
 // ReadClocks reads suspend-inclusive and suspend-exclusive monotonic clocks.
 func ReadClocks() (ClockSample, error) {
-	var awakeSpec unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &awakeSpec); err != nil {
-		return ClockSample{}, fmt.Errorf("read CLOCK_MONOTONIC: %w", err)
+	var awakeBeforeSpec unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &awakeBeforeSpec); err != nil {
+		return ClockSample{}, fmt.Errorf("read first CLOCK_MONOTONIC: %w", err)
 	}
 
 	var continuousSpec unix.Timespec
@@ -27,9 +28,14 @@ func ReadClocks() (ClockSample, error) {
 		return ClockSample{}, fmt.Errorf("read CLOCK_BOOTTIME: %w", err)
 	}
 
-	awake, err := timespecDuration(awakeSpec)
+	var awakeAfterSpec unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &awakeAfterSpec); err != nil {
+		return ClockSample{}, fmt.Errorf("read second CLOCK_MONOTONIC: %w", err)
+	}
+
+	awakeBefore, err := timespecDuration(awakeBeforeSpec)
 	if err != nil {
-		return ClockSample{}, fmt.Errorf("convert CLOCK_MONOTONIC: %w", err)
+		return ClockSample{}, fmt.Errorf("convert first CLOCK_MONOTONIC: %w", err)
 	}
 
 	continuous, err := timespecDuration(continuousSpec)
@@ -37,11 +43,28 @@ func ReadClocks() (ClockSample, error) {
 		return ClockSample{}, fmt.Errorf("convert CLOCK_BOOTTIME: %w", err)
 	}
 
-	if continuous < awake {
+	awakeAfter, err := timespecDuration(awakeAfterSpec)
+	if err != nil {
+		return ClockSample{}, fmt.Errorf("convert second CLOCK_MONOTONIC: %w", err)
+	}
+
+	if awakeAfter < awakeBefore {
+		return ClockSample{}, errors.New("CLOCK_MONOTONIC regressed during sampling")
+	}
+
+	awakeSpan := awakeAfter - awakeBefore
+	uncertainty := awakeSpan/2 + awakeSpan%2
+	awake := awakeBefore + awakeSpan/2
+
+	if continuous < awake && awake-continuous > uncertainty {
 		return ClockSample{}, errors.New("CLOCK_BOOTTIME precedes CLOCK_MONOTONIC")
 	}
 
-	return ClockSample{Continuous: continuous, Awake: awake}, nil
+	return ClockSample{
+		Continuous:  continuous,
+		Awake:       awake,
+		Uncertainty: uncertainty,
+	}, nil
 }
 
 func timespecDuration(value unix.Timespec) (time.Duration, error) {

@@ -23,6 +23,7 @@ func Watch(ctx context.Context, onEvent func(Event)) error {
 	if onEvent == nil {
 		return errors.New("power event callback is nil")
 	}
+
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("watch power events: %w", err)
 	}
@@ -31,7 +32,10 @@ func Watch(ctx context.Context, onEvent func(Event)) error {
 }
 
 func watchConnection(ctx context.Context, onEvent func(Event)) (err error) {
-	connection, err := dbus.ConnectSystemBus(dbus.WithContext(ctx))
+	connection, err := dbus.ConnectSystemBus(
+		dbus.WithContext(ctx),
+		dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()),
+	)
 	if err != nil {
 		return fmt.Errorf("connect to system bus: %w", err)
 	}
@@ -41,6 +45,7 @@ func watchConnection(ctx context.Context, onEvent func(Event)) (err error) {
 
 	signals := make(chan *dbus.Signal, signalQueueSize)
 	connection.Signal(signals)
+
 	defer connection.RemoveSignal(signals)
 
 	prepareOptions := []dbus.MatchOption{
@@ -74,7 +79,7 @@ func watchConnection(ctx context.Context, onEvent func(Event)) (err error) {
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("watch logind power events: %w", ctx.Err())
 		case <-connection.Context().Done():
 			return fmt.Errorf(
 				"system bus connection closed: %w",
@@ -90,11 +95,11 @@ func watchConnection(ctx context.Context, onEvent func(Event)) (err error) {
 				return err
 			}
 
-			onEvent(decoded.event)
-
 			if decoded.reconnect {
 				return errors.New("logind service owner changed")
 			}
+
+			onEvent(decoded.event)
 		}
 	}
 }
@@ -111,6 +116,7 @@ func nameOwner(ctx context.Context, connection *dbus.Conn) (string, error) {
 	if err := call.Store(&owner); err != nil {
 		return "", fmt.Errorf("read logind bus owner: %w", err)
 	}
+
 	if owner == "" {
 		return "", errors.New("logind bus owner is empty")
 	}

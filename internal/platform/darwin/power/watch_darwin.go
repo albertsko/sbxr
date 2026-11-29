@@ -305,11 +305,6 @@ func (registration *registration) close() error {
 		registration.deregistered = true
 	}
 
-	if registration.port != 0 {
-		registration.api.ioNotificationPortDestroy(registration.port)
-		registration.port = 0
-	}
-
 	if registration.connection != 0 {
 		code := registration.api.ioServiceClose(registration.connection)
 		if code != 0 {
@@ -317,6 +312,11 @@ func (registration *registration) close() error {
 		}
 
 		registration.connection = 0
+	}
+
+	if registration.port != 0 {
+		registration.api.ioNotificationPortDestroy(registration.port)
+		registration.port = 0
 	}
 
 	if registration.callbackID != 0 {

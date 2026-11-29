@@ -116,7 +116,8 @@ func TestReadClocks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if first.Continuous < first.Awake {
+	if first.Continuous < first.Awake &&
+		first.Awake-first.Continuous > first.Uncertainty {
 		t.Errorf("first clock sample = %+v, continuous must include awake time", first)
 	}
 

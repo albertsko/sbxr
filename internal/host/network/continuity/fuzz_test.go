@@ -6,25 +6,29 @@ import (
 )
 
 func FuzzDetectSuspendGap(f *testing.F) {
-	f.Add(int64(10), int64(10), int64(20), int64(15), int64(1))
-	f.Add(int64(-1), int64(0), int64(0), int64(0), int64(1))
+	f.Add(int64(10), int64(10), int64(0), int64(20), int64(15), int64(0), int64(1))
+	f.Add(int64(-1), int64(0), int64(0), int64(0), int64(0), int64(0), int64(1))
 
 	f.Fuzz(func(
 		t *testing.T,
 		previousContinuous int64,
 		previousAwake int64,
+		previousUncertainty int64,
 		currentContinuous int64,
 		currentAwake int64,
+		currentUncertainty int64,
 		minimum int64,
 	) {
 		gap, found, err := DetectSuspendGap(
 			ClockSample{
-				Continuous: time.Duration(previousContinuous),
-				Awake:      time.Duration(previousAwake),
+				Continuous:  time.Duration(previousContinuous),
+				Awake:       time.Duration(previousAwake),
+				Uncertainty: time.Duration(previousUncertainty),
 			},
 			ClockSample{
-				Continuous: time.Duration(currentContinuous),
-				Awake:      time.Duration(currentAwake),
+				Continuous:  time.Duration(currentContinuous),
+				Awake:       time.Duration(currentAwake),
+				Uncertainty: time.Duration(currentUncertainty),
 			},
 			time.Duration(minimum),
 		)
@@ -38,7 +42,7 @@ func FuzzDetectSuspendGap(f *testing.F) {
 			t.Fatalf("DetectSuspendGap() returned negative elapsed time: %+v", gap)
 		}
 
-		if found && gap.Suspended < time.Duration(minimum) {
+		if found && gap.Suspended-gap.Uncertainty < time.Duration(minimum) {
 			t.Fatalf("DetectSuspendGap() found gap %+v below minimum %d", gap, minimum)
 		}
 	})
@@ -54,14 +58,15 @@ func FuzzPlanClockCorrection(f *testing.F) {
 		guest := sent.Add(time.Duration(guestOffset))
 		policy := ClockPolicy{
 			MaxRoundTrip:        time.Second,
-			CorrectionThreshold: 250 * time.Millisecond,
-			TargetTolerance:     time.Second,
+			CorrectionThreshold: ClockCorrectionThreshold,
+			TargetTolerance:     ClockTargetTolerance,
 		}
 
 		plan, err := PlanClockCorrection(ClockProbe{
-			HostSentAt:     sent,
-			GuestSampledAt: guest,
-			HostReceivedAt: received,
+			HostSentAt:         sent,
+			GuestSampledAt:     guest,
+			HostReceivedAt:     received,
+			MonotonicRoundTrip: time.Duration(roundTrip),
 		}, policy)
 		if err != nil {
 			return
@@ -71,8 +76,16 @@ func FuzzPlanClockCorrection(f *testing.F) {
 			t.Fatalf("PlanClockCorrection() returned invalid round trip %s", plan.RoundTrip)
 		}
 
-		if plan.Correct && durationMagnitude(plan.Offset) <= policy.CorrectionThreshold {
-			t.Fatalf("PlanClockCorrection() requested correction for offset %s", plan.Offset)
+		worstMagnitude := durationSumSaturating(
+			durationMagnitude(plan.Offset),
+			plan.Uncertainty,
+		)
+		if plan.Correct != (worstMagnitude > policy.CorrectionThreshold) {
+			t.Fatalf(
+				"PlanClockCorrection() correction = %t for worst magnitude %s",
+				plan.Correct,
+				worstMagnitude,
+			)
 		}
 	})
 }

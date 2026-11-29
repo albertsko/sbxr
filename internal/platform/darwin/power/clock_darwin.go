@@ -13,8 +13,9 @@ const libSystemPath = "/usr/lib/libSystem.B.dylib"
 
 // ClockSample is one paired physical-host monotonic clock reading.
 type ClockSample struct {
-	Continuous time.Duration
-	Awake      time.Duration
+	Continuous  time.Duration
+	Awake       time.Duration
+	Uncertainty time.Duration
 }
 
 type machTimebaseInfo struct {
@@ -88,12 +89,13 @@ func (api *clockAPI) read() (ClockSample, error) {
 		return ClockSample{}, errors.New("mach timebase is invalid")
 	}
 
-	awakeTicks := api.machAbsoluteTime()
+	awakeBeforeTicks := api.machAbsoluteTime()
 	continuousTicks := api.machContinuousTime()
+	awakeAfterTicks := api.machAbsoluteTime()
 
-	awake, err := scaleMachTicks(awakeTicks, timebase)
+	awakeBefore, err := scaleMachTicks(awakeBeforeTicks, timebase)
 	if err != nil {
-		return ClockSample{}, fmt.Errorf("scale mach absolute time: %w", err)
+		return ClockSample{}, fmt.Errorf("scale first mach absolute time: %w", err)
 	}
 
 	continuous, err := scaleMachTicks(continuousTicks, timebase)
@@ -101,11 +103,28 @@ func (api *clockAPI) read() (ClockSample, error) {
 		return ClockSample{}, fmt.Errorf("scale mach continuous time: %w", err)
 	}
 
-	if continuous < awake {
+	awakeAfter, err := scaleMachTicks(awakeAfterTicks, timebase)
+	if err != nil {
+		return ClockSample{}, fmt.Errorf("scale second mach absolute time: %w", err)
+	}
+
+	if awakeAfter < awakeBefore {
+		return ClockSample{}, errors.New("mach absolute time regressed during sampling")
+	}
+
+	awakeSpan := awakeAfter - awakeBefore
+	uncertainty := awakeSpan/2 + awakeSpan%2
+	awake := awakeBefore + awakeSpan/2
+
+	if continuous < awake && awake-continuous > uncertainty {
 		return ClockSample{}, errors.New("mach continuous time precedes absolute time")
 	}
 
-	return ClockSample{Continuous: continuous, Awake: awake}, nil
+	return ClockSample{
+		Continuous:  continuous,
+		Awake:       awake,
+		Uncertainty: uncertainty,
+	}, nil
 }
 
 func (api *clockAPI) close() error {
