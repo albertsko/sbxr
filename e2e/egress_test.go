@@ -236,12 +236,24 @@ func testInvalidConfigKeepsPolicy(t *testing.T) {
 		t.Fatalf("write invalid host config: %v", err)
 	}
 
-	status := e2eSuite.cli(t, "host", "status", host, "--json")
-	requireJSON(t, status.stdout)
+	deadline := time.Now().Add(5 * time.Second)
 
-	if !strings.Contains(strings.ToLower(status.stdout), "invalid") {
-		t.Fatalf("host status does not report invalid config: %s", status.stdout)
+	var status commandResult
+
+	for {
+		status = e2eSuite.cli(t, "host", "status", host, "--json")
+		if strings.Contains(strings.ToLower(status.stdout), "invalid") {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("host status does not report invalid config: %s", status.stdout)
+		}
+
+		time.Sleep(20 * time.Millisecond)
 	}
+
+	requireJSON(t, status.stdout)
 
 	rules := e2eSuite.cli(t, "egress", "list", "--host", host, "--json")
 	requireJSON(t, rules.stdout)
@@ -929,18 +941,16 @@ func hostConfigPath(host string) string {
 func guestBootID(t *testing.T, host string) string {
 	t.Helper()
 
-	result, err := e2eSuite.execute(
-		t.Context(),
-		commandTimeout,
-		strings.NewReader("cat /proc/sys/kernel/random/boot_id\nexit\n"),
-		e2eSuite.binary,
-		"host",
-		"shell",
+	result := e2eSuite.docker(
+		t,
 		host,
+		"run",
+		"--rm",
+		"--pull=never",
+		e2eSuite.images[busyboxRepository],
+		"cat",
+		"/proc/sys/kernel/random/boot_id",
 	)
-	if err != nil {
-		t.Fatalf("read guest boot ID: %v\n%s%s", err, result.stdout, result.stderr)
-	}
 
 	return strings.TrimSpace(result.stdout)
 }

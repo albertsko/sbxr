@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
@@ -190,6 +191,7 @@ func newSuite() (*suite, error) {
 
 		cancel()
 
+		_ = makeTreeRemovable(s.root)
 		_ = os.RemoveAll(s.root)
 	}()
 
@@ -1214,11 +1216,41 @@ func (s *suite) cleanup() error {
 		}
 	}
 
-	if err := os.RemoveAll(s.root); err != nil {
+	if err := makeTreeRemovable(s.root); err != nil {
+		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("make e2e root removable: %w", err))
+	} else if err := os.RemoveAll(s.root); err != nil {
 		cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove e2e root: %w", err))
 	}
 
 	return cleanupErr
+}
+
+func makeTreeRemovable(root string) error {
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if !entry.IsDir() {
+			return nil
+		}
+
+		info, err := entry.Info()
+		if err != nil {
+			return fmt.Errorf("inspect directory %s: %w", path, err)
+		}
+
+		if err := os.Chmod(path, info.Mode().Perm()|0o700); err != nil {
+			return fmt.Errorf("make directory %s removable: %w", path, err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("walk e2e root %s: %w", root, err)
+	}
+
+	return nil
 }
 
 type processInfo struct {
