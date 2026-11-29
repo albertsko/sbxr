@@ -3,6 +3,9 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -11,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
@@ -30,6 +34,7 @@ type Config struct {
 	DockerSocket    string
 	TrustSocket     string
 	Shell           string
+	UnscopedShell   bool
 	Systemctl       string
 	InformationWait time.Duration
 	TrustWait       time.Duration
@@ -44,6 +49,7 @@ func DefaultConfig() Config {
 		DockerSocket:    "/var/run/docker.sock",
 		TrustSocket:     "/run/sbxr/trust-control.sock",
 		Shell:           "/bin/bash",
+		UnscopedShell:   false,
 		Systemctl:       "/usr/bin/systemctl",
 		InformationWait: 2 * time.Second,
 		TrustWait:       30 * time.Second,
@@ -52,11 +58,17 @@ func DefaultConfig() Config {
 
 // Server serves control calls and shell streams.
 type Server struct {
+	idleGate     agentGate
+	activitySalt uint64
+	units        unitWatcher
+	controlKey   atomic.Pointer[[sha256.Size]byte]
+	clock        clockState
 	config       Config
 	logger       *slog.Logger
 	dockerClient *dockerHTTPClient
 
 	sessionsMu    sync.Mutex
+	shellSequence uint64
 	sessions      map[string]*shellSession
 	sessionChange chan struct{}
 }
@@ -107,11 +119,20 @@ func New(config Config) *Server {
 		config.TrustWait = defaults.TrustWait
 	}
 
+	var salt [8]byte
+	rand.Read(salt[:])
+
 	return &Server{
+		idleGate:      agentGate{},
+		activitySalt:  binary.BigEndian.Uint64(salt[:]) &^ 1,
+		units:         unitWatcher{},
+		controlKey:    atomic.Pointer[[sha256.Size]byte]{},
+		clock:         clockState{},
 		config:        config,
 		logger:        config.Logger,
 		dockerClient:  newDockerHTTPClient(config.DockerSocket, config.InformationWait),
 		sessionsMu:    sync.Mutex{},
+		shellSequence: 0,
 		sessions:      make(map[string]*shellSession),
 		sessionChange: make(chan struct{}),
 	}
@@ -125,6 +146,18 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	defer stopClose()
 	defer func() { _ = listener.Close() }()
 	defer s.dockerClient.CloseIdleConnections()
+
+	if listener.Addr().Network() == "vsock" {
+		watchCtx, cancel := context.WithCancel(ctx)
+
+		var watchers sync.WaitGroup
+		watchers.Go(func() { s.watchUnits(watchCtx) })
+
+		defer func() {
+			cancel()
+			watchers.Wait()
+		}()
+	}
 
 	slots := make(chan struct{}, s.config.MaxConnections)
 

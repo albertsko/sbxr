@@ -17,11 +17,16 @@ func (s *Server) serveShell(ctx context.Context, conn net.Conn, setup guestapi.S
 		err:   nil,
 	}
 	if !s.addSession(setup.SessionID, session) {
-		return fmt.Errorf("shell session %q already exists", setup.SessionID)
+		return fmt.Errorf("shell session %q already exists or admission is closed", setup.SessionID)
 	}
 	defer s.removeSession(setup.SessionID, session)
 
-	pty, err := startPTY(ctx, s.config.Shell, guestapi.ShellResize{
+	scope := "sbxr-shell-" + setup.SessionID + ".scope"
+	if s.config.UnscopedShell {
+		scope = ""
+	}
+
+	pty, err := startPTY(ctx, s.config.Shell, scope, guestapi.ShellResize{
 		Rows:    setup.Rows,
 		Columns: setup.Columns,
 	})
@@ -94,6 +99,14 @@ func writeResizeResult(conn net.Conn, resizeErr error) error {
 }
 
 func (s *Server) addSession(id string, session *shellSession) bool {
+	s.idleGate.mu.Lock()
+	defer s.idleGate.mu.Unlock()
+
+	if s.idleGate.draining {
+		return false
+	}
+	// shellSequence invalidates the fence under the admission lock. Keep its identity so commit or abort can release the proxy reservation.
+
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
 
@@ -102,6 +115,7 @@ func (s *Server) addSession(id string, session *shellSession) bool {
 	}
 
 	s.sessions[id] = session
+	s.shellSequence++
 	close(s.sessionChange)
 	s.sessionChange = make(chan struct{})
 
@@ -114,6 +128,7 @@ func (s *Server) removeSession(id string, session *shellSession) {
 
 	if s.sessions[id] == session {
 		delete(s.sessions, id)
+		s.shellSequence++
 		close(s.sessionChange)
 		s.sessionChange = make(chan struct{})
 	}

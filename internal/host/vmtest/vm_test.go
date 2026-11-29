@@ -110,11 +110,12 @@ type testEnvironment struct {
 }
 
 type vmOptions struct {
-	name       string
-	dataPath   string
-	cmdline    string
-	netFile    *os.File
-	hostSocket string
+	name         string
+	dataPath     string
+	cmdline      string
+	netFile      *os.File
+	hostSocket   string
+	dockerSocket string
 }
 
 type bootInspection struct {
@@ -129,6 +130,7 @@ type processResult struct {
 }
 
 type runningVM struct {
+	agentSocket string
 	t           *testing.T
 	name        string
 	consolePath string
@@ -365,6 +367,12 @@ func startVM(t *testing.T, env testEnvironment, opts vmOptions) *runningVM {
 	vsockPorts := []vmm.VsockPort{
 		{Port: guestapi.AgentPort, Path: agentSocket, Listen: true},
 	}
+	if opts.dockerSocket != "" {
+		vsockPorts = append(vsockPorts, vmm.VsockPort{
+			Port: guestapi.DockerPort, Path: opts.dockerSocket, Listen: true,
+		})
+	}
+
 	if opts.hostSocket != "" {
 		vsockPorts = append(vsockPorts, vmm.VsockPort{
 			Port:   guestapi.HostPort,
@@ -424,6 +432,7 @@ func startVM(t *testing.T, env testEnvironment, opts vmOptions) *runningVM {
 	}
 
 	vm := &runningVM{
+		agentSocket: agentSocket,
 		t:           t,
 		name:        opts.name,
 		consolePath: consolePath,

@@ -67,6 +67,8 @@ func (proxy *Proxy) serveTunnel(writer http.ResponseWriter, request *http.Reques
 		client:   client,
 		upstream: upstream,
 	}
+	defer proxy.activity.connection(client, http.StateClosed)
+
 	if !proxy.addTunnel(tunnel) {
 		_ = tunnel.close()
 

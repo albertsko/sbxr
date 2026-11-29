@@ -22,7 +22,7 @@ type ptyProcess struct {
 	closeOnce sync.Once
 }
 
-func startPTY(parent context.Context, shell string, size guestapi.ShellResize) (*ptyProcess, error) {
+func startPTY(parent context.Context, shell, scope string, size guestapi.ShellResize) (*ptyProcess, error) {
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open PTY master: %w", err)
@@ -64,7 +64,13 @@ func startPTY(parent context.Context, shell string, size guestapi.ShellResize) (
 		return nil, err
 	}
 
-	command := exec.CommandContext(ctx, shell, "-l")
+	executable, args := shell, []string{"-l"}
+	if scope != "" {
+		executable = "/usr/bin/systemd-run"
+		args = []string{"--scope", "--quiet", "--collect", "--slice=sbxrshell.slice", "--unit=" + scope, "--", shell, "-l"}
+	}
+
+	command := exec.CommandContext(ctx, executable, args...)
 	command.Stdin = slave
 	command.Stdout = slave
 	command.Stderr = slave
