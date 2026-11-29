@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/guest/dockerproxy/trust"
 	"github.com/albertsko/sbxr/internal/guest/hostclient"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
@@ -44,6 +45,7 @@ type Options struct {
 	HostClient    *hostclient.Client
 	Logger        *slog.Logger
 	MaxCreateBody int64
+	Trust         *trust.Manager
 }
 
 // Proxy forwards Docker Engine API requests and mediates published ports.
@@ -52,6 +54,7 @@ type Proxy struct {
 	hostClient    *hostclient.Client
 	logger        *slog.Logger
 	maxCreateBody int64
+	trust         *trust.Manager
 	transport     *http.Transport
 	reverse       *httputil.ReverseProxy
 
@@ -86,6 +89,7 @@ func New(options Options) (*Proxy, error) {
 		hostClient:    options.HostClient,
 		logger:        options.Logger,
 		maxCreateBody: options.MaxCreateBody,
+		trust:         options.Trust,
 		transport:     nil,
 		reverse:       nil,
 		tunnelsMu:     sync.Mutex{},
@@ -239,6 +243,20 @@ func (proxy *Proxy) serveCreate(
 		return
 	}
 
+	body, trustToken, err := proxy.prepareTrust(request.Context(), body)
+	if err != nil {
+		writeTrustPrepareError(writer, err)
+
+		return
+	}
+
+	trustAbort := trustToken != ""
+	defer func() {
+		if trustAbort {
+			proxy.abortTrust(request.Context(), trustToken)
+		}
+	}()
+
 	create, err := decodeCreateRequest(body)
 	if err != nil {
 		writeDockerError(writer, http.StatusBadRequest, err.Error())
@@ -261,32 +279,14 @@ func (proxy *Proxy) serveCreate(
 		}
 	}
 
-	portRequests := create.portRequests()
-	requestID := ""
-	admissionOpen := false
+	requestID, admitted, admissionOpen, err := proxy.admitCreatePorts(
+		request.Context(),
+		create.portRequests(),
+	)
+	if err != nil {
+		writeAdmissionError(writer, err)
 
-	var admitted []guestapi.AdmittedPort
-
-	if len(portRequests) > 0 {
-		requestID, err = newRequestID()
-		if err != nil {
-			writeDockerError(writer, http.StatusInternalServerError, err.Error())
-
-			return
-		}
-
-		response, err := proxy.hostClient.Admit(request.Context(), guestapi.PortsAdmitRequest{
-			RequestID: requestID,
-			Ports:     portRequests,
-		})
-		if err != nil {
-			writeAdmissionError(writer, err)
-
-			return
-		}
-
-		admitted = response.Ports
-		admissionOpen = true
+		return
 	}
 
 	defer func() {
@@ -304,6 +304,9 @@ func (proxy *Proxy) serveCreate(
 
 	response, err := proxy.roundTrip(request, rewritten)
 	if err != nil {
+		// Docker may have created the container before the response was lost.
+		trustAbort = false
+
 		writeDockerError(writer, http.StatusBadGateway, "forward ContainerCreate: "+err.Error())
 
 		return
@@ -322,7 +325,7 @@ func (proxy *Proxy) serveCreate(
 		return
 	}
 
-	if !admissionOpen && len(create.warnings) == 0 {
+	if !admissionOpen && trustToken == "" && len(create.warnings) == 0 {
 		proxy.copyResponse(writer, request, response)
 
 		return
@@ -360,6 +363,14 @@ func (proxy *Proxy) serveCreate(
 		admissionOpen = false
 	}
 
+	if err := proxy.commitTrust(request.Context(), trustToken, containerID); err != nil {
+		writeDockerError(writer, http.StatusBadGateway, "commit container trust: "+err.Error())
+
+		return
+	}
+
+	trustAbort = false
+
 	writeBufferedResponse(writer, response, responseBody)
 }
 
@@ -394,11 +405,14 @@ func (proxy *Proxy) serveDelete(
 	}
 
 	cleanupCtx, cancel := detachedTimeout(request.Context())
+	defer cancel()
+
 	err = proxy.hostClient.Release(cleanupCtx, guestapi.PortsReleaseRequest{
 		ContainerID: containerID,
 	})
-
-	cancel()
+	if proxy.trust != nil {
+		err = errors.Join(err, proxy.trust.Remove(cleanupCtx, containerID))
+	}
 
 	if err != nil {
 		_ = response.Body.Close()
@@ -484,6 +498,67 @@ func (proxy *Proxy) abortAdmission(parent context.Context, requestID string) {
 	if err := proxy.hostClient.Abort(ctx, guestapi.PortsAbortRequest{RequestID: requestID}); err != nil {
 		proxy.logger.ErrorContext(ctx, "abort published-port admission", logKeyError, err)
 	}
+}
+
+func (proxy *Proxy) abortTrust(parent context.Context, token string) {
+	ctx, cancel := detachedTimeout(parent)
+	defer cancel()
+
+	if err := proxy.trust.Abort(ctx, token); err != nil {
+		proxy.logger.ErrorContext(ctx, "abort container trust preparation", logKeyError, err)
+	}
+}
+
+func (proxy *Proxy) prepareTrust(ctx context.Context, body []byte) ([]byte, string, error) {
+	if proxy.trust == nil {
+		return body, "", nil
+	}
+
+	prepared, err := proxy.trust.Prepare(ctx, body)
+	if err != nil {
+		return nil, "", fmt.Errorf("prepare public container trust: %w", err)
+	}
+
+	return prepared.Body, prepared.Token, nil
+}
+
+func (proxy *Proxy) commitTrust(parent context.Context, token, containerID string) error {
+	if token == "" {
+		return nil
+	}
+
+	ctx, cancel := detachedTimeout(parent)
+	defer cancel()
+
+	if err := proxy.trust.Commit(ctx, token, containerID); err != nil {
+		return fmt.Errorf("commit prepared trust bundle: %w", err)
+	}
+
+	return nil
+}
+
+func (proxy *Proxy) admitCreatePorts(
+	ctx context.Context,
+	ports []guestapi.PortRequest,
+) (string, []guestapi.AdmittedPort, bool, error) {
+	if len(ports) == 0 {
+		return "", nil, false, nil
+	}
+
+	requestID, err := newRequestID()
+	if err != nil {
+		return "", nil, false, err
+	}
+
+	response, err := proxy.hostClient.Admit(ctx, guestapi.PortsAdmitRequest{
+		RequestID: requestID,
+		Ports:     ports,
+	})
+	if err != nil {
+		return "", nil, false, fmt.Errorf("admit published ports: %w", err)
+	}
+
+	return requestID, response.Ports, true, nil
 }
 
 func detachedTimeout(parent context.Context) (context.Context, context.CancelFunc) {
@@ -582,6 +657,22 @@ func writeAdmissionError(writer http.ResponseWriter, err error) {
 	}
 
 	writeDockerError(writer, http.StatusBadGateway, "admit published ports: "+err.Error())
+}
+
+func writeTrustPrepareError(writer http.ResponseWriter, err error) {
+	if _, ok := errors.AsType[*dockerCallError](err); ok {
+		writeDockerCallError(writer, err)
+
+		return
+	}
+
+	if strings.Contains(err.Error(), "ContainerCreate") {
+		writeDockerError(writer, http.StatusBadRequest, err.Error())
+
+		return
+	}
+
+	writeDockerError(writer, http.StatusBadGateway, "prepare container trust: "+err.Error())
 }
 
 type dockerErrorBody struct {

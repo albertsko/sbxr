@@ -89,29 +89,46 @@ func (proxy *Proxy) reconcilePorts(ctx context.Context) error {
 	}
 
 	var containers []struct {
-		ID string `json:"Id"`
+		ID     string `json:"Id"`
+		Mounts []struct {
+			Source string `json:"Source"`
+		} `json:"Mounts"`
 	}
 	if err := json.Unmarshal(body, &containers); err != nil {
 		return fmt.Errorf("decode Docker container list: %w", err)
 	}
 
 	containerIDs := make([]string, 0, len(containers))
+
+	containerMounts := make(map[string][]string, len(containers))
 	for _, container := range containers {
-		if container.ID != "" {
-			containerIDs = append(containerIDs, container.ID)
+		if container.ID == "" {
+			continue
+		}
+
+		containerIDs = append(containerIDs, container.ID)
+		for _, mount := range container.Mounts {
+			if mount.Source != "" {
+				containerMounts[container.ID] = append(containerMounts[container.ID], mount.Source)
+			}
 		}
 	}
 
 	reconcileCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
 
-	if err := proxy.hostClient.Reconcile(reconcileCtx, guestapi.PortsReconcileRequest{
+	err = proxy.hostClient.Reconcile(reconcileCtx, guestapi.PortsReconcileRequest{
 		ContainerIDs: containerIDs,
-	}); err != nil {
-		return fmt.Errorf("reconcile published ports: %w", err)
+	})
+	if err != nil {
+		err = fmt.Errorf("reconcile published ports: %w", err)
 	}
 
-	return nil
+	if proxy.trust != nil {
+		err = errors.Join(err, proxy.trust.Reconcile(reconcileCtx, containerMounts))
+	}
+
+	return err
 }
 
 func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, error) {
@@ -164,9 +181,13 @@ func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, e
 
 		if event.Type == "container" && action == "destroy" && event.ID != "" {
 			releaseCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+
 			err := proxy.hostClient.Release(releaseCtx, guestapi.PortsReleaseRequest{
 				ContainerID: event.ID,
 			})
+			if proxy.trust != nil {
+				err = errors.Join(err, proxy.trust.Remove(releaseCtx, event.ID))
+			}
 
 			cancel()
 

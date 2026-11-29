@@ -226,6 +226,46 @@ func TestAbortRemovesPreparedBundle(t *testing.T) {
 	}
 }
 
+func TestAutoRemoveAndPruneCleanup(t *testing.T) {
+	t.Parallel()
+
+	stateDir := t.TempDir()
+	ca := testCertificate(t, "vm-one", 10)
+	roots := testCertificate(t, "image-roots", 11)
+	manager := newStateTestManager(stateDir, ca)
+
+	const (
+		autoRemoveToken = "55555555555555555555555555555555"
+		prunedToken     = "66666666666666666666666666666666"
+	)
+	for _, token := range []string{autoRemoveToken, prunedToken} {
+		if err := manager.createBundle(token, roots, Snapshot{Generation: 1, CAPEM: ca, Inject: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	manager.containers["auto-remove"] = bundleRecord{Token: autoRemoveToken, Generation: 1}
+
+	manager.containers["pruned"] = bundleRecord{Token: prunedToken, Generation: 1}
+	if err := manager.persist(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Remove(t.Context(), "auto-remove"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Reconcile(t.Context(), map[string][]string{}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, token := range []string{autoRemoveToken, prunedToken} {
+		if _, err := os.Stat(manager.bundlePath(token)); !os.IsNotExist(err) {
+			t.Fatalf("bundle %s stat after cleanup = %v, want not exist", token, err)
+		}
+	}
+}
+
 func newStateTestManager(stateDir string, ca []byte) *Manager {
 	return &Manager{
 		stateDir:    stateDir,
