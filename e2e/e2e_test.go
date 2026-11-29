@@ -96,7 +96,7 @@ func testGoldenPath(t *testing.T) {
 		t.Fatalf("JSON env output does not name context: %s", result.stdout)
 	}
 
-	result = e2eSuite.run(t, commandTimeout, "docker", "context", "inspect", "sbxr-"+e2eSuite.primaryHost)
+	result = e2eSuite.run(t, "docker", "context", "inspect", "sbxr-"+e2eSuite.primaryHost)
 	if !strings.Contains(result.stdout, filepath.Join("hosts", e2eSuite.primaryHost, "docker.sock")) {
 		t.Fatalf("Docker context has the wrong endpoint: %s", result.stdout)
 	}
@@ -144,7 +144,7 @@ func testRunExecLogs(t *testing.T) {
 
 	t.Cleanup(func() {
 		if !removed {
-			e2eSuite.docker(t, e2eSuite.primaryHost, "rm", "--force", containerName)
+			e2eSuite.dockerCleanup(t, e2eSuite.primaryHost, "rm", "--force", containerName)
 		}
 	})
 
@@ -194,7 +194,7 @@ func testScratchBuild(t *testing.T) {
 
 	t.Cleanup(func() {
 		if !removed {
-			e2eSuite.docker(t, e2eSuite.primaryHost, "image", "rm", "--force", tag)
+			e2eSuite.dockerCleanup(t, e2eSuite.primaryHost, "image", "rm", "--force", tag)
 		}
 	})
 
@@ -244,7 +244,7 @@ func testCompose(t *testing.T) {
 
 	t.Cleanup(func() {
 		if !down {
-			e2eSuite.docker(
+			e2eSuite.dockerCleanup(
 				t,
 				e2eSuite.primaryHost,
 				"compose",
@@ -284,7 +284,7 @@ func testCompose(t *testing.T) {
 		"--format",
 		"json",
 	)
-	requireJSON(t, result.stdout)
+	requireJSONStream(t, result.stdout)
 
 	if !strings.Contains(result.stdout, "web") || !strings.Contains(result.stdout, "helper") {
 		t.Fatalf("Compose did not start both services: %s", result.stdout)
@@ -330,16 +330,23 @@ func testTestcontainers(t *testing.T) {
 		}
 	}
 
-	dockerSocket := filepath.Join(
-		environmentValue(e2eSuite.env, "XDG_RUNTIME_DIR"),
-		"sbxr",
-		"hosts",
-		e2eSuite.primaryHost,
-		"docker.sock",
+	result := e2eSuite.run(
+		t,
+		"docker",
+		"context",
+		"inspect",
+		"--format",
+		"{{.Endpoints.docker.Host}}",
+		"sbxr-"+e2eSuite.primaryHost,
 	)
 
+	dockerHost := strings.TrimSpace(result.stdout)
+	if !strings.HasPrefix(dockerHost, "unix://") {
+		t.Fatalf("Docker context endpoint = %q, want unix socket", dockerHost)
+	}
+
 	t.Setenv("DOCKER_CONTEXT", "")
-	t.Setenv("DOCKER_HOST", "unix://"+dockerSocket)
+	t.Setenv("DOCKER_HOST", dockerHost)
 	t.Setenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/var/run/docker.sock")
 	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "false")
 
@@ -376,7 +383,7 @@ func testTestcontainers(t *testing.T) {
 
 	requireHTTPBody(t, "http://127.0.0.1:"+mappedPort.Port()+"/", "Hello world")
 
-	result := e2eSuite.docker(t, e2eSuite.primaryHost, "ps", "--format", "{{.Image}}")
+	result = e2eSuite.docker(t, e2eSuite.primaryHost, "ps", "--format", "{{.Image}}")
 
 	ryukImage := strings.TrimPrefix(e2eSuite.images[ryukRepository], "docker.io/")
 	if !strings.Contains(result.stdout, ryukImage) {
@@ -488,7 +495,7 @@ func testWildcardRewrite(t *testing.T) {
 
 	t.Cleanup(func() {
 		if !removed {
-			e2eSuite.docker(t, e2eSuite.primaryHost, "rm", "--force", containerName)
+			e2eSuite.dockerCleanup(t, e2eSuite.primaryHost, "rm", "--force", containerName)
 		}
 	})
 
@@ -496,6 +503,8 @@ func testWildcardRewrite(t *testing.T) {
 	if !strings.Contains(combined, "loopback") && !strings.Contains(combined, "127.0.0.1") {
 		t.Fatalf("wildcard publish did not warn about loopback rewrite: %s", combined)
 	}
+
+	e2eSuite.docker(t, e2eSuite.primaryHost, "start", containerName)
 
 	result = e2eSuite.docker(t, e2eSuite.primaryHost, "port", containerName, publishedPortTarget)
 
@@ -553,7 +562,7 @@ func testTwoHostPortConflict(t *testing.T) {
 
 	t.Cleanup(func() {
 		if !primaryRemoved {
-			e2eSuite.docker(t, e2eSuite.primaryHost, "rm", "--force", primaryContainer)
+			e2eSuite.dockerCleanup(t, e2eSuite.primaryHost, "rm", "--force", primaryContainer)
 		}
 	})
 

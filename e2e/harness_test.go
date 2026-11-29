@@ -127,7 +127,12 @@ func newSuite() (*suite, error) {
 		return nil, fmt.Errorf("create artifact directory: %w", err)
 	}
 
-	root, err := os.MkdirTemp("/tmp", "sx-")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("resolve home directory for e2e root: %w", err)
+	}
+
+	root, err := os.MkdirTemp(home, ".sx-")
 	if err != nil {
 		return nil, fmt.Errorf("create short e2e root: %w", err)
 	}
@@ -196,6 +201,10 @@ func (s *suite) makeEnvironment() error {
 		}
 	}
 
+	if err := copyDockerPluginSearchPaths(directories["DOCKER_CONFIG"]); err != nil {
+		return err
+	}
+
 	values := environmentMap(os.Environ())
 	delete(values, "DOCKER_CONTEXT")
 	delete(values, "DOCKER_HOST")
@@ -210,6 +219,50 @@ func (s *suite) makeEnvironment() error {
 	longestSocket := filepath.Join(directories["XDG_RUNTIME_DIR"], "sbxr", "hosts", s.secondaryHost, "docker.sock")
 	if len(longestSocket)+1 > 104 {
 		return fmt.Errorf("isolated runtime socket path has %d bytes, limit is 104: %s", len(longestSocket)+1, longestSocket)
+	}
+
+	return nil
+}
+
+func copyDockerPluginSearchPaths(destination string) error {
+	source := os.Getenv("DOCKER_CONFIG")
+	if source == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return fmt.Errorf("resolve home directory for Docker CLI plugins: %w", err)
+		}
+
+		source = filepath.Join(home, ".docker")
+	}
+
+	data, err := os.ReadFile(filepath.Join(source, "config.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read Docker CLI plugin configuration: %w", err)
+	}
+
+	var config struct {
+		CLIPluginsExtraDirs []string `json:"cliPluginsExtraDirs"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return fmt.Errorf("decode Docker CLI plugin configuration: %w", err)
+	}
+
+	if len(config.CLIPluginsExtraDirs) == 0 {
+		return nil
+	}
+
+	data, err = json.Marshal(config)
+	if err != nil {
+		return fmt.Errorf("encode isolated Docker CLI plugin configuration: %w", err)
+	}
+
+	path := filepath.Join(destination, "config.json")
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		return fmt.Errorf("write isolated Docker CLI plugin configuration: %w", err)
 	}
 
 	return nil
@@ -278,13 +331,13 @@ func (s *suite) startRegistry() error {
 
 	listenConfig := net.ListenConfig{}
 
-	listener, err := listenConfig.Listen(ctx, "tcp4", net.JoinHostPort(hostIP, "0"))
+	listener, err := listenConfig.Listen(ctx, "tcp4", net.JoinHostPort("", "0"))
 	if err != nil {
-		return fmt.Errorf("listen for registry on physical host address %s: %w", hostIP, err)
+		return fmt.Errorf("listen for registry: %w", err)
 	}
 
 	s.hostIP = hostIP
-	s.registryAddr = listener.Addr().String()
+	s.registryAddr = net.JoinHostPort(hostIP, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
 	s.registryURL = "http://" + s.registryAddr
 	s.registry = registry.Start(listener)
 
@@ -451,10 +504,10 @@ func physicalHostIP(ctx context.Context) (string, error) {
 	return "", errors.New("no non-loopback private IPv4 address found for the registry")
 }
 
-func (s *suite) run(t *testing.T, timeout time.Duration, executable string, args ...string) commandResult {
+func (s *suite) run(t *testing.T, executable string, args ...string) commandResult {
 	t.Helper()
 
-	result, err := s.execute(t.Context(), timeout, nil, executable, args...)
+	result, err := s.execute(t.Context(), commandTimeout, nil, executable, args...)
 	if err != nil {
 		t.Fatalf("%s %s failed: %v\nstdout:\n%s\nstderr:\n%s", executable, strings.Join(args, " "), err, result.stdout, result.stderr)
 	}
@@ -514,7 +567,7 @@ func (s *suite) execute(
 
 func (s *suite) cli(t *testing.T, args ...string) commandResult {
 	t.Helper()
-	return s.run(t, commandTimeout, s.binary, args...)
+	return s.run(t, s.binary, args...)
 }
 
 func (s *suite) docker(t *testing.T, host string, args ...string) commandResult {
@@ -523,7 +576,7 @@ func (s *suite) docker(t *testing.T, host string, args ...string) commandResult 
 	contextArgs := make([]string, 0, 2+len(args))
 	contextArgs = append(contextArgs, "--context", "sbxr-"+host)
 
-	return s.run(t, commandTimeout, "docker", append(contextArgs, args...)...)
+	return s.run(t, "docker", append(contextArgs, args...)...)
 }
 
 func (s *suite) dockerFailure(t *testing.T, host string, args ...string) commandResult {
@@ -533,6 +586,24 @@ func (s *suite) dockerFailure(t *testing.T, host string, args ...string) command
 	contextArgs = append(contextArgs, "--context", "sbxr-"+host)
 
 	return s.runFailure(t, "docker", append(contextArgs, args...)...)
+}
+
+func (s *suite) dockerCleanup(t *testing.T, host string, args ...string) {
+	t.Helper()
+
+	contextArgs := make([]string, 0, 2+len(args))
+	contextArgs = append(contextArgs, "--context", "sbxr-"+host)
+
+	result, err := s.execute(context.Background(), cleanupTimeout, nil, "docker", append(contextArgs, args...)...)
+	if err != nil {
+		t.Errorf(
+			"docker cleanup %s failed: %v\nstdout:\n%s\nstderr:\n%s",
+			strings.Join(contextArgs, " "),
+			err,
+			result.stdout,
+			result.stderr,
+		)
+	}
 }
 
 func (s *suite) writeHostConfig(t *testing.T, host string) {
@@ -563,6 +634,32 @@ func requireJSON(t *testing.T, value string) {
 	var decoded any
 	if err := json.Unmarshal([]byte(value), &decoded); err != nil {
 		t.Fatalf("output is not JSON: %v\n%s", err, value)
+	}
+}
+
+func requireJSONStream(t *testing.T, value string) {
+	t.Helper()
+
+	decoder := json.NewDecoder(strings.NewReader(value))
+	values := 0
+
+	for {
+		var decoded any
+
+		err := decoder.Decode(&decoded)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		if err != nil {
+			t.Fatalf("output is not a JSON stream: %v\n%s", err, value)
+		}
+
+		values++
+	}
+
+	if values == 0 {
+		t.Fatal("JSON stream is empty")
 	}
 }
 
@@ -724,9 +821,15 @@ func (s *suite) cleanup() error {
 			continue
 		}
 
-		_, err := s.execute(ctx, cleanupTimeout, nil, s.binary, "host", "remove", host, "--yes", "--json")
-		if err != nil {
+		result, err := s.execute(ctx, cleanupTimeout, nil, s.binary, "host", "remove", host, "--yes", "--json")
+		if err != nil && !strings.Contains(result.stderr, `"code":"not_found"`) {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove host %s: %w", host, err))
+		}
+	}
+
+	if s.initialized {
+		if _, err := s.execute(ctx, cleanupTimeout, nil, s.binary, "daemon", "uninstall", "--yes"); err != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("uninstall daemon unit: %w", err))
 		}
 	}
 
