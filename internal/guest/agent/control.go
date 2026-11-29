@@ -34,6 +34,11 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 		if err := guestapi.WriteFrame(conn, response); err != nil {
 			return fmt.Errorf("write guestapi response: %w", err)
 		}
+
+		if request.Method == guestapi.MethodShutdown && response.Error == nil {
+			// Start shutdown only after its acknowledgement is on the transport.
+			return s.shutdown(ctx)
+		}
 	}
 }
 
@@ -66,10 +71,6 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 		var params guestapi.ShutdownRequest
 		if err := decodeParams(request.Params, &params); err != nil {
 			return errorResponse(request.ID, errorInvalidRequest, err.Error())
-		}
-
-		if err := s.shutdown(ctx); err != nil {
-			return errorResponse(request.ID, errorInternal, err.Error())
 		}
 
 		return resultResponse(request.ID, guestapi.ShutdownResponse{Accepted: true})
