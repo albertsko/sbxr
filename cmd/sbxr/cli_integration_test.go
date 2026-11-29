@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	localcli "github.com/albertsko/sbxr/internal/local/cli"
 	"github.com/albertsko/sbxr/internal/local/config"
@@ -29,8 +31,18 @@ type integrationDaemon struct {
 	mu         sync.Mutex
 	hosts      map[string]api.Host
 	lastWrite  api.ConfigWriteRequest
+	lastEgress integrationEgressCall
 	stopCalled bool
 }
+
+type integrationEgressCall struct {
+	Method api.Method
+	Host   string
+	Rule   string
+	DryRun bool
+}
+
+const integrationDeniedName = "blocked.example"
 
 func startIntegrationDaemon(t *testing.T) *integrationDaemon {
 	t.Helper()
@@ -85,6 +97,7 @@ func startIntegrationDaemon(t *testing.T) *integrationDaemon {
 		mu:         sync.Mutex{},
 		hosts:      make(map[string]api.Host),
 		lastWrite:  api.ConfigWriteRequest{},
+		lastEgress: integrationEgressCall{},
 		stopCalled: false,
 	}
 	go daemon.serve()
@@ -155,7 +168,7 @@ func (d *integrationDaemon) handle(connection net.Conn) {
 
 	writer := jsonrpc.NewWriter(connection)
 
-	switch request.Method { //nolint:exhaustive // Individual CLI lanes add methods to this real test server.
+	switch request.Method {
 	case api.MethodDaemonStatus:
 		hosts := d.allHosts()
 		_ = writer.WriteResult(request.ID, api.DaemonStatusResult{
@@ -221,9 +234,230 @@ func (d *integrationDaemon) handle(connection net.Conn) {
 		}
 
 		_ = writer.WriteResult(request.ID, api.ConfigStatusResult{Hosts: statuses})
+	case api.MethodEgressList:
+		d.handleEgressList(writer, request)
+	case api.MethodEgressAllow, api.MethodEgressDeny, api.MethodEgressRemove:
+		d.handleEgressMutation(writer, request)
+	case api.MethodEgressDenied:
+		d.handleEgressDenied(connection, writer, request)
+	case api.MethodEgressAllowLast:
+		d.handleEgressAllowLast(writer, request)
 	default:
 		d.writeRPCError(writer, request.ID, api.ErrorCodeUsage, "method not found")
 	}
+}
+
+func (d *integrationDaemon) handleEgressList(writer *jsonrpc.Writer, request jsonrpc.Request) {
+	var params api.EgressListRequest
+	if !d.decode(writer, request, &params) {
+		return
+	}
+
+	if _, ok := d.hosts[params.Host]; !ok {
+		d.writeRPCError(writer, request.ID, api.ErrorCodeNotFound, "host does not exist")
+		return
+	}
+
+	d.lastEgress = integrationEgressCall{
+		Method: request.Method,
+		Host:   params.Host,
+		Rule:   "",
+		DryRun: false,
+	}
+
+	_ = writer.WriteResult(request.ID, api.EgressListResult{
+		Host:       params.Host,
+		Generation: 7,
+		Rules: []api.EgressRule{
+			{
+				Verdict: "allow",
+				Rule:    "registry-1.docker.io",
+				Source: api.EgressRuleSource{
+					Kind:   "preset",
+					File:   "",
+					Line:   0,
+					Preset: "registries",
+				},
+			},
+			{
+				Verdict: "deny",
+				Rule:    "example.net",
+				Source: api.EgressRuleSource{
+					Kind:   "host",
+					File:   "hosts/dev.yaml",
+					Line:   8,
+					Preset: "",
+				},
+			},
+		},
+	})
+}
+
+func (d *integrationDaemon) handleEgressMutation(writer *jsonrpc.Writer, request jsonrpc.Request) {
+	var call integrationEgressCall
+
+	switch request.Method { //nolint:exhaustive // This helper receives only egress mutation methods.
+	case api.MethodEgressAllow:
+		var params api.EgressAllowRequest
+		if !d.decode(writer, request, &params) {
+			return
+		}
+
+		call = integrationEgressCall{
+			Method: request.Method,
+			Host:   params.Host,
+			Rule:   params.Rule,
+			DryRun: params.DryRun,
+		}
+	case api.MethodEgressDeny:
+		var params api.EgressDenyRequest
+		if !d.decode(writer, request, &params) {
+			return
+		}
+
+		call = integrationEgressCall{
+			Method: request.Method,
+			Host:   params.Host,
+			Rule:   params.Rule,
+			DryRun: params.DryRun,
+		}
+	case api.MethodEgressRemove:
+		var params api.EgressRemoveRequest
+		if !d.decode(writer, request, &params) {
+			return
+		}
+
+		call = integrationEgressCall{
+			Method: request.Method,
+			Host:   params.Host,
+			Rule:   params.Rule,
+			DryRun: params.DryRun,
+		}
+	default:
+		d.writeRPCError(writer, request.ID, api.ErrorCodeAssertionFailure, "invalid egress mutation method")
+		return
+	}
+
+	if _, ok := d.hosts[call.Host]; !ok {
+		d.writeRPCError(writer, request.ID, api.ErrorCodeNotFound, "host does not exist")
+		return
+	}
+
+	d.lastEgress = call
+	diff := "--- hosts/" + call.Host + ".yaml\n+++ hosts/" + call.Host + ".yaml\n+    - " + call.Rule + "\n"
+
+	switch request.Method { //nolint:exhaustive // This helper receives only egress mutation methods.
+	case api.MethodEgressAllow:
+		_ = writer.WriteResult(request.ID, api.EgressAllowResult{
+			Host:    call.Host,
+			Rule:    call.Rule,
+			Changed: true,
+			Diff:    diff,
+		})
+	case api.MethodEgressDeny:
+		_ = writer.WriteResult(request.ID, api.EgressDenyResult{
+			Host:    call.Host,
+			Rule:    call.Rule,
+			Changed: true,
+			Diff:    diff,
+		})
+	case api.MethodEgressRemove:
+		_ = writer.WriteResult(request.ID, api.EgressRemoveResult{
+			Host:    call.Host,
+			Rule:    call.Rule,
+			Changed: true,
+			Diff:    diff,
+		})
+	default:
+		d.writeRPCError(writer, request.ID, api.ErrorCodeAssertionFailure, "invalid egress mutation result")
+	}
+}
+
+func (d *integrationDaemon) handleEgressDenied(
+	connection net.Conn,
+	writer *jsonrpc.Writer,
+	request jsonrpc.Request,
+) {
+	var params api.EgressDeniedRequest
+	if !d.decode(writer, request, &params) {
+		return
+	}
+
+	if _, ok := d.hosts[params.Filter.Host]; !ok {
+		d.writeRPCError(writer, request.ID, api.ErrorCodeNotFound, "host does not exist")
+		return
+	}
+
+	d.lastEgress = integrationEgressCall{
+		Method: request.Method,
+		Host:   params.Filter.Host,
+		Rule:   "",
+		DryRun: false,
+	}
+
+	initial := integrationDeniedEvent(41, params.Filter.Host, integrationDeniedName)
+	if err := writer.WriteResult(request.ID, api.EgressDeniedResult{
+		Events: []api.EgressAuditEvent{initial},
+		Cursor: initial.ID,
+	}); err != nil || !params.Follow {
+		return
+	}
+
+	followed := integrationDeniedEvent(42, params.Filter.Host, "followed.example")
+
+	payload, err := json.Marshal(followed)
+	if err != nil {
+		return
+	}
+
+	payload = append(payload, '\n')
+	_, _ = connection.Write(payload)
+}
+
+func integrationDeniedEvent(id uint64, host, name string) api.EgressAuditEvent {
+	return api.EgressAuditEvent{
+		ID:         id,
+		Time:       time.Date(2026, 11, 29, 12, 0, int(id-40), 0, time.UTC),
+		Host:       host,
+		Kind:       "flow",
+		Proto:      testProtocolTCP,
+		Dst:        "203.0.113.10:443",
+		Name:       name,
+		NameSource: "sni",
+		Verdict:    "deny",
+		Reason:     "default_deny",
+		Rule:       "",
+		Generation: 7,
+		Count:      1,
+		Gap:        false,
+		Error:      "",
+	}
+}
+
+func (d *integrationDaemon) handleEgressAllowLast(writer *jsonrpc.Writer, request jsonrpc.Request) {
+	var params api.EgressAllowLastRequest
+	if !d.decode(writer, request, &params) {
+		return
+	}
+
+	if _, ok := d.hosts[params.Host]; !ok {
+		d.writeRPCError(writer, request.ID, api.ErrorCodeNotFound, "host does not exist")
+		return
+	}
+
+	d.lastEgress = integrationEgressCall{
+		Method: request.Method,
+		Host:   params.Host,
+		Rule:   integrationDeniedName,
+		DryRun: params.DryRun,
+	}
+
+	_ = writer.WriteResult(request.ID, api.EgressAllowLastResult{
+		Host:    params.Host,
+		Rule:    integrationDeniedName,
+		Changed: true,
+		Diff:    "--- hosts/dev.yaml\n+++ hosts/dev.yaml\n+    - " + integrationDeniedName + "\n",
+	})
 }
 
 func (d *integrationDaemon) decode(
@@ -297,7 +531,7 @@ func (d *integrationDaemon) handleHostCreate(writer *jsonrpc.Writer, request jso
 		ConfigError:  "",
 		Failure:      "",
 		PublishedPorts: []api.PublishedPort{{
-			Protocol:      "tcp",
+			Protocol:      testProtocolTCP,
 			HostPort:      18080,
 			ContainerPort: 80,
 			ContainerID:   "integration",
@@ -509,6 +743,13 @@ func (d *integrationDaemon) configWrite() api.ConfigWriteRequest {
 	return d.lastWrite
 }
 
+func (d *integrationDaemon) egressCall() integrationEgressCall {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return d.lastEgress
+}
+
 func (d *integrationDaemon) stopped() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -557,7 +798,7 @@ func TestCLIWithInProcessJSONRPCDaemon(t *testing.T) {
 
 	daemon := startIntegrationDaemon(t)
 
-	output, stderr, err := runIntegrationCLI(t, daemon, "", "host", "create", "dev", "--json")
+	output, stderr, err := runIntegrationCLI(t, daemon, "", "host", "create", testHostName, "--json")
 	assertCLIResult(t, output, stderr, err, `"docker_context":"sbxr-dev"`)
 
 	output, stderr, err = runIntegrationCLI(t, daemon, "", "host", "list")
@@ -568,14 +809,90 @@ func TestCLIWithInProcessJSONRPCDaemon(t *testing.T) {
 
 	for _, action := range []string{"start", "stop"} {
 		output, stderr, err = runIntegrationCLI(t, daemon, "", "host", action, "--json")
-		assertCLIResult(t, output, stderr, err, `"name":"dev"`)
+		assertCLIResult(t, output, stderr, err, `"name":"`+testHostName+`"`)
 	}
 
-	output, stderr, err = runIntegrationCLI(t, daemon, "", "host", "use", "dev", "--json")
-	assertCLIResult(t, output, stderr, err, `"name":"dev"`)
+	output, stderr, err = runIntegrationCLI(t, daemon, "", "host", "use", testHostName, "--json")
+	assertCLIResult(t, output, stderr, err, `"name":"`+testHostName+`"`)
 
 	output, stderr, err = runIntegrationCLI(t, daemon, "", "env", "--json")
 	assertCLIResult(t, output, stderr, err, `"export":"export DOCKER_CONTEXT=sbxr-dev"`)
+
+	output, stderr, err = runIntegrationCLI(t, daemon, "", "egress", "list")
+	assertCLIResult(t, output, stderr, err, "preset:registries")
+
+	output, stderr, err = runIntegrationCLI(
+		t,
+		daemon,
+		"",
+		"egress",
+		"allow",
+		"example.com",
+		"--dry-run",
+		"--json",
+	)
+	assertCLIResult(t, output, stderr, err, `"rule":"example.com","changed":true`)
+	assertIntegrationEgressCall(t, daemon.egressCall(), integrationEgressCall{
+		Method: api.MethodEgressAllow,
+		Host:   testHostName,
+		Rule:   "example.com",
+		DryRun: true,
+	})
+
+	output, stderr, err = runIntegrationCLI(
+		t,
+		daemon,
+		"",
+		"egress",
+		"deny",
+		"203.0.113.0/24",
+		"--host",
+		testHostName,
+	)
+	assertCLIResult(t, output, stderr, err, "Denied rule")
+	assertIntegrationEgressCall(t, daemon.egressCall(), integrationEgressCall{
+		Method: api.MethodEgressDeny,
+		Host:   testHostName,
+		Rule:   "203.0.113.0/24",
+		DryRun: false,
+	})
+
+	output, stderr, err = runIntegrationCLI(
+		t,
+		daemon,
+		"",
+		"egress",
+		"remove",
+		"203.0.113.0/24",
+		"--json",
+	)
+	assertCLIResult(t, output, stderr, err, `"host":"`+testHostName+`","rule":"203.0.113.0/24"`)
+
+	output, stderr, err = runIntegrationCLI(t, daemon, "", "egress", "allow", "--last", "--dry-run")
+	assertCLIResult(t, output, stderr, err, "Would allow rule")
+	assertIntegrationEgressCall(t, daemon.egressCall(), integrationEgressCall{
+		Method: api.MethodEgressAllowLast,
+		Host:   testHostName,
+		Rule:   integrationDeniedName,
+		DryRun: true,
+	})
+
+	output, stderr, err = runIntegrationCLI(t, daemon, "", "egress", "denied", "--json")
+	assertCLIResult(t, output, stderr, err, `"name":"`+integrationDeniedName+`"`)
+
+	output, stderr, err = runIntegrationCLI(t, daemon, "", "egress", "denied", "--follow")
+	assertCLIResult(t, output, stderr, err, `"name":"followed.example"`)
+	assertEgressFollowNDJSON(t, output)
+
+	_, _, err = runIntegrationCLI(t, daemon, "", "egress", "allow", "https://example.com")
+	if localcli.Code(err) != api.ErrorCodeUsage {
+		t.Fatalf("egress allow invalid rule error = %v, want usage", err)
+	}
+
+	_, _, err = runIntegrationCLI(t, daemon, "", "egress", "allow", "example.com", "--last")
+	if localcli.Code(err) != api.ErrorCodeUsage {
+		t.Fatalf("egress allow rule with --last error = %v, want usage", err)
+	}
 
 	output, stderr, err = runIntegrationCLI(t, daemon, "", "daemon", "status", "--json")
 	assertCLIResult(t, output, stderr, err, `"version":"integration"`)
@@ -634,19 +951,50 @@ func TestCLIWithInProcessJSONRPCDaemon(t *testing.T) {
 	output, stderr, err = runIntegrationCLI(t, daemon, "", "host", "shell")
 	assertCLIResult(t, output, stderr, err, "shell-ready")
 
-	_, _, err = runIntegrationCLI(t, daemon, "", "host", "remove", "dev")
+	_, _, err = runIntegrationCLI(t, daemon, "", "host", "remove", testHostName)
 	if localcli.Code(err) != api.ErrorCodeUsage {
 		t.Fatalf("host remove without --yes error = %v, want usage", err)
 	}
 
-	output, stderr, err = runIntegrationCLI(t, daemon, "", "host", "remove", "dev", "--yes", "--json")
-	assertCLIResult(t, output, stderr, err, `"name":"dev"`)
+	output, stderr, err = runIntegrationCLI(t, daemon, "", "host", "remove", testHostName, "--yes", "--json")
+	assertCLIResult(t, output, stderr, err, `"name":"`+testHostName+`"`)
 
 	output, stderr, err = runIntegrationCLI(t, daemon, "", "daemon", "stop", "--yes", "--json")
 	assertCLIResult(t, output, stderr, err, `"accepted":true`)
 
 	if !daemon.stopped() {
 		t.Error("Daemon.Stop did not update real server state")
+	}
+}
+
+func assertIntegrationEgressCall(
+	t *testing.T,
+	got, want integrationEgressCall,
+) {
+	t.Helper()
+
+	if got != want {
+		t.Errorf("egress RPC = %#v, want %#v", got, want)
+	}
+}
+
+func assertEgressFollowNDJSON(t *testing.T, output string) {
+	t.Helper()
+
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("egress denied --follow lines = %d, want 2\n%s", len(lines), output)
+	}
+
+	events := make([]api.EgressAuditEvent, len(lines))
+	for index, line := range lines {
+		if err := json.Unmarshal([]byte(line), &events[index], json.RejectUnknownMembers(true)); err != nil {
+			t.Fatalf("decode follow line %d: %v", index, err)
+		}
+	}
+
+	if events[0].ID != 41 || events[1].ID != 42 {
+		t.Errorf("follow event IDs = [%d %d], want [41 42]", events[0].ID, events[1].ID)
 	}
 }
 

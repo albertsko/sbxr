@@ -23,7 +23,7 @@ func TestRun(t *testing.T) {
 		wantErr    error
 	}{
 		{name: "root help", args: nil, wantStdout: "Run Docker in isolated host VMs", wantStderr: "", wantErr: nil},
-		{name: "version", args: []string{"--version"}, wantStdout: "dev", wantStderr: "", wantErr: nil},
+		{name: "version", args: []string{"--version"}, wantStdout: version, wantStderr: "", wantErr: nil},
 		{name: "help", args: []string{"--help"}, wantStdout: "Run Docker in isolated host VMs", wantStderr: "", wantErr: nil},
 		{name: "unknown flag", args: []string{"--nope"}, wantStdout: "", wantStderr: "unknown flag", wantErr: errUsage},
 		{name: "extra argument", args: []string{"extra"}, wantStdout: "", wantStderr: "unexpected argument", wantErr: errUsage},

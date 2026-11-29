@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -249,7 +250,12 @@ func Relay(input io.Reader, output io.Writer, connection net.Conn, buffered []by
 	go func() {
 		_, err := io.Copy(connection, input)
 		if unixConnection, ok := connection.(*net.UnixConn); ok {
-			err = errors.Join(err, unixConnection.CloseWrite())
+			closeWriteErr := unixConnection.CloseWrite()
+			if errors.Is(closeWriteErr, net.ErrClosed) || errors.Is(closeWriteErr, syscall.ENOTCONN) {
+				closeWriteErr = nil
+			}
+
+			err = errors.Join(err, closeWriteErr)
 		}
 
 		inputErr <- err
@@ -264,4 +270,13 @@ func Relay(input io.Reader, output io.Writer, connection net.Conn, buffered []by
 	default:
 		return errors.Join(outputErr, closeErr)
 	}
+}
+
+// RelayOutput copies a switched read-only stream to output.
+func RelayOutput(output io.Writer, connection net.Conn, buffered []byte) error {
+	stream := io.MultiReader(bytes.NewReader(buffered), connection)
+	_, outputErr := io.Copy(output, stream)
+	closeErr := connection.Close()
+
+	return errors.Join(outputErr, closeErr)
 }
