@@ -7,7 +7,7 @@ import "testing"
 func TestParseLinuxStartTime(t *testing.T) {
 	t.Parallel()
 
-	const stat = "123 (name with ) parenthesis) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 4242 21"
+	const stat = "123 (name with ) parenthesis) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 4242 20 21"
 
 	got, err := parseLinuxStartTime(stat)
 	if err != nil {
