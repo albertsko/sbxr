@@ -1,0 +1,86 @@
+//go:build vm
+
+package vmtest
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
+)
+
+func TestProxyActivityIPC(t *testing.T) { //nolint:paralleltest // One VM owns the virtualization resources.
+	env := loadEnvironment(t)
+	dir := shortVMTempDir(t)
+	host := filepath.Join(dir, guestapi.HostSocketName)
+	startTrustVMHost(t, host)
+
+	vm := startVM(t, env, vmOptions{
+		name: "activity-ipc", dataPath: createDataDisk(t, dir, "data.ext4"), cmdline: dataInitCmdline, hostSocket: host,
+	})
+
+	info := waitForGuest(t, vm)
+	defer shutdownVM(t, vm)
+
+	t.Log(requireGuestCommand(t, vm, `systemctl show '*' -p Id,Transient,ActiveState | awk 'BEGIN{RS="";FS="\n"}/Transient=yes/ && /ActiveState=active/ {print}'`))
+
+	initial := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Connections == 0 })
+	if initial.BootID != info.BootID || initial.Complete {
+		t.Fatalf("unexpected partial observation: %+v", initial)
+	}
+
+	requireGuestCommand(t, vm, `nohup setsid docker events </dev/null >/dev/null 2>&1 & echo "$!" >/tmp/public-client`)
+	busy := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Connections > 0 })
+	requireGuestCommand(t, vm, `kill "$(cat /tmp/public-client)"`)
+	ended := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Connections == 0 })
+
+	if initial.ObserverEpoch != ended.ObserverEpoch || initial.Sequence >= busy.Sequence || busy.Sequence >= ended.Sequence {
+		t.Fatalf("unexpected observation sequence: %+v, %+v, %+v", initial, busy, ended)
+	}
+
+	requireGuestCommand(t, vm, `set -eu
+work=$(mktemp -d)
+cd "$work"
+cp /usr/libexec/sbxr/vm-probe probe
+printf 'FROM scratch\nCOPY probe /probe\nENTRYPOINT ["/probe"]\n' >Dockerfile
+docker build --network=none -t activity:gate . >/dev/null
+docker run -d --name gate-main --network=none activity:gate listen 127.0.0.1:34000
+docker exec -d gate-main /probe await-release`)
+	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Containers == 1 && a.Counts.Exec == 1 })
+	requireGuestCommand(t, vm, `docker exec gate-main /probe release`)
+	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Containers == 1 && a.Counts.Exec == 0 })
+
+	requireGuestCommand(t, vm, `set -eu
+work=$(mktemp -d)
+cd "$work"
+cp /usr/libexec/sbxr/vm-probe probe
+printf 'FROM scratch\nCOPY probe /probe\nRUN ["/probe","listen","127.0.0.1:34100"]\n' >Dockerfile
+nohup setsid docker buildx build --network=none . </dev/null >/tmp/solve-log 2>&1 &
+echo "$!" >/tmp/solve-pid`)
+	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Builds == 1 })
+	requireGuestCommand(t, vm, `kill -KILL -- "-$(cat /tmp/solve-pid)"`)
+	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool {
+		return a.Counts.Builds == 0 && a.Counts.Containers == 1 && a.Reason == guestapi.ActivityIncomplete
+	})
+}
+
+func waitForActivity(t *testing.T, vm *runningVM, accept func(guestapi.GuestActivity) bool) guestapi.GuestActivity {
+	t.Helper()
+
+	until := time.Now().Add(8 * time.Second)
+
+	for {
+		result, err := vm.client.Activity(t.Context())
+		if err == nil && accept(result) {
+			return result
+		}
+
+		if time.Now().After(until) {
+			t.Fatalf("activity never matched: %+v, %v; build history diagnostics: %s", result, err,
+				requireGuestCommand(t, vm, `docker buildx history ls --format '{{.Status}}'; cat /tmp/solve-log 2>/dev/null || true`))
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+}

@@ -11,6 +11,7 @@ func TestEffectiveUnitIdentity(t *testing.T) {
 
 	dir := t.TempDir()
 	fragment := filepath.Join(dir, "example.service")
+
 	dropIn := filepath.Join(dir, "override.conf")
 	for _, path := range []string{fragment, dropIn} {
 		if err := os.WriteFile(path, []byte("[Unit]\nDescription=first\n"), 0o600); err != nil {
@@ -20,6 +21,7 @@ func TestEffectiveUnitIdentity(t *testing.T) {
 
 	properties := "Id=example.service\nTransient=no\nActiveState=active\nNeedDaemonReload=no\nSourcePath=" +
 		"\nFragmentPath=" + fragment + "\nDropInPaths=" + dropIn
+
 	first, err := parseUnit(properties)
 	if err != nil {
 		t.Fatal(err)

@@ -54,6 +54,8 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 	}
 
 	switch request.Method {
+	case guestapi.MethodActivity:
+		return s.activity(ctx, request)
 	case guestapi.MethodEnginePeers:
 		return s.enginePeers(ctx, request)
 	case guestapi.MethodUnitActivity:

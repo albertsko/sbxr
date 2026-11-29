@@ -49,6 +49,7 @@ type Options struct {
 
 // Proxy forwards Docker Engine API requests and mediates published ports.
 type Proxy struct {
+	activity      *activityObserver
 	dockerSocket  string
 	hostClient    *hostclient.Client
 	logger        *slog.Logger
@@ -97,6 +98,7 @@ func newProxy(options Options, manager *trust.Manager) (*Proxy, error) {
 	}
 
 	proxy := &Proxy{
+		activity:      newObserver(),
 		dockerSocket:  options.DockerSocket,
 		hostClient:    options.HostClient,
 		logger:        options.Logger,
@@ -133,14 +135,19 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 	defer cancel()
 
 	servers := make([]*http.Server, 0, len(listeners))
-	results := make(chan error, len(listeners))
+	results := make(chan error, len(listeners)+1)
 	baseCtx := context.WithValue(serveCtx, serverContextKey{}, serveCtx)
 
 	var serversWG sync.WaitGroup
 
+	if proxy.trust != nil {
+		serversWG.Go(func() { results <- proxy.serveObservation(serveCtx) })
+	}
+
 	for _, listener := range listeners {
 		server := new(http.Server)
 		server.Handler = proxy
+		server.ConnState = proxy.activity.connection
 		server.ReadHeaderTimeout = readHeaderTimeout
 		server.IdleTimeout = idleTimeout
 		server.MaxHeaderBytes = 1 << 20
@@ -211,6 +218,10 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 
 // ServeHTTP forwards one Docker Engine API request.
 func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	if end := proxy.activity.trackStream(request); end != nil {
+		defer end()
+	}
+
 	request, finish := detachRequestCancellation(request)
 	defer finish()
 

@@ -133,8 +133,7 @@ func (proxy *Proxy) reconcilePorts(ctx context.Context) error {
 
 func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, error) {
 	filters, err := json.Marshal(map[string][]string{
-		"type":  {"container"},
-		"event": {"destroy"},
+		"type": {"container"},
 	})
 	if err != nil {
 		return false, fmt.Errorf("marshal Docker event filters: %w", err)
@@ -160,6 +159,9 @@ func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, e
 	}
 	defer func() { _ = response.Body.Close() }()
 
+	proxy.activity.feedState(true)
+	defer proxy.activity.feedState(false)
+
 	hadEvent := false
 	scanner := bufio.NewScanner(response.Body)
 	scanner.Buffer(make([]byte, 64<<10), maxEventSize)
@@ -173,6 +175,8 @@ func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, e
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
 			return hadEvent, fmt.Errorf("decode Docker event: %w", err)
 		}
+
+		proxy.activity.event()
 
 		action := event.Action
 		if action == "" {

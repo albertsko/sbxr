@@ -13,6 +13,18 @@ func FuzzEnginePeersFrame(f *testing.F) {
 	fuzzActivityFrame(f, EnginePeers{Direct: 1})
 }
 
+func FuzzGuestActivityFrame(f *testing.F) {
+	var sample GuestActivity
+
+	sample.Version = ActivityVersion
+	sample.BootID = "boot"
+	sample.ObserverEpoch = 1
+	sample.Sequence = 7
+	sample.Reason = ActivityIncomplete
+	sample.Counts.Exec = 2
+	fuzzActivityFrame(f, sample)
+}
+
 func fuzzActivityFrame[T comparable](f *testing.F, sample T) {
 	f.Helper()
 

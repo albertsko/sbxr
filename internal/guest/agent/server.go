@@ -3,7 +3,9 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -56,6 +58,7 @@ func DefaultConfig() Config {
 
 // Server serves control calls and shell streams.
 type Server struct {
+	activitySalt uint64
 	units        unitWatcher
 	controlKey   atomic.Pointer[[sha256.Size]byte]
 	config       Config
@@ -113,7 +116,11 @@ func New(config Config) *Server {
 		config.TrustWait = defaults.TrustWait
 	}
 
+	var salt [8]byte
+	rand.Read(salt[:])
+
 	return &Server{
+		activitySalt:  binary.BigEndian.Uint64(salt[:]) &^ 1,
 		units:         unitWatcher{},
 		controlKey:    atomic.Pointer[[sha256.Size]byte]{},
 		config:        config,

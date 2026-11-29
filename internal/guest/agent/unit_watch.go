@@ -16,7 +16,9 @@ import (
 const systemdBus = "org.freedesktop.systemd1"
 
 type unitWatcher struct {
-	latest atomic.Pointer[guestapi.UnitActivity]
+	latest   atomic.Pointer[guestapi.UnitActivity]
+	sequence atomic.Uint64
+	gaps     atomic.Uint64
 }
 
 func (s *Server) watchUnits(ctx context.Context) {
@@ -25,6 +27,8 @@ func (s *Server) watchUnits(ctx context.Context) {
 	for ctx.Err() == nil {
 		err := s.unitSubscription(ctx, &baseline)
 		s.units.latest.Store(nil)
+		s.units.gaps.Add(1)
+		s.units.sequence.Add(1)
 
 		if ctx.Err() != nil {
 			return
@@ -95,6 +99,7 @@ func (s *Server) reconcileUnitSignals(ctx context.Context, conn *dbus.Conn, sign
 				systemdBus + ".Manager.Reloading", systemdBus + ".Manager.UnitFilesChanged",
 				"org.freedesktop.DBus.Properties.PropertiesChanged":
 				s.units.latest.Store(nil)
+				s.units.sequence.Add(1)
 			}
 		case <-tick.C:
 			if err := s.refreshUnits(ctx, baseline); err != nil {
@@ -131,7 +136,8 @@ func (s *Server) refreshUnits(ctx context.Context, baseline *map[string][sha256.
 			observation.Transient++
 		}
 
-		changed := record.active && !record.transient && (*baseline)[record.name] != record.identity
+		identity, known := (*baseline)[record.name]
+		changed := record.active && !record.transient && (!known || identity != record.identity)
 		if changed {
 			observation.Changed++
 		}
@@ -141,7 +147,10 @@ func (s *Server) refreshUnits(ctx context.Context, baseline *map[string][sha256.
 		}
 	}
 
-	s.units.latest.Store(&observation)
+	previous := s.units.latest.Swap(&observation)
+	if previous != nil && *previous != observation {
+		s.units.sequence.Add(1)
+	}
 
 	return nil
 }
