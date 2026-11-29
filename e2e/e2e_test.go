@@ -1044,6 +1044,8 @@ func testTwoHostPortConflict(t *testing.T) {
 func testCrossHostCAIsolation(t *testing.T, primaryCA string) {
 	t.Helper()
 
+	e2eSuite.docker(t, e2eSuite.secondaryHost, "pull", e2eSuite.images[clientRepository])
+
 	const containerName = "sbxr-e2e-cross-host-ca"
 
 	missingSource := filepath.Join(e2eSuite.root, "missing-cross-host-credential")
