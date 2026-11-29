@@ -343,7 +343,7 @@ func (actor *host) startLocked(ctx context.Context) error {
 		return actor.failStartLocked(fmt.Errorf("acquire network descriptor: %w", err))
 	}
 
-	network, err := actor.startNetwork(startCtx, lease)
+	network, err := actor.startNetwork(actor.ctx, lease)
 	if err != nil {
 		_ = vmFile.Close()
 		_ = lease.Close()
@@ -773,7 +773,7 @@ func (actor *host) adopt(ctx context.Context) error {
 		return fmt.Errorf("authenticate to network custodian: %w", err)
 	}
 
-	network, err := actor.startNetwork(ctx, lease)
+	network, err := actor.startNetwork(actor.ctx, lease)
 	if err != nil {
 		_ = lease.Close()
 		actor.lifecycle = api.HostStateFailed
@@ -1059,19 +1059,23 @@ func (actor *host) dialDocker(ctx context.Context) (net.Conn, error) {
 	}
 
 	socketPath := actor.guestDockerSocket()
+	client := guestclient.New(actor.agentSocket())
 
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
-		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-		if err == nil {
-			return conn, nil
+		info, err := client.Info(ctx)
+		if err == nil && info.DockerReady {
+			conn, dialErr := (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+			if dialErr == nil {
+				return conn, nil
+			}
 		}
 
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for guest Docker socket: %w", ctx.Err())
+			return nil, fmt.Errorf("wait for guest Docker readiness: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
