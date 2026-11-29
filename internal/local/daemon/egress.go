@@ -73,7 +73,7 @@ func (dialer *numericDialer) DialContext(
 	address string,
 ) (net.Conn, error) {
 	switch network {
-	case "tcp", "tcp4", "tcp6", "udp", "udp4", "udp6":
+	case "tcp4", "tcp6", "udp4", "udp6":
 	default:
 		return nil, fmt.Errorf("egress network %q is not supported", network)
 	}
