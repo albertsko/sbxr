@@ -144,6 +144,7 @@ vm_lint_packages=(
 	./internal/local/daemon/...
 )
 vm_tests='^(TestDockerOnBoot|TestGuestPoweroffExitsVM|TestNetworkRecovery|TestPublishedPortReachesGuest|TestDockerEndpointRealVM|TestImageSourceRealVM|TestVMDockerPublishedPortLifecycle|TestInstalledUnitRecovery)$'
+vm_tests="${SBXR_VM_TEST_RUN:-$vm_tests}"
 
 timeout 5m go vet -tags=vm "${vm_packages[@]}"
 timeout 5m golangci-lint run --build-tags=vm "${vm_lint_packages[@]}"
