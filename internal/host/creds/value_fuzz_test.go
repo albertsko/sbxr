@@ -7,7 +7,7 @@ import (
 
 func FuzzCredentialDomain(f *testing.F) {
 	for _, seed := range []string{
-		"example.com",
+		testDomain,
 		"EXAMPLE.COM.",
 		"xn--bcher-kva.example",
 		"",
@@ -46,7 +46,7 @@ func FuzzCredentialDomain(f *testing.F) {
 
 func FuzzCredentialHeader(f *testing.F) {
 	for _, seed := range []string{
-		"Authorization",
+		testAuthorizationHeader,
 		"X-Api-Key",
 		"Host",
 		"Content-Length",
@@ -70,6 +70,7 @@ func FuzzCredentialHeader(f *testing.F) {
 		if canonical == "" {
 			t.Fatal("accepted header is empty")
 		}
+
 		if _, forbidden := forbiddenHeaders[strings.ToLower(canonical)]; forbidden {
 			t.Fatalf("accepted forbidden header %q", canonical)
 		}
@@ -83,7 +84,7 @@ func FuzzCredentialHeader(f *testing.F) {
 
 func FuzzCredentialTemplate(f *testing.F) {
 	for _, seed := range []string{
-		"Bearer {secret}",
+		testBearerTemplate,
 		"{secret}",
 		"prefix-{secret}-suffix",
 		"missing",
@@ -110,6 +111,7 @@ func FuzzCredentialTemplate(f *testing.F) {
 		if err != nil {
 			t.Fatalf("accepted template did not render: %v", err)
 		}
+
 		if len(rendered) > defaultMaxValueBytes || !validFieldValue([]byte(rendered)) {
 			t.Fatalf("accepted template rendered an invalid field value")
 		}

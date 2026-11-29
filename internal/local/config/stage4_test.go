@@ -6,6 +6,11 @@ import (
 	"testing"
 )
 
+const (
+	stage4Domain              = "example.com"
+	stage4AuthorizationHeader = "Authorization"
+)
+
 func TestStage4CredentialConfigRoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -42,10 +47,11 @@ credentials:
 		t.Fatal(err)
 	}
 
-	if got := document.Value.Credentials[0].Domain; got != "example.com" {
+	if got := document.Value.Credentials[0].Domain; got != stage4Domain {
 		t.Errorf("normalized domain = %q, want example.com", got)
 	}
-	if got := document.Value.Credentials[0].Header; got != "Authorization" {
+
+	if got := document.Value.Credentials[0].Header; got != stage4AuthorizationHeader {
 		t.Errorf("normalized header = %q, want Authorization", got)
 	}
 
@@ -53,10 +59,12 @@ credentials:
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	reparsed, err := ParseHost("hosts/dev.yaml", first)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	second, err := FormatHost(reparsed)
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +73,7 @@ credentials:
 	if !reflect.DeepEqual(document.Value, reparsed.Value) {
 		t.Errorf("credential config changed after round trip:\n%#v\n%#v", document.Value, reparsed.Value)
 	}
+
 	if string(first) != string(second) {
 		t.Errorf("credential config format is not idempotent:\n%s\n%s", first, second)
 	}
@@ -74,7 +83,7 @@ func TestStage4CredentialDomains(t *testing.T) {
 	t.Parallel()
 
 	valid := []string{
-		"example.com",
+		stage4Domain,
 		"EXAMPLE.COM.",
 		"xn--bcher-kva.example",
 		"a.b",
@@ -113,7 +122,7 @@ func TestStage4CredentialDomains(t *testing.T) {
 func TestStage4CredentialHeaders(t *testing.T) {
 	t.Parallel()
 
-	for _, header := range []string{"Authorization", "X-Api-Key", "x_custom"} {
+	for _, header := range []string{stage4AuthorizationHeader, "X-Api-Key", "x_custom"} {
 		if _, err := canonicalCredentialHeader(header); err != nil {
 			t.Errorf("canonicalCredentialHeader(%q): %v", header, err)
 		}
@@ -172,8 +181,8 @@ func TestStage4CredentialValidationRejectsAmbiguityAndUnsafeReferences(t *testin
 
 	base := Credential{
 		Name:     "one",
-		Domain:   "example.com",
-		Header:   "Authorization",
+		Domain:   stage4Domain,
+		Header:   stage4AuthorizationHeader,
 		Template: "Bearer {secret}",
 		Source: CredentialSource{
 			Keychain: &KeychainSource{Service: "dev.sbxr", Account: "one"},
@@ -183,6 +192,7 @@ func TestStage4CredentialValidationRejectsAmbiguityAndUnsafeReferences(t *testin
 	duplicate := base
 	duplicate.Name = "two"
 	duplicate.Domain = "EXAMPLE.COM."
+
 	duplicate.Header = "authorization"
 	if err := validateCredentials([]Credential{base, duplicate}); err == nil {
 		t.Fatal("validateCredentials() accepted duplicate canonical domain/header")
@@ -210,6 +220,7 @@ func TestStage4CredentialErrorsRedactTokenLikeValues(t *testing.T) {
 	t.Parallel()
 
 	const canary = "ghp_DO_NOT_PRINT_THIS_CANARY"
+
 	input := []byte(`version: 1
 credentials:
   - name: api
@@ -225,9 +236,11 @@ credentials:
 	if err == nil {
 		t.Fatal("ParseHost() accepted a token-like config value")
 	}
+
 	if strings.Contains(err.Error(), canary) {
 		t.Errorf("config error exposed token-like value: %q", err)
 	}
+
 	if !strings.Contains(err.Error(), "<redacted>") {
 		t.Errorf("config error lacks redacted snippet: %q", err)
 	}
@@ -237,6 +250,7 @@ func TestStage4CredentialValidationDoesNotEchoFields(t *testing.T) {
 	t.Parallel()
 
 	const canary = "private-canary..example"
+
 	input := []byte(`version: 1
 credentials:
   - name: api
@@ -252,6 +266,7 @@ credentials:
 	if err == nil {
 		t.Fatal("ParseHost() accepted an invalid credential domain")
 	}
+
 	if strings.Contains(err.Error(), canary) {
 		t.Errorf("config error exposed credential field: %q", err)
 	}
@@ -263,6 +278,7 @@ func TestContainsTokenLikeUsesAValueBoundary(t *testing.T) {
 	if containsTokenLike([]byte("disk-cache")) {
 		t.Error("ordinary hyphenated value was classified as a token")
 	}
+
 	if !containsTokenLike([]byte("Bearer ghp_example")) {
 		t.Error("embedded token prefix was not classified as a token")
 	}

@@ -58,11 +58,12 @@ func (s *commandSource) Resolve(ctx context.Context) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	command := exec.Command(s.argv[0], s.argv[1:]...)
+	command := exec.CommandContext(ctx, s.argv[0], s.argv[1:]...) //nolint:gosec // Validated argv runs directly without a shell.
 	command.Stdin = nil
 	command.Stderr = io.Discard
 	command.Env = []string{"LANG=C", "LC_ALL=C", "PATH=/usr/bin:/bin"}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.SysProcAttr = new(syscall.SysProcAttr)
+	command.SysProcAttr.Setpgid = true
 
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -73,11 +74,14 @@ func (s *commandSource) Resolve(ctx context.Context) ([]byte, error) {
 	if err := command.Start(); err != nil {
 		_ = reader.Close()
 		_ = writer.Close()
+
 		return nil, newFailure(codeCommandFailed)
 	}
+
 	_ = writer.Close()
 
 	readDone := make(chan commandReadResult, 1)
+
 	go func() {
 		value, readErr := io.ReadAll(io.LimitReader(reader, defaultMaxValueBytes+1))
 		readDone <- commandReadResult{value: value, err: readErr}
@@ -88,7 +92,7 @@ func (s *commandSource) Resolve(ctx context.Context) ([]byte, error) {
 		waitDone <- command.Wait()
 	}()
 
-	result, waitErr, canceled := collectCommand(ctx, command, reader, readDone, waitDone)
+	result, canceled, waitErr := collectCommand(ctx, command, reader, readDone, waitDone)
 	if canceled {
 		clear(result.value)
 		return nil, newFailure(codeTimeout)
@@ -118,9 +122,12 @@ func collectCommand(
 	reader *os.File,
 	readDone <-chan commandReadResult,
 	waitDone <-chan error,
-) (commandReadResult, error, bool) {
-	var result commandReadResult
-	var waitErr error
+) (commandReadResult, bool, error) {
+	var (
+		result  commandReadResult
+		waitErr error
+	)
+
 	readFinished := false
 	waitFinished := false
 	canceled := false
@@ -129,14 +136,17 @@ func collectCommand(
 		select {
 		case result = <-readDone:
 			readFinished = true
+
 			if result.err != nil || len(result.value) > defaultMaxValueBytes {
 				killCommandGroup(command)
 			}
 		case waitErr = <-waitDone:
 			waitFinished = true
+
 			killCommandGroup(command)
 		case <-ctx.Done():
 			canceled = true
+
 			killCommandGroup(command)
 		}
 
@@ -150,13 +160,14 @@ func collectCommand(
 				result = <-readDone
 				readFinished = true
 			}
+
 			timer.Stop()
 		}
 	}
 
 	_ = reader.Close()
 
-	return result, waitErr, canceled
+	return result, canceled, waitErr
 }
 
 func killCommandGroup(command *exec.Cmd) {

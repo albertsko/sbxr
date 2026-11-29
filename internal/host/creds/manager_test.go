@@ -11,12 +11,21 @@ import (
 	"time"
 )
 
+const (
+	testHostID              = "host-id"
+	testCredentialName      = "api"
+	testDomain              = "example.com"
+	testAuthorizationHeader = "Authorization"
+	testBearerTemplate      = "Bearer {secret}"
+	testBearerOne           = "Bearer one"
+)
+
 func TestManagerReplaceMatchAndResolve(t *testing.T) {
 	t.Parallel()
 
-	manager := newTestManager(t, Options{HostID: "host-id"})
-	first := commandRule(t, "bearer", "EXAMPLE.COM.", "authorization", "Bearer {secret}", "r1", 5*time.Minute, "one")
-	second := commandRule(t, "custom", "example.com", "x-api-key", "{secret}", "r1", 5*time.Minute, "two")
+	manager := newTestManager(t, Options{HostID: testHostID})
+	first := commandRule(t, "bearer", "EXAMPLE.COM.", "authorization", testBearerTemplate, "r1", 5*time.Minute, "one")
+	second := commandRule(t, "custom", testDomain, "x-api-key", "{secret}", "r1", 5*time.Minute, "two")
 
 	if err := manager.Replace(1, []Rule{second, first}); err != nil {
 		t.Fatal(err)
@@ -27,66 +36,73 @@ func TestManagerReplaceMatchAndResolve(t *testing.T) {
 		t.Fatalf("Match() = %d, %v, %t, want 1, [bearer custom], true", generation, names, ok)
 	}
 
-	values, err := manager.ResolveOrigin(t.Context(), "example.com", generation)
+	values, err := manager.ResolveOrigin(t.Context(), testDomain, generation)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if got := values["Authorization"]; got != "Bearer one" {
+	if got := values[testAuthorizationHeader]; got != testBearerOne {
 		t.Errorf("Authorization = %q, want Bearer one", got)
 	}
+
 	if got := values["X-Api-Key"]; got != "two" {
 		t.Errorf("X-Api-Key = %q, want two", got)
 	}
 
-	values["Authorization"] = "caller mutation"
-	again, err := manager.ResolveOrigin(t.Context(), "example.com", generation)
+	values[testAuthorizationHeader] = "caller mutation"
+
+	again, err := manager.ResolveOrigin(t.Context(), testDomain, generation)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := again["Authorization"]; got != "Bearer one" {
+
+	if got := again[testAuthorizationHeader]; got != testBearerOne {
 		t.Errorf("fresh Authorization = %q, want Bearer one", got)
 	}
 
 	duplicate := second
 	duplicate.Name = "duplicate"
-	duplicate.Header = "Authorization"
+
+	duplicate.Header = testAuthorizationHeader
 	if err := manager.Replace(2, []Rule{first, duplicate}); err == nil {
 		t.Fatal("Replace() accepted a duplicate canonical domain/header pair")
 	}
 
-	if gotGeneration, _, gotOK := manager.Match("example.com"); !gotOK || gotGeneration != generation {
+	if gotGeneration, _, gotOK := manager.Match(testDomain); !gotOK || gotGeneration != generation {
 		t.Errorf("invalid replacement changed active generation to %d, ok %t", gotGeneration, gotOK)
 	}
 
 	failing := first
+
 	failing.Source = failedCommandSource(t)
 	if err := manager.Replace(2, []Rule{failing, second}); err != nil {
 		t.Fatal(err)
 	}
 
-	retained, err := manager.ResolveOrigin(t.Context(), "example.com", 2)
+	retained, err := manager.ResolveOrigin(t.Context(), testDomain, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := retained["Authorization"]; got != "Bearer one" {
+
+	if got := retained[testAuthorizationHeader]; got != testBearerOne {
 		t.Errorf("retained Authorization = %q, want Bearer one", got)
 	}
 
-	changed := commandRule(t, "bearer", "example.com", "authorization", "Bearer {secret}", "r2", 5*time.Minute, "new")
+	changed := commandRule(t, "bearer", testDomain, "authorization", testBearerTemplate, "r2", 5*time.Minute, "new")
 	if err := manager.Replace(3, []Rule{changed}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := manager.ResolveOrigin(t.Context(), "example.com", 2); failureCode(err) != codeStaleGeneration {
+	if _, err := manager.ResolveOrigin(t.Context(), testDomain, 2); failureCode(err) != codeStaleGeneration {
 		t.Fatalf("old generation error = %v, want stale_generation", err)
 	}
 
-	replaced, err := manager.ResolveOrigin(t.Context(), "example.com", 3)
+	replaced, err := manager.ResolveOrigin(t.Context(), testDomain, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := replaced["Authorization"]; got != "Bearer new" {
+
+	if got := replaced[testAuthorizationHeader]; got != "Bearer new" {
 		t.Errorf("replaced Authorization = %q, want Bearer new", got)
 	}
 }
@@ -94,8 +110,8 @@ func TestManagerReplaceMatchAndResolve(t *testing.T) {
 func TestManagerReturnsNoPartialMapOnFailure(t *testing.T) {
 	t.Parallel()
 
-	manager := newTestManager(t, Options{HostID: "host-id"})
-	good := commandRule(t, "a-good", "example.com", "authorization", "Bearer {secret}", "r1", time.Minute, "secret")
+	manager := newTestManager(t, Options{HostID: testHostID})
+	good := commandRule(t, "a-good", testDomain, "authorization", testBearerTemplate, "r1", time.Minute, "secret")
 	bad := good
 	bad.Name = "b-bad"
 	bad.Header = "X-Api-Key"
@@ -106,10 +122,11 @@ func TestManagerReturnsNoPartialMapOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	values, err := manager.ResolveOrigin(t.Context(), "example.com", 1)
+	values, err := manager.ResolveOrigin(t.Context(), testDomain, 1)
 	if failureCode(err) != codeCommandFailed {
 		t.Fatalf("ResolveOrigin() error = %v, want command_failed", err)
 	}
+
 	if values != nil {
 		t.Errorf("ResolveOrigin() returned partial values: %v", values)
 	}
@@ -130,9 +147,10 @@ printf 'secret'
 		t.Fatal(err)
 	}
 
-	manager := newTestManager(t, Options{HostID: "host-id"})
+	manager := newTestManager(t, Options{HostID: testHostID})
+
 	rule := Rule{
-		Name: "api", Domain: "example.com", Header: "Authorization", Template: "Bearer {secret}",
+		Name: testCredentialName, Domain: testDomain, Header: testAuthorizationHeader, Template: testBearerTemplate,
 		Revision: "r1", TTL: time.Minute, Source: source,
 	}
 	if err := manager.Replace(1, []Rule{rule}); err != nil {
@@ -140,13 +158,13 @@ printf 'secret'
 	}
 
 	for range 2 {
-		if _, err := manager.ResolveOrigin(t.Context(), "example.com", 1); err != nil {
+		if _, err := manager.ResolveOrigin(t.Context(), testDomain, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	for range 2 {
-		if err := manager.Test(t.Context(), "api"); err != nil {
+		if err := manager.Test(t.Context(), testCredentialName); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -165,14 +183,15 @@ func TestManagerDoesNotCacheFailuresOrZeroTTL(t *testing.T) {
 printf 'x\n' >> "$1"
 exit 1
 `)
+
 	failedSource, err := NewCommandSource([]string{failedScript, failedCountPath}, 3*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	manager := newTestManager(t, Options{HostID: "host-id"})
+	manager := newTestManager(t, Options{HostID: testHostID})
 	failed := Rule{
-		Name: "failed", Domain: "failed.example", Header: "Authorization", Template: "Bearer {secret}",
+		Name: "failed", Domain: "failed.example", Header: testAuthorizationHeader, Template: testBearerTemplate,
 		Revision: "r1", TTL: time.Minute, Source: failedSource,
 	}
 
@@ -181,12 +200,14 @@ exit 1
 printf 'x\n' >> "$1"
 printf 'secret'
 `)
+
 	zeroSource, err := NewCommandSource([]string{zeroScript, zeroCountPath}, 3*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	zero := Rule{
-		Name: "zero", Domain: "zero.example", Header: "Authorization", Template: "Bearer {secret}",
+		Name: "zero", Domain: "zero.example", Header: testAuthorizationHeader, Template: testBearerTemplate,
 		Revision: "r1", TTL: 0, Source: zeroSource,
 	}
 
@@ -198,6 +219,7 @@ printf 'secret'
 		if _, err := manager.ResolveOrigin(t.Context(), "failed.example", 1); failureCode(err) != codeCommandFailed {
 			t.Fatalf("failed source error = %v, want command_failed", err)
 		}
+
 		if _, err := manager.ResolveOrigin(t.Context(), "zero.example", 1); err != nil {
 			t.Fatal(err)
 		}
@@ -206,6 +228,7 @@ printf 'secret'
 	if got := countLines(t, failedCountPath); got != 2 {
 		t.Errorf("failed source executions = %d, want 2", got)
 	}
+
 	if got := countLines(t, zeroCountPath); got != 2 {
 		t.Errorf("zero-TTL source executions = %d, want 2", got)
 	}
@@ -217,6 +240,7 @@ func TestManagerCoalescesRealConcurrentResolution(t *testing.T) {
 	dir := physicalTempDir(t)
 	startedPath := filepath.Join(dir, "started")
 	releasePath := filepath.Join(dir, "release")
+
 	t.Cleanup(func() {
 		_ = os.WriteFile(releasePath, nil, 0o600)
 	})
@@ -228,14 +252,16 @@ while [ ! -f "$2" ]; do
 done
 printf 'coalesced'
 `)
+
 	source, err := NewCommandSource([]string{script, startedPath, releasePath}, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	manager := newTestManager(t, Options{HostID: "host-id", ResolveTimeout: 4 * time.Second})
+	manager := newTestManager(t, Options{HostID: testHostID, ResolveTimeout: 4 * time.Second})
+
 	rule := Rule{
-		Name: "api", Domain: "example.com", Header: "Authorization", Template: "Bearer {secret}",
+		Name: testCredentialName, Domain: testDomain, Header: testAuthorizationHeader, Template: testBearerTemplate,
 		Revision: "r1", TTL: time.Minute, Source: source,
 	}
 	if err := manager.Replace(1, []Rule{rule}); err != nil {
@@ -243,28 +269,34 @@ printf 'coalesced'
 	}
 
 	const callers = 20
+
 	start := make(chan struct{})
 	results := make(chan error, callers)
+
 	var callersWG sync.WaitGroup
 	for range callers {
 		callersWG.Go(func() {
 			<-start
-			values, resolveErr := manager.ResolveOrigin(t.Context(), "example.com", 1)
-			if resolveErr == nil && values["Authorization"] != "Bearer coalesced" {
+
+			values, resolveErr := manager.ResolveOrigin(t.Context(), testDomain, 1)
+			if resolveErr == nil && values[testAuthorizationHeader] != "Bearer coalesced" {
 				resolveErr = errors.New("resolved header has an unexpected value")
 			}
+
 			results <- resolveErr
 		})
 	}
 
 	close(start)
 	waitForLineCount(t, startedPath, 1)
+
 	if err := os.WriteFile(releasePath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	callersWG.Wait()
 	close(results)
+
 	for err := range results {
 		if err != nil {
 			t.Fatal(err)
@@ -283,6 +315,7 @@ func TestManagerInvalidationCancelsRealResolution(t *testing.T) {
 	startedPath := filepath.Join(dir, "started")
 	pidPath := filepath.Join(dir, "pid")
 	releasePath := filepath.Join(dir, "release")
+
 	t.Cleanup(func() {
 		_ = os.WriteFile(releasePath, nil, 0o600)
 	})
@@ -295,14 +328,16 @@ while [ ! -f "$3" ]; do
 done
 printf 'old'
 `)
+
 	oldSource, err := NewCommandSource([]string{script, pidPath, startedPath, releasePath}, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	manager := newTestManager(t, Options{HostID: "host-id", ResolveTimeout: 4 * time.Second})
+	manager := newTestManager(t, Options{HostID: testHostID, ResolveTimeout: 4 * time.Second})
+
 	oldRule := Rule{
-		Name: "api", Domain: "example.com", Header: "Authorization", Template: "Bearer {secret}",
+		Name: testCredentialName, Domain: testDomain, Header: testAuthorizationHeader, Template: testBearerTemplate,
 		Revision: "r1", TTL: time.Minute, Source: oldSource,
 	}
 	if err := manager.Replace(1, []Rule{oldRule}); err != nil {
@@ -310,13 +345,15 @@ printf 'old'
 	}
 
 	result := make(chan error, 1)
+
 	go func() {
-		_, resolveErr := manager.ResolveOrigin(t.Context(), "example.com", 1)
+		_, resolveErr := manager.ResolveOrigin(t.Context(), testDomain, 1)
 		result <- resolveErr
 	}()
 
 	waitForLineCount(t, startedPath, 1)
-	newRule := commandRule(t, "api", "example.com", "authorization", "Bearer {secret}", "r2", time.Minute, "new")
+
+	newRule := commandRule(t, testCredentialName, testDomain, "authorization", testBearerTemplate, "r2", time.Minute, "new")
 	if err := manager.Replace(2, []Rule{newRule}); err != nil {
 		t.Fatal(err)
 	}
@@ -334,17 +371,20 @@ printf 'old'
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	pid, err := strconv.Atoi(string(data))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	waitForProcessExit(t, pid)
 
-	values, err := manager.ResolveOrigin(t.Context(), "example.com", 2)
+	values, err := manager.ResolveOrigin(t.Context(), testDomain, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := values["Authorization"]; got != "Bearer new" {
+
+	if got := values[testAuthorizationHeader]; got != "Bearer new" {
 		t.Errorf("new generation Authorization = %q, want Bearer new", got)
 	}
 }
@@ -355,6 +395,7 @@ func TestManagerBoundsRealConcurrentResolutions(t *testing.T) {
 	dir := physicalTempDir(t)
 	startedPath := filepath.Join(dir, "started")
 	releasePath := filepath.Join(dir, "release")
+
 	t.Cleanup(func() {
 		_ = os.WriteFile(releasePath, nil, 0o600)
 	})
@@ -368,37 +409,45 @@ printf 'secret'
 `)
 
 	manager := newTestManager(t, Options{
-		HostID: "host-id", MaxConcurrent: 2, ResolveTimeout: 4 * time.Second,
+		HostID: testHostID, MaxConcurrent: 2, ResolveTimeout: 4 * time.Second,
 	})
 	rules := make([]Rule, 3)
+
 	for index, name := range []string{"one", "two", "three"} {
 		source, err := NewCommandSource([]string{script, name, startedPath, releasePath}, 5*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		rules[index] = Rule{
-			Name: name, Domain: name + ".example", Header: "Authorization", Template: "Bearer {secret}",
+			Name: name, Domain: name + ".example", Header: testAuthorizationHeader, Template: testBearerTemplate,
 			Revision: "r1", TTL: time.Minute, Source: source,
 		}
 	}
+
 	if err := manager.Replace(1, rules); err != nil {
 		t.Fatal(err)
 	}
 
 	start := make(chan struct{})
 	results := make(chan error, len(rules))
+
 	var callers sync.WaitGroup
 	for _, rule := range rules {
 		callers.Go(func() {
 			<-start
+
 			results <- manager.Test(t.Context(), rule.Name)
 		})
 	}
+
 	close(start)
 
 	waitForLineCount(t, startedPath, 2)
+
 	timer := time.NewTimer(200 * time.Millisecond)
 	<-timer.C
+
 	if got := countLines(t, startedPath); got != 2 {
 		t.Fatalf("simultaneous source starts = %d, want worker limit 2", got)
 	}
@@ -406,8 +455,10 @@ printf 'secret'
 	if err := os.WriteFile(releasePath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	callers.Wait()
 	close(results)
+
 	for err := range results {
 		if err != nil {
 			t.Fatal(err)
@@ -422,23 +473,27 @@ printf 'secret'
 func TestManagerCloseRejectsWork(t *testing.T) {
 	t.Parallel()
 
-	manager, err := New(Options{HostID: "host-id"})
+	manager, err := New(Options{HostID: testHostID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.Close(); err != nil {
-		t.Fatal(err)
-	}
+
 	if err := manager.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, _, ok := manager.Match("example.com"); ok {
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, ok := manager.Match(testDomain); ok {
 		t.Error("closed manager matched a domain")
 	}
-	if err := manager.Test(t.Context(), "api"); failureCode(err) != codeClosed {
+
+	if err := manager.Test(t.Context(), testCredentialName); failureCode(err) != codeClosed {
 		t.Fatalf("closed Test() error = %v, want closed", err)
 	}
+
 	if err := manager.Replace(1, nil); failureCode(err) != codeClosed {
 		t.Fatalf("closed Replace() error = %v, want closed", err)
 	}
@@ -451,6 +506,7 @@ func newTestManager(t *testing.T, opts Options) *Manager {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() {
 		if err := manager.Close(); err != nil {
 			t.Error(err)
@@ -510,6 +566,7 @@ func countLines(t *testing.T, path string) int {
 	if errors.Is(err, os.ErrNotExist) {
 		return 0
 	}
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,10 +578,12 @@ func waitForLineCount(t *testing.T, path string, want int) {
 	t.Helper()
 
 	deadline := time.Now().Add(2 * time.Second)
+
 	for {
 		if got := countLines(t, path); got >= want {
 			return
 		}
+
 		if time.Now().After(deadline) {
 			t.Fatalf("line count for %s did not reach %d", path, want)
 		}

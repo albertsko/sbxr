@@ -77,6 +77,7 @@ func TestCommandSourceRejectsFailureWithoutOutput(t *testing.T) {
 
 	_, err = source.Resolve(t.Context())
 	assertFailureCode(t, err, codeCommandFailed)
+
 	if strings.Contains(err.Error(), canary) {
 		t.Errorf("error exposed command output: %q", err)
 	}
@@ -106,6 +107,7 @@ func TestCommandSourceTimeoutKillsDescendants(t *testing.T) {
 
 	dir := physicalTempDir(t)
 	pidPath := filepath.Join(dir, "child.pid")
+
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -122,6 +124,7 @@ func TestCommandSourceTimeoutKillsDescendants(t *testing.T) {
 	started := time.Now()
 	_, err = source.Resolve(t.Context())
 	assertFailureCode(t, err, codeTimeout)
+
 	if elapsed := time.Since(started); elapsed > 3*time.Second {
 		t.Errorf("timed-out resolution took %s, want at most 3s", elapsed)
 	}
@@ -144,6 +147,7 @@ func TestCommandSourceKillsDescendantHoldingStdoutAfterParentExit(t *testing.T) 
 
 	dir := physicalTempDir(t)
 	pidPath := filepath.Join(dir, "child.pid")
+
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -158,6 +162,7 @@ func TestCommandSourceKillsDescendantHoldingStdoutAfterParentExit(t *testing.T) 
 	}
 
 	started := time.Now()
+
 	value, err := source.Resolve(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -184,6 +189,7 @@ func TestCommandSourceKillsDescendantHoldingStdoutAfterParentExit(t *testing.T) 
 	waitForProcessExit(t, pid)
 }
 
+//nolint:paralleltest // This subprocess helper must run synchronously before the parent test continues.
 func TestCommandSourceHelperProcess(t *testing.T) {
 	separator := slices.Index(os.Args, "--")
 	if separator < 0 || len(os.Args) != separator+3 {
@@ -192,7 +198,8 @@ func TestCommandSourceHelperProcess(t *testing.T) {
 
 	mode := os.Args[separator+1]
 	pidPath := os.Args[separator+2]
-	child := exec.Command("/bin/sleep", "60")
+	child := exec.CommandContext(t.Context(), "/bin/sleep", "60")
+
 	child.Stdout = os.Stdout
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
@@ -216,6 +223,7 @@ func TestFileSourceReadsCheckedFile(t *testing.T) {
 	t.Parallel()
 
 	dir := physicalTempDir(t)
+
 	path := filepath.Join(dir, "credential")
 	if err := os.WriteFile(path, []byte("file-value\r\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -240,6 +248,7 @@ func TestFileSourceRejectsUnsafeObjects(t *testing.T) {
 	t.Parallel()
 
 	dir := physicalTempDir(t)
+
 	safe := filepath.Join(dir, "safe")
 	if err := os.WriteFile(safe, []byte("safe"), 0o600); err != nil {
 		t.Fatal(err)
@@ -259,6 +268,7 @@ func TestFileSourceRejectsUnsafeObjects(t *testing.T) {
 	if err := os.WriteFile(badMode, []byte("unsafe"), 0o640); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.Chmod(badMode, 0o640); err != nil {
 		t.Fatal(err)
 	}
@@ -267,9 +277,11 @@ func TestFileSourceRejectsUnsafeObjects(t *testing.T) {
 	if err := os.Mkdir(parent, 0o777); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.Chmod(parent, 0o777); err != nil {
 		t.Fatal(err)
 	}
+
 	inWritableParent := filepath.Join(parent, "credential")
 	if err := os.WriteFile(inWritableParent, []byte("unsafe"), 0o600); err != nil {
 		t.Fatal(err)
@@ -302,6 +314,7 @@ func TestFileSourceRejectsSymlinkParent(t *testing.T) {
 	t.Parallel()
 
 	dir := physicalTempDir(t)
+
 	realParent := filepath.Join(dir, "real")
 	if err := os.Mkdir(realParent, 0o700); err != nil {
 		t.Fatal(err)
@@ -333,14 +346,17 @@ func TestFileSourceDoesNotReadSymlinkSwapTarget(t *testing.T) {
 	path := filepath.Join(dir, "credential")
 	safePath := filepath.Join(dir, "safe-next")
 	targetPath := filepath.Join(dir, "must-not-read")
+
 	const targetValue = "symlink-race-target"
 
 	if err := os.WriteFile(path, []byte("safe"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.WriteFile(safePath, []byte("safe"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.WriteFile(targetPath, []byte(targetValue), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -351,6 +367,7 @@ func TestFileSourceDoesNotReadSymlinkSwapTarget(t *testing.T) {
 	}
 
 	stop := make(chan struct{})
+
 	var writer sync.WaitGroup
 	writer.Go(func() {
 		for {
@@ -364,11 +381,14 @@ func TestFileSourceDoesNotReadSymlinkSwapTarget(t *testing.T) {
 			if err := os.WriteFile(safePath, []byte("safe"), 0o600); err != nil {
 				return
 			}
+
 			_ = os.Rename(safePath, path)
+
 			_ = os.Remove(safePath)
 			if err := os.Symlink(targetPath, safePath); err != nil {
 				return
 			}
+
 			_ = os.Rename(safePath, path)
 		}
 	})
@@ -384,6 +404,7 @@ func TestFileSourceDoesNotReadSymlinkSwapTarget(t *testing.T) {
 			if !ok || failure.Code != codeMissing && failure.Code != codeUnsafeFile {
 				t.Fatalf("Resolve() error = %v, want transient missing or unsafe_file", resolveErr)
 			}
+
 			continue
 		}
 
@@ -444,14 +465,17 @@ func waitForProcessExit(t *testing.T, pid int) {
 	t.Helper()
 
 	deadline := time.Now().Add(2 * time.Second)
+
 	for {
 		err := unix.Kill(pid, syscall.Signal(0))
 		if errors.Is(err, unix.ESRCH) {
 			return
 		}
+
 		if err != nil {
 			t.Fatalf("check child process %d: %v", pid, err)
 		}
+
 		if time.Now().After(deadline) {
 			t.Fatalf("child process %d survived command cleanup", pid)
 		}

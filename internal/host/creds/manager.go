@@ -75,6 +75,7 @@ func New(opts Options) (*Manager, error) {
 	if opts.MaxConcurrent == 0 {
 		opts.MaxConcurrent = defaultMaxConcurrent
 	}
+
 	if opts.MaxConcurrent < 0 || opts.MaxConcurrent > defaultMaxConcurrent {
 		return nil, fmt.Errorf("credential manager concurrency must be from 1 through %d", defaultMaxConcurrent)
 	}
@@ -82,6 +83,7 @@ func New(opts Options) (*Manager, error) {
 	if opts.MaxValueBytes == 0 {
 		opts.MaxValueBytes = defaultMaxValueBytes
 	}
+
 	if opts.MaxValueBytes < 0 || opts.MaxValueBytes > defaultMaxValueBytes {
 		return nil, fmt.Errorf("credential value limit must be from 1 through %d bytes", defaultMaxValueBytes)
 	}
@@ -89,6 +91,7 @@ func New(opts Options) (*Manager, error) {
 	if opts.ResolveTimeout == 0 {
 		opts.ResolveTimeout = defaultResolveTimeout
 	}
+
 	if opts.ResolveTimeout < 0 || opts.ResolveTimeout > defaultResolveTimeout {
 		return nil, fmt.Errorf("credential resolution timeout must be from 1ns through %s", defaultResolveTimeout)
 	}
@@ -96,15 +99,19 @@ func New(opts Options) (*Manager, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Manager{
+		mu:             sync.Mutex{},
 		ctx:            ctx,
 		cancel:         cancel,
 		maxValueBytes:  opts.MaxValueBytes,
 		resolveTimeout: opts.ResolveTimeout,
 		workers:        make(chan struct{}, opts.MaxConcurrent),
+		wg:             sync.WaitGroup{},
+		generation:     0,
 		rules:          make(map[string]*compiledRule),
 		byDomain:       make(map[string][]*compiledRule),
 		cache:          make(cacheState),
 		flights:        make(map[string]*flight),
+		closed:         false,
 	}, nil
 }
 
@@ -169,6 +176,7 @@ func (m *Manager) Replace(generation uint64, rules []Rule) error {
 	m.rules = nextRules
 	m.byDomain = nextByDomain
 	m.cache = nextCache
+
 	wipeCache(oldCache)
 
 	return nil
@@ -263,6 +271,7 @@ func (m *Manager) Test(ctx context.Context, name string) error {
 		m.mu.Unlock()
 		return newFailure(codeMissing)
 	}
+
 	generation := m.generation
 	m.mu.Unlock()
 
@@ -291,6 +300,7 @@ func (m *Manager) Close() error {
 		for _, rule := range m.rules {
 			rule.cancel()
 		}
+
 		m.cancel()
 	}
 	m.mu.Unlock()
@@ -381,12 +391,15 @@ func sourceIsNil(source Source) bool {
 	}
 
 	value := reflect.ValueOf(source)
-	switch value.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		return value.IsNil()
-	default:
-		return false
-	}
+	kind := value.Kind()
+	nilable := kind == reflect.Chan ||
+		kind == reflect.Func ||
+		kind == reflect.Interface ||
+		kind == reflect.Map ||
+		kind == reflect.Pointer ||
+		kind == reflect.Slice
+
+	return nilable && value.IsNil()
 }
 
 func sameRevisions(rules map[string]*compiledRule, revisions map[string]string) bool {
@@ -462,7 +475,12 @@ func (m *Manager) resolveRule(ctx context.Context, rule *compiledRule) ([]byte, 
 
 	currentFlight, ok := m.flights[rule.name]
 	if !ok || currentFlight.rule != rule {
-		currentFlight = &flight{rule: rule, done: make(chan struct{})}
+		currentFlight = &flight{
+			rule:  rule,
+			done:  make(chan struct{}),
+			value: nil,
+			err:   nil,
+		}
 		m.flights[rule.name] = currentFlight
 		m.wg.Go(func() {
 			m.runFlight(rule, currentFlight)
@@ -504,11 +522,13 @@ func (m *Manager) runFlight(rule *compiledRule, currentFlight *flight) {
 		next := cacheAfterSuccess(m.cache, rule.name, rule.revision, value, time.Now(), rule.ttl)
 		old := m.cache
 		m.cache = next
+
 		wipeCache(old)
 	}
 
 	currentFlight.value = bytes.Clone(value)
 	currentFlight.err = err
+
 	clear(value)
 
 	if m.flights[rule.name] == currentFlight {
@@ -531,6 +551,7 @@ func (m *Manager) resolveDirect(ctx context.Context, rule *compiledRule) ([]byte
 		m.wg.Add(1)
 		m.mu.Unlock()
 	}
+
 	defer m.wg.Done()
 
 	ctx, cancel := context.WithTimeout(ctx, m.resolveTimeout)

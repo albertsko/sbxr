@@ -93,10 +93,12 @@ func normalizeValue(value any) {
 		slices.SortFunc(typed.Credentials, func(left, right Credential) int {
 			return strings.Compare(string(left.Name), string(right.Name))
 		})
+
 		for index := range typed.Credentials {
 			if domain, err := canonicalCredentialDomain(typed.Credentials[index].Domain); err == nil {
 				typed.Credentials[index].Domain = domain
 			}
+
 			if header, err := canonicalCredentialHeader(typed.Credentials[index].Header); err == nil {
 				typed.Credentials[index].Header = header
 			}
@@ -401,6 +403,7 @@ func lineSnippet(data []byte, line int) string {
 
 func containsTokenLike(value []byte) bool {
 	lower := strings.ToLower(string(value))
+
 	for _, prefix := range tokenPrefixes {
 		offset := 0
 		for {

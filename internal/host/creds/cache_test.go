@@ -9,24 +9,25 @@ func TestCacheTransitionsUseExplicitCompletionTime(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	state := cacheAfterSuccess(nil, "api", "r1", []byte("secret"), now, 5*time.Minute)
+	state := cacheAfterSuccess(nil, testCredentialName, "r1", []byte("secret"), now, 5*time.Minute)
 
-	value, ok := cacheLookup(state, "api", "r1", now.Add(5*time.Minute-time.Nanosecond))
+	value, ok := cacheLookup(state, testCredentialName, "r1", now.Add(5*time.Minute-time.Nanosecond))
 	if !ok || string(value) != "secret" {
 		t.Fatalf("cache before expiry = %q, %t, want secret, true", value, ok)
 	}
 
 	value[0] = 'X'
-	again, ok := cacheLookup(state, "api", "r1", now.Add(time.Minute))
+
+	again, ok := cacheLookup(state, testCredentialName, "r1", now.Add(time.Minute))
 	if !ok || string(again) != "secret" {
 		t.Fatalf("cache after caller mutation = %q, %t, want secret, true", again, ok)
 	}
 
-	if _, ok := cacheLookup(state, "api", "r1", now.Add(5*time.Minute)); ok {
+	if _, ok := cacheLookup(state, testCredentialName, "r1", now.Add(5*time.Minute)); ok {
 		t.Error("cache served a value at its exact expiry")
 	}
 
-	if _, ok := cacheLookup(state, "api", "r2", now); ok {
+	if _, ok := cacheLookup(state, testCredentialName, "r2", now); ok {
 		t.Error("cache served a value for another revision")
 	}
 }
@@ -63,7 +64,8 @@ func TestCacheZeroTTLDoesNotStore(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
-	state := cacheAfterSuccess(nil, "api", "r1", []byte("secret"), now, 0)
+
+	state := cacheAfterSuccess(nil, testCredentialName, "r1", []byte("secret"), now, 0)
 	if len(state) != 0 {
 		t.Fatalf("zero-TTL cache entries = %d, want 0", len(state))
 	}

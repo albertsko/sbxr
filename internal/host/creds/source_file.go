@@ -22,7 +22,10 @@ func NewFileSource(path string) (Source, error) {
 		return nil, errors.New("credential file path must be an absolute file path")
 	}
 
-	return &fileSource{path: filepath.Clean(path), uid: uint32(os.Geteuid())}, nil
+	return &fileSource{
+		path: filepath.Clean(path),
+		uid:  uint32(os.Geteuid()), //nolint:gosec // Effective UIDs use the platform's unsigned 32-bit uid_t.
+	}, nil
 }
 
 func (s *fileSource) Resolve(ctx context.Context) ([]byte, error) {
@@ -34,7 +37,9 @@ func (s *fileSource) Resolve(ctx context.Context) ([]byte, error) {
 	if failure != nil {
 		return nil, failure
 	}
-	defer file.Close()
+	defer func() {
+		_ = file.Close()
+	}()
 
 	value, err := io.ReadAll(io.LimitReader(file, defaultMaxValueBytes+1))
 	if err != nil {
@@ -70,6 +75,7 @@ func (s *fileSource) open() (*os.File, *Failure) {
 	for _, component := range components[:len(components)-1] {
 		nextFD, failure := s.openDirectoryAt(directoryFD, component)
 		_ = unix.Close(directoryFD)
+
 		if failure != nil {
 			return nil, failure
 		}
@@ -84,6 +90,7 @@ func (s *fileSource) open() (*os.File, *Failure) {
 		0,
 	)
 	_ = unix.Close(directoryFD)
+
 	if err != nil {
 		return nil, openFailure(err)
 	}

@@ -92,9 +92,11 @@ func validateCredentialSource(label string, source *CredentialSource) error {
 	if source.Keychain != nil {
 		count++
 	}
+
 	if source.Command != nil {
 		count++
 	}
+
 	if source.File != nil {
 		count++
 	}
