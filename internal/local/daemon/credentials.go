@@ -338,9 +338,14 @@ func (actor *host) dialIntercepted(ctx context.Context, destination netip.AddrPo
 		return nil, errors.New("host VM network is unavailable")
 	}
 
+	transport := "tcp6"
+	if destination.Addr().Unmap().Is4() {
+		transport = "tcp4"
+	}
+
 	dialer := numericDialer{endpoint: network.endpoint, dialer: net.Dialer{}}
 
-	return dialer.DialContext(ctx, "tcp", destination.String())
+	return dialer.DialContext(ctx, transport, destination.String())
 }
 
 func (actor *host) beginForward(
