@@ -45,7 +45,6 @@ type Options struct {
 	HostClient    *hostclient.Client
 	Logger        *slog.Logger
 	MaxCreateBody int64
-	Trust         *trust.Manager
 }
 
 // Proxy forwards Docker Engine API requests and mediates published ports.
@@ -68,6 +67,19 @@ type serverContextKey struct{}
 
 // New returns a Docker API proxy.
 func New(options Options) (*Proxy, error) {
+	return newProxy(options, nil)
+}
+
+// NewWithTrust returns a Docker API proxy that injects and tracks public container trust.
+func NewWithTrust(options Options, manager *trust.Manager) (*Proxy, error) {
+	if manager == nil {
+		return nil, errors.New("docker proxy needs a container trust manager")
+	}
+
+	return newProxy(options, manager)
+}
+
+func newProxy(options Options, manager *trust.Manager) (*Proxy, error) {
 	if options.DockerSocket == "" {
 		options.DockerSocket = defaultDockerSocket
 	}
@@ -89,7 +101,7 @@ func New(options Options) (*Proxy, error) {
 		hostClient:    options.HostClient,
 		logger:        options.Logger,
 		maxCreateBody: options.MaxCreateBody,
-		trust:         options.Trust,
+		trust:         manager,
 		transport:     nil,
 		reverse:       nil,
 		tunnelsMu:     sync.Mutex{},
