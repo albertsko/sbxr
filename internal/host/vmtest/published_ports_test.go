@@ -112,14 +112,6 @@ func TestPublishedPortReachesGuest(t *testing.T) { //nolint:paralleltest // One 
 	info := waitForGuest(t, vm)
 	assertGuestInfo(t, info)
 
-	startGuestListeners(t, vm, plainPort)
-
-	if err := plainListener.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	assertPublishedDialFails(t, plainPort)
-
 	// The host test calls the same host.sock unix listener that libkrun exposes to guest vsock port 1025.
 	admit := callHostAPI[guestapi.PortsAdmitResponse](
 		t,
@@ -137,6 +129,14 @@ func TestPublishedPortReachesGuest(t *testing.T) { //nolint:paralleltest // One 
 	if len(admit.Ports) != 1 {
 		t.Fatalf("Ports.Admit returned %d ports, want 1", len(admit.Ports))
 	}
+
+	startGuestListeners(t, vm, admit.Ports[0].HostPort, plainPort)
+
+	if err := plainListener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	assertPublishedDialFails(t, plainPort)
 
 	callHostAPI[guestapi.PortsCommitResponse](
 		t,
@@ -212,11 +212,11 @@ func reservePlainHostPort(t *testing.T) (net.Listener, uint16) {
 	}
 }
 
-func startGuestListeners(t *testing.T, vm *runningVM, plainPort uint16) {
+func startGuestListeners(t *testing.T, vm *runningVM, publishedPort, plainPort uint16) {
 	t.Helper()
 
 	guestAddress := netip.MustParsePrefix(guestapi.GuestIPv4Prefix).Addr().String()
-	publishedAddress := net.JoinHostPort(guestAddress, strconv.Itoa(int(publishedGuestPort)))
+	publishedAddress := net.JoinHostPort(guestAddress, strconv.Itoa(int(publishedPort)))
 	plainAddress := net.JoinHostPort(guestAddress, strconv.Itoa(int(plainPort)))
 	command := fmt.Sprintf(`
 set -eu
