@@ -325,6 +325,9 @@ func (proxy *Proxy) serveCreate(
 		return
 	}
 
+	// A successful status means Docker created the container even if its response is lost or malformed.
+	trustAbort = false
+
 	if !admissionOpen && trustToken == "" && len(create.warnings) == 0 {
 		proxy.copyResponse(writer, request, response)
 
@@ -368,8 +371,6 @@ func (proxy *Proxy) serveCreate(
 
 		return
 	}
-
-	trustAbort = false
 
 	writeBufferedResponse(writer, response, responseBody)
 }
