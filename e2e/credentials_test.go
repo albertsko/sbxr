@@ -27,6 +27,8 @@ func testCredentials(t *testing.T) {
 	t.Helper()
 
 	host := e2eSuite.primaryHost
+	e2eSuite.docker(t, host, "pull", e2eSuite.images[clientRepository])
+
 	sourcePath := filepath.Join(e2eSuite.root, "credential-source")
 	firstSecret := randomCredentialSecret(t)
 	secondSecret := randomCredentialSecret(t)
@@ -67,7 +69,7 @@ func testCredentials(t *testing.T) {
 
 		observation := credentialObservation(t)
 		if !observation.CredentialMatches {
-			t.Fatal("redirect origin did not receive the exact managed credential")
+			t.Fatalf("redirect origin credential observation: %+v", observation)
 		}
 
 		requireNoCredentialObservation(t)
@@ -203,13 +205,13 @@ func testInvalidCredentialAuthorities(t *testing.T, host string) {
 			name:       "h1_duplicate",
 			mode:       testclient.ModeHTTPSDuplicateHost,
 			authority:  liveName,
-			wantStatus: 0,
+			wantStatus: 403,
 		},
 		{
 			name:       "h2_mismatch",
-			mode:       testclient.ModeHTTPSH2,
+			mode:       testclient.ModeHTTPSH2AuthorityMismatch,
 			authority:  "mismatch.e2e.sbxr.test",
-			wantStatus: 403,
+			wantStatus: 0,
 		},
 		{
 			name:       "h2_duplicate_authority",
@@ -253,7 +255,7 @@ func addCredential(t *testing.T, host, sourcePath, ttl string) {
 		"--header",
 		e2eCredentialHeader,
 		"--template",
-		"Bearer {{secret}}",
+		"Bearer {secret}",
 		"--file",
 		sourcePath,
 		"--ttl",
@@ -311,7 +313,7 @@ func assertCredentialRequest(t *testing.T, host, mode, protocol string) {
 
 	observation := credentialObservation(t)
 	if !observation.CredentialMatches {
-		t.Fatal("upstream did not receive the exact managed credential")
+		t.Fatalf("upstream credential observation: %+v", observation)
 	}
 }
 

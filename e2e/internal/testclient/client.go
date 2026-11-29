@@ -32,6 +32,8 @@ const (
 	ModeHTTPS = "https"
 	// ModeHTTPSH2 sends one HTTPS request over HTTP/2.
 	ModeHTTPSH2 = "https-h2"
+	// ModeHTTPSH2AuthorityMismatch sends HTTP/2 with an authority that differs from SNI.
+	ModeHTTPSH2AuthorityMismatch = "https-h2-authority-mismatch"
 	// ModeHTTPSDuplicateHost sends an invalid HTTP/1.1 request with two Host fields.
 	ModeHTTPSDuplicateHost = "https-duplicate-host"
 	// ModeHTTPSH2DuplicateAuthority sends an invalid HTTP/2 request with two :authority fields.
@@ -89,12 +91,14 @@ func Run(ctx context.Context, options Options) (Result, error) {
 		return request(ctx, options, true, nil)
 	case ModeHTTPSH2:
 		return requestH2(ctx, options)
+	case ModeHTTPSH2AuthorityMismatch:
+		return requestInvalidH2(ctx, options, options.Mode)
 	case ModeHTTPSDuplicateHost:
 		return requestDuplicateHost(ctx, options)
 	case ModeHTTPSH2DuplicateAuthority:
-		return requestInvalidH2(ctx, options, true)
+		return requestInvalidH2(ctx, options, options.Mode)
 	case ModeHTTPSH2RegularHost:
-		return requestInvalidH2(ctx, options, false)
+		return requestInvalidH2(ctx, options, options.Mode)
 	case ModeDoH:
 		return queryDoH(ctx, options)
 	case ModeDoT:
@@ -299,19 +303,33 @@ func requestDuplicateHost(ctx context.Context, options Options) (Result, error) 
 		return Result{}, fmt.Errorf("write duplicate Host request: %w", err)
 	}
 
-	_, err = bufio.NewReader(connection).ReadByte()
-	if err == nil {
-		return Result{}, errors.New("duplicate Host request received an HTTP response")
+	response, err := http.ReadResponse(
+		bufio.NewReader(connection),
+		&http.Request{Method: http.MethodGet}, //nolint:exhaustruct_v5 // Response framing needs only the request method.
+	)
+	if err != nil {
+		return Result{}, fmt.Errorf("read duplicate Host response: %w", err)
 	}
 
-	if ctx.Err() != nil || isTimeout(err) {
-		return Result{}, fmt.Errorf("wait for duplicate Host rejection: %w", err)
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4097))
+	if err != nil {
+		_ = response.Body.Close()
+
+		return Result{}, fmt.Errorf("read duplicate Host response body: %w", err)
 	}
 
-	return Result{Status: 0, Body: "", Protocol: "HTTP/1.1"}, nil
+	if err := response.Body.Close(); err != nil {
+		return Result{}, fmt.Errorf("close duplicate Host response body: %w", err)
+	}
+
+	if len(body) > 4096 {
+		return Result{}, errors.New("duplicate Host response body exceeds 4096 bytes")
+	}
+
+	return Result{Status: response.StatusCode, Body: string(body), Protocol: response.Proto}, nil
 }
 
-func requestInvalidH2(ctx context.Context, options Options, duplicateAuthority bool) (Result, error) {
+func requestInvalidH2(ctx context.Context, options Options, mode string) (Result, error) {
 	connection, err := dialTLS(ctx, options, []string{"h2"})
 	if err != nil {
 		return Result{}, err
@@ -340,18 +358,22 @@ func requestInvalidH2(ctx context.Context, options Options, duplicateAuthority b
 		{Name: ":path", Value: requestPath(options), Sensitive: false},
 	}
 
-	if duplicateAuthority {
+	switch mode {
+	case ModeHTTPSH2AuthorityMismatch:
+	case ModeHTTPSH2DuplicateAuthority:
 		fields = append(fields, hpack.HeaderField{
 			Name:      ":authority",
 			Value:     options.Host,
 			Sensitive: false,
 		})
-	} else {
+	case ModeHTTPSH2RegularHost:
 		fields = append(fields, hpack.HeaderField{
 			Name:      "host",
 			Value:     options.Host,
 			Sensitive: false,
 		})
+	default:
+		return Result{}, fmt.Errorf("unsupported invalid HTTP/2 mode %q", mode)
 	}
 
 	for _, field := range fields {
