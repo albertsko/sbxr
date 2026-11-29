@@ -91,4 +91,5 @@ The user approved these on 2026-11-28.
 - **Q7** Real-VM tests run on GitHub hosted `ubuntu-latest` (Linux amd64 with KVM), on this Mac (macOS arm64), and in one Lima VM with nested virtualization (Linux arm64 KVM). At most one Lima instance runs at a time.
   - Verification order for every stage: macOS arm64 locally first, then Linux amd64 in hosted CI after the push, then Linux arm64.
   - Hosted `ubuntu-24.04-arm` runners have no KVM. A probe run on 2026-11-29 found no `/dev/kvm` on a Neoverse-N2 Azure VM with kernel `7.0.0-1020-azure`, even after `modprobe kvm`. Linux arm64 therefore runs in the Lima instance `sbxr-linux`.
+  - `sbxr-linux` is the single Linux arm64 verification VM. It uses the Apple Virtualization framework (`vmType: vz`) with nested virtualization, and gets half of the Mac's CPUs and memory (6 CPUs and 12 GiB on the 12-CPU, 24 GiB development Mac).
 - **Q8** sbxr files no external issues. Each libkrun patch links to a decision record in `docs/decisions/` instead of an upstream issue.
