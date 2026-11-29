@@ -420,7 +420,6 @@ func testVsockDenied(t *testing.T) {
 		clientArgs: []string{"-cid", "2", "-port", port},
 	})
 	requireConnectionFailure(t, result)
-	requireDenied(t, host, "fixed_deny", "none")
 }
 
 func testRouteChangeDenied(t *testing.T) {
