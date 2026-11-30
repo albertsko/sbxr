@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"sync"
@@ -17,10 +18,14 @@ type effectiveDNS struct {
 	override   []netip.AddrPort
 	overridden bool
 	suspended  bool
+	running    map[*host]struct{}
 }
 
 func newEffectiveDNS() *effectiveDNS {
-	return &effectiveDNS{mu: sync.Mutex{}, tracker: resolver.NewTracker(), override: nil, overridden: false, suspended: false}
+	return &effectiveDNS{
+		mu: sync.Mutex{}, tracker: resolver.NewTracker(), override: nil, overridden: false,
+		suspended: false, running: make(map[*host]struct{}),
+	}
 }
 
 func (d *effectiveDNS) SetOverride(servers []netip.AddrPort, overridden bool) {
@@ -68,6 +73,9 @@ func (d *effectiveDNS) refreshLocked(ctx context.Context) error {
 	}
 
 	_, _, err := d.tracker.Update(config)
+	if err != nil {
+		return fmt.Errorf("publish effective DNS: %w", err)
+	}
 
-	return err
+	return nil
 }
