@@ -1,13 +1,9 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/local/idle"
@@ -20,30 +16,18 @@ type bootControl struct {
 
 // Persist the binding before asking the guest to bind it. A daemon crash at
 // either side of that exchange must retry with the same key.
-func (actor *host) bootControlLocked(bootID string) (bootControl, error) {
-	path := filepath.Join(actor.paths.Dir, "guest-control.json")
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return bootControl{}, fmt.Errorf("read guest control binding: %w", err)
+func (actor *host) bootControlLocked(ctx context.Context, bootID string) (bootControl, error) {
+	if actor.vm.GuestBootID == bootID && actor.vm.ControlToken != [32]byte{} {
+		return bootControl{BootID: bootID, Token: actor.vm.ControlToken}, nil
 	}
-	if err == nil {
-		var saved bootControl
-		if err := json.Unmarshal(bytes.TrimSpace(data), &saved); err != nil || saved.Token == [32]byte{} {
-			return bootControl{}, errors.New("invalid saved guest control binding")
-		}
-		if saved.BootID == bootID {
-			return saved, nil
-		}
+	next := actor.vm
+	next.GuestBootID = bootID
+	next.ControlToken = guestclient.NewControlToken()
+	if err := actor.daemon.vms.Write(ctx, actor.name, next); err != nil {
+		return bootControl{}, fmt.Errorf("persist guest control binding: %w", err)
 	}
-	binding := bootControl{BootID: bootID, Token: guestclient.NewControlToken()}
-	data, err = json.Marshal(binding)
-	if err != nil {
-		return bootControl{}, errors.New("encode guest control binding")
-	}
-	if err := writePrivateFile(path, data); err != nil {
-		return bootControl{}, err
-	}
-	return binding, nil
+	actor.vm = next
+	return bootControl{BootID: bootID, Token: next.ControlToken}, nil
 }
 
 func (actor *host) establishReadiness(ctx context.Context, generation uint64, client *guestclient.Client, bootID string) error {
@@ -53,7 +37,7 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 		actor.mu.Unlock()
 		return errors.New("guest runtime identity changed")
 	}
-	binding, err := actor.bootControlLocked(bootID)
+	binding, err := actor.bootControlLocked(ctx, bootID)
 	effective, credentials := actor.effective, actor.credentialGeneration
 	degraded := actor.caLoadReason != "" && actor.interceptor == nil
 	actor.mu.Unlock()
@@ -87,10 +71,14 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 		return errors.New("guest trust generation changed")
 	}
 	actor.vm.GuestBootID = bootID
+	actor.vm.Intent = ""
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
 		return fmt.Errorf("persist ready guest identity: %w", err)
 	}
 	actor.control = binding
+	if actor.idleState.Lifecycle != idle.LifecycleWaking {
+		actor.ready.Store(true)
+	}
 	tracker := actor.admission.tracker()
 	snapshot := tracker.Snapshot()
 	tracker.SetComplete(snapshot.RuntimeEpoch, true, idle.ReasonNone)

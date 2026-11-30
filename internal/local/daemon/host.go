@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -59,6 +60,10 @@ type host struct {
 	admission             admission
 	control               bootControl
 	idleState             idle.LifecycleState
+	wakes                 idle.WakeGroup
+	ready                 atomic.Bool
+	adminEpoch            atomic.Uint64
+	transition            atomic.Uint64
 	mu                    sync.Mutex
 	lifecycle             api.HostState
 	configStatus          api.ConfigStatus
@@ -169,6 +174,9 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	switch {
 	case err == nil:
 		actor.vm = persisted
+		actor.transition.Store(persisted.TransitionID)
+		actor.idleState.TransitionID = idle.TransitionID(persisted.TransitionID)
+		actor.idleState.WakeIntentPersisted = persisted.DesiredRunning
 
 		if actor.vm.HostID == "" {
 			actor.vm.HostID, err = newHostID()
@@ -489,16 +497,17 @@ func restartFingerprint(effective config.EffectiveHost) string {
 	)
 }
 
-func (actor *host) start(ctx context.Context) error {
-	actor.mu.Lock()
-	defer actor.mu.Unlock()
-
+func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID) error {
 	if actor.closed {
 		return errors.New("host VM supervisor is closed")
 	}
 
 	if actor.lifecycle == api.HostStateRunning || actor.lifecycle == api.HostStateStarting {
+		actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventWakeIntentPersisted, TransitionID: id, Succeeded: true})
 		return nil
+	}
+	if len(actor.vm.Processes) != 0 {
+		return errors.New("previous VM runtime requires reconciliation")
 	}
 
 	if actor.effective == nil {
@@ -506,20 +515,25 @@ func (actor *host) start(ctx context.Context) error {
 	}
 
 	actor.vm.DesiredRunning = true
+	actor.vm.Intent = state.IntentWake
+	actor.vm.TransitionID = uint64(id)
 	if actor.vm.Generation == math.MaxUint64 {
 		return errors.New("host VM generation exhausted")
 	}
 	actor.vm.Generation++
 
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
+		actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventWakeIntentPersisted, TransitionID: id})
 		return fmt.Errorf("persist desired running state: %w", err)
 	}
+	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventWakeIntentPersisted, TransitionID: id, Succeeded: true})
 
 	return actor.startLocked(ctx)
 }
 
 func (actor *host) startLocked(ctx context.Context) error {
 	actor.control = bootControl{}
+	actor.vm.ControlToken = [32]byte{}
 	actor.vm.GuestBootID = ""
 	actor.lifecycle = api.HostStateStarting
 	actor.failure = ""
@@ -1101,6 +1115,8 @@ func (actor *host) captureGuestBootID(generation uint64) {
 }
 
 func (actor *host) stop(ctx context.Context) error {
+	actor.adminEpoch.Add(1)
+	actor.ready.Store(false)
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
@@ -1112,6 +1128,8 @@ func (actor *host) stop(ctx context.Context) error {
 	actor.control = bootControl{}
 
 	actor.vm.DesiredRunning = false
+	actor.vm.Intent = ""
+	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventRuntimeOff, RuntimeEpoch: actor.idleState.RuntimeEpoch, TransitionID: actor.idleState.TransitionID})
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
 		return fmt.Errorf("persist desired stopped state: %w", err)
 	}
@@ -1124,6 +1142,7 @@ func (actor *host) stop(ctx context.Context) error {
 	actor.failure = ""
 	actor.vm.Processes = []state.ProcessIdentity{}
 	actor.vm.GuestBootID = ""
+	actor.vm.ControlToken = [32]byte{}
 
 	writeErr := actor.daemon.vms.Write(ctx, actor.name, actor.vm)
 
@@ -1306,6 +1325,8 @@ func (actor *host) checkProcesses() {
 
 	actor.lifecycle = api.HostStateStarting
 	actor.admission.retire()
+	actor.ready.Store(false)
+	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventRuntimeOff, RuntimeEpoch: actor.idleState.RuntimeEpoch, TransitionID: actor.idleState.TransitionID})
 	_ = actor.closeNetworkLocked()
 	_ = actor.terminateProcessesLocked(actor.ctx)
 	actor.vm.Generation++
@@ -1326,27 +1347,7 @@ func (actor *host) dialDocker(ctx context.Context) (net.Conn, error) {
 		return nil, err
 	}
 
-	socketPath := actor.guestDockerSocket()
-	client := guestclient.New(actor.agentSocket())
-
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		info, err := client.Info(ctx)
-		if err == nil && info.DockerReady {
-			conn, dialErr := (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-			if dialErr == nil {
-				return conn, nil
-			}
-		}
-
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for guest Docker readiness: %w", ctx.Err())
-		case <-ticker.C:
-		}
-	}
+	return (&net.Dialer{}).DialContext(ctx, "unix", actor.guestDockerSocket())
 }
 
 func (actor *host) close() error {

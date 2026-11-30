@@ -20,6 +20,7 @@ func (actor *host) idleEventLocked(input idle.LifecycleInput) idle.LifecycleResu
 		return idle.LifecycleResult{State: actor.idleState}
 	}
 	actor.idleState = next.State
+	actor.transition.Store(uint64(next.State.TransitionID))
 	return next
 }
 
