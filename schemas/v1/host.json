@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.sbxr.dev/v1/host.json",
+  "$defs": {
+    "CATrustConfig": {
+      "properties": {
+        "inject": {
+          "type": "boolean",
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "CommandSource": {
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "minItems": 1,
+          "x-sbxr-apply": "live"
+        },
+        "timeout": {
+          "type": "string",
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "argv"
+      ]
+    },
+    "Credential": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-sbxr-apply": "live"
+        },
+        "domain": {
+          "type": "string",
+          "maxLength": 254,
+          "minLength": 1,
+          "x-sbxr-apply": "live"
+        },
+        "header": {
+          "type": "string",
+          "minLength": 1,
+          "x-sbxr-apply": "live"
+        },
+        "template": {
+          "type": "string",
+          "maxLength": 16392,
+          "minLength": 9,
+          "x-sbxr-apply": "live"
+        },
+        "source": {
+          "$ref": "#/$defs/CredentialSource",
+          "x-sbxr-apply": "live"
+        },
+        "ttl": {
+          "type": "string",
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "domain",
+        "header",
+        "template",
+        "source"
+      ]
+    },
+    "CredentialSource": {
+      "oneOf": [
+        {
+          "required": [
+            "keychain"
+          ],
+          "title": "keychain"
+        },
+        {
+          "required": [
+            "command"
+          ],
+          "title": "command"
+        },
+        {
+          "required": [
+            "file"
+          ],
+          "title": "file"
+        }
+      ],
+      "properties": {
+        "keychain": {
+          "$ref": "#/$defs/KeychainSource",
+          "x-sbxr-apply": "live"
+        },
+        "command": {
+          "$ref": "#/$defs/CommandSource",
+          "x-sbxr-apply": "live"
+        },
+        "file": {
+          "$ref": "#/$defs/FileSource",
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "EgressPolicy": {
+      "properties": {
+        "allow": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-sbxr-apply": "live"
+        },
+        "deny": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "FileSource": {
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "path"
+      ]
+    },
+    "KeychainSource": {
+      "properties": {
+        "keychain": {
+          "type": "string",
+          "x-sbxr-apply": "live"
+        },
+        "service": {
+          "type": "string",
+          "minLength": 1,
+          "x-sbxr-apply": "live"
+        },
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "service",
+        "account"
+      ]
+    },
+    "PortPolicy": {
+      "properties": {
+        "allow": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-sbxr-apply": "live"
+        },
+        "deny": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "Share": {
+      "properties": {
+        "path": {
+          "type": "string",
+          "x-sbxr-apply": "restart"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "ro",
+            "rw"
+          ],
+          "x-sbxr-apply": "restart"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "path",
+        "mode"
+      ]
+    }
+  },
+  "properties": {
+    "version": {
+      "type": "integer",
+      "enum": [
+        1
+      ],
+      "x-sbxr-apply": "control"
+    },
+    "cpus": {
+      "type": "integer",
+      "maximum": 255,
+      "minimum": 1,
+      "x-sbxr-apply": "restart"
+    },
+    "memory": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*(KiB|MiB|GiB|TiB)$",
+      "x-sbxr-apply": "restart"
+    },
+    "disk": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*(KiB|MiB|GiB|TiB)$",
+      "x-sbxr-apply": "restart"
+    },
+    "idle_timeout": {
+      "type": "string",
+      "x-sbxr-apply": "live"
+    },
+    "shares": {
+      "items": {
+        "$ref": "#/$defs/Share"
+      },
+      "type": "array",
+      "x-sbxr-apply": "restart"
+    },
+    "registry_mirrors": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "x-sbxr-apply": "restart"
+    },
+    "presets": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "x-sbxr-apply": "live"
+    },
+    "egress": {
+      "$ref": "#/$defs/EgressPolicy",
+      "x-sbxr-apply": "live"
+    },
+    "ports": {
+      "$ref": "#/$defs/PortPolicy",
+      "x-sbxr-apply": "live"
+    },
+    "credentials": {
+      "items": {
+        "$ref": "#/$defs/Credential"
+      },
+      "type": "array",
+      "x-sbxr-apply": "live"
+    },
+    "ca_key_store": {
+      "type": "string",
+      "enum": [
+        "file",
+        "keychain"
+      ],
+      "x-sbxr-apply": "restart"
+    },
+    "ca_trust": {
+      "$ref": "#/$defs/CATrustConfig",
+      "x-sbxr-apply": "live"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "version"
+  ],
+  "title": "sbxr host config"
+}

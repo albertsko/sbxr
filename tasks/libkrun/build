@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Build and check the pinned libkrun into dist/libkrun (--linux: in Docker)"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+
+[[ $# -eq 0 || "$1" == "--linux" ]] || die "usage: mise run libkrun:build [--linux]"
+
+if [[ "$(uname -s)" == Linux || "${1:-}" == "--linux" ]]; then
+	exec scripts/libkrun/container.sh
+fi
+
+exec scripts/libkrun/build.sh

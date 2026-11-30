@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+#MISE description="Inspect the signature, entitlement and loader closure of a digest-verified Darwin archive"
+set -euo pipefail
+
+archive="${1:?expected archive}"
+sha="${2:?expected trusted SHA-256}"
+[[ "$(uname -sm)" == "Darwin arm64" && "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" == "$sha" ]]
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+for file in bin/sbxr libexec/sbxr/{libkrun.1.dylib,sbxr-keychain-helper}; do
+	mkdir -p "$tmp/$(dirname "$file")"
+	tar -xOzf "$archive" "$file" >"$tmp/$file"
+	chmod 0755 "$tmp/$file"
+	codesign --verify --strict "$tmp/$file"
+	codesign -dvv "$tmp/$file" 2>&1 | grep -Fx 'Signature=adhoc'
+	otool -l "$tmp/$file" >"$tmp/load-commands"
+	if grep -q 'cmd LC_RPATH' "$tmp/load-commands"; then
+		echo "unexpected runpath in $file" >&2
+		exit 1
+	fi
+	if [[ "$file" != libexec/sbxr/libkrun.1.dylib ]]; then
+		otool -L "$tmp/$file" | awk 'NR > 1 {print $1}' >"$tmp/main-deps"
+		while read -r dep; do
+			case "$dep" in
+			/usr/lib/libSystem.B.dylib | /usr/lib/libresolv.9.dylib | /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation | /System/Library/Frameworks/Security.framework/Versions/A/Security) ;;
+			*)
+				echo "unexpected executable dependency: $dep" >&2
+				exit 1
+				;;
+			esac
+		done <"$tmp/main-deps"
+	fi
+	shasum -a 256 "$tmp/$file"
+done
+helper="$tmp/libexec/sbxr/sbxr-keychain-helper"
+[[ "$(shasum -a 256 "$helper" | cut -d ' ' -f 1)" == "$SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64" ]]
+codesign -d --entitlements :- "$tmp/bin/sbxr" >"$tmp/entitlements.plist"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.hypervisor' "$tmp/entitlements.plist")" == true ]]
+lib="$tmp/libexec/sbxr/libkrun.1.dylib"
+otool -hv "$lib" | grep -w BUNDLE
+otool -l "$lib" >"$tmp/lib-commands"
+if grep -q 'cmd LC_ID_DYLIB' "$tmp/lib-commands"; then
+	echo "unexpected install name in libkrun bundle" >&2
+	exit 1
+fi
+[[ "$(vtool -show-build "$lib" | awk '$1 == "minos" {print $2}')" == "$LIBKRUN_MACOS_MIN" ]]
+otool -L "$lib" >"$tmp/deps"
+awk 'NR > 1 {print $1}' "$tmp/deps" >"$tmp/names"
+while read -r dep; do
+	case "$dep" in
+	/usr/lib/libSystem.B.dylib | /usr/lib/libiconv.2.dylib | /System/Library/Frameworks/Hypervisor.framework/Versions/A/Hypervisor) ;;
+	*)
+		echo "unexpected dylib dependency: $dep" >&2
+		exit 1
+		;;
+	esac
+done <"$tmp/names"

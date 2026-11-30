@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+#MISE description="Build the image twice in fresh BuildKit instances and fail if any output hash differs"
+#USAGE flag "--arch <arch>" help="arm64 or amd64 (default: the Docker server's architecture)"
+#USAGE flag "--keep" help="Keep both builds instead of deleting them on success"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+
+arch=""
+keep=false
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--arch) arch="${2:?--arch needs a value}" && shift ;;
+	--arch=*) arch="${1#*=}" ;;
+	--keep) keep=true ;;
+	*) die "unknown argument: $1" ;;
+	esac
+	shift
+done
+
+if [[ -z "$arch" ]]; then
+	case "$(docker version --format '{{.Server.Arch}}')" in
+	arm64 | aarch64) arch=arm64 ;;
+	amd64 | x86_64) arch=amd64 ;;
+	*) die "cannot map the Docker server architecture, pass --arch" ;;
+	esac
+fi
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-image-repro.XXXXXX")"
+for n in 1 2; do
+	printf 'check-repro: build %s of 2 for %s\n' "$n" "$arch" >&2
+	tasks/image/build --arch "$arch" --no-cache --out "$work/$n" >/dev/null
+done
+
+one="$work/1/linux-$arch"
+two="$work/2/linux-$arch"
+for build in "$one" "$two"; do
+	(cd "$build" && sha256sum --check --quiet SHA256SUMS)
+	expected=(kernel initramfs.cpio root.ext4 packages.tsv kernel.modules.builtin manifest.json kernel-NOTICE.txt)
+	diff <(printf '%s\n' "${expected[@]}" | LC_ALL=C sort) <(cut -d ' ' -f 3 "$build/SHA256SUMS" | LC_ALL=C sort)
+done
+if ! diff -u "$one/SHA256SUMS" "$two/SHA256SUMS"; then
+	diff -u "$one/manifest.json" "$two/manifest.json" || true
+	if ! cmp -s "$one/rootfs.tar" "$two/rootfs.tar"; then
+		printf 'check-repro: rootfs.tar differs; first differing entries:\n' >&2
+		diff <(tar -tvf "$one/rootfs.tar") <(tar -tvf "$two/rootfs.tar") | head -n 40 >&2 || true
+	fi
+	die "the two builds differ, outputs kept in $work"
+fi
+
+printf 'check-repro: %s builds match:\n' "$arch"
+cat "$one/SHA256SUMS"
+if [[ "$keep" == true ]]; then
+	printf 'check-repro: outputs kept in %s\n' "$work"
+else
+	rm -rf "$work"
+fi

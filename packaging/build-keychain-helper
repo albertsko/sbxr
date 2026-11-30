@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ $# -eq 1 ]] || {
+	printf 'usage: packaging/build-keychain-helper <output>\n' >&2
+	exit 2
+}
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+output="$1"
+mkdir -p -- "$(dirname -- "$output")"
+
+export GOENV=off GOFLAGS='' GOWORK=off GOTOOLCHAIN=go1.27.4 GOEXPERIMENT='' CGO_ENABLED=0
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+
+# Go 1.27.4 fixes the Mach-O identifier to a.out in its size and write passes.
+# Override just that literal in the pinned linker, not the installed toolchain.
+macho="$(go env GOROOT)/src/cmd/link/internal/ld/macho.go"
+sed 's/"a\.out"/"dev.sbxr.keychain-helper"/g' "$macho" >"$work/macho.go"
+jq -n --arg src "$macho" --arg replacement "$work/macho.go" \
+	'{Replace: {($src): $replacement}}' >"$work/overlay.json"
+go build -trimpath -overlay "$work/overlay.json" -o "$work/link" cmd/link
+export SBXR_BUILD_LINKER="$work/link"
+GOOS=darwin GOARCH=arm64 GOARM64=v8.0 go build \
+	-toolexec "$PWD/packaging/keychain-go-tool" \
+	-trimpath \
+	-buildvcs=false \
+	-ldflags='-s -w -buildid=' \
+	-o "$output" \
+	./internal/platform/darwin/secretstore/cmd/sbxr-keychain-helper

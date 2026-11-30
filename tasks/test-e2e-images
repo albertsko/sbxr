@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#MISE description="Cache pinned e2e images as digest-named Docker archives"
+#MISE alias="test:e2e:images"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+case "$(uname -m)" in
+arm64 | aarch64) arch="arm64" ;;
+x86_64 | amd64) arch="amd64" ;;
+*)
+	printf 'unsupported architecture: %s\n' "$(uname -m)" >&2
+	exit 1
+	;;
+esac
+
+cache="${SBXR_E2E_IMAGE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/e2e/images/linux-$arch}"
+
+exec timeout 20m go -C e2e run ./cmd/sbxr-e2e-image-cache \
+	--arch "$arch" \
+	--cache "$cache" \
+	--images images.lock \
+	--wheels wheels.lock

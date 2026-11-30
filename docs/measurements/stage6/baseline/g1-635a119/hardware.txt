@@ -1,0 +1,7 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+hw.model: Mac16,8
+hw.memsize: 25769803776
+hw.ncpu: 12
+machdep.cpu.brand_string: Apple M4 Pro

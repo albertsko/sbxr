@@ -1,0 +1,31 @@
+name: Cache pinned Ubuntu snapshot metadata
+description: Cache raw repository indexes for apt to authenticate on every build
+inputs:
+  suite:
+    description: Ubuntu distribution codename
+    required: true
+  arch:
+    description: Debian architecture name
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: snapshot
+      shell: bash
+      env:
+        SUITE: ${{ inputs.suite }}
+      run: |
+        case "$SUITE" in
+          jammy) pin=LIBKRUN_LINUX_APT_SNAPSHOT ;;
+          resolute) pin=UBUNTU_SNAPSHOT ;;
+          *) exit 1 ;;
+        esac
+        stamp="$(mise config get "env.$pin")"
+        [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
+        printf 'stamp=%s\n' "$stamp" >>"$GITHUB_OUTPUT"
+        printf 'dir=%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/apt-snapshot/$SUITE-snapshot.ubuntu.com/$stamp" >>"$GITHUB_OUTPUT"
+    - if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.snapshot.outputs.dir }}
+        key: apt-index-v2-${{ inputs.suite }}-${{ inputs.arch }}-${{ steps.snapshot.outputs.stamp }}

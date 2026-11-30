@@ -1,0 +1,31 @@
+//go:build linux
+
+package daemon
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/albertsko/sbxr/internal/platform/linux/backupexclude"
+	"github.com/albertsko/sbxr/internal/platform/linux/secretstore"
+)
+
+func openPlatformSecretStore(ctx context.Context) (secretStore, error) {
+	store, err := secretstore.Open(ctx, secretstore.Options{
+		Namespace: caSecretNamespace,
+		Timeout:   0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open Linux CA secret store: %w", err)
+	}
+
+	return store, nil
+}
+
+func excludePrivateCA(ctx context.Context, path string) error {
+	if err := backupexclude.Exclude(ctx, path); err != nil {
+		return fmt.Errorf("exclude private CA directory from backups: %w", err)
+	}
+
+	return nil
+}

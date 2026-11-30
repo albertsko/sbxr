@@ -4,7 +4,20 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-exec hk check --all \
+hk check --all \
 	--step go-project \
 	--step shellcheck \
 	--step jactionlint
+
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 golangci-lint run --build-tags=vm
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 golangci-lint run --build-tags=vm
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 golangci-lint run --build-tags=vm
+
+(
+	cd e2e
+	golangci-lint fmt --diff --config ../.golangci.yml
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 golangci-lint run --config ../.golangci.yml
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 golangci-lint run --config ../.golangci.yml
+	go mod tidy -diff
+	go fix -diff ./...
+)

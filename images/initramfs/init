@@ -1,0 +1,142 @@
+#!/bin/sh
+# sbxr early init. The kernel command line and disk contract is in images/README.md.
+# Any failure powers the VM off with a message on the console. It never formats a disk that is not blank.
+
+export PATH=/bin
+
+DATA=/sysroot/sbxr/data
+LAYOUT=1
+OVERLAY_OPTS=index=off,metacopy=off,xino=off,redirect_dir=nofollow
+
+log() {
+	echo "sbxr-init: $*"
+}
+
+stop_vm() {
+	case "$(uname -m)" in
+	x86_64) reboot -f ;;
+	*) poweroff -f ;;
+	esac
+}
+
+fail() {
+	echo "sbxr-init: error: $*"
+	sync
+	stop_vm
+	sleep 1000000
+}
+
+# Prints the value of a key=value kernel parameter, or $2 when it is absent.
+param() {
+	value=$2
+	read -r cmdline </proc/cmdline
+	for arg in $cmdline; do
+		case "$arg" in
+		"$1="*) value=${arg#*=} ;;
+		esac
+	done
+	echo "$value"
+}
+
+# Prints the block device name whose virtio-blk serial is $1. Waits up to 5 seconds for it to appear.
+disk_by_serial() {
+	tries=50
+	while [ "$tries" -gt 0 ]; do
+		for dev in /sys/block/*; do
+			[ -r "$dev/serial" ] || continue
+			if [ "$(cat "$dev/serial")" = "$1" ]; then
+				echo "${dev##*/}"
+				return 0
+			fi
+		done
+		tries=$((tries - 1))
+		sleep 0.1
+	done
+	return 1
+}
+
+is_ext4() {
+	# ext2/3/4 superblock magic 0xEF53 at byte 1080, little-endian.
+	[ "$(dd if="$1" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "53ef" ]
+}
+
+# A disk is blank when its first and last MiB are all zero bytes. A fresh sparse file is blank.
+is_blank() {
+	sectors=$(cat "/sys/block/${1##*/}/size")
+	[ "$sectors" -ge 4096 ] || return 1
+	cmp -s -n 1048576 "$1" /dev/zero || return 1
+	tail_mib=$((sectors / 2048 - 1))
+	dd if="$1" bs=1048576 skip="$tail_mib" count=1 2>/dev/null | cmp -s -n 1048576 - /dev/zero
+}
+
+# Runs a program from the root image, which has e2fsprogs, with /dev, /proc, and /sys bound in.
+# Pass an absolute path: BusyBox chroot prefers its own applets, and its mke2fs cannot make ext4.
+in_root() {
+	chroot /sysroot "$@"
+}
+
+mount -t proc proc /proc || fail "mount /proc"
+mount -t sysfs sysfs /sys || fail "mount /sys"
+mount -t devtmpfs devtmpfs /dev || fail "mount /dev"
+
+root_serial=$(param sbxr.root sbxr-root)
+data_serial=$(param sbxr.data sbxr-data)
+data_init=$(param sbxr.data_init none)
+
+root=$(disk_by_serial "$root_serial") || fail "no root disk with serial $root_serial"
+data=$(disk_by_serial "$data_serial") || fail "no data disk with serial $data_serial"
+[ "$root" != "$data" ] || fail "root and data disk are the same device $root"
+log "root /dev/$root, data /dev/$data"
+
+mount -t ext4 -o ro "/dev/$root" /sysroot || fail "mount root /dev/$root"
+for fs in dev proc sys; do
+	mount --bind "/$fs" "/sysroot/$fs" || fail "bind /$fs into root"
+done
+
+if is_ext4 "/dev/$data"; then
+	in_root /usr/sbin/e2fsck -p "/dev/$data"
+	status=$?
+	# 1 and 2 mean errors were corrected. 4 and above mean errors remain, so stop.
+	[ "$status" -lt 4 ] || fail "e2fsck /dev/$data exited $status, refusing to mount the data disk"
+elif [ "$data_init" != blank ]; then
+	fail "data disk /dev/$data is not ext4 and sbxr.data_init=blank is not set, refusing to format it"
+elif ! is_blank "/dev/$data"; then
+	fail "data disk /dev/$data is not ext4 and not blank, refusing to format it"
+else
+	log "formatting blank data disk /dev/$data"
+	in_root /usr/sbin/mke2fs -q -t ext4 -L sbxr-data "/dev/$data" || fail "mke2fs /dev/$data"
+fi
+
+mount -t ext4 -o rw "/dev/$data" "$DATA" || fail "mount data /dev/$data"
+for fs in dev proc sys; do
+	umount "/sysroot/$fs" || fail "unbind /sysroot/$fs"
+done
+
+if [ -e "$DATA/layout" ]; then
+	layout=$(cat "$DATA/layout")
+	[ "$layout" = "$LAYOUT" ] || fail "data disk layout is $layout, this image supports $LAYOUT"
+else
+	echo "$LAYOUT" >"$DATA/layout" || fail "write data disk layout"
+fi
+
+mkdir -p "$DATA/etc/upper" "$DATA/etc/work" "$DATA/var/upper" "$DATA/var/work" \
+	"$DATA/docker" "$DATA/containerd" || fail "create data disk directories"
+
+for dir in etc var; do
+	mount -t overlay overlay \
+		-o "lowerdir=/sysroot/$dir,upperdir=$DATA/$dir/upper,workdir=$DATA/$dir/work,$OVERLAY_OPTS" \
+		"/sysroot/$dir" || fail "overlay /$dir"
+done
+
+# Docker and containerd stores must sit on ext4, not on the /var overlay.
+for store in docker containerd; do
+	mkdir -p "/sysroot/var/lib/$store" || fail "create /var/lib/$store"
+	mount --bind "$DATA/$store" "/sysroot/var/lib/$store" || fail "bind /var/lib/$store"
+done
+
+for fs in dev proc sys; do
+	mount --move "/$fs" "/sysroot/$fs" || fail "move /$fs"
+done
+
+log "starting systemd"
+exec switch_root /sysroot /sbin/init

@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+#MISE description="Qualify two Darwin archives using a temporary local tap in disposable Homebrew"
+set -euo pipefail
+
+[[ "${SBXR_DISPOSABLE_BREW:-}" == 1 && "$(uname -sm)" == "Darwin arm64" ]]
+[[ $# == 6 ]] || {
+	echo 'expected old-version old-archive old-sha new-version new-archive new-sha' >&2
+	exit 2
+}
+export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
+tap="sbxr-local/candidate-$$"
+formula="$tap/sbxr"
+cellar="$(brew --cellar)/sbxr"
+[[ ! -e "$cellar" && -w "$(brew --prefix)" ]]
+tmp="$(mktemp -d "$HOME/.sx-brew-XXXXXX")"
+pid=""
+brew tap-new --no-git "$tap"
+cleanup() {
+	if [[ -n "$pid" ]]; then
+		kill "$pid" || :
+		wait "$pid" || :
+	fi
+	brew uninstall --force "$formula" || :
+	brew untap "$tap" || :
+	rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+
+cdhash() {
+	codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'
+}
+
+install_version() {
+	local action="$1" version="$2" archive="$3" sha="$4" prefix expected installed
+	archive="$(realpath "$archive")"
+	[[ "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" == "$sha" ]]
+	tasks/release/formula "$version" "$sha" "file://$archive" >"$(brew --repo "$tap")/Formula/sbxr.rb"
+	brew "$action" --build-from-source "$formula"
+	prefix="$(brew --prefix "$formula")"
+	[[ "$(basename "$(realpath "$prefix")")" == "$version" ]]
+	for path in bin/sbxr libexec/sbxr/{sbxr-keychain-helper,libkrun.1.dylib}; do
+		tar -xOzf "$archive" "$path" | cmp - "$prefix/$path"
+	done
+	tar -xOzf "$archive" libexec/sbxr/libkrun.1.dylib >"$tmp/archive-libkrun"
+	expected="$(cdhash "$tmp/archive-libkrun")"
+	installed="$(cdhash "$prefix/libexec/sbxr/libkrun.1.dylib")"
+	[[ "$expected" =~ ^[0-9a-f]{40}$ && "$installed" == "$expected" ]]
+	printf '%s libkrun archive and installed CDHash: %s\n' "$version" "$installed"
+	[[ "$(shasum -a 256 "$prefix/libexec/sbxr/sbxr-keychain-helper" | cut -d ' ' -f 1)" == "$SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64" ]]
+}
+
+restart_check() {
+	local binary="$1"
+	env -u XDG_CONFIG_HOME -u XDG_RUNTIME_DIR -u XDG_CACHE_HOME -u XDG_STATE_HOME \
+		HOME="$tmp" "$binary" __daemon >"$tmp/daemon.log" 2>&1 &
+	pid=$!
+	for ((i = 0; i < 100; i++)); do
+		kill -0 "$pid" || {
+			cat "$tmp/daemon.log" >&2
+			exit 1
+		}
+		[[ ! -S "$tmp/.sbxr/run/daemon.sock" ]] || break
+		sleep 0.1
+	done
+	[[ -S "$tmp/.sbxr/run/daemon.sock" ]]
+	env -u XDG_CONFIG_HOME -u XDG_RUNTIME_DIR -u XDG_CACHE_HOME -u XDG_STATE_HOME \
+		HOME="$tmp" "$binary" --json host list
+	kill "$pid"
+	wait "$pid"
+	pid=""
+}
+
+install_version install "$1" "$2" "$3"
+# The daemon requires private configuration directories.
+install -d -m 700 "$tmp/.config" "$tmp/.config/sbxr"
+printf 'version: 1\n' >"$tmp/.config/sbxr/config.yaml"
+restart_check "$(brew --prefix)/bin/sbxr"
+install_version upgrade "$4" "$5" "$6"
+brew cleanup --prune=all "$formula"
+[[ ! -e "$cellar/$1" ]]
+restart_check "$(brew --prefix)/bin/sbxr"
+brew test "$formula"
+ditto "$(realpath "$(brew --prefix "$formula")")" "$tmp/relocated"
+cmp "$cellar/$4/libexec/sbxr/sbxr-keychain-helper" "$tmp/relocated/libexec/sbxr/sbxr-keychain-helper"
+ln -s "$tmp/relocated/bin/sbxr" "$tmp/through-link"
+restart_check "$tmp/through-link"

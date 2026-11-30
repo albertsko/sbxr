@@ -1,13 +1,70 @@
 #!/usr/bin/env bash
-#MISE description="Build bin/sbxr"
+#MISE description="Build the host binary and install-shaped payload links"
+#MISE depends=["deps"]
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 # shellcheck disable=SC1091
 source scripts/_lib.sh
 
+archive="${SBXR_LOCAL_ARCHIVE:-}"
+if [[ -n "$archive" && (-e "$archive" || -L "$archive") ]]; then
+	die "local archive destination already exists: $archive"
+fi
+
 name="$(_name_of "$(go list -m)")"
 
 mkdir -p bin
 
-go build -o "bin/$name" "./cmd/$name"
+CGO_ENABLED=0 go build -o "bin/$name" "./cmd/$name"
+
+if [[ "$(go env GOOS)" == darwin && "${SBXR_SKIP_DARWIN_SIGNING:-}" != "1" ]]; then
+	codesign --force --sign - --entitlements packaging/entitlements.plist "bin/$name"
+	codesign --verify --strict "bin/$name"
+fi
+
+target="$(go env GOOS)-$(go env GOARCH)"
+arch="${target##*-}"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps"
+lib_source="$cache/libkrun/current/$target"
+image_source="$(tasks/image/build --arch "$arch" --print-dir)"
+
+rm -rf -- libexec/sbxr
+mkdir -p libexec/sbxr
+
+if [[ "$(go env GOOS)" == darwin ]]; then
+	helper=libexec/sbxr/sbxr-keychain-helper
+	tasks/keychain-helper "$helper"
+fi
+
+case "$target" in
+darwin-arm64) lib=libkrun.1.dylib ;;
+linux-amd64 | linux-arm64) lib=libkrun.so.1 ;;
+*) die "unsupported target: $target" ;;
+esac
+
+required=(
+	"$lib_source/$lib"
+	"$image_source/kernel"
+	"$image_source/initramfs.cpio"
+	"$image_source/root.ext4"
+	"$image_source/manifest.json"
+	"$image_source/kernel-NOTICE.txt"
+)
+for file in "${required[@]}"; do
+	if [[ ! -f "$file" ]]; then
+		[[ -z "$archive" ]] || die "cannot archive missing payload: $file"
+		printf 'VM payloads are not cached; built bin/%s without VM payloads. Run: mise run deps\n' "$name" >&2
+		exit 0
+	fi
+done
+
+ln -s "$lib_source/$lib" "libexec/sbxr/$lib"
+for file in kernel initramfs.cpio root.ext4 manifest.json kernel-NOTICE.txt; do
+	ln -s "$image_source/$file" "libexec/sbxr/$file"
+done
+
+if [[ -n "$archive" ]]; then
+	# Make regular archive members from the verified development cache links.
+	COPYFILE_DISABLE=1 tar -chzf "$archive" "bin/$name" libexec/sbxr/*
+fi

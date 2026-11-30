@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.sbxr.dev/v1/preset.json",
+  "$defs": {
+    "EgressPolicy": {
+      "properties": {
+        "allow": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-sbxr-apply": "live"
+        },
+        "deny": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-sbxr-apply": "live"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    }
+  },
+  "properties": {
+    "version": {
+      "type": "integer",
+      "enum": [
+        1
+      ],
+      "x-sbxr-apply": "control"
+    },
+    "egress": {
+      "$ref": "#/$defs/EgressPolicy",
+      "x-sbxr-apply": "live"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object",
+  "required": [
+    "version",
+    "egress"
+  ],
+  "title": "sbxr egress preset"
+}

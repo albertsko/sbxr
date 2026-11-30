@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+#MISE description="Run the real-VM Docker, network, proxy, and daemon recovery gates"
+#MISE alias="test:vm"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+case "$(uname -m)" in
+arm64 | aarch64) arch="arm64" ;;
+x86_64 | amd64) arch="amd64" ;;
+*)
+	printf 'unsupported architecture: %s\n' "$(uname -m)" >&2
+	exit 1
+	;;
+esac
+os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+target="$os-$arch"
+
+vm_packages=(
+	./internal/host/vmtest
+	./internal/host/vmm
+	./internal/local/dockerapi
+	./internal/host/guestproxytest
+	./internal/local/daemon
+)
+timeout 5m go vet -tags=vm "${vm_packages[@]}"
+timeout 5m golangci-lint run --allow-serial-runners --build-tags=vm "${vm_packages[@]/%//...}"
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-test-vm.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+artifact_dir="${SBXR_VM_ARTIFACT_DIR:-$PWD/artifacts/vm/${SBXR_VM_SLOT:-local}-$$}"
+test_timeout="${SBXR_VM_TEST_TIMEOUT:-60m}"
+test_shell_timeout="${SBXR_VM_TEST_SHELL_TIMEOUT:-65m}"
+mkdir -p "$artifact_dir"
+
+# shellcheck disable=SC1091
+source e2e/lock-setup.bash
+timeout 5m mise run deps:libkrun:download --target "$target" >/dev/null
+mkdir -p "$work/lib"
+lib_cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps/libkrun/current/$target"
+case "$os" in
+darwin) cp "$lib_cache/libkrun.1.dylib" "$work/lib/" ;;
+linux) cp "$lib_cache/libkrun.so.1" "$work/lib/" ;;
+esac
+
+guest_stage="$work/guest"
+timeout 5m mise run guest:build --arch "$arch" --out "$guest_stage"
+guest_root="$guest_stage/linux-$arch/root"
+
+image_cache="$(timeout 20m mise run test:e2e:images)"
+trust_image_dir="$work/trust-images"
+mkdir -p "$trust_image_dir"
+while read -r image _ amd64_digest arm64_digest; do
+	[[ -n "$image" && "${image:0:1}" != "#" ]] || continue
+	case "$image" in
+	docker.io/library/busybox) name=busybox ;;
+	docker.io/library/docker) name=dind ;;
+	docker.io/library/debian) name=debian ;;
+	docker.io/library/alpine) name=alpine ;;
+	docker.io/library/fedora) name=fedora ;;
+	gcr.io/distroless/base-debian13) name=distroless ;;
+	*) continue ;;
+	esac
+
+	case "$arch" in
+	amd64) digest="$amd64_digest" ;;
+	arm64) digest="$arm64_digest" ;;
+	esac
+	cp "$image_cache/${digest#sha256:}.tar" "$trust_image_dir/$name.tar"
+done <e2e/images.lock
+foreign=amd64
+if [[ "$arch" == amd64 ]]; then foreign=arm64; fi
+CGO_ENABLED=0 GOOS=linux GOARCH="$foreign" go build -trimpath -o "$trust_image_dir/foreign" e2e/testdata/kernel/probe.go
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$trust_image_dir/seccomp" e2e/testdata/kernel/probe.go
+
+# Add the test service to a staged copy of the production guest tree.
+cat >"$guest_root/usr/libexec/sbxr/vm-test" <<'EOF'
+#!/bin/sh
+set -eu
+
+echo SBXR_SYSTEMD_BOOT >/dev/hvc0
+if touch /usr/sbxr-root-write-test 2>/dev/null; then
+	echo SBXR_ROOT_RW >/dev/hvc0
+	exit 1
+fi
+echo SBXR_ROOT_RO >/dev/hvc0
+
+if test -e /sbxr/data/vmm-test; then
+	test "$(cat /sbxr/data/vmm-test)" = persisted
+	echo SBXR_DATA_PERSISTED >/dev/hvc0
+	exit 0
+fi
+
+printf persisted >/sbxr/data/vmm-test
+sync
+echo SBXR_DATA_WRITTEN >/dev/hvc0
+EOF
+chmod 0755 "$guest_root/usr/libexec/sbxr/vm-test"
+cat >"$guest_root/usr/libexec/sbxr/vm-ready" <<'EOF'
+#!/bin/sh
+set -eu
+
+until docker info >/dev/null 2>&1; do
+	sleep 0.1
+done
+echo SBXR_SYSTEMD_READY >/dev/hvc0
+EOF
+chmod 0755 "$guest_root/usr/libexec/sbxr/vm-ready"
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' \
+	-o "$guest_root/usr/libexec/sbxr/vm-probe" ./internal/host/vmtest/testdata/probe
+cat >"$guest_root/usr/lib/systemd/system/sbxr-vm-test.service" <<'EOF'
+[Unit]
+Description=sbxr real-VM test
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/sbxr/vm-test
+ExecStartPost=/usr/bin/systemctl --no-block start sbxr-vm-ready.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat >"$guest_root/usr/lib/systemd/system/sbxr-vm-ready.service" <<'EOF'
+[Unit]
+Description=wait for the sbxr real-VM test boot to settle
+After=multi-user.target docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/sbxr/vm-ready
+EOF
+
+export SBXR_GUEST_ROOT="$guest_root"
+export SBXR_GUEST_UNITS="sbxr-vm-test.service"
+timeout 45m mise run image:build --arch "$arch"
+image_dir="$(mise run image:build --arch "$arch" --print-dir)"
+exec 7>&-
+
+CGO_ENABLED=0 go build -o "$work/sbxr" ./cmd/sbxr
+if [[ "$os" == "darwin" ]]; then
+	cat >"$work/hypervisor.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
+EOF
+	codesign --force --sign - --entitlements "$work/hypervisor.plist" "$work/sbxr"
+fi
+
+vm_tests=(
+	TestDockerOnBoot TestGuestPoweroffExitsVM TestNetworkRecovery TestPublishedPortReachesGuest
+	TestDockerEndpointRealVM TestDockerRelayResponseClose TestDockerRelayRequestReset TestImageSourceRealVM TestVMDockerPublishedPortLifecycle TestKernelAcceptance TestInstalledUnitRecovery
+	TestRealVMBootAndPersistentData TestVMInfo
+	TestBuildHistoryAfterClientExit TestIdleAfterHealthyBuildInventories TestInternalFrontendExecutorAfterClientExit
+	TestPrivateBuildAfterShellExit TestGuestClockCorrection TestHostControlBinding
+	TestEngineEventLifetimes TestInventoryAfterEventSubscription TestPinnedReplayCatchesTransientGapWork
+	TestPrivateEnginePermissions TestProxyActivityIPC TestConditionalShutdownFailsClosed
+	TestConditionalShutdownFromCompleteIdle TestPrivateEnginePeerInventory TestSettledGuestAccounting
+	TestGuestRestartBackoff TestGuestShellScopeAfterDisconnect TestGuestUnitActivity TestGuestUnitBaseline TestGuestServiceInventory
+)
+vm_pattern="$(
+	IFS='|'
+	echo "^(${vm_tests[*]})$"
+)"
+
+# Each package runs its VM tests serially. Keep the five packages to two active runners.
+SBXR_VM_BINARY="$work/sbxr" \
+	SBXR_IMAGE_DIR="$image_dir" \
+	SBXR_LIB_DIR="$work/lib" \
+	SBXR_TRUST_IMAGE_DIR="$trust_image_dir" \
+	SBXR_VM_ARTIFACT_DIR="$artifact_dir" \
+	CGO_ENABLED=0 \
+	env -u BUILDX_BUILDER timeout "$test_shell_timeout" go test -timeout "$test_timeout" -tags=vm \
+	-p=2 -count=1 -run "${SBXR_VM_TEST_RUN:-$vm_pattern}" -v "${vm_packages[@]}" \
+	2>&1 | tee "$artifact_dir/test.log"

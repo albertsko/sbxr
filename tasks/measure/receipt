@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+#MISE description="Record image, host and harness provenance after paired sampling"
+set -euo pipefail
+
+dir="$1"
+mkdir -p "$dir"
+image="$(tasks/image/build --arch "$(go env GOARCH)" --print-dir)"
+status="$4"
+# Preserve the failure receipt even when setup failed before installing the payload.
+jq -n --arg start "$2" --arg end "$3" --argjson status "$status" \
+	--arg commit "$(git rev-parse HEAD)" --arg harness "$(git hash-object e2e/stage5_measure_test.go)" \
+	--arg image_key "$(basename "$(dirname "$image")")" --arg recipe "${SBXR_MEASURE_RECIPE:-paired}" \
+	--arg host_condition "${SBXR_MEASURE_HOST_CONDITION:-unconfirmed}" \
+	'{start:$start,end:$end,exit_status:$status,commit:$commit,harness_blob:$harness,image_key:$image_key,recipe:$recipe,host_condition:$host_condition}' >"$dir/receipt.json"
+cp "$image"/{manifest.json,packages.tsv,SHA256SUMS} "$dir/"
+(
+	cd libexec/sbxr
+	shasum -a 256 manifest.json kernel libkrun*
+	if [[ -f sbxr-keychain-helper ]]; then shasum -a 256 sbxr-keychain-helper; fi
+) >"$dir/payload.sha256"
+if [[ -n "${SBXR_MEASURE_DYLIB:-}" ]]; then
+	# payload.sha256 describes the development layout, not the private diagnostic substitution.
+	shasum -a 256 "$SBXR_MEASURE_DYLIB" >"$dir/diagnostic-dylib.sha256"
+fi
+mise current >"$dir/tool-versions.txt"
+if [[ "$(uname -s)" == Darwin ]]; then
+	{ sw_vers && sysctl hw.model hw.memsize hw.ncpu machdep.cpu.brand_string; } >"$dir/hardware.txt"
+else
+	{ uname -srmo && lscpu; } >"$dir/hardware.txt"
+fi
+tasks/measure/root-size "$image" "$dir"
+uv run --no-project tasks/measure/kernel.py capture "$image" "$dir"

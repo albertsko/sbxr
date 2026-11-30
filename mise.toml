@@ -7,8 +7,16 @@ minimum_release_age = "7d"
 [task_config]
 includes = ["tasks"]
 
+[tasks."guest-kernel:check"]
+description = "Test guest kernel configuration and direct-loader assertions"
+run = "python3 -B -m unittest discover -s scripts/guest-kernel"
+
+[tasks."guest-kernel:build"]
+description = "Build one guest architecture twice and verify reproducibility"
+run = "scripts/guest-kernel/release.sh"
+
 [tools]
-go = "latest"
+go = "1.27.4"
 "github:golangci/golangci-lint" = "2.15.0"
 "github:goreleaser/goreleaser" = "2.20.2"
 "github:jdx/hk" = "2.12.0"
@@ -16,3 +24,85 @@ go = "latest"
 "github:koalaman/shellcheck" = "0.11.0"
 "github:mvdan/sh" = { version = "3.14.1", rename_exe = "shfmt" }
 "github:oxc-project/oxc" = { version = "0.78.0", version_prefix = "oxfmt_v", bin = "oxfmt" }
+
+[tools."github:indygreg/apple-platform-rs"]
+version = "0.29.0"
+version_prefix = "apple-codesign/"
+filter_bins = ["rcodesign"]
+
+[tools."github:indygreg/apple-platform-rs".platforms]
+linux-x64 = { asset_pattern = "apple-codesign-*-x86_64-unknown-linux-musl.tar.gz" }
+linux-arm64 = { asset_pattern = "apple-codesign-*-aarch64-unknown-linux-musl.tar.gz" }
+macos-arm64 = { asset_pattern = "apple-codesign-*-aarch64-apple-darwin.tar.gz" }
+
+[env]
+# macOS keychain helper
+SBXR_KEYCHAIN_HELPER_VERSION = "2"
+SBXR_KEYCHAIN_HELPER_PROTOCOL = "1"
+SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64 = "d998ce723e7dd87389f544ed7f736c5a9d7eac4844cdddeb89b5f73d66ae6b27"
+# end macOS keychain helper
+# libkrun
+LIBKRUN_VERSION = "1.19.8"
+LIBKRUN_REVISION = "sbxr.5"
+LIBKRUN_COMMIT = "c4d283c233bc0ae1993c289ec2a1b4da2242f1f8"
+LIBKRUN_RUST_VERSION = "1.100.0"
+LIBKRUN_MACOS_MIN = "14.0"
+LIBKRUN_GLIBC_FLOOR = "2.35"
+LIBKRUN_SHA256_DARWIN_ARM64 = "b8ecf357c08b03e937e9fde9ec259261e2995e8d6e2f61b2d590392428edfc12"
+LIBKRUN_SHA256_LINUX_AMD64 = "0b9248cc3bdc5c15f0ed6c6927a21d3e70464bccbce96d640350f901b5d68a7e"
+LIBKRUN_SHA256_LINUX_ARM64 = "9dce9ede2f9243c8f77cf3812bb8a2d7b2c2a7a95aa0136b818111f9595ad189"
+LIBKRUN_LINUX_BUILDER = "docker.io/library/ubuntu:jammy-20261110@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde"
+LIBKRUN_LINUX_APT_SNAPSHOT = "20261115T000000Z"
+LIBKRUN_RUSTUP_VERSION = "1.29.3"
+LIBKRUN_RUSTUP_SHA256_LINUX_AMD64 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
+LIBKRUN_RUSTUP_SHA256_LINUX_ARM64 = "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"
+LIBKRUN_DARWIN_SYSROOT_SNAPSHOT = "20261115T000000Z"
+LIBKRUN_DARWIN_SYSROOT_DEBS = """
+pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb 01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4
+pool/main/g/glibc/libc6-dev_2.36-9+deb12u14_arm64.deb 8bc395bf2ee9939f1a6ae395f974cffdcf541d98f99adfe89ce7e4bef36d159e
+pool/main/g/gcc-12/libgcc-12-dev_12.2.0-14+deb12u1_arm64.deb c83d28b7c3397c25f15ae17783fce78716a3d7cd415940940cc2af8dc4db8d6d
+pool/main/l/linux/linux-libc-dev_6.1.176-1_arm64.deb eeca5ec13bed7206f8171fab9a48e84119dcc20cc79557f104628447a524ad10
+"""
+# end libkrun
+# Guest kernel source, configuration and published release pins.
+KERNEL_VERSION = "6.18.65"
+KERNEL_REVISION = "sbxr.2"
+KERNEL_RELEASE_TAG = "guest-kernel-v6.18.65-sbxr.2"
+KERNEL_EPOCH = "1795419529"
+KERNEL_SOURCE_URL = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz"
+KERNEL_SOURCE_SHA256 = "c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d"
+KERNEL_SIGNER = "647F28654894E3BD457199BE38DBBDC86092693E"
+KERNEL_SEED_COMMIT = "216959180aca9b7c56125d48a121ae91f0b77d03"
+KERNEL_BUILDER_AMD64 = "sha256:8576baa9b6bed25b877d4504ea6077b0c452c999b7282c2d9b1da8d6ababba1c"
+KERNEL_BUILDER_ARM64 = "sha256:cd4e80e9aef55afc7f60c2c11bae48d07afa89047fc48786b35471d650e1b229"
+KERNEL_SEED_SHA256_ARM64 = "fdc28a7fb373f4f2d62b61e868384f50148af50a18a0e2d0d854f2023eeb7fa0"
+KERNEL_SEED_SHA256_AMD64 = "cf45631778a1950f5301e653906f606daea2828f228106733aae9693580e5ed8"
+KERNEL_ARCHIVE_SHA256_ARM64 = "49a6b98a7d5faedd9b7167440ee915a3943bf1d34fe5de7f3f6b4c585374be07"
+KERNEL_ARCHIVE_SHA256_AMD64 = "081b3bbbed3bd14cc3dcefde079d286e1499a93616409d59099409b13adcd929"
+KERNEL_SOURCE_ARCHIVE_SHA256 = "afb49dd113af693b61e05fb41f7e287a410fbcb865428416e0f6608b467bd92f"
+# end guest kernel
+
+# image: pins read by tasks/image/build. SOURCE_DATE_EPOCH is derived from UBUNTU_SNAPSHOT.
+UBUNTU_IMAGE = "ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
+UBUNTU_SNAPSHOT = "20261128T000000Z"
+E2FSPROGS_VERSION = "1.47.2-3ubuntu4"
+BUILDKIT_IMAGE = "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
+DOCKERFILE_SYNTAX = "docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183"
+CA_BUNDLE_URL = "https://curl.se/ca/cacert-2026-11-05.pem"
+CA_BUNDLE_SHA256 = "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285"
+DOCKER_CE_VERSION = "29.10.1-1~ubuntu.26.04~resolute"
+DOCKER_CE_SHA256_LINUX_AMD64 = "0cec06fead1cfeb293609d3cf0989c8498096ff7392e4266d2faf8f2dfe28e3a"
+DOCKER_CE_SHA256_LINUX_ARM64 = "b2e0ae9a80cc7b65e0849a7703975358ebfd85403eeb2f7c2c0c5cce5e3a6c7e"
+DOCKER_CE_CLI_VERSION = "29.10.1-1~ubuntu.26.04~resolute"
+DOCKER_CE_CLI_SHA256_LINUX_AMD64 = "c051d6e212de9ab3b7bbe3d25119303b968f6ba701fe2bc4a74f2b09eef52d6c"
+DOCKER_CE_CLI_SHA256_LINUX_ARM64 = "d964e76fe14f57f185890628137a722bb41c98d03a49138fc922efde45eccfb3"
+CONTAINERD_IO_VERSION = "2.4.2-4~ubuntu.26.04~resolute"
+CONTAINERD_IO_SHA256_LINUX_AMD64 = "47921d44c78dcaa8c490025b1602655eed448a3ce3f8df104aeb1ec6025db96c"
+CONTAINERD_IO_SHA256_LINUX_ARM64 = "b32ffb2a9152e8fe38a4035292fe044c117a2328498fee9513133fc449b5351b"
+DOCKER_BUILDX_PLUGIN_VERSION = "0.39.1-1~ubuntu.26.04~resolute"
+DOCKER_BUILDX_PLUGIN_SHA256_LINUX_AMD64 = "969bbbb85df032d7a3f79153e009fb42ad1e659fafcc2d15a8f73420bbde78a4"
+DOCKER_BUILDX_PLUGIN_SHA256_LINUX_ARM64 = "be64ebeab8719c48135002b5d46c97e40a5e182c9b8471f659598473582a972b"
+DOCKER_COMPOSE_PLUGIN_VERSION = "5.8.1-1~ubuntu.26.04~resolute"
+DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_AMD64 = "c15670304afafe04c69459d8f1be629fbc398607d53fe8db4938af663ebf3210"
+DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_ARM64 = "b06912fc4a2e1e648944ce2a1605768955412f615ca8a02221158d177a8750d0"
+# end image

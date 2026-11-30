@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Measure paired idle memory and wake time on a quiet host and enforce the 576 MiB limit"
+#MISE alias="test:measure"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+unset SBXR_MEASURE_RECIPE
+exec tasks/measure/run

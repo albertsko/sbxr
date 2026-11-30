@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#MISE description="Install the byte-pinned macOS keychain helper artifact"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+
+[[ $# -eq 1 ]] || die "usage: mise run keychain-helper -- <destination>"
+
+artifact="packaging/keychain-helper/v${SBXR_KEYCHAIN_HELPER_VERSION}/darwin-arm64/sbxr-keychain-helper"
+[[ -f "$artifact" ]] || die "pinned keychain helper artifact is missing: $artifact"
+
+if command -v sha256sum >/dev/null; then
+	digest="$(sha256sum -- "$artifact" | cut -d ' ' -f 1)"
+else
+	digest="$(shasum -a 256 -- "$artifact" | cut -d ' ' -f 1)"
+fi
+[[ "$digest" == "$SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64" ]] ||
+	die "pinned keychain helper digest mismatch"
+
+destination="$1"
+mkdir -p -- "$(dirname -- "$destination")"
+install -m 0755 "$artifact" "$destination"
+
+if command -v sha256sum >/dev/null; then
+	installed="$(sha256sum -- "$destination" | cut -d ' ' -f 1)"
+else
+	installed="$(shasum -a 256 -- "$destination" | cut -d ' ' -f 1)"
+fi
+[[ "$installed" == "$digest" ]] || die "installed keychain helper digest mismatch"

@@ -1,0 +1,16 @@
+{
+  "host": "Alberts-MacBook-Pro.local",
+  "kernel_release": "7.0.0-44-generic",
+  "kernel_sha256": "75e2988c9a5070a95940b34d0be181884886199b69cc43337ecb3ee4a63c07e5",
+  "sizes": {
+    "kernel": 72744960,
+    "initramfs.cpio": 2422952,
+    "root.ext4": 1458569216
+  },
+  "pt_load": null,
+  "archive": {
+    "name": "linux-image-7.0.0-44-generic_7.0.0-44.44_arm64.deb",
+    "bytes": 17704188,
+    "sha256": "550f7d8ec3067d807f56ac5c92c445ca22d1518adecbf13f718fcaa1a6e68f09"
+  }
+}

@@ -1,0 +1,6 @@
+This distribution includes Linux {release}, licensed under GPL-2.0-only,
+with the Linux-syscall-note exception for the userspace API.
+
+Complete corresponding source, configuration and build scripts:
+{source}
+SHA256: {sha256}
