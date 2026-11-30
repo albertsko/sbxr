@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/audit"
+	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/local/idle"
 	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/proto/api"
@@ -24,7 +25,12 @@ func (actor *host) start(ctx context.Context) error {
 func (actor *host) wake(ctx context.Context, reason audit.LifecycleReason) error {
 	authority := actor.adminEpoch.Load()
 	if actor.ready.Load() {
-		return nil
+		actor.mu.Lock()
+		valid := actor.ready.Load() && actor.readyForReleaseLocked(actor.readiness)
+		actor.mu.Unlock()
+		if valid {
+			return nil
+		}
 	}
 
 	waiter, leader, err := actor.wakes.Join(time.Now(), idle.TransitionID(actor.transition.Load()))
@@ -43,6 +49,7 @@ func (actor *host) wake(ctx context.Context, reason audit.LifecycleReason) error
 
 	switch outcome.Outcome {
 	case idle.AttemptOutcomeReady:
+		// The leader linearized admission for all these waiters together.
 		return nil
 	case idle.AttemptOutcomeTimedOut:
 		return errWakeTimeout
@@ -58,17 +65,16 @@ func (actor *host) runWake(id idle.TransitionID, started time.Time, authority ui
 	actor.auditTransition(audit.WakeStarted, id, epoch, reason, audit.Started, 0)
 
 	err := actor.waitDrain(authority)
+	var stamp readinessStamp
 	if err == nil {
 		ctx, cancel := context.WithTimeout(actor.ctx, 120*time.Second)
-		err = actor.bootToReady(ctx, id, started, authority)
-
+		stamp, err = actor.bootToReady(ctx, id, started, authority)
 		cancel()
 	}
 
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
-
-	if err == nil && (actor.closed || actor.adminEpoch.Load() != authority || !actor.vm.DesiredRunning || actor.control.BootID == "") {
+	if err == nil && (actor.adminEpoch.Load() != authority || stamp.runtime != epoch || !actor.readyForReleaseLocked(stamp)) {
 		err = errWakeFailed
 	}
 
@@ -134,11 +140,11 @@ func (actor *host) waitDrain(authority uint64) error {
 	}
 }
 
-func (actor *host) bootToReady(ctx context.Context, id idle.TransitionID, started time.Time, authority uint64) error {
+func (actor *host) bootToReady(ctx context.Context, id idle.TransitionID, started time.Time, authority uint64) (readinessStamp, error) {
 	actor.mu.Lock()
 	if actor.closed || actor.adminEpoch.Load() != authority || actor.lifecycle == api.HostStateStopping {
 		actor.mu.Unlock()
-		return errWakeFailed
+		return readinessStamp{}, errWakeFailed
 	}
 
 	input := newIdleEvent(idle.EventWakeStarted)
@@ -149,7 +155,7 @@ func (actor *host) bootToReady(ctx context.Context, id idle.TransitionID, starte
 	actor.mu.Unlock()
 
 	if err != nil {
-		return err
+		return readinessStamp{}, err
 	}
 
 	ticker := time.NewTicker(50 * time.Millisecond)
@@ -158,20 +164,31 @@ func (actor *host) bootToReady(ctx context.Context, id idle.TransitionID, starte
 	for {
 		actor.mu.Lock()
 		valid := actor.vm.Generation == generation && actor.vm.DesiredRunning && actor.adminEpoch.Load() == authority
-		ready := valid && actor.control.BootID != ""
+		stamp := actor.readiness
+		ready := valid && actor.readyForReleaseLocked(stamp)
+		refresh := valid && !ready && actor.control.BootID != "" && !actor.power.blocked && !actor.power.suspended
 		actor.mu.Unlock()
 
 		if !valid {
-			return errWakeFailed
+			return readinessStamp{}, errWakeFailed
 		}
 
 		if ready {
-			return nil
+			return stamp, nil
+		}
+		if refresh {
+			client := guestclient.New(actor.agentSocket())
+			info, infoErr := client.Info(ctx)
+			if infoErr == nil && info.DockerReady && info.BootID != "" {
+				if err := actor.establishReadiness(ctx, generation, client, info.BootID); err != nil && ctx.Err() != nil {
+					return readinessStamp{}, fmt.Errorf("refresh readiness: %w", ctx.Err())
+				}
+			}
 		}
 
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("wait for VM readiness: %w", ctx.Err())
+			return readinessStamp{}, fmt.Errorf("wait for VM readiness: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}

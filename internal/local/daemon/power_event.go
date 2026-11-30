@@ -95,6 +95,7 @@ func (actor *host) checkGuestClock(ctx context.Context) {
 	}
 
 	if err != nil {
+		actor.power.revision++
 		actor.power.blocked = true
 		actor.admission.pause(true)
 		actor.power.nextCheck = time.Now().Add(time.Second)

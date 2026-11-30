@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,6 +60,7 @@ type host struct {
 	trustMu               sync.Mutex
 	admission             admission
 	control               bootControl
+	readiness             readinessStamp
 	power                 hostPower
 	idleState             idle.LifecycleState
 	idleStopStarted       time.Time
@@ -144,7 +146,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		ctx:       hostCtx,
 		cancel:    cancel,
 		trustMu:   sync.Mutex{},
-		admission: admission{}, control: bootControl{}, idleState: idle.LifecycleState{}, idleStopStarted: time.Time{}, idleCommitting: false,
+		admission: admission{}, control: bootControl{}, readiness: readinessStamp{}, idleState: idle.LifecycleState{}, idleStopStarted: time.Time{}, idleCommitting: false,
 		reconcileAfter: time.Time{}, unknownSpawn: false, wakes: idle.WakeGroup{}, ready: atomic.Bool{}, adminEpoch: atomic.Uint64{}, transition: atomic.Uint64{}, power: hostPower{},
 		mu:           sync.Mutex{},
 		lifecycle:    api.HostStateStopped,
@@ -416,14 +418,15 @@ func (actor *host) commitConfigLocked(
 	revokedNames []string,
 	pendingRestart bool,
 ) {
-	effectiveCopy := effective
-	if timeout, err := time.ParseDuration(string(effective.IdleTimeout.Value)); err == nil {
-		input := newIdleEvent(idle.EventTimeoutChanged)
-		input.Timeout, input.ConfigRevision = timeout, actor.idleState.ConfigRevision+1
-		actor.idleEventLocked(input)
+	if actor.effective == nil || !reflect.DeepEqual(*actor.effective, effective) {
+		effectiveCopy := effective
+		actor.effective = &effectiveCopy
+		if timeout, err := time.ParseDuration(string(effective.IdleTimeout.Value)); err == nil {
+			input := newIdleEvent(idle.EventTimeoutChanged)
+			input.Timeout, input.ConfigRevision = timeout, actor.idleState.ConfigRevision+1
+			actor.idleEventLocked(input)
+		}
 	}
-
-	actor.effective = &effectiveCopy
 	actor.egressPolicy = nextPolicy
 	actor.egressGen = nextGeneration
 

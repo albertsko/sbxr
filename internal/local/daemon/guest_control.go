@@ -7,12 +7,55 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/network/link"
 	"github.com/albertsko/sbxr/internal/local/idle"
+	"github.com/albertsko/sbxr/internal/proto/api"
 )
 
 type bootControl struct {
 	BootID string   `json:"boot_id"`
 	Token  [32]byte `json:"token"`
+}
+
+// A stamp belongs to one completed guest clock and trust exchange.
+type readinessStamp struct {
+	bootID         string
+	generation     uint64
+	runtime        idle.RuntimeEpoch
+	config         idle.ConfigRevision
+	credentials    uint64
+	policy         uint64
+	power          uint64
+	ca             uint64
+	degradedReason string
+}
+
+func (actor *host) securityStampLocked() (readinessStamp, bool) {
+	if actor.closed || actor.lifecycle != api.HostStateRunning || !actor.vm.DesiredRunning ||
+		actor.effective == nil || actor.network == nil || actor.network.endpoint.State() != link.StateActive ||
+		actor.power.suspended || actor.power.invalidate || actor.vm.GuestBootID == "" || actor.vm.ControlToken == [32]byte{} {
+		return readinessStamp{}, false
+	}
+	stamp := readinessStamp{bootID: actor.vm.GuestBootID, generation: actor.vm.Generation, runtime: actor.admission.tracker().Snapshot().RuntimeEpoch,
+		config: actor.idleState.ConfigRevision, credentials: actor.credentialGeneration, policy: actor.egressGen,
+		power: actor.power.revision, ca: actor.vm.CAPublishedGeneration, degradedReason: actor.caLoadReason}
+	if actor.caLoadReason != "" {
+		return stamp, actor.interceptor == nil
+	}
+	if actor.certificateAuthority == nil {
+		return readinessStamp{}, false
+	}
+	status := actor.certificateAuthority.Status()
+	return stamp, stamp.ca != 0 && status.Public.Generation == stamp.ca && (status.Phase == "active" || status.Phase == "cleanup")
+}
+
+func (actor *host) readyForReleaseLocked(stamp readinessStamp) bool {
+	if actor.power.blocked || actor.control.BootID == "" || actor.control.BootID != actor.vm.GuestBootID ||
+		actor.control.Token != actor.vm.ControlToken || stamp != actor.readiness {
+		return false
+	}
+	current, valid := actor.securityStampLocked()
+	return valid && current == stamp
 }
 
 // Persist the binding before asking the guest to bind it. A daemon crash at
@@ -47,6 +90,11 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 	effective, credentials := actor.effective, actor.credentialGeneration
 	revision := actor.power.revision
 	degraded := actor.caLoadReason != "" && actor.interceptor == nil
+	authority := actor.certificateAuthority
+	var public uint64
+	if authority != nil {
+		public = authority.Status().Public.Generation
+	}
 	actor.mu.Unlock()
 
 	if err != nil {
@@ -71,7 +119,8 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 	defer actor.mu.Unlock()
 
 	if actor.closed || actor.vm.Generation != generation || !actor.vm.DesiredRunning ||
-		actor.effective != effective || actor.credentialGeneration != credentials || revision != actor.power.revision || actor.power.invalidate {
+		actor.effective != effective || actor.credentialGeneration != credentials || revision != actor.power.revision ||
+		actor.power.invalidate || actor.certificateAuthority != authority {
 		return errors.New("guest readiness generation changed")
 	}
 
@@ -80,10 +129,13 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 			return errors.New("guest trust state changed")
 		}
 	} else if actor.certificateAuthority == nil ||
-		actor.certificateAuthority.Status().Public.Generation != actor.vm.CAPublishedGeneration {
+		public != actor.vm.CAPublishedGeneration || actor.certificateAuthority.Status().Public.Generation != public {
 		return errors.New("guest trust generation changed")
 	}
-
+	stamp, valid := actor.securityStampLocked()
+	if !valid || stamp.bootID != bootID || actor.vm.ControlToken != binding.Token {
+		return errors.New("guest readiness prerequisites changed")
+	}
 	actor.vm.GuestBootID = bootID
 
 	actor.vm.Intent = ""
@@ -92,6 +144,7 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 	}
 
 	actor.control = binding
+	actor.readiness = stamp
 	actor.power.blocked = false
 	actor.power.nextCheck = time.Now().Add(10 * time.Second)
 	actor.admission.pause(false)
