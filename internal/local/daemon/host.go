@@ -420,6 +420,7 @@ func (actor *host) commitConfigLocked(
 ) {
 	if actor.effective == nil || !reflect.DeepEqual(*actor.effective, effective) {
 		effectiveCopy := effective
+
 		actor.effective = &effectiveCopy
 		if timeout, err := time.ParseDuration(string(effective.IdleTimeout.Value)); err == nil {
 			input := newIdleEvent(idle.EventTimeoutChanged)
@@ -427,6 +428,7 @@ func (actor *host) commitConfigLocked(
 			actor.idleEventLocked(input)
 		}
 	}
+
 	actor.egressPolicy = nextPolicy
 	actor.egressGen = nextGeneration
 

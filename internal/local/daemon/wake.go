@@ -28,6 +28,7 @@ func (actor *host) wake(ctx context.Context, reason audit.LifecycleReason) error
 		actor.mu.Lock()
 		valid := actor.ready.Load() && actor.readyForReleaseLocked(actor.readiness)
 		actor.mu.Unlock()
+
 		if valid {
 			return nil
 		}
@@ -65,15 +66,19 @@ func (actor *host) runWake(id idle.TransitionID, started time.Time, authority ui
 	actor.auditTransition(audit.WakeStarted, id, epoch, reason, audit.Started, 0)
 
 	err := actor.waitDrain(authority)
+
 	var stamp readinessStamp
+
 	if err == nil {
 		ctx, cancel := context.WithTimeout(actor.ctx, 120*time.Second)
 		stamp, err = actor.bootToReady(ctx, id, started, authority)
+
 		cancel()
 	}
 
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
+
 	if err == nil && (actor.adminEpoch.Load() != authority || stamp.runtime != epoch || !actor.readyForReleaseLocked(stamp)) {
 		err = errWakeFailed
 	}
@@ -176,8 +181,10 @@ func (actor *host) bootToReady(ctx context.Context, id idle.TransitionID, starte
 		if ready {
 			return stamp, nil
 		}
+
 		if refresh {
 			client := guestclient.New(actor.agentSocket())
+
 			info, infoErr := client.Info(ctx)
 			if infoErr == nil && info.DockerReady && info.BootID != "" {
 				if err := actor.establishReadiness(ctx, generation, client, info.BootID); err != nil && ctx.Err() != nil {

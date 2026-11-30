@@ -36,17 +36,23 @@ func (actor *host) securityStampLocked() (readinessStamp, bool) {
 		actor.power.suspended || actor.power.invalidate || actor.vm.GuestBootID == "" || actor.vm.ControlToken == [32]byte{} {
 		return readinessStamp{}, false
 	}
-	stamp := readinessStamp{bootID: actor.vm.GuestBootID, generation: actor.vm.Generation, runtime: actor.admission.tracker().Snapshot().RuntimeEpoch,
+
+	stamp := readinessStamp{
+		bootID: actor.vm.GuestBootID, generation: actor.vm.Generation, runtime: actor.admission.tracker().Snapshot().RuntimeEpoch,
 		config: actor.idleState.ConfigRevision, credentials: actor.credentialGeneration, policy: actor.egressGen,
-		power: actor.power.revision, ca: actor.vm.CAPublishedGeneration, degradedReason: actor.caLoadReason}
+		power: actor.power.revision, ca: actor.vm.CAPublishedGeneration, degradedReason: actor.caLoadReason,
+	}
 	if actor.caLoadReason != "" {
 		return stamp, actor.interceptor == nil
 	}
+
 	if actor.certificateAuthority == nil {
 		return readinessStamp{}, false
 	}
+
 	status := actor.certificateAuthority.Status()
-	return stamp, stamp.ca != 0 && status.Public.Generation == stamp.ca && (status.Phase == "active" || status.Phase == "cleanup")
+
+	return stamp, stamp.ca != 0 && status.Public.Generation == stamp.ca && (status.Phase == caPhaseActive || status.Phase == caPhaseCleanup)
 }
 
 func (actor *host) readyForReleaseLocked(stamp readinessStamp) bool {
@@ -54,7 +60,9 @@ func (actor *host) readyForReleaseLocked(stamp readinessStamp) bool {
 		actor.control.Token != actor.vm.ControlToken || stamp != actor.readiness {
 		return false
 	}
+
 	current, valid := actor.securityStampLocked()
+
 	return valid && current == stamp
 }
 
@@ -91,6 +99,7 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 	revision := actor.power.revision
 	degraded := actor.caLoadReason != "" && actor.interceptor == nil
 	authority := actor.certificateAuthority
+
 	var public uint64
 	if authority != nil {
 		public = authority.Status().Public.Generation
@@ -132,10 +141,12 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 		public != actor.vm.CAPublishedGeneration || actor.certificateAuthority.Status().Public.Generation != public {
 		return errors.New("guest trust generation changed")
 	}
+
 	stamp, valid := actor.securityStampLocked()
 	if !valid || stamp.bootID != bootID || actor.vm.ControlToken != binding.Token {
 		return errors.New("guest readiness prerequisites changed")
 	}
+
 	actor.vm.GuestBootID = bootID
 
 	actor.vm.Intent = ""

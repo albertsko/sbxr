@@ -14,6 +14,8 @@ import (
 
 const (
 	hostIDBytes                = 16
+	caPhaseActive              = "active"
+	caPhaseCleanup             = "cleanup"
 	caPhasePendingPublication  = "pending_publication"
 	caReasonPendingPublication = "pending_publication"
 )
@@ -201,7 +203,7 @@ func (actor *host) caStatusLocked() api.CAStatus {
 	}
 
 	if status.Public.Generation != actor.vm.CAPublishedGeneration &&
-		status.Phase == "active" {
+		status.Phase == caPhaseActive {
 		status.Phase = caPhasePendingPublication
 		status.Reason = caReasonPendingPublication
 	}

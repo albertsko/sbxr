@@ -296,7 +296,7 @@ func (actor *host) serveIntercepted(
 	if proxy == nil ||
 		caStatus.Generation == 0 ||
 		caStatus.PublishedGeneration != caStatus.Generation ||
-		caStatus.Phase != "active" && caStatus.Phase != "cleanup" {
+		caStatus.Phase != caPhaseActive && caStatus.Phase != caPhaseCleanup {
 		actor.auditIntercept(intercept.Event{
 			HostID:           hostID,
 			Domain:           flow.SNI,
