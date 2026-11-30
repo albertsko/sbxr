@@ -3,6 +3,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,14 +103,7 @@ func testStage5DNSRefresh(t *testing.T) {
 
 	// The production upstream exchange expires after two seconds. A timeout is not stale-reply proof.
 	deadline := arrived.Add(1800 * time.Millisecond)
-	for !hasDNSAnswer(answer(freshName), secondIP) {
-		if time.Now().After(deadline) {
-			t.Fatal("no fresh answer while the old upstream exchange was still live")
-		}
-
-		time.Sleep(25 * time.Millisecond)
-	}
-
+	waitForFreshDNS(ctx, t, host, container, freshName, secondIP, arrived, deadline)
 	release()
 
 	select {
@@ -151,6 +145,48 @@ func testStage5DNSRefresh(t *testing.T) {
 	if guestFile(bootPath) != boot || guestFile("/etc/resolv.conf") != resolv {
 		t.Fatal("DNS refresh changed the guest boot or container resolver configuration")
 	}
+}
+
+func waitForFreshDNS(ctx context.Context, t *testing.T, host, container, name, want string, arrived, deadline time.Time) {
+	t.Helper()
+
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
+	// A query crossing the resolver change may lose its reply. Do not wait for nslookup's next retry.
+	const probe = `read -r start rest </proc/uptime
+echo "guest probe start=$start"
+nslookup -type=A -retry=1 -timeout=1 "$1" 10.200.0.1
+status=$?
+read -r end rest </proc/uptime
+echo "guest lookup end=$end"
+exit "$status"`
+
+	args := dockerCommand(host, "exec", container, "sh", "-c", probe, "probe", name)
+
+	for ctx.Err() == nil {
+		start := time.Since(arrived)
+		out, err := e2eSuite.execute(ctx, 400*time.Millisecond, nil, "docker", args...)
+		end := time.Now()
+		fresh := hasDNSAnswer(out.stdout, want)
+		t.Logf("DNS probe start=%s docker exit=%s fresh=%t err=%v\n%s%s",
+			start, end.Sub(arrived), fresh, err, out.stdout, out.stderr)
+
+		if err == nil && fresh && end.Before(deadline) {
+			return
+		}
+
+		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+
+	t.Fatal("no fresh answer while the old upstream exchange was still live")
 }
 
 func hasDNSAnswer(output, want string) bool {
