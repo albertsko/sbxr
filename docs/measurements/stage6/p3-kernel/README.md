@@ -6,12 +6,12 @@ Booting the same image with a 1 MiB kernel buffer removed **69.38 MiB of dirty `
 
 Sizes are MiB (1,048,576 bytes). Each row links to the exact checkpoint counters, peak, malloc region categories, dylib digest and receipt.
 
-| Run, in order | Dirty malloc large (regions) | Worker peak | Worker idle | Host off-to-idle growth |
-| --- | ---: | ---: | ---: | ---: |
-| [Control 1](control-1/) | 71.69 (2) | 1297.80 | 1291.81 | 970.12 |
-| [Patched 1](patched-1/) | 2.31 (1) | 1258.78 | 1258.78 | 784.28 |
-| [Control 2](control-2/) | 71.69 (2) | 1276.92 | 1276.92 | 847.89 |
-| [Patched 2](patched-2/) | 2.31 (1) | 1223.44 | 1223.44 | 815.69 |
+| Run, in order           | Dirty malloc large (regions) | Worker peak | Worker idle | Host off-to-idle growth |
+| ----------------------- | ---------------------------: | ----------: | ----------: | ----------------------: |
+| [Control 1](control-1/) |                    71.69 (2) |     1297.80 |     1291.81 |                  970.12 |
+| [Patched 1](patched-1/) |                     2.31 (1) |     1258.78 |     1258.78 |                  784.28 |
+| [Control 2](control-2/) |                    71.69 (2) |     1276.92 |     1276.92 |                  847.89 |
+| [Patched 2](patched-2/) |                     2.31 (1) |     1223.44 |     1223.44 |                  815.69 |
 
 One large region disappeared. `vmmap` classified the control regions as empty but resident and dirty. Region bytes are not additional to the worker footprint. The lifetime peak comes from `footprint`'s `phys_footprint_peak`, not its rounded `vmmap` equivalent. Idle footprint is `proc_pid_rusage().phys_footprint`. Host growth is the difference between two host-wide physical counters. Two pairs cannot separate the loader's contribution to host growth from host and guest variation.
 
