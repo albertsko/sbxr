@@ -30,6 +30,18 @@ Poll healthy running guests once per second with a one-second request deadline. 
 
 Do not equate client EOF with build completion. Prove completion against the pinned Docker/BuildKit implementation. Public proxy fencing alone is insufficient if private engine ingress can start work during the proof. Instrument or fence supported private ingress, or retain unknown. Do not replace a guest image silently to obtain this protocol.
 
+### Coordinator clarification, 2026-11-30
+
+Idle accounting protects work that someone can still consume. Keep the VM running while any of these conditions holds:
+
+1. A build client is connected through the proxy or private engine socket. Count that connection through final close.
+2. A history-recorded solve is not terminal. Count it even after the client disconnects or dies, until engine history reports a terminal result.
+3. A BuildKit executor process is alive. Count it as `builds` activity regardless of the client or history state.
+
+For an `Internal=true` solve, closing the client connection cancels the Solve RPC context and leaves no consumer for the result. Engine-only cleanup without a live executor needs no separate idle hold. This is not a claim that cancellation completes all work synchronously. For example, buildx uses internal solves for [`--call`](https://github.com/docker/buildx/blob/v0.39.1/build/opt.go#L676-L679) and [HTTP-source fetches](https://github.com/docker/buildx/blob/v0.39.1/build/url.go#L27-L45). The [pinned solver](https://github.com/moby/buildkit/blob/v0.35.1/solver/llbsolver/solver.go#L303-L319) uses the RPC context. After a full uninterrupted G4 quiet interval (15 minutes by default), stopping may lose cache warmth from a cancelled operation, not a result a client could still receive.
+
+A healthy, replayed and reconciled event feed plus successful history and executor inventories establishes build coverage. All other G2 observations and G3 fence checks still apply. An unobservable internal history record is not an inventory failure. Report unknown on a real feed gap or failed inventory; do not treat a failed read as zero.
+
 ## G3. Conditional idle shutdown
 
 Track admission and engine work separately. Count a public Docker client, shell scope, delegated work unit, or non-proxy private-socket peer while it is live. After that principal goes away, use engine state: running, paused, or restarting containers, running execs, and embedded BuildKit solves until terminal history. A `docker-container` builder also has a running container. These checks do not depend on which socket submitted a build. A successful idle transition requires both sets of counts to be zero, complete observations, and an unchanged identity and sequence. An exhausted restart policy is not pending work.
