@@ -13,6 +13,9 @@ Darwin)
 	;;
 Linux)
 	rcodesign sign --entitlements-xml-file packaging/entitlements.plist "$1"
+	if [[ -n "${SBXR_SIGNED_MAIN_RECEIPT:-}" ]]; then
+		sha256sum "$1" >"$SBXR_SIGNED_MAIN_RECEIPT"
+	fi
 	;;
 *)
 	printf 'Error: Darwin signing is unsupported on %s\n' "$(uname -s)" >&2

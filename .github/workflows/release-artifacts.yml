@@ -1,0 +1,80 @@
+name: Release candidate
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v[0-9]*"]
+permissions:
+  contents: read
+concurrency:
+  group: release-candidate-caller-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+  keychain:
+    uses: ./.github/workflows/keychain.yml
+  assemble:
+    needs: [check, keychain]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          minimum_release_age: 7d
+          cache: false
+          install_args: go github:goreleaser/goreleaser github:indygreg/apple-platform-rs
+      - run: pipx install uv==0.8.22
+      - name: Enable foreign architecture image builds
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes qemu-user-static binfmt-support
+          sudo update-binfmts --enable qemu-aarch64
+      - run: scripts/release.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate
+          path: candidate/
+          compression-level: 0
+          if-no-files-found: error
+  inspect:
+    needs: assemble
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: candidate
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          minimum_release_age: 7d
+          cache: false
+          install: false
+      - name: Verify native signatures and metadata (not a boot)
+        run: |
+          archive=$(basename candidate/*_darwin_arm64.tar.gz)
+          mise run release:inspect-darwin "candidate/$archive" "$(jq -er --arg name "$archive" '.archives[$name]' candidate/record.json)"
+      - name: Qualify local tap install and cold upgrade from a named previous keg
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RUN: ${{ vars.SBXR_PREVIOUS_CANDIDATE_RUN }}
+          PREVIOUS_SHA: ${{ vars.SBXR_PREVIOUS_DARWIN_SHA256 }}
+          SBXR_DISPOSABLE_BREW: "1"
+        run: |
+          [[ "$PREVIOUS_RUN" =~ ^[0-9]+$ && "$PREVIOUS_SHA" =~ ^[0-9a-f]{64}$ ]]
+          gh run download "$PREVIOUS_RUN" -n candidate -D previous
+          archive=$(basename candidate/*_darwin_arm64.tar.gz)
+          mise run release:check-upgrade "$(jq -er .version previous/record.json)" previous/*_darwin_arm64.tar.gz "$PREVIOUS_SHA" \
+            "$(jq -er .version candidate/record.json)" "candidate/$archive" "$(jq -er --arg name "$archive" '.archives[$name]' candidate/record.json)"
