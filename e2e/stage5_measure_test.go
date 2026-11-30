@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+const offSample = "off"
+
 type memoryPair struct {
 	DataState           string    `json:"data_state"`
 	Spawned             time.Time `json:"spawn_marker_at"`
@@ -120,7 +122,7 @@ func testStage5Measurements(t *testing.T) {
 		e2eSuite.cli(t, "host", "stop", host, "--json")
 
 		offStatus := idleStatus(t)
-		if offStatus.Host.Idle.Phase != "off" || len(offStatus.Host.Processes) != 0 || len(stage5WorkerPIDs(t, workerCommand)) != 0 {
+		if offStatus.Host.Idle.Phase != offSample || len(offStatus.Host.Processes) != 0 || len(stage5WorkerPIDs(t, workerCommand)) != 0 {
 			t.Fatalf("cannot measure VM-off baseline: %+v", offStatus.Host)
 		}
 
@@ -204,10 +206,13 @@ func runReclaimProbe(t *testing.T, recipe string) {
 
 	host := e2eSuite.primaryHost
 	tracePath := ""
+
 	var ledger *os.File
+
 	if recipe != "reclaim" {
 		e2eSuite.cli(t, "host", "stop", host, "--json")
 		ledger = armSpawnRecord(t, host)
+
 		tracePath = filepath.Join(environmentValue(e2eSuite.env, "XDG_STATE_HOME"), "sbxr", "hosts", host, ".stage6-reclaim")
 		if err := os.WriteFile(tracePath, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -217,8 +222,10 @@ func runReclaimProbe(t *testing.T, recipe string) {
 	sample := func(label string) {
 		used, counters := physicalMemoryUsed(t)
 		t.Logf("diagnostic %s %s physical_used_bytes=%d\n%s", label, time.Now().UTC(), used, counters)
-		if tracePath != "" && label != "off" {
+
+		if tracePath != "" && label != offSample {
 			saveReclaimTrace(t, label, tracePath)
+
 			pid, err := os.ReadFile(ledger.Name())
 			if err != nil {
 				t.Fatal(err)
@@ -228,7 +235,9 @@ func runReclaimProbe(t *testing.T, recipe string) {
 			if err != nil {
 				t.Fatalf("worker footprint: %v: %s", err, out)
 			}
+
 			t.Logf("diagnostic %s worker_footprint_bytes=%s", label, out)
+
 			if label == "second-idle" || label == "freed+60s" {
 				saveWorkerMemorySummary(t, label, strings.TrimSpace(string(pid)))
 			}
@@ -265,15 +274,19 @@ func runReclaimProbe(t *testing.T, recipe string) {
 	}
 
 	if tracePath != "" {
-		sample("off")
+		sample(offSample)
 	}
+
 	e2eSuite.docker(t, host, "info", "--format", "{{.ServerVersion}}")
+
 	if tracePath != "" {
 		sample("ready")
+
 		intervention := "true"
 		if recipe != "trace" {
 			intervention = "echo 1 >/proc/sys/vm/drop_caches"
 		}
+
 		if recipe == "order-8" {
 			guest("echo 8 >/sys/module/page_reporting/parameters/page_reporting_order\ntest \"$(cat /sys/module/page_reporting/parameters/page_reporting_order)\" = 8")
 		}
@@ -286,6 +299,7 @@ func runReclaimProbe(t *testing.T, recipe string) {
 		waitForMeasurementIdle(t)
 		sample("second-idle")
 	}
+
 	waitForMeasurementIdle(t)
 
 	probe, err := os.ReadFile(filepath.Join(e2eSuite.repoRoot, "tasks", "measure", "guest-probe.sh"))
@@ -313,7 +327,8 @@ func saveWorkerMemorySummary(t *testing.T, label, pid string) {
 		{"/usr/bin/vmmap", "-summary", pid},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		out, err := exec.CommandContext(ctx, command[0], command[1:]...).CombinedOutput() //nolint:gosec // Both tools are fixed OS paths.
+		out, err := exec.CommandContext(ctx, command[0], command[1:]...).CombinedOutput()
+
 		cancel()
 
 		file := filepath.Join(e2eSuite.artifactDir, filepath.Base(command[0])+"-"+label+".txt")
@@ -337,6 +352,7 @@ func saveReclaimTrace(t *testing.T, label, path string) {
 
 	// Retain only the instrumented library's fixed fields, never the raw worker stderr.
 	fields := regexp.MustCompile(`(?m)^S6_RECLAIM (?:startup_mode=(?:Replace|Default)|reported_bytes=\d+ aligned_blocks=\d+|fallback_bytes=\d+ madvise_ok=(?:true|false)|completed_range_bytes=\d+ replacement_ok=(?:true|false)|replaced_blocks=\d+)$`)
+
 	lines := fields.FindAllString(string(data), -1)
 	if len(lines) == 0 {
 		t.Fatal("missing diagnostic libkrun counters")
