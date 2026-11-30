@@ -24,6 +24,7 @@ const (
 
 type dockerEvent struct {
 	Type   string `json:"Type"`
+	Scope  string `json:"scope"`
 	Action string `json:"Action"`
 	Status string `json:"status"`
 	ID     string `json:"id"`
@@ -35,7 +36,10 @@ type dockerEvent struct {
 }
 
 func (proxy *Proxy) watchEvents(ctx context.Context) {
-	// A retained event can witness a new subscription without creating an engine object.
+	proxy.watchEventEpochs(ctx, nil)
+}
+
+func (proxy *Proxy) watchEventEpochs(ctx context.Context, guard *replayGuard) {
 	since := "1"
 	backoff := eventReconnectStart
 	reconnecting := false
@@ -47,7 +51,17 @@ func (proxy *Proxy) watchEvents(ctx context.Context) {
 			}
 		}
 
-		hadEvent, err := proxy.watchEventsOnce(ctx, &since)
+		var (
+			hadEvent bool
+			err      error
+		)
+
+		if guard == nil {
+			hadEvent, err = proxy.watchEventsOnce(ctx, &since)
+		} else {
+			hadEvent, err = proxy.watchReplayEpoch(ctx, guard)
+		}
+
 		reconnecting = true
 
 		if ctx.Err() != nil {
@@ -137,8 +151,12 @@ func (proxy *Proxy) reconcilePorts(ctx context.Context) error {
 }
 
 func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, error) {
+	return proxy.watchFrom(ctx, since, nil)
+}
+
+func (proxy *Proxy) watchFrom(ctx context.Context, since *string, onHeaders func() error) (bool, error) {
 	filters, err := json.Marshal(map[string][]string{
-		"type": {"container"},
+		"type": {containerEventType},
 	})
 	if err != nil {
 		return false, fmt.Errorf("marshal Docker event filters: %w", err)
@@ -164,7 +182,46 @@ func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, e
 	}
 	defer func() { _ = response.Body.Close() }()
 
+	if onHeaders != nil {
+		if err := onHeaders(); err != nil {
+			return false, err
+		}
+	}
+
 	return proxy.readEvents(ctx, since, response.Body)
+}
+
+func (proxy *Proxy) watchReplayEpoch(ctx context.Context, guard *replayGuard) (bool, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	setup, stopSetup := context.WithTimeout(ctx, cleanupTimeout)
+	defer stopSetup()
+
+	stopHeaderTimeout := context.AfterFunc(setup, cancel)
+	defer stopHeaderTimeout()
+
+	session, err := openReplaySession(setup, proxy)
+	if err != nil {
+		return false, err
+	}
+	defer session.transport.CloseIdleConnections()
+
+	if _, _, err := proxy.executionInventory(setup); err != nil {
+		return false, err
+	}
+
+	since := replayTimestamp(session.started)
+
+	defer guard.deactivate(proxy.activity)
+
+	return proxy.watchFrom(ctx, &since, func() error {
+		if !stopHeaderTimeout() {
+			return errors.New("engine event replay setup expired")
+		}
+
+		return guard.activate(setup, session, cancel, proxy.activity)
+	})
 }
 
 func (proxy *Proxy) readEvents(ctx context.Context, since *string, body io.Reader) (bool, error) {
@@ -212,7 +269,7 @@ func (proxy *Proxy) handleContainerEvent(ctx context.Context, event dockerEvent)
 		action = event.Status
 	}
 
-	if event.Type != "container" || action == "" {
+	if event.Type != containerEventType || action == "" {
 		return errors.New("unclassified Docker container event")
 	}
 
