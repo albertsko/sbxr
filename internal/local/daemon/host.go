@@ -232,7 +232,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		Name:            name,
 		SocketPath:      dockerPath,
 		Dial:            actor.dialDocker,
-		AcquireActivity: actor.admission.acquire,
+		AcquireActivity: actor.admission.acquireDockerDemand,
 		Logger:          actor.logger,
 	})
 	if err != nil {
@@ -1144,6 +1144,10 @@ func (actor *host) adoptNetworkLocked(ctx context.Context) error {
 	actor.failure = ""
 	actor.logger.InfoContext(ctx, "adopted running host VM")
 
+	if actor.vm.Intent == state.IntentWake {
+		actor.admission.recoverWake()
+	}
+
 	go actor.captureGuestBootID(actor.vm.Generation)
 
 	return nil
@@ -1430,13 +1434,33 @@ func (actor *host) checkProcesses() {
 }
 
 func (actor *host) dialDocker(ctx context.Context) (net.Conn, error) {
+	authority := actor.adminEpoch.Load()
 	if err := actor.start(ctx); err != nil {
 		return nil, err
+	}
+
+	actor.mu.Lock()
+	stamp := actor.readiness
+	valid := actor.adminEpoch.Load() == authority && actor.readyForReleaseLocked(stamp)
+	actor.mu.Unlock()
+
+	if !valid {
+		return nil, errWakeFailed
 	}
 
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", actor.guestDockerSocket())
 	if err != nil {
 		return nil, fmt.Errorf("dial ready guest Docker endpoint: %w", err)
+	}
+
+	// A stop or continuity event may have invalidated the shared wake result during the dial.
+	actor.mu.Lock()
+	valid = actor.adminEpoch.Load() == authority && actor.readyForReleaseLocked(stamp)
+	actor.mu.Unlock()
+
+	if !valid || ctx.Err() != nil {
+		_ = conn.Close()
+		return nil, errWakeFailed
 	}
 
 	return conn, nil

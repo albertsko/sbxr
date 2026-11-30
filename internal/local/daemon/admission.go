@@ -9,10 +9,11 @@ import (
 // Each network keeps its own tracker. The persistent Docker listener follows
 // the demand tracker, including while the next VM has not started yet.
 type admission struct {
-	mu     sync.Mutex
-	epoch  idle.RuntimeEpoch
-	demand *idle.Tracker
-	paused bool
+	mu             sync.Mutex
+	epoch          idle.RuntimeEpoch
+	demand         *idle.Tracker
+	paused         bool
+	recoveringWake bool
 }
 
 func (gate *admission) tracker() *idle.Tracker {
@@ -39,6 +40,7 @@ func (gate *admission) retire() {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 
+	gate.recoveringWake = false
 	if gate.demand != nil {
 		gate.demand.Close(gate.epoch)
 		gate.demand = nil
@@ -46,10 +48,27 @@ func (gate *admission) retire() {
 }
 
 func (gate *admission) acquire(name string) func() {
+	return gate.acquireDemand(name, false)
+}
+
+// During verified wake recovery a Docker accept counts waiting demand, not permission to dispatch.
+// The Docker dial still joins the shared readiness attempt. Runtime and RPC hooks stay paused.
+func (gate *admission) acquireDockerDemand(name string) func() {
+	return gate.acquireDemand(name, name == "docker_connections")
+}
+
+func (gate *admission) recoverWake() {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 
-	if gate.paused {
+	gate.recoveringWake = true
+}
+
+func (gate *admission) acquireDemand(name string, queuePaused bool) func() {
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+
+	if gate.paused && (!queuePaused || !gate.recoveringWake) {
 		return nil
 	}
 
@@ -72,6 +91,9 @@ func (gate *admission) pause(paused bool) {
 	defer gate.mu.Unlock()
 
 	gate.paused = paused
+	if !paused {
+		gate.recoveringWake = false
+	}
 }
 
 func acquireActivity(tracker *idle.Tracker, name string) func() {
