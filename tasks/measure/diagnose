@@ -5,10 +5,10 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 case "${1:-}" in
 store | reclaim | 1536 | 1024) export SBXR_MEASURE_RECIPE="$1" ;;
-trace | drop-cache | order-8)
+trace | drop-cache | order-8 | kernel-stream)
 	: "${SBXR_MEASURE_DYLIB:?expected an isolated diagnostic libkrun}"
 	export SBXR_MEASURE_RECIPE="$1"
 	;;
-*) echo 'usage: diagnose {store|reclaim|trace|drop-cache|order-8|1536|1024}' >&2 && exit 2 ;;
+*) echo 'usage: diagnose {store|reclaim|trace|drop-cache|order-8|kernel-stream|1536|1024}' >&2 && exit 2 ;;
 esac
 exec tasks/measure/run
