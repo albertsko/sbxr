@@ -221,6 +221,8 @@ func (d *integrationDaemon) handle(connection net.Conn) {
 		}
 
 		_, _ = connection.Write([]byte("shell-ready\n"))
+	case api.MethodHostShellResize:
+		d.writeRPCError(writer, request.ID, api.ErrorCodeNotFound, "no live terminal session")
 	case api.MethodConfigWrite:
 		d.handleConfigWrite(writer, request)
 	case api.MethodConfigStatus:
