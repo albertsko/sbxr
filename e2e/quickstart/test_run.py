@@ -3,7 +3,8 @@
 from pathlib import Path
 import unittest
 
-from run import parse, REQUIRED
+from subprocess import CompletedProcess
+from run import parse, REQUIRED, wait_launchd
 
 
 class FenceTests(unittest.TestCase):
@@ -29,6 +30,17 @@ class FenceTests(unittest.TestCase):
         self.assertEqual(steps["deny"], steps["retry"])
         self.assertIn('--cacert "${CURL_CA:-/run/sbxr/ca-bundle.pem}"', steps["retry"])
         self.assertNotIn("/dev/stdin", self.doc)
+
+    def test_launchd_readiness(self):
+        def result(state, path):
+            return CompletedProcess([], 0, f"program = {path}\nstate = {state}\n", "")
+
+        states = iter([result("spawn scheduled", "/fixture/sbxr"), result("running", "/fixture/sbxr")])
+        wait_launchd(lambda: next(states), "/fixture/sbxr")
+        with self.assertRaisesRegex(ValueError, "unexpected daemon executable"):
+            wait_launchd(lambda: result("running", "/other/sbxr"), "/fixture/sbxr")
+        with self.assertRaisesRegex(ValueError, "deadline"):
+            wait_launchd(lambda: result("waiting", "/fixture/sbxr"), "/fixture/sbxr", timeout=0)
 
 
 if __name__ == "__main__":

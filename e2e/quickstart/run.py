@@ -69,6 +69,21 @@ def records(obj):
             yield from records(item)
 
 
+def wait_launchd(service, binary, timeout=10):
+    deadline = time.monotonic() + timeout
+    while True:
+        state = service()
+        lines = {line.strip() for line in state.stdout.splitlines()}
+        programs = {line for line in lines if line.startswith("program = ")}
+        if programs:
+            require(programs == {"program = " + str(binary)}, "unexpected daemon executable")
+        if programs and state.returncode == 0 and "state = running" in lines:
+            return
+        if time.monotonic() >= deadline:
+            raise ValueError("release launchd service not running before deadline")
+        time.sleep(0.1)
+
+
 def run(mirror, dns):
     steps = parse(Path("../docs/quickstart.md").read_text())
     prefix = Path(os.environ["QUICKSTART_PREFIX"])
@@ -188,9 +203,7 @@ def run(mirror, dns):
             result = command(["sh", "-eu", "-c", body], name != "deny")
             if name == "init":
                 if sys.platform == "darwin":
-                    state = service()
-                    require(state.returncode == 0 and str(prefix / "bin/sbxr") in state.stdout
-                            and "state = running" in state.stdout, "release launchd service not running")
+                    wait_launchd(service, prefix / "bin/sbxr")
                 else:
                     state = command(["systemctl", "--user", "show", "-p", "ExecStart", "-p", "ActiveState",
                                      "sbxr.service"])
