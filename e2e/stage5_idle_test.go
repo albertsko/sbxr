@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/albertsko/sbxr/e2e/internal/testclient"
 )
 
 const shortIdle = 3 * time.Second
@@ -107,7 +110,8 @@ func shortenIdleTimeout(t *testing.T) {
 func stage5WaitOff(t *testing.T, released time.Time) {
 	t.Helper()
 
-	deadline := time.Now().Add(time.Minute)
+	// UDP peers can remain live for their production two-minute inactivity timeout.
+	deadline := time.Now().Add(3 * time.Minute)
 
 	for {
 		status := idleStatus(t)
@@ -178,6 +182,9 @@ func testStage5IdleActivity(t *testing.T) {
 	host := e2eSuite.primaryHost
 	path := dockerSocketPath(t)
 	shortenIdleTimeout(t)
+	t.Run("network_relays", testStage5NetworkActivity)
+	t.Run("docker_streams", testStage5DockerStreams)
+	t.Run("build", testStage5Build)
 	t.Run("silent_socket", func(t *testing.T) {
 		e2eSuite.docker(t, host, "version")
 
@@ -211,6 +218,8 @@ func testStage5IdleActivity(t *testing.T) {
 		stage5WaitOff(t, released)
 	})
 	t.Run("shell", func(t *testing.T) {
+		e2eSuite.docker(t, host, "version")
+
 		reader, writer := io.Pipe()
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
@@ -240,4 +249,107 @@ func testStage5IdleActivity(t *testing.T) {
 
 		stage5WaitOff(t, released)
 	})
+}
+
+func testStage5NetworkActivity(t *testing.T) {
+	t.Helper()
+
+	host := e2eSuite.primaryHost
+
+	listener, port := listenOnAllowedPort(t)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	address := fmt.Sprintf("127.0.0.1:%d", port)
+	publish := address + ":8080"
+
+	const name = "sbxr-stage5-relays"
+	e2eSuite.docker(t, host, "run", "-d", "--name", name, "-p", publish+"/tcp", "-p", publish+"/udp", e2eSuite.images[clientRepository],
+		"-mode", testclient.ModeIdleFlows, "-address", e2eSuite.testNetwork.Addresses.HTTP, "-name", e2eSuite.testNetwork.Addresses.DNS, "-timeout", "180s")
+	requireHeldActivity(t, "egress_tcp", "egress_udp", "dns_queries")
+
+	var dialer net.Dialer
+
+	tcp, err := dialer.DialContext(t.Context(), "tcp4", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+
+	udp, err := dialer.DialContext(t.Context(), "udp4", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+
+	if _, err := udp.Write([]byte("stage5")); err != nil {
+		t.Fatal(err)
+	}
+
+	requireHeldActivity(t, "published_tcp", "published_udp")
+
+	released := time.Now()
+
+	e2eSuite.docker(t, host, "rm", "-f", name)
+	stage5WaitOff(t, released)
+}
+
+func testStage5DockerStreams(t *testing.T) {
+	t.Helper()
+
+	host := e2eSuite.primaryHost
+
+	const name = "sbxr-stage5-streams"
+	e2eSuite.docker(t, host, "run", "-di", "--name", name, e2eSuite.images[busyboxRepository], "cat")
+	e2eSuite.docker(t, host, "exec", "-d", name, "sleep", "180")
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := e2eSuite.execute(ctx, e2eSuite.commandTimeout, nil, "docker", dockerCommand(host, "attach", "--no-stdin", name)...)
+		done <- err
+	}()
+
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	requireHeldActivity(t, "attach", "exec", "containers", "guest_docker_connections", "docker_connections")
+
+	released := time.Now()
+
+	e2eSuite.docker(t, host, "rm", "-f", name)
+	stage5WaitOff(t, released)
+}
+
+func testStage5Build(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+
+	content := "FROM " + e2eSuite.images[busyboxRepository] + "\nRUN sleep 20\n"
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := e2eSuite.execute(ctx, e2eSuite.commandTimeout, nil, "docker", dockerCommand(e2eSuite.primaryHost, "buildx", "build", "--no-cache", dir)...)
+		done <- err
+	}()
+
+	requireHeldActivity(t, "builds", "buildkit_sessions")
+
+	released := time.Now()
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	stage5WaitOff(t, released)
 }
