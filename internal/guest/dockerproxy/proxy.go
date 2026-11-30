@@ -53,6 +53,7 @@ type Proxy struct {
 	activity      *activityObserver
 	replay        *replayGuard
 	dockerSocket  string
+	inventoryRoot string
 	hostClient    *hostclient.Client
 	logger        *slog.Logger
 	maxCreateBody int64
@@ -103,6 +104,7 @@ func newProxy(options Options, manager *trust.Manager) (*Proxy, error) {
 		activity:      newObserver(),
 		replay:        nil,
 		dockerSocket:  options.DockerSocket,
+		inventoryRoot: "/",
 		hostClient:    options.HostClient,
 		logger:        options.Logger,
 		maxCreateBody: options.MaxCreateBody,

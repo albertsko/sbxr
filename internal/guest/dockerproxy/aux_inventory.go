@@ -39,7 +39,7 @@ func (proxy *Proxy) auxiliaryInventory(ctx context.Context) (bool, string) {
 		return true, reason
 	}
 
-	reason := legacyInventory(ctx)
+	reason := legacyInventory(ctx, proxy.inventoryRoot)
 
 	return reason != "", reason
 }
