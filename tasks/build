@@ -49,6 +49,7 @@ required=(
 	"$image_source/initramfs.cpio"
 	"$image_source/root.ext4"
 	"$image_source/manifest.json"
+	"$image_source/kernel-NOTICE.txt"
 )
 for file in "${required[@]}"; do
 	if [[ ! -f "$file" ]]; then
@@ -59,7 +60,7 @@ for file in "${required[@]}"; do
 done
 
 ln -s "$lib_source/$lib" "libexec/sbxr/$lib"
-for file in kernel initramfs.cpio root.ext4 manifest.json; do
+for file in kernel initramfs.cpio root.ext4 manifest.json kernel-NOTICE.txt; do
 	ln -s "$image_source/$file" "libexec/sbxr/$file"
 done
 

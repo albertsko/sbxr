@@ -1,7 +1,6 @@
 """Build the sbxr initramfs as a reproducible, uncompressed newc cpio archive.
 
-The archive holds static BusyBox with one symlink per applet, /init, and the decompressed modules
-named by --load plus their dependencies from modules.dep, in load order in /lib/modules/load.list.
+The archive holds static BusyBox with one symlink per applet and /init.
 Every entry is owned by 0:0, has mtime --epoch, and the archive lists entries in sorted order.
 """
 
@@ -16,58 +15,6 @@ S_IFDIR, S_IFREG, S_IFLNK, S_IFCHR = 0o040000, 0o100000, 0o120000, 0o020000
 
 class BuildError(Exception):
     pass
-
-
-def read_modules_dep(modules):
-    deps = {}
-    for line in (modules / "modules.dep").read_text().splitlines():
-        path, _, rest = line.partition(":")
-        deps[path] = rest.split()
-    return deps
-
-
-def module_name(path):
-    name = Path(path).name.split(".ko", 1)[0]
-    return name.replace("-", "_")
-
-
-def load_order(modules, wanted):
-    """Return module paths so that each module follows all of its dependencies."""
-    deps = read_modules_dep(modules)
-    by_name = {module_name(path): path for path in deps}
-    builtin = {module_name(line) for line in (modules / "modules.builtin").read_text().split()}
-
-    order = []
-
-    def visit(path, chain):
-        if path in order:
-            return
-        if path in chain:
-            raise BuildError(f"dependency cycle: {' -> '.join(chain + [path])}")
-        for dep in deps[path]:
-            visit(dep, chain + [path])
-        order.append(path)
-
-    for name in wanted:
-        key = name.replace("-", "_")
-        if key in builtin:
-            continue
-        if key not in by_name:
-            raise BuildError(f"module {name} is neither built in nor in modules.dep")
-        visit(by_name[key], [])
-    return order
-
-
-def decompress(path):
-    data = path.read_bytes()
-    if path.suffix == ".ko":
-        return data
-    if path.suffix != ".zst":
-        raise BuildError(f"unsupported module compression: {path.name}")
-    result = subprocess.run(["zstd", "-d", "-c", "-q"], input=data, capture_output=True, check=False)
-    if result.returncode != 0:
-        raise BuildError(f"zstd {path.name}: {result.stderr.decode(errors='replace').strip()}")
-    return result.stdout
 
 
 def is_static_elf(data):
@@ -131,10 +78,8 @@ class Archive:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--modules", type=Path, required=True, help="/usr/lib/modules/<release> of the root image")
     parser.add_argument("--busybox", type=Path, required=True)
     parser.add_argument("--init", type=Path, required=True)
-    parser.add_argument("--load", action="append", default=[], help="module to load, repeatable")
     parser.add_argument("--epoch", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -143,7 +88,6 @@ def main():
         busybox = args.busybox.read_bytes()
         if not is_static_elf(busybox):
             raise BuildError(f"{args.busybox} is not a static 64-bit ELF")
-        order = load_order(args.modules, args.load)
     except (BuildError, OSError, subprocess.CalledProcessError) as err:
         sys.exit(f"initramfs: {err}")
 
@@ -157,19 +101,8 @@ def main():
             archive.symlink(f"bin/{applet}", "busybox")
     archive.file("init", args.init.read_bytes(), 0o755)
 
-    loaded = []
-    for path in order:
-        try:
-            data = decompress(args.modules / path)
-        except BuildError as err:
-            sys.exit(f"initramfs: {err}")
-        name = path.removesuffix(".zst")
-        archive.file(f"lib/modules/{name}", data, 0o644)
-        loaded.append(name)
-    archive.file("lib/modules/load.list", "".join(f"{name}\n" for name in loaded).encode(), 0o644)
-
     archive.write(args.out)
-    print(f"initramfs: modules {loaded or 'none'}; wrote {args.out.stat().st_size} bytes to {args.out}")
+    print(f"initramfs: wrote {args.out.stat().st_size} bytes to {args.out}")
 
 
 if __name__ == "__main__":

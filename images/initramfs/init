@@ -79,10 +79,6 @@ mount -t proc proc /proc || fail "mount /proc"
 mount -t sysfs sysfs /sys || fail "mount /sys"
 mount -t devtmpfs devtmpfs /dev || fail "mount /dev"
 
-while read -r module; do
-	insmod "/lib/modules/$module" || fail "insmod $module"
-done </lib/modules/load.list
-
 root_serial=$(param sbxr.root sbxr-root)
 data_serial=$(param sbxr.data sbxr-data)
 data_init=$(param sbxr.data_init none)
