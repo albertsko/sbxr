@@ -25,3 +25,13 @@ Run each through the shared physical VM lock. Use `mise run measure:diagnose -- 
 Do not use cache drops, zram, or a different physical memory metric to produce a passing result.
 
 The first [store experiment](busy-host/store/stage5-measurements.json) measured 852.8 MiB median (184.8 MiB range). A busy host and unmatched controls prevent attributing the difference to store state. The first [reclaim](busy-host/reclaim/test.log) attempt failed before touching guest memory because it lacked a PTY. Both capacity checks ([1536](busy-host/1536/test.log), [1024](busy-host/1024/test.log)) detected the original 2048 MiB capacity rather than the requested override. Those samples provide no capacity comparison. The corrected recipes allocate a PTY and create the temporary host after writing the override.
+
+## Corrected busy-host diagnostics
+
+The [1536 MiB run](busy-host/v2-1536/stage5-measurements.json) measured 811.0 MiB median growth (47.1 MiB range), and the [1024 MiB run](busy-host/v2-1024/stage5-measurements.json) measured 824.8 MiB (103.9 MiB range). Neither reached 512 MiB. The difference between them is smaller than either run's range. There is no evidence for choosing a smaller default or testing 768 or 512 MiB.
+
+The [reclaim transcript](busy-host/v2-reclaim/test.log.gz) reports `CONFIG_PAGE_REPORTING=y`, the bound `virtio_balloon` driver and negotiated feature bit 5 (`VIRTIO_BALLOON_F_REPORTING`). Relative to the pre-touch host sample, physical usage was +36.0 MiB after touching 64 MiB, +36.0 immediately after unlink, +49.7 at 10 seconds and -89.6 at 60 seconds. The last change exceeds the entire touched allocation. Do not interpret that change as bytes returned by balloon replacement. The host was busy and the pinned VMM exports no per-run replacement counters here.
+
+After the touch/free pass the guest reported 1,697,492 KiB available, 401,632 KiB cached, 84 KiB dirty, 0 KiB in writeback, 104,972 KiB anonymous, 49,744 KiB slab, 2,560 KiB page tables and 1,904 KiB kernel stacks. `dockerd` and `containerd` had 112,670 and 55,381 KiB PSS, respectively. This is booted guest demand, not host savings. Embedded BuildKit shares `dockerd`. A container BuildKit instance and short-lived command peaks were not isolated. These numbers support investigating clean cache and free-page replacement, not removing a security or idle observer.
+
+The same frozen root measured 429,758,827 bytes with [the specified gzip settings](original/root.ext4.gzip-9.bytes), compared with [1,457,520,640 logical bytes](original/root.ext4.logical.bytes). Use the level-9 count for Phase B comparisons, not the earlier level-6 count.
