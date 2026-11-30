@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -122,6 +123,24 @@ var (
 	stampPattern = regexp.MustCompile(`SBXR_NS=([0-9]{19})`)
 )
 
+// The production CLI reads its initial window size from stdin, not from LINES or COLUMNS.
+func stage5ShellCommand(ctx context.Context, host string) *exec.Cmd {
+	const launch = `stty rows 24 cols 80 -echo && exec "$SBXR_TEST_SHELL_BINARY" host shell "$SBXR_TEST_SHELL_HOST"`
+
+	args := []string{"-q", os.DevNull, "/bin/sh", "-c", launch}
+	if runtime.GOOS == linuxOS {
+		// util-linux uses -c for the command and -e to propagate its exit status.
+		args = []string{"-q", "-e", "-c", launch, os.DevNull}
+	}
+
+	cmd := exec.CommandContext(ctx, "/usr/bin/script", args...)
+	cmd.Dir = e2eSuite.repoRoot
+	cmd.Env = append(slices.Clone(e2eSuite.env), "SHELL=/bin/sh", "SBXR_TEST_SHELL_BINARY="+e2eSuite.binary, "SBXR_TEST_SHELL_HOST="+host)
+	cmd.WaitDelay = time.Second
+
+	return cmd
+}
+
 // guestClock opens a real guest shell and checks the boot identity before any wall-clock change.
 func guestClock(t *testing.T, boot string, offset time.Duration) time.Time {
 	t.Helper()
@@ -133,8 +152,7 @@ func guestClock(t *testing.T, boot string, offset time.Duration) time.Time {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, e2eSuite.binary, "host", "shell", e2eSuite.primaryHost)
-	cmd.Env = e2eSuite.env
+	cmd := stage5ShellCommand(ctx, e2eSuite.primaryHost)
 
 	var output bytes.Buffer
 

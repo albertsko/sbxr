@@ -235,21 +235,33 @@ func testStage5IdleActivity(t *testing.T) {
 	t.Run("shell", func(t *testing.T) {
 		e2eSuite.docker(t, host, "version")
 
-		reader, writer := io.Pipe()
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
+		ctx, cancel := context.WithTimeout(t.Context(), e2eSuite.commandTimeout)
+		defer cancel()
 
-		go func() {
-			_, err := e2eSuite.execute(ctx, e2eSuite.commandTimeout, reader, e2eSuite.binary, "host", "shell", host)
-			done <- err
-		}()
+		cmd := stage5ShellCommand(ctx, host)
+
+		var output bytes.Buffer
+
+		cmd.Stdout, cmd.Stderr = &output, &output
+
+		writer, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
 
 		defer func() {
-			cancel()
+			if t.Failed() {
+				cancel()
+			}
 
-			_ = writer.Close()
-
-			<-done
+			if err := cmd.Wait(); err != nil {
+				t.Errorf("guest activity shell: %v\n%s", err, &output)
+			}
 		}()
 
 		requireHeldActivity(t, "host_shell")
@@ -259,8 +271,6 @@ func testStage5IdleActivity(t *testing.T) {
 		if _, err := io.WriteString(writer, "exit\n"); err != nil {
 			t.Fatal(err)
 		}
-
-		_ = writer.Close()
 
 		stage5WaitOff(t, released)
 	})
