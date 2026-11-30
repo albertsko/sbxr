@@ -464,6 +464,8 @@ Build twice in separate clean containers. Compare every shipped member and the d
 
 Source: [Linux reproducible-build guidance](https://docs.kernel.org/kbuild/reproducible-builds.html).
 
+**Amendment (coordinator, 2026-11-30):** Build each release kernel natively on its target runner architecture with its pinned builder to avoid cross-toolchain differences. Cross builds are only for labeled local previews. Both native builder OCI archives reproduced byte for byte on hosted runners in [run 46434663523](https://github.com/albertsko/sbxr/actions/runs/46434663523).
+
 ### K7. Release, pins, and corresponding source
 
 Use annotated tag `guest-kernel-v6.18.65-sbxr.1` and assets:
@@ -482,6 +484,8 @@ Pin version, revision, upstream URL/hash, seed commit/hashes, builder digest, ke
 The source companion must contain the exact complete Linux source, license/notices, all applied patches (none initially), seeds, fragments, resolved configs, and scripts/instructions controlling compilation and installation, with lock metadata. Provide equivalent source access beside each kernel release and downstream sbxr binary distribution. Include a durable source URL/tag/hash and GPL notice in installed/release notices and Homebrew distribution metadata. Preserve matching source wherever historical binaries remain available. Do not substitute a link to today's upstream tree or an expiring CI artifact. Check Homebrew/bottle redistribution arrangements against this requirement before release.
 
 Sources: `scripts/libkrun/release.sh`, `.github/workflows/libkrun.yml`, and [GPLv2 section 3](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html#section3).
+
+**Amendment (coordinator, 2026-11-30):** Keep the per-target builder pins in [`scripts/guest-kernel/builder.ref`](../../scripts/guest-kernel/builder.ref), not `mise.toml`. Each kernel archive reproduced across independent [branch run 46446701129](https://github.com/albertsko/sbxr/actions/runs/46446701129) and [tag run 46464935140](https://github.com/albertsko/sbxr/actions/runs/46464935140), with identical `SHA256SUMS`.
 
 ### K8. Image integration
 
