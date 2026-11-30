@@ -52,13 +52,15 @@ check_darwin() {
 	[[ "$(lipo -archs "$lib")" == arm64 ]] || die "architectures are $(lipo -archs "$lib"), want arm64"
 	pass "architecture arm64"
 
-	local id
-	id="$(otool -D "$lib" | sed -n 2p)"
-	[[ "$id" == "@loader_path/libkrun.1.dylib" ]] || die "install name is $id"
-	pass "install name $id"
+	local header commands
+	header="$(otool -hv "$lib")"
+	grep -qw BUNDLE <<<"$header" || die "not a Mach-O bundle"
+	commands="$(otool -l "$lib")"
+	! grep -Eq 'cmd LC_(ID_DYLIB|RPATH)$' <<<"$commands" || die "bundle has an install name or rpath"
+	pass "Mach-O bundle with no install name or rpath"
 
 	local deps
-	deps="$(otool -L "$lib" | tail -n +2 | awk '{print $1}' | grep -vxF -- "$id" || true)"
+	deps="$(otool -L "$lib" | tail -n +2 | awk '{print $1}')"
 	only_allowed "dependency" "$deps" "/usr/lib/libSystem.B.dylib
 /usr/lib/libiconv.2.dylib
 /System/Library/Frameworks/Hypervisor.framework/Versions/A/Hypervisor"

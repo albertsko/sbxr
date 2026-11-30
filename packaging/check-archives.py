@@ -80,6 +80,8 @@ def check(path, target, binary):
             if name == "bin/sbxr" or name.endswith((library, "sbxr-keychain-helper")):
                 if darwin:
                     require(header[:8] == bytes.fromhex("cffaedfe0c000001"), f"not Mach-O arm64: {name}")
+                    if name.endswith(library):
+                        require(int.from_bytes(header[12:16], "little") == 8, f"not MH_BUNDLE: {name}")
                 else:
                     machine = 62 if arch == "amd64" else 183
                     require(header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:20], "little") == machine, f"ELF target: {name}")
