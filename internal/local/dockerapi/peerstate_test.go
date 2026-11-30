@@ -127,6 +127,68 @@ func TestRelayDetectsReaderLossAfterObservedWriteHalfClose(t *testing.T) {
 	}
 }
 
+func TestRelayEncodesGuestInputEOFWithoutClosingResponse(t *testing.T) {
+	t.Parallel()
+
+	dir := shortSocketDir(t)
+	pair := func(name string) (*net.UnixConn, *net.UnixConn) {
+		listener := listenUnix(t, filepath.Join(dir, name))
+		t.Cleanup(func() { _ = listener.Close() })
+		client := dialUnix(t, listener.Addr().String())
+
+		server, err := listener.AcceptUnix()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, socket := range []*net.UnixConn{client, server} {
+			t.Cleanup(func() { _ = socket.Close() })
+
+			if err := socket.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return client, server
+	}
+
+	client, physical := pair("physical")
+	backend, guest := pair("guest")
+
+	done := make(chan error, 1)
+	go func() { done <- relayConnections(physical, GuestStream(backend)) }()
+
+	if _, err := client.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := client.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	var frames [7]byte
+	if _, err := io.ReadFull(guest, frames[:]); err != nil || string(frames[:]) != "\x00\x00\x01x\x00\x00\x00" {
+		t.Fatalf("guest input = %x, err = %v", frames, err)
+	}
+
+	if _, err := guest.Write([]byte("after EOF")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := guest.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	reply, err := io.ReadAll(client)
+	if err != nil || string(reply) != "after EOF" {
+		t.Fatalf("client reply = %q, err = %v", reply, err)
+	}
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func testPeerReadClosed(t *testing.T) {
 	t.Helper()
 

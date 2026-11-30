@@ -67,7 +67,12 @@ func TestDockerEndpointRealVM(t *testing.T) { //nolint:paralleltest // One VM te
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			var dialer net.Dialer
 
-			return dialer.DialContext(ctx, unixNetwork, targetPath)
+			conn, err := dialer.DialContext(ctx, unixNetwork, targetPath)
+			if err != nil {
+				return nil, fmt.Errorf("dial guest Docker endpoint: %w", err)
+			}
+
+			return GuestStream(conn), nil
 		},
 		Logger: testLogger(t),
 	})

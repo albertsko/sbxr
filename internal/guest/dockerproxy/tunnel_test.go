@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,16 @@ import (
 
 func TestUpgradeWithBodyAndBufferedProtocolBytes(t *testing.T) {
 	t.Parallel()
+	testUpgradeWithBody(t, false)
+}
+
+func TestFramedUpgradeWithInputEOF(t *testing.T) {
+	t.Parallel()
+	testUpgradeWithBody(t, true)
+}
+
+func testUpgradeWithBody(t *testing.T, framed bool) {
+	t.Helper()
 
 	const (
 		requestBody    = `{"Detach":false}`
@@ -45,12 +56,34 @@ func TestUpgradeWithBodyAndBufferedProtocolBytes(t *testing.T) {
 	t.Cleanup(func() { _ = listener.Close() })
 
 	upstreamDone := make(chan error, 1)
+	sawEOF := make(chan struct{})
+	resume := make(chan struct{})
+
 	go func() {
 		upstreamDone <- serveUpgradeTestConnection(
 			listener,
 			requestBody,
 			clientProtocol,
 			serverProtocol,
+			func(conn net.Conn) error {
+				if !framed {
+					return nil
+				}
+
+				close(sawEOF)
+
+				select {
+				case <-resume:
+				case <-t.Context().Done():
+					return t.Context().Err()
+				}
+
+				if _, err := io.WriteString(conn, "after EOF"); err != nil {
+					return fmt.Errorf("write after stdin EOF: %w", err)
+				}
+
+				return nil
+			},
 		)
 	}()
 
@@ -75,7 +108,12 @@ func TestUpgradeWithBodyAndBufferedProtocolBytes(t *testing.T) {
 
 		proxy.ServeHTTP(w, r)
 	}))
+
 	server.Config.ConnState = proxy.activity.connection
+	if framed {
+		server.Listener = guestListener{server.Listener}
+	}
+
 	server.Start()
 	t.Cleanup(server.Close)
 
@@ -99,6 +137,10 @@ func TestUpgradeWithBodyAndBufferedProtocolBytes(t *testing.T) {
 		requestBody,
 		clientProtocol,
 	)
+	if framed {
+		request = string(binary.BigEndian.AppendUint16([]byte{0}, uint16(len(request)))) + request // #nosec G115 -- The fixed request fits in one frame.
+	}
+
 	if _, err := io.WriteString(client, request); err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +169,29 @@ func TestUpgradeWithBodyAndBufferedProtocolBytes(t *testing.T) {
 
 	if proxy.activity.snapshot().Counts.Connections != 1 || proxy.activity.acceptedConnections() != 1 {
 		t.Fatal("hijacked relay disappeared while the client direction was still open")
+	}
+
+	if framed {
+		if _, err := client.Write([]byte{0, 0, 0}); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case <-sawEOF:
+		case <-time.After(time.Second):
+			t.Fatal("engine did not see input EOF")
+		}
+
+		if proxy.activity.snapshot().Counts.Connections != 1 || proxy.activity.acceptedConnections() != 1 {
+			t.Fatal("input EOF released the active hijack before engine response completion")
+		}
+
+		close(resume)
+
+		trailer, err := io.ReadAll(reader)
+		if err != nil || string(trailer) != "after EOF" {
+			t.Fatalf("post-EOF response = %q, err = %v", trailer, err)
+		}
 	}
 
 	if err := client.Close(); err != nil {
@@ -219,6 +284,7 @@ func serveUpgradeTestConnection(
 	wantBody string,
 	wantProtocol string,
 	responseProtocol string,
+	afterEOF func(net.Conn) error,
 ) error {
 	connection, err := listener.Accept()
 	if err != nil {
@@ -271,5 +337,5 @@ func serveUpgradeTestConnection(
 		return fmt.Errorf("read client EOF: %w", err)
 	}
 
-	return nil
+	return afterEOF(connection)
 }

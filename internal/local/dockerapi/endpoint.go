@@ -342,8 +342,9 @@ type relayResult struct {
 func relayConnections(client, backend net.Conn) error {
 	results := make(chan relayResult, 2)
 
-	// libkrun maps SHUT_WR on its host Unix socket to a full guest-stream reset.
-	go copyStream(results, "client to backend", backend, client, false, true)
+	// Never send native SHUT_WR into libkrun. A framed guest stream carries EOF as data.
+	_, framed := backend.(*guestStream)
+	go copyStream(results, "client to backend", backend, client, framed, true)
 	go copyStream(results, "backend to client", client, backend, true, false)
 
 	first := <-results
