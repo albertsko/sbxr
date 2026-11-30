@@ -62,6 +62,13 @@ jobs:
       - run: mise run image:build --arch amd64
       - run: mise run build
       - run: mise run test:vm
+      - name: Retain guest kernel acceptance transcript
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-acceptance-linux-amd64-${{ github.sha }}
+          path: artifacts/vm/**/kernel-acceptance.log
+          if-no-files-found: error
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
