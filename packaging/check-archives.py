@@ -58,7 +58,7 @@ def check(path, target, binary):
     if not darwin:
         inspect_linux_main(binary, arch)
     library = "libkrun.1.dylib" if darwin else "libkrun.so.1"
-    names = ["kernel", "initramfs.cpio", "root.ext4", "manifest.json", library]
+    names = ["kernel", "initramfs.cpio", "root.ext4", "manifest.json", "kernel-NOTICE.txt", library]
     if darwin:
         names.append("sbxr-keychain-helper")
     stage = Path("bin/release-payloads") / target
@@ -103,6 +103,23 @@ def check(path, target, binary):
             if name.endswith("manifest.json"):
                 manifest = json.loads(staged.read_text())
                 require(manifest["arch"] == arch and manifest["kernel_format"] == ("raw" if arch == "arm64" else "elf"), "image target")
+                env = os.environ
+                release = f"{env['KERNEL_VERSION']}-{env['KERNEL_REVISION']}"
+                source_url = f"https://github.com/albertsko/sbxr/releases/download/{env['KERNEL_RELEASE_TAG']}/sbxr-kernel-v{release}-source.tar.gz"
+                with (staged.parent / "kernel").open("rb") as kernel:
+                    expected = {
+                        "kernel_payload_sha256": digest(kernel), "kernel_release": release,
+                        "kernel_version": env["KERNEL_VERSION"], "kernel_revision": env["KERNEL_REVISION"],
+                        "kernel_archive_sha256": env[f"KERNEL_ARCHIVE_SHA256_{arch.upper()}"],
+                        "kernel_source_sha256": env["KERNEL_SOURCE_SHA256"],
+                        "kernel_source_archive_url": source_url,
+                        "kernel_source_archive_sha256": env["KERNEL_SOURCE_ARCHIVE_SHA256"],
+                    }
+                require(all(manifest[k] == v for k, v in expected.items())
+                        and re.fullmatch(r"[0-9a-f]{64}", manifest["kernel_config_sha256"]), "kernel provenance")
+                notice = (staged.parent / "kernel-NOTICE.txt").read_text()
+                require(all(s in notice for s in ("GPL-2.0-only", release, source_url, env["KERNEL_SOURCE_ARCHIVE_SHA256"])),
+                        "kernel corresponding source notice")
                 require(manifest["ubuntu_image"] == os.environ["UBUNTU_IMAGE"]
                         and manifest["ubuntu_snapshot"] == os.environ["UBUNTU_SNAPSHOT"]
                         and re.fullmatch(r"[0-9a-f]{64}", manifest["rootfs_tar_sha256"])
