@@ -158,6 +158,10 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 	}
 
 	for _, listener := range listeners {
+		if listener.Addr().Network() == "vsock" {
+			listener = guestListener{listener}
+		}
+
 		server := new(http.Server)
 		server.Handler = proxy
 		server.ConnContext = withClientConnection

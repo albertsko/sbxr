@@ -1,0 +1,6 @@
+{
+  "host_condition": "busy host",
+  "purpose": "diagnostic",
+  "g1_verdict": null,
+  "reason": "Coordinator confirmed overlapping packaging, quickstart and hosted-CI fix work on the physical host."
+}

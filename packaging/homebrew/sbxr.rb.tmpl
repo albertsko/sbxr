@@ -2,14 +2,17 @@ class Sbxr < Formula
   desc "Run untrusted Docker workloads in isolated libkrun VMs"
   homepage "https://github.com/albertsko/sbxr"
   version "{{ .Version }}"
-  url "https://github.com/albertsko/sbxr/releases/download/v{{ .Version }}/sbxr_{{ .Version }}_darwin_arm64.tar.gz"
+  url "{{ .ArchiveURL }}"
   sha256 "{{ .DarwinArm64SHA256 }}"
+  depends_on :macos
+  depends_on arch: :arm
 
   def install
     prefix.install "bin", "libexec"
+    odie "keychain helper digest mismatch" unless Digest::SHA256.file(libexec/"sbxr/sbxr-keychain-helper").hexdigest == "{{ .HelperSHA256 }}"
   end
 
   test do
-    assert_match version.to_s, shell_output("#{bin}/sbxr -version")
+    assert_match version.to_s, shell_output("#{bin}/sbxr --version")
   end
 end

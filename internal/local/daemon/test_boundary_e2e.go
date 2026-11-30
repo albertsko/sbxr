@@ -9,6 +9,21 @@ import (
 	"syscall"
 )
 
+func reclaimTrace(dir string) *os.File {
+	file, err := os.OpenFile(filepath.Join(dir, ".stage6-reclaim"), os.O_WRONLY|os.O_APPEND|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil
+	}
+
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		_ = file.Close()
+		return nil
+	}
+
+	return file
+}
+
 // stage5TestBoundary stops only the tagged test daemon at an explicitly armed transition.
 func stage5TestBoundary(dir, name string) {
 	switch name {

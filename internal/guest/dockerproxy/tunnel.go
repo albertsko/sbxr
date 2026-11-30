@@ -63,6 +63,10 @@ func (proxy *Proxy) serveTunnel(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 
+	if input, ok := client.(*guestInput); ok {
+		input.hijacked = true
+	}
+
 	tunnel := &proxyTunnel{
 		client:   client,
 		upstream: upstream,
@@ -106,7 +110,24 @@ func (proxy *Proxy) relayTunnel(
 	}()
 
 	first := <-results
-	if first.clientToUpstream && first.err == nil {
+
+	input, framed := tunnel.client.(*guestInput)
+	if first.clientToUpstream && first.err == nil && framed && input.inputEOF {
+		// The EOF frame closed dockerd stdin, not stdout. A later physical close abandons both.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+
+			_, _ = input.reader.ReadByte()
+			_ = tunnel.close()
+		}()
+
+		defer func() {
+			_ = tunnel.close()
+
+			<-done
+		}()
+	} else if first.clientToUpstream && first.err == nil {
 		closed, err := tunnelClientFullyClosed(tunnel.client)
 		first.err = errors.Join(first.err, err)
 

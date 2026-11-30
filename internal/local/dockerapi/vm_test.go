@@ -67,7 +67,12 @@ func TestDockerEndpointRealVM(t *testing.T) { //nolint:paralleltest // One VM te
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			var dialer net.Dialer
 
-			return dialer.DialContext(ctx, unixNetwork, targetPath)
+			conn, err := dialer.DialContext(ctx, unixNetwork, targetPath)
+			if err != nil {
+				return nil, fmt.Errorf("dial guest Docker endpoint: %w", err)
+			}
+
+			return GuestStream(conn), nil
 		},
 		Logger: testLogger(t),
 	})
@@ -160,7 +165,20 @@ func TestDockerEndpointRealVM(t *testing.T) { //nolint:paralleltest // One VM te
 
 	docker.run(nil, "rm", vmLogsName)
 
-	attachOutput := docker.run(strings.NewReader("payload\n"), "attach", "--sig-proxy=false", vmContainerName)
+	// A detached -i container has StdinOnce=false: dockerd detaches on client EOF.
+	// Keep the writer open until the one-line workload exits and its output reaches the CLI.
+	input, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer writer.Close()
+
+	if _, err := io.WriteString(writer, "payload\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	attachOutput := docker.run(input, "attach", "--sig-proxy=false", vmContainerName)
 	if !strings.Contains(attachOutput, "SBXR_DOCKERAPI_ATTACH:payload") {
 		t.Fatalf("docker attach output = %q, want attach marker", attachOutput)
 	}

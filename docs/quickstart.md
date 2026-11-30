@@ -1,122 +1,169 @@
 # Quickstart
 
-This quickstart creates an isolated Docker host VM named `dev`.
+This walkthrough creates a Docker host VM named `dev`. Start with an unused host name and a working Docker CLI. Run the commands on your physical host.
 
-## 1. Initialize sbxr
+## Install
 
-Install the `sbxr` binary, then run:
+Choose the release archive for Apple Silicon or Linux (amd64 or arm64). Verify its SHA-256 against the trusted release checksum before extraction. Extract the entire archive into a private prefix you own and add its `bin` directory to `PATH`. Do not move the binary alone. The layout is:
 
-```sh
-sbxr init
+```text
+bin/sbxr
+libexec/sbxr/kernel
+libexec/sbxr/initramfs.cpio
+libexec/sbxr/root.ext4
+libexec/sbxr/manifest.json
+libexec/sbxr/libkrun.1.dylib       (macOS)
+libexec/sbxr/sbxr-keychain-helper (macOS)
+libexec/sbxr/libkrun.so.1          (Linux)
 ```
 
-Check the physical host at any time:
+Alternatively, install the `sbxr` formula from the prepared local Homebrew tap with `brew install <local-tap>/sbxr`. Homebrew maintains the same relative layout. No public tap is published by this stage.
+
+## Initialize and create the VM
+
+<!-- quickstart: init foreground -->
+
+```sh
+sbxr init --yes
+```
+
+<!-- quickstart: doctor foreground -->
 
 ```sh
 sbxr doctor
 ```
 
-## 2. Create a Docker host VM
+<!-- quickstart: create foreground -->
 
 ```sh
-sbxr host create dev
+sbxr host create dev --yes
 ```
 
-The command creates Docker context `sbxr-dev` and makes the first host VM `default_host`. A new host file includes the built-in `registries` preset, which allows exact registry and blob endpoints needed to pull container images. You can remove the preset from the host file.
+The first host becomes `default_host`. Creation registers the Docker context `sbxr-dev` but does not change Docker's current context. By default the `registries` preset allows image pulls.
 
-## 3. Use the Docker context
+## Run and inspect containers
 
-Use the context for one command:
+Use the explicit context. The public examples use Docker Hub. For a private registry, set `HELLO_IMAGE`, `NGINX_IMAGE`, and `CURL_IMAGE` to equivalent images in that registry.
+
+<!-- quickstart: context foreground -->
 
 ```sh
-docker --context sbxr-dev run --rm hello-world
+docker --context sbxr-dev run --rm "${HELLO_IMAGE:-hello-world}"
 ```
 
-Or configure the current shell:
+Or set the context for the current shell only:
+
+<!-- quickstart: environment foreground -->
 
 ```sh
 eval "$(sbxr env dev)"
-docker run --rm hello-world
+docker context show
+docker run --rm "${HELLO_IMAGE:-hello-world}"
 ```
 
-`sbxr` does not change Docker's current context.
-
-The `hello-world` command requires that image in the configured mirror or the host VM's image cache.
-
-## 4. Inspect the host VM
+<!-- quickstart: inspect foreground -->
 
 ```sh
 sbxr host status dev
 sbxr config show --effective --host dev
 ```
 
-`host status` includes lifecycle state, config status, published ports, resident VM process memory, and CA lifecycle status.
+## Publish a loopback port
 
-## 5. Publish a container port
+Leave nginx running in this terminal. If port 8080 is occupied, set `HTTP_PORT` to a free port allowed by the host port policy in both terminals.
 
-Docker port publishing binds physical-host loopback only:
+<!-- quickstart: nginx background -->
 
 ```sh
-docker --context sbxr-dev run --rm -p 8080:80 nginx
+docker --context sbxr-dev run --rm --name quickstart-nginx -p "${HTTP_PORT:-8080}:80" "${NGINX_IMAGE:-nginx}"
 ```
 
-In another terminal:
+In a second terminal:
+
+<!-- quickstart: loopback second-terminal -->
 
 ```sh
-curl http://127.0.0.1:8080/
+curl --fail "http://127.0.0.1:${HTTP_PORT:-8080}/"
 sbxr host status dev
 ```
 
-## 6. Inspect and allow blocked egress
+Stop nginx with Ctrl-C in the first terminal before continuing.
 
-Destinations outside the effective allow rules are denied. Trigger a denial:
+## Inspect and allow blocked egress
+
+Choose a verified HTTPS endpoint outside the current allow rules. `HTTPS_URL` defaults to `https://example.com/`. For a private test server, include its public CA certificate as a regular file in your curl image and set `CURL_CA` to its path inside the image. This preserves certificate and hostname verification.
+
+<!-- quickstart: deny expected-denial -->
 
 ```sh
-docker --context sbxr-dev run --rm curlimages/curl https://example.com/
+docker --context sbxr-dev run --rm "${CURL_IMAGE:-curlimages/curl}" --fail --max-time 15 --cacert "${CURL_CA:-/run/sbxr/ca-bundle.pem}" "${HTTPS_URL:-https://example.com/}"
 ```
 
-Inspect the denial and preview the narrowest rule:
+<!-- quickstart: denied foreground -->
 
 ```sh
-sbxr egress denied
+sbxr egress denied --json
+```
+
+Check that the denial identifies your intended domain, then preview the narrow rule:
+
+<!-- quickstart: preview foreground -->
+
+```sh
 sbxr egress allow --last --dry-run
 ```
 
-Apply the rule without restarting the host VM, then retry:
+<!-- quickstart: allow foreground -->
 
 ```sh
 sbxr egress allow --last
-docker --context sbxr-dev run --rm curlimages/curl https://example.com/
 ```
 
-Use `sbxr egress list` to inspect effective rules and their sources. Use `sbxr egress denied --follow` to stream denied events as NDJSON.
-
-## 7. Add a credential reference
-
-Store a test secret in a mode-0600 physical-host file:
+<!-- quickstart: retry foreground -->
 
 ```sh
-install -m 0600 /dev/null "$HOME/.config/sbxr/example-token"
-printf 'replace-me\n' >"$HOME/.config/sbxr/example-token"
+docker --context sbxr-dev run --rm "${CURL_IMAGE:-curlimages/curl}" --fail --max-time 15 --cacert "${CURL_CA:-/run/sbxr/ca-bundle.pem}" "${HTTPS_URL:-https://example.com/}"
+```
 
+## Resolve a file credential
+
+Use only a synthetic token for this example. `cred test` resolves the value without displaying it. Credential rules do not grant egress permission. See [Credentials and container trust](credentials.md) before using a real secret.
+
+<!-- quickstart: credential foreground -->
+
+```sh
+token_file="$(sbxr config path)/example-token"
+install -m 0600 /dev/null "$token_file"
+printf '%s\n' "${EXAMPLE_TOKEN:-replace-me}" >"$token_file"
 sbxr cred add example \
   --domain api.example.com \
   --header Authorization \
   --template 'Bearer {{secret}}' \
-  --file "$HOME/.config/sbxr/example-token"
+  --file "$token_file"
 sbxr cred test example
+rm "$token_file"
 ```
 
-Add an egress allow rule for the same exact domain before using the credential. New containers receive this VM's public CA through `/run/sbxr`. See [Credentials and container trust](credentials.md) before using a real secret.
+## Clean up
 
-## 8. Clean up
+Interactive:
+
+<!-- quickstart: remove-interactive alternative -->
 
 ```sh
 sbxr host remove dev
 ```
 
-In a script or CI job, avoid the prompt:
+For a noninteractive run, use this alternative instead:
+
+<!-- quickstart: remove foreground -->
 
 ```sh
 sbxr host remove dev --yes
 ```
+
+## Reproduce the offline walkthrough
+
+`mise run test:quickstart prepare` caches the three platform-specific images pinned in `e2e/quickstart/images.lock`. This is the only fixture step that needs public registry access. The runner needs the project Go tools, Docker CLI, `uv` with a local Python 3, and a free non-loopback TCP port 443. On an otherwise unused VM-capable host with no installed sbxr user service, run `mise run test:quickstart /absolute/path/to/archive.tar.gz TRUSTED_SHA256`. The gate does not download images or rebuild `sbxr`.
+
+The fixture configures `dns.upstreams` in `config.yaml` and sets `registry_mirrors`, a temporary mirror IP `/32` allow rule, `ports.allow`, and `ca_key_store: file` in `hosts/dev.yaml` before creating the host. It pre-pulls curl and removes the mirror allow rule before the denial, since the registry and HTTPS fixture share a non-loopback IP. The fixture's authoritative DNS resolves the exact test domain. The private HTTPS server supplies its certificate chain. The client receives only the public CA. A public-internet smoke run uses the example defaults and is not release-gate evidence.

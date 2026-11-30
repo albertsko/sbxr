@@ -163,6 +163,6 @@ SBXR_VM_BINARY="$work/sbxr" \
 	SBXR_TRUST_IMAGE_DIR="$trust_image_dir" \
 	SBXR_VM_ARTIFACT_DIR="$artifact_dir" \
 	CGO_ENABLED=0 \
-	timeout "$test_shell_timeout" go test -timeout "$test_timeout" -tags=vm \
+	env -u BUILDX_BUILDER timeout "$test_shell_timeout" go test -timeout "$test_timeout" -tags=vm \
 	-p=1 -count=1 -run "${SBXR_VM_TEST_RUN:-$vm_pattern}" -v "${vm_packages[@]}" \
 	2>&1 | tee "$artifact_dir/test.log"

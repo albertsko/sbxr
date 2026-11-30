@@ -16,8 +16,7 @@ const unixNetwork = "unix"
 func tunnelClientFullyClosed(conn net.Conn) (bool, error) {
 	address := conn.LocalAddr()
 	if address == nil || address.Network() != unixNetwork {
-		// The production non-Unix listener is vsock. The physical-host endpoint
-		// suppresses client SHUT_WR, so EOF on the guest side is a full close.
+		// The relay handles framed stdin EOF separately. Native EOF on libkrun vsock is a full close.
 		return true, nil
 	}
 

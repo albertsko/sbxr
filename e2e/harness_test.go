@@ -340,7 +340,12 @@ func (s *suite) configureSystemdUnitLink() error {
 	return nil
 }
 
-func (s *suite) applySystemdUnitWrapper(ctx context.Context) error {
+func (s *suite) configureFixtureUnit(ctx context.Context) error {
+	if runtime.GOOS == "darwin" {
+		// launchd does not inherit the fixture CA from the CLI that installed the unit.
+		return s.configureFixtureLaunchd(ctx)
+	}
+
 	wrapper := os.Getenv("SBXR_E2E_UNIT_WRAPPER")
 	if wrapper == "" {
 		return nil
@@ -409,6 +414,40 @@ func (s *suite) applySystemdUnitWrapper(ctx context.Context) error {
 		if _, err := executePlain(ctx, s.env, s.repoRoot, "systemctl", arguments...); err != nil {
 			return fmt.Errorf("systemctl %s: %w", strings.Join(arguments, " "), err)
 		}
+	}
+
+	return nil
+}
+
+func (s *suite) configureFixtureLaunchd(ctx context.Context) error {
+	const label = "dev.sbxr.daemon"
+
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	path := filepath.Join(environmentValue(s.env, "HOME"), "Library", "LaunchAgents", label+".plist")
+	service := domain + "/" + label
+
+	info, err := executePlain(ctx, s.env, s.repoRoot, "/bin/launchctl", "print", service)
+	if err != nil || !strings.Contains(info.stdout, "program = "+s.binary+"\n") {
+		return fmt.Errorf("cannot verify private daemon executable before configuring its fixture CA: %s", service)
+	}
+
+	for _, key := range []string{"SSL_CERT_FILE", "GODEBUG"} {
+		value := environmentValue(s.env, key)
+		if value == "" {
+			return fmt.Errorf("missing fixture setting %s", key)
+		}
+
+		if _, err := executePlain(ctx, s.env, s.repoRoot, "/usr/bin/plutil", "-insert", "EnvironmentVariables."+key, "-string", value, path); err != nil {
+			return fmt.Errorf("configure fixture launchd %s: %w", key, err)
+		}
+	}
+
+	if _, err := executePlain(ctx, s.env, s.repoRoot, "/bin/launchctl", "bootout", "--wait", service); err != nil {
+		return fmt.Errorf("stop private daemon to load fixture CA: %w", err)
+	}
+
+	if _, err := executePlain(ctx, s.env, s.repoRoot, "/bin/launchctl", "bootstrap", domain, path); err != nil {
+		return fmt.Errorf("start private daemon with fixture CA: %w", err)
 	}
 
 	return nil

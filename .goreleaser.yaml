@@ -1,5 +1,7 @@
 version: 2
 project_name: sbxr
+snapshot:
+  version_template: "0.0.1-rc.{{ .Timestamp }}"
 builds:
   - id: sbxr-darwin
     main: ./cmd/sbxr

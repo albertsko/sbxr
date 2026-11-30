@@ -34,6 +34,7 @@ import (
 	networkstack "github.com/albertsko/sbxr/internal/host/network/stack"
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/local/config"
+	"github.com/albertsko/sbxr/internal/local/dockerapi"
 	"github.com/albertsko/sbxr/internal/local/idle"
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/state"
@@ -764,6 +765,11 @@ func (actor *host) spawnVM(networkFile *os.File) (state.ProcessIdentity, error) 
 	command.Stdout = io.Discard
 	command.Stderr = io.Discard
 
+	if trace := reclaimTrace(actor.paths.Dir); trace != nil {
+		command.Stderr = trace
+		defer func() { _ = trace.Close() }()
+	}
+
 	if err := command.Start(); err != nil {
 		return state.ProcessIdentity{}, fmt.Errorf("start libkrun VM: %w", err)
 	}
@@ -1463,7 +1469,7 @@ func (actor *host) dialDocker(ctx context.Context) (net.Conn, error) {
 		return nil, errWakeFailed
 	}
 
-	return conn, nil
+	return dockerapi.GuestStream(conn), nil
 }
 
 // The libkrun Unix acceptor has a backlog of five. A shared wake releases up to 128 clients at once.
