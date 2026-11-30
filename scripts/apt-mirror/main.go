@@ -1,0 +1,254 @@
+// Command apt-mirror serves one Ubuntu snapshot to apt on loopback.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const address = "127.0.0.1:18765"
+
+var (
+	repoPath   = regexp.MustCompile(`^(dists|pool)/([A-Za-z0-9][A-Za-z0-9._+~:-]*/)*[A-Za-z0-9][A-Za-z0-9._+~:-]*$`)
+	errMissing = errors.New("not found upstream")
+)
+
+type mirror struct {
+	snapshot  string
+	arch      string
+	cache     *os.Root
+	blockPool bool
+	client    *http.Client
+}
+
+func main() {
+	var (
+		m     mirror
+		cache string
+	)
+
+	flag.StringVar(&m.snapshot, "snapshot", "", "Ubuntu snapshot timestamp")
+	flag.StringVar(&m.arch, "arch", "", "arm64 or amd64")
+	flag.StringVar(&cache, "cache", "", "directory for immutable snapshot indexes")
+	flag.BoolVar(&m.blockPool, "block-snapshot-pool", false, "skip the snapshot server for pool files")
+	flag.Parse()
+
+	_, err := time.Parse("20060102T150405Z", m.snapshot)
+	if err != nil || (m.arch != "arm64" && m.arch != "amd64") || cache == "" || flag.NArg() != 0 {
+		flag.Usage()
+		log.Fatal("invalid apt-mirror arguments")
+	}
+
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		log.Fatal(err)
+	}
+
+	m.cache, err = os.OpenRoot(cache)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	m.client = newClient()
+	srv := &http.Server{ //nolint:exhaustruct_v5 // Use defaults for optional server hooks.
+		Addr: address, Handler: &m, ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout: time.Minute, WriteTimeout: 10 * time.Minute,
+	}
+	log.Fatal(srv.ListenAndServe())
+}
+
+func newClient() *http.Client {
+	return &http.Client{ //nolint:exhaustruct_v5 // Default transport, no cookies.
+		Timeout: 90 * time.Second,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) < 4 && r.URL.Scheme == "https" && r.URL.User == nil &&
+				(r.URL.Host == via[0].URL.Host || (via[0].URL.Host == "launchpad.net" && r.URL.Host == "launchpadlibrarian.net")) {
+				return nil
+			}
+
+			return errors.New("unexpected upstream redirect")
+		},
+	}
+}
+
+func (m *mirror) sources(rel string) []string {
+	snapshot := "https://snapshot.ubuntu.com/ubuntu/" + m.snapshot + "/" + rel
+	if strings.HasPrefix(rel, "dists/") {
+		return []string{snapshot}
+	}
+
+	archive := "https://archive.ubuntu.com/ubuntu/"
+	if m.arch == "arm64" {
+		archive = "https://ports.ubuntu.com/ubuntu-ports/"
+	}
+
+	sources := []string{snapshot, archive + rel, "https://launchpad.net/ubuntu/+archive/primary/+files/" + path.Base(rel)}
+	if m.blockPool {
+		return sources[1:]
+	}
+
+	return sources
+}
+
+func (m *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+
+		return
+	}
+
+	rel, ok := strings.CutPrefix(r.URL.Path, "/ubuntu/"+m.snapshot+"/")
+	if !ok || !repoPath.MatchString(rel) || r.URL.IsAbs() || r.URL.RawQuery != "" {
+		http.NotFound(w, r)
+		return
+	}
+
+	f, err := m.file(r.Context(), rel)
+	if err != nil {
+		if errors.Is(err, errMissing) {
+			http.NotFound(w, r)
+			return
+		}
+
+		log.Printf("fetch %q: %q", rel, err.Error()) //nolint:gosec // Both strings are quoted to escape control characters.
+		http.Error(w, "mirror fetch failed", http.StatusBadGateway)
+
+		return
+	}
+
+	defer func() { _ = f.Close() }()
+
+	http.ServeContent(w, r, path.Base(rel), time.Time{}, f)
+}
+
+func (m *mirror) file(ctx context.Context, rel string) (*os.File, error) {
+	index := strings.HasPrefix(rel, "dists/")
+
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(m.snapshot+"/"+m.arch+"/"+rel)))
+	if index {
+		f, err := m.cache.Open(key)
+		if err == nil {
+			return f, nil
+		}
+
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("open cached index: %w", err)
+		}
+	}
+
+	tmp, err := os.CreateTemp(m.cache.Name(), ".fetch-*")
+	if err != nil {
+		return nil, fmt.Errorf("create download file: %w", err)
+	}
+
+	defer func() { _ = m.cache.Remove(path.Base(tmp.Name())) }()
+
+	if err := m.fetch(ctx, rel, tmp); err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	// Link publishes complete bytes without replacing another worker's index.
+	if index {
+		if err := tmp.Close(); err != nil {
+			return nil, fmt.Errorf("close new index: %w", err)
+		}
+
+		if err := m.cache.Link(path.Base(tmp.Name()), key); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, fmt.Errorf("publish new index: %w", err)
+		}
+
+		f, err := m.cache.Open(key)
+		if err != nil {
+			return nil, fmt.Errorf("open published index: %w", err)
+		}
+
+		return f, nil
+	}
+
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		_ = tmp.Close()
+		return nil, fmt.Errorf("rewind downloaded package: %w", err)
+	}
+
+	return tmp, nil
+}
+
+func (m *mirror) fetch(ctx context.Context, rel string, dst *os.File) error {
+	var failures []error
+
+	for _, source := range m.sources(rel) {
+		for attempt := range 2 {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("fetch canceled: %w", err)
+			}
+
+			if err := dst.Truncate(0); err != nil {
+				return fmt.Errorf("truncate download: %w", err)
+			}
+
+			if _, err := dst.Seek(0, io.SeekStart); err != nil {
+				return fmt.Errorf("rewind download: %w", err)
+			}
+
+			err := m.download(ctx, source, dst)
+			if err == nil {
+				return nil
+			}
+
+			if errors.Is(err, errMissing) {
+				break
+			}
+
+			if attempt == 1 {
+				failures = append(failures, fmt.Errorf("%s: %w", source, err))
+			}
+		}
+	}
+
+	if len(failures) == 0 {
+		return errMissing
+	}
+
+	return errors.Join(failures...)
+}
+
+func (m *mirror) download(ctx context.Context, source string, dst io.Writer) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+	if err != nil {
+		return fmt.Errorf("construct upstream request: %w", err)
+	}
+
+	req.Header.Set("Accept-Encoding", "identity")
+
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("contact upstream: %w", err)
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		if _, err := io.Copy(dst, resp.Body); err != nil {
+			return fmt.Errorf("copy upstream response: %w", err)
+		}
+
+		return nil
+	case http.StatusNotFound, http.StatusGone:
+		return errMissing
+	default:
+		return errors.New(resp.Status)
+	}
+}
