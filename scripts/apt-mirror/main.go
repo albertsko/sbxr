@@ -9,9 +9,11 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -34,13 +36,15 @@ type mirror struct {
 
 func main() {
 	var (
-		m     mirror
-		cache string
+		m           mirror
+		cache       string
+		addressFile string
 	)
 
 	flag.StringVar(&m.snapshot, "snapshot", "", "Ubuntu snapshot timestamp")
 	flag.StringVar(&m.arch, "arch", "", "arm64 or amd64")
 	flag.StringVar(&cache, "cache", "", "directory for this snapshot's dists tree")
+	flag.StringVar(&addressFile, "address-file", "", "publish a dynamically allocated loopback address to this file")
 	flag.BoolVar(&m.blockPool, "block-snapshot-pool", false, "skip the snapshot server for pool files")
 	flag.Parse()
 
@@ -60,11 +64,63 @@ func main() {
 	}
 
 	m.client = newClient()
+
+	listener, err := listen(context.Background(), addressFile)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	srv := &http.Server{ //nolint:exhaustruct_v5 // Use defaults for optional server hooks.
-		Addr: address, Handler: &m, ReadHeaderTimeout: 10 * time.Second,
+		Handler: &m, ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: time.Minute, WriteTimeout: 10 * time.Minute,
 	}
-	log.Fatal(srv.ListenAndServe())
+	log.Fatal(srv.Serve(listener))
+}
+
+func listen(ctx context.Context, addressFile string) (net.Listener, error) {
+	bind := address
+	if addressFile != "" {
+		bind = "127.0.0.1:0"
+	}
+
+	var config net.ListenConfig
+
+	listener, err := config.Listen(ctx, "tcp4", bind)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", bind, err)
+	}
+
+	if addressFile != "" {
+		if err := publishAddress(addressFile, listener.Addr().String()); err != nil {
+			_ = listener.Close()
+			return nil, err
+		}
+	}
+
+	return listener, nil
+}
+
+func publishAddress(filename, selected string) error {
+	f, err := os.CreateTemp(filepath.Dir(filename), ".apt-mirror-address-*")
+	if err != nil {
+		return fmt.Errorf("create address file: %w", err)
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+
+	if _, err := fmt.Fprintln(f, selected); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write address file: %w", err)
+	}
+
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close address file: %w", err)
+	}
+
+	if err := os.Rename(f.Name(), filename); err != nil {
+		return fmt.Errorf("publish address file: %w", err)
+	}
+
+	return nil
 }
 
 func newClient() *http.Client {
@@ -109,7 +165,10 @@ func (m *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rel, ok := strings.CutPrefix(r.URL.Path, "/ubuntu/"+m.snapshot+"/")
-	if !ok || !repoPath.MatchString(rel) || r.URL.IsAbs() || r.URL.RawQuery != "" {
+
+	allowedAuthority := !r.URL.IsAbs() || (r.URL.Scheme == "http" && r.URL.User == nil &&
+		(r.URL.Host == address || r.URL.Host == "localhost:18765"))
+	if !ok || !repoPath.MatchString(rel) || !allowedAuthority || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		http.NotFound(w, r)
 		return
 	}

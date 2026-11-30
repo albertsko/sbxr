@@ -50,6 +50,70 @@ func TestInvalidPaths(t *testing.T) {
 	}
 }
 
+func TestProxyAuthority(t *testing.T) {
+	t.Parallel()
+
+	m := testMirror(t)
+	if err := m.cache.Mkdir("dists", 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.cache.WriteFile("dists/Release", []byte("release"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		target string
+		status int
+	}{
+		{"http://127.0.0.1:18765/ubuntu/" + m.snapshot + "/dists/Release", http.StatusOK},
+		{"http://localhost:18765/ubuntu/" + m.snapshot + "/dists/Release", http.StatusOK},
+		{"http://user@localhost:18765/ubuntu/" + m.snapshot + "/dists/Release", http.StatusNotFound},
+		{"https://localhost:18765/ubuntu/" + m.snapshot + "/dists/Release", http.StatusNotFound},
+		{"http://localhost:12345/ubuntu/" + m.snapshot + "/dists/Release", http.StatusNotFound},
+		{"http://archive.ubuntu.com/ubuntu/" + m.snapshot + "/dists/Release", http.StatusNotFound},
+		{"http://localhost:18765/ubuntu/other/dists/Release", http.StatusNotFound},
+		{"http://localhost:18765/ubuntu/" + m.snapshot + "/pool/%2e%2e/dists/Release", http.StatusNotFound},
+	} {
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.target, nil))
+
+		if w.Code != tc.status {
+			t.Errorf("%s: got status %d, want %d", tc.target, w.Code, tc.status)
+		}
+	}
+}
+
+func TestDynamicListeners(t *testing.T) {
+	t.Parallel()
+
+	addresses := make([]string, 0, 2)
+
+	for range 2 {
+		filename := filepath.Join(t.TempDir(), "address")
+
+		l, err := listen(t.Context(), filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = l.Close() })
+
+		data, err := os.ReadFile(filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		published := strings.TrimSpace(string(data))
+		if published != l.Addr().String() || !strings.HasPrefix(published, "127.0.0.1:") ||
+			slices.Contains(addresses, published) {
+			t.Fatalf("unexpected published address: %s", published)
+		}
+
+		addresses = append(addresses, published)
+	}
+}
+
 type recorder struct {
 	hosts []string
 }
