@@ -10,6 +10,8 @@ tasks/schema/check
 tasks/vet
 tasks/lint
 tasks/test
+uv run --no-project --python '>=3.11' python -I images/kernel/test_stage.py
+uv run --no-project python -I images/initramfs/test_build.py
 if [[ "$(go env GOOS)" == darwin ]]; then
 	SBXR_SKIP_DARWIN_SIGNING=1 tasks/build
 else
