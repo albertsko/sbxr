@@ -64,7 +64,7 @@ pool/main/g/gcc-12/libgcc-12-dev_12.2.0-14+deb12u1_arm64.deb c83d28b7c3397c25f15
 pool/main/l/linux/linux-libc-dev_6.1.176-1_arm64.deb eeca5ec13bed7206f8171fab9a48e84119dcc20cc79557f104628447a524ad10
 """
 # end libkrun
-# Guest kernel producer inputs. These do not select the production guest kernel.
+# Guest kernel source, configuration and published release pins.
 KERNEL_VERSION = "6.18.65"
 KERNEL_REVISION = "sbxr.1"
 KERNEL_RELEASE_TAG = "guest-kernel-v6.18.65-sbxr.1"
@@ -75,13 +75,14 @@ KERNEL_SIGNER = "647F28654894E3BD457199BE38DBBDC86092693E"
 KERNEL_SEED_COMMIT = "216959180aca9b7c56125d48a121ae91f0b77d03"
 KERNEL_SEED_SHA256_ARM64 = "fdc28a7fb373f4f2d62b61e868384f50148af50a18a0e2d0d854f2023eeb7fa0"
 KERNEL_SEED_SHA256_AMD64 = "cf45631778a1950f5301e653906f606daea2828f228106733aae9693580e5ed8"
-# end guest kernel producer
+KERNEL_ARCHIVE_SHA256_ARM64 = "955a2e59ac392be8cabee4c18ba9a30e90ce2cc4f6cd478c067f3316ac3d2051"
+KERNEL_ARCHIVE_SHA256_AMD64 = "e5d629213f97c4eabfbf463deb56c427bec7abb817c1575d0d6106ea95a3771a"
+KERNEL_SOURCE_ARCHIVE_SHA256 = "2b3dbfc56fbb430fb1609902796b0672e6368197a716fce0d0f73b7744d20940"
+# end guest kernel
 
 # image: pins read by tasks/image/build. SOURCE_DATE_EPOCH is derived from UBUNTU_SNAPSHOT.
 UBUNTU_IMAGE = "ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
 UBUNTU_SNAPSHOT = "20261128T000000Z"
-UBUNTU_KERNEL_VERSION = "7.0.0-44.44"
-UBUNTU_KERNEL_FLAVOUR = "generic"
 E2FSPROGS_VERSION = "1.47.2-3ubuntu4"
 BUILDKIT_IMAGE = "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
 DOCKERFILE_SYNTAX = "docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183"
