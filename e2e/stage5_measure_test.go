@@ -16,8 +16,10 @@ import (
 	"time"
 )
 
-const offSample = "off"
-const kernelStream = "kernel-stream"
+const (
+	offSample    = "off"
+	kernelStream = "kernel-stream"
+)
 
 type memoryPair struct {
 	DataState           string    `json:"data_state"`
