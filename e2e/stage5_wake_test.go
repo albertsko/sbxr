@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,7 @@ func pingDocker(ctx context.Context, path string) error {
 
 func testStage5SharedWake(t *testing.T) {
 	t.Helper()
+	requireResumeBuild(t)
 
 	host := e2eSuite.primaryHost
 	e2eSuite.docker(t, host, "info")
@@ -131,6 +133,7 @@ func testStage5SharedWake(t *testing.T) {
 	}
 
 	after := lastEventID(t)
+	spawns := armSpawnRecord(t, host)
 	shortenIdleTimeout(t)
 
 	deadline := time.Now().Add(time.Minute)
@@ -180,6 +183,57 @@ func testStage5SharedWake(t *testing.T) {
 	}
 
 	requireWakePair(t, after, "wake_ready")
+
+	data, err := io.ReadAll(io.LimitReader(spawns, 128))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	record, terminated := strings.CutSuffix(string(data), "\n")
+
+	pid, err := strconv.Atoi(record)
+	if !terminated || err != nil || pid <= 1 || strconv.Itoa(pid) != record {
+		t.Fatalf("expected exactly one newline-terminated VM child PID, got %q", data)
+	}
+
+	if current := isolatedVM(t).Pid; current != pid {
+		t.Fatalf("spawned PID %d differs from verified running VM PID %d", pid, current)
+	}
+}
+
+func armSpawnRecord(t *testing.T, host string) *os.File {
+	t.Helper()
+
+	dir := filepath.Join(environmentValue(e2eSuite.env, "XDG_STATE_HOME"), "sbxr", "hosts", host)
+
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("expected a private host state directory at %s: %v", dir, err)
+	}
+
+	path := filepath.Join(dir, ".stage5-spawns")
+
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
+	if err != nil {
+		t.Fatalf("arm VM spawn record: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+
+		if err := os.Remove(path); err != nil {
+			t.Error(err)
+		}
+	})
+
+	info, err = file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() != 0 {
+		t.Fatalf("expected an empty private spawn record: %v", err)
+	}
+
+	return file
 }
 
 func testStage5FailedWake(t *testing.T) {
