@@ -23,11 +23,14 @@ func TestInventoryOnlyReleaseStartsFullIdleInterval(t *testing.T) {
 
 	guest.Sequence++
 	guest.Counts.GuestDockerConnections = 1
+
 	observe(start)
+
 	busy := state.Guest
 
 	released := start.Add(6 * time.Second)
 	guest.Counts.GuestDockerConnections = 0
+
 	observe(released)
 
 	if state.Phase != idle.PhaseUnknown || state.Reason != idle.ReasonSequenceRegression || state.Guest != busy {
@@ -35,6 +38,7 @@ func TestInventoryOnlyReleaseStartsFullIdleInterval(t *testing.T) {
 	}
 
 	guest.Sequence++
+
 	observe(released)
 
 	if state.Phase != idle.PhaseCountdown || !state.QuietSince.Equal(released) || !state.Deadline.Equal(released.Add(timeout)) {
