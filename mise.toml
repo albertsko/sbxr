@@ -7,6 +7,14 @@ minimum_release_age = "7d"
 [task_config]
 includes = ["tasks"]
 
+[tasks."guest-kernel:check"]
+description = "Test guest kernel configuration and direct-loader assertions"
+run = "python3 -B -m unittest discover -s scripts/guest-kernel"
+
+[tasks."guest-kernel:build"]
+description = "Build one guest architecture twice and verify reproducibility"
+run = "scripts/guest-kernel/release.sh"
+
 [tools]
 go = "1.27.4"
 "github:golangci/golangci-lint" = "2.15.0"
