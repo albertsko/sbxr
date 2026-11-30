@@ -34,7 +34,7 @@ def check(arch, path):
     actual = read_config(path)
     errors = []
     for name, expected in required.items():
-        # Kconfig omits disabled options when their dependencies are unavailable.
+        # Kconfig can omit disabled options, e.g. BASE_SMALL without EXPERT.
         if actual.get(name, "n") != expected:
             errors.append(f"{name}: expected {expected}, got {actual.get(name, '<absent>')}")
     for name, value in actual.items():

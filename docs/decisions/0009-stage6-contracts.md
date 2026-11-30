@@ -378,6 +378,8 @@ Sources: `images/Dockerfile:94-114,181-204`, `images/initramfs/init`, `images/RE
 
 ### K4. Architecture requirements
 
+**K3 amendment (2026-11-30, revision `sbxr.2`):** In [hosted amd64 VM run 46494378208](https://github.com/albertsko/sbxr/actions/runs/46494378208), `systemd-sysctl.service` failed because the seed enabled `BASE_SMALL`. The kernel rejected Ubuntu's `kernel.pid_max=4194304` with `Invalid argument`. Require `BASE_SMALL` off (it may be absent on arm64). Require `KALLSYMS` for symbolized oops reports and the virtual-base layout check, without enabling `KALLSYMS_ALL`. Match arm64's log buffer shift (16), optional SLUB debugging support, verbose BUG reports and early memory checks. Keep the existing mitigation and confinement settings.
+
 **arm64:** Seed `config-libkrunfw_aarch64`, Kbuild `ARCH=arm64`, target `Image`, output `arch/arm64/boot/Image`. Require the following built in:
 
 ```text
@@ -471,6 +473,8 @@ Source: [Linux reproducible-build guidance](https://docs.kernel.org/kbuild/repro
 **Amendment (coordinator, 2026-11-30):** Build each release kernel natively on its target runner architecture with its pinned builder to avoid cross-toolchain differences. Cross builds are only for labeled local previews. Both native builder OCI archives reproduced byte for byte on hosted runners in [run 46434663523](https://github.com/albertsko/sbxr/actions/runs/46434663523).
 
 ### K7. Release, pins, and corresponding source
+
+**Amendment (2026-11-30):** Revision `sbxr.2` supersedes `sbxr.1` for the K3 fix above. Use `CONFIG_LOCALVERSION="-sbxr.2"` and a new annotated tag `guest-kernel-v6.18.65-sbxr.2`. Keep the published `sbxr.1` assets and corresponding source unchanged. Pin the verified `sbxr.2` binary and source digests together after publication, not in the tagged producer commit.
 
 Use annotated tag `guest-kernel-v6.18.65-sbxr.1` and assets:
 
