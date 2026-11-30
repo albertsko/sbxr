@@ -5,6 +5,19 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
+packages=(./...)
+case "${SBXR_E2E_GROUP:-all}" in
+all) ;;
+suite) packages=(.) ;;
+helpers) packages=(./cmd/... ./internal/...) ;;
+*)
+	printf 'unknown e2e package group: %s\n' "$SBXR_E2E_GROUP" >&2
+	exit 1
+	;;
+esac
+if [[ "${1:-}" == --list-packages ]]; then
+	exec go -C e2e list "${packages[@]}"
+fi
 
 run_id="${SBXR_VM_SLOT:-local}-$$"
 artifact_dir="${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/e2e/$run_id}"
@@ -43,5 +56,5 @@ SBXR_E2E_ARTIFACT_DIR="$artifact_dir" \
 	SBXR_E2E_BINARY="$test_root/bin/sbxr" \
 	SBXR_E2E_IMAGE_CACHE="$image_cache" \
 	CGO_ENABLED=0 \
-	timeout 90m go -C e2e test -p=1 -timeout 85m -count=1 -v "$@" ./... \
+	timeout 90m go -C e2e test -p=1 -timeout 85m -count=1 -v "$@" "${packages[@]}" \
 	2>&1 | tee "$artifact_dir/test.log"
