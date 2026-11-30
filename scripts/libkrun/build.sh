@@ -88,6 +88,7 @@ darwin-*)
 	[[ -x "$lld_dir/ld.lld" ]] || die "Rust $LIBKRUN_RUST_VERSION has no ld.lld in $lld_dir"
 	export PATH="$lld_dir:$PATH"
 	make_args+=(SYSROOT_LINUX="$(scripts/libkrun/sysroot.sh "$work/sysroot")")
+	make_args+=(-f Makefile -f "$repo/scripts/libkrun/bundle.mk" sbxr-staticlib)
 
 	# The workspace build runs bindgen for krun-input, which libkrun does not link with NET=1 BLK=1.
 	# Its build script needs libclang at run time. SIP strips DYLD_* from /usr/bin/make, so put
@@ -113,8 +114,8 @@ mkdir -p "$stage"
 case "$target" in
 darwin-*)
 	lib="libkrun.1.dylib"
-	cp "$src/target/release/libkrun.$LIBKRUN_VERSION.dylib" "$stage/$lib"
-	install_name_tool -id "@loader_path/$lib" "$stage/$lib"
+	clang -bundle -Wl,-force_load,"$src/target/release/libkrun.a" \
+		-Wl,-dead_strip '-Wl,-exported_symbol,_krun_*' -framework Hypervisor -liconv -o "$stage/$lib"
 	codesign --force --sign - "$stage/$lib"
 	;;
 linux-*)

@@ -54,11 +54,11 @@ func TestEndpointRelaysHTTPHijackAndHalfClose(t *testing.T) {
 
 	endpoint, err := New(Options{
 		SocketPath: endpointPath,
-		Dial: func(ctx context.Context) (net.Conn, error) {
+		Reserve: reserveDial(func(ctx context.Context) (net.Conn, error) {
 			var dialer net.Dialer
 
 			return dialer.DialContext(ctx, unixNetwork, targetPath)
-		},
+		}),
 		Logger: testLogger(t),
 	})
 	if err != nil {
@@ -164,20 +164,15 @@ func TestEndpointCancelsDialWhenClientDisconnects(t *testing.T) {
 	released := make(chan struct{})
 
 	endpoint, err := New(Options{
-		AcquireActivity: func(kind string) func() {
-			if kind != "docker_connections" {
-				t.Errorf("unexpected activity %q", kind)
-			}
-
-			return func() { close(released) }
-		},
 		SocketPath: filepath.Join(dir, "docker.sock"),
-		Dial: func(ctx context.Context) (net.Conn, error) {
-			<-ctx.Done()
+		Reserve: func() (Dial, func()) {
+			return func(ctx context.Context) (net.Conn, error) {
+				<-ctx.Done()
 
-			dialResult <- ctx.Err()
+				dialResult <- ctx.Err()
 
-			return nil, ctx.Err()
+				return nil, ctx.Err()
+			}, func() { close(released) }
 		},
 		Logger: testLogger(t),
 	})
@@ -235,11 +230,11 @@ func TestEndpointFullClientCloseClosesIdleBackend(t *testing.T) {
 
 	endpoint, err := New(Options{
 		SocketPath: filepath.Join(dir, "docker.sock"),
-		Dial: func(ctx context.Context) (net.Conn, error) {
+		Reserve: reserveDial(func(ctx context.Context) (net.Conn, error) {
 			var dialer net.Dialer
 
 			return dialer.DialContext(ctx, unixNetwork, backendPath)
-		},
+		}),
 		Logger: testLogger(t),
 	})
 	if err != nil {
@@ -342,7 +337,7 @@ func TestEndpointSocketSafety(t *testing.T) {
 
 		_, err := New(Options{
 			SocketPath: path,
-			Dial:       unusedDial,
+			Reserve:    reserveDial(unusedDial),
 			Logger:     testLogger(t),
 		})
 		if err == nil || !strings.Contains(err.Error(), "already accepting") {
@@ -367,7 +362,7 @@ func TestEndpointSocketSafety(t *testing.T) {
 
 		_, err := New(Options{
 			SocketPath: path,
-			Dial:       unusedDial,
+			Reserve:    reserveDial(unusedDial),
 			Logger:     testLogger(t),
 		})
 		if err == nil || !strings.Contains(err.Error(), "symlink") {
@@ -396,7 +391,7 @@ func TestEndpointSocketSafety(t *testing.T) {
 
 		_, err := New(Options{
 			SocketPath: path,
-			Dial:       unusedDial,
+			Reserve:    reserveDial(unusedDial),
 			Logger:     testLogger(t),
 		})
 		if err == nil || !strings.Contains(err.Error(), "not a socket") {
@@ -412,7 +407,7 @@ func TestEndpointRejectsLongSocketPath(t *testing.T) {
 
 	_, err := New(Options{
 		SocketPath: path,
-		Dial:       unusedDial,
+		Reserve:    reserveDial(unusedDial),
 		Logger:     testLogger(t),
 	})
 	if err == nil || !strings.Contains(err.Error(), "socket path") {
@@ -511,7 +506,7 @@ func newUnusedEndpoint(t *testing.T, path string) *Endpoint {
 
 	endpoint, err := New(Options{
 		SocketPath: path,
-		Dial:       unusedDial,
+		Reserve:    reserveDial(unusedDial),
 		Logger:     testLogger(t),
 	})
 	if err != nil {
@@ -521,6 +516,10 @@ func newUnusedEndpoint(t *testing.T, path string) *Endpoint {
 	t.Cleanup(func() { _ = endpoint.Close() })
 
 	return endpoint
+}
+
+func reserveDial(dial Dial) func() (Dial, func()) {
+	return func() (Dial, func()) { return dial, nil }
 }
 
 func unusedDial(context.Context) (net.Conn, error) {

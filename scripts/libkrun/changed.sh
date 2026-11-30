@@ -24,7 +24,7 @@ if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
 fi
 
 if ! git diff --quiet "$base" HEAD -- \
-	patches/libkrun scripts/_lib.sh scripts/libkrun tasks/libkrun .github/workflows/libkrun.yml; then
+	patches/libkrun scripts/_lib.sh scripts/apt-mirror scripts/libkrun tasks/libkrun .github/workflows/libkrun.yml; then
 	printf 'true\n'
 	exit 0
 fi

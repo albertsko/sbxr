@@ -34,12 +34,29 @@ def inspect_linux(lib, arch):
     require(versions and max(map(parts, versions)) <= parts(os.environ["LIBKRUN_GLIBC_FLOOR"]), "glibc floor")
 
 
+LINUX_LOADERS = {"amd64": "/lib64/ld-linux-x86-64.so.2", "arm64": "/lib/ld-linux-aarch64.so.1"}
+
+
+def inspect_linux_main(binary, arch):
+    # purego.Dlopen with CGO_ENABLED=0 links the main dynamically against the
+    # system loader and libc. Allow exactly that closure and nothing else.
+    program = subprocess.check_output(["readelf", "-lWd", binary], text=True)
+    loaders = re.findall(r"\[Requesting program interpreter: (.*?)\]", program)
+    require(loaders == [LINUX_LOADERS[arch]], f"Linux main loader: {loaders}")
+    require(not re.search(r"\((?:RPATH|RUNPATH)\)", program), "Linux main has RPATH or RUNPATH")
+    needed = set(re.findall(r"\(NEEDED\).*?\[(.*?)\]", program))
+    require("libc.so.6" in needed and needed <= {"libc.so.6", "libdl.so.2", "libpthread.so.0"}, f"Linux main NEEDED: {sorted(needed)}")
+    symbols = subprocess.check_output(["readelf", "-W", "--dyn-syms", binary], text=True)
+    versions = re.findall(r"@GLIBC_(\d+(?:\.\d+)+)", symbols)
+    parts = lambda v: tuple(map(int, v.split(".")))
+    require(all(parts(v) <= parts(os.environ["LIBKRUN_GLIBC_FLOOR"]) for v in versions), "Linux main glibc floor")
+
+
 def check(path, target, binary):
     system, arch = target.split("-")
     darwin = system == "darwin"
     if not darwin:
-        program = subprocess.check_output(["readelf", "-lWd", binary], text=True)
-        require(not re.search(r"\bINTERP\b|\((NEEDED|RPATH|RUNPATH)\)", program), "Linux main is not static")
+        inspect_linux_main(binary, arch)
     library = "libkrun.1.dylib" if darwin else "libkrun.so.1"
     names = ["kernel", "initramfs.cpio", "root.ext4", "manifest.json", library]
     if darwin:
@@ -63,6 +80,8 @@ def check(path, target, binary):
             if name == "bin/sbxr" or name.endswith((library, "sbxr-keychain-helper")):
                 if darwin:
                     require(header[:8] == bytes.fromhex("cffaedfe0c000001"), f"not Mach-O arm64: {name}")
+                    if name.endswith(library):
+                        require(int.from_bytes(header[12:16], "little") == 8, f"not MH_BUNDLE: {name}")
                 else:
                     machine = 62 if arch == "amd64" else 183
                     require(header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:20], "little") == machine, f"ELF target: {name}")

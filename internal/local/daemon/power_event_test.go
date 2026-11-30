@@ -25,7 +25,7 @@ func TestHostSuspendPausesAdmissionsWithoutWaking(t *testing.T) {
 	tracker := actor.admission.tracker()
 	applyPowerEvent(t.Context(), &actor, idle.ContinuitySuspend)
 
-	if actor.admission.acquire("docker_connections") != nil || actor.admission.acquireRuntime(tracker, "dns_queries") != nil {
+	if actor.admission.acquireDemand("docker_connections") != nil || actor.admission.acquireRuntime(tracker, "dns_queries") != nil {
 		t.Fatal("suspended host admitted new activity")
 	}
 

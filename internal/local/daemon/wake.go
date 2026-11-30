@@ -13,20 +13,21 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/api"
 )
 
+const bootToReadyTimeout = 120 * time.Second
+
 var (
 	errWakeFailed  = errors.New("host VM wake failed; retry later")
 	errWakeTimeout = errors.New("host VM wake timed out; retry later")
 )
 
-func (actor *host) start(ctx context.Context) error {
-	return actor.wake(ctx, audit.Demand)
-}
+func (actor *host) wake(ctx context.Context, reason audit.LifecycleReason, authority uint64) error {
+	if authority != actor.adminEpoch.Load() {
+		return errWakeFailed
+	}
 
-func (actor *host) wake(ctx context.Context, reason audit.LifecycleReason) error {
-	authority := actor.adminEpoch.Load()
 	if actor.ready.Load() {
 		actor.mu.Lock()
-		valid := actor.ready.Load() && actor.readyForReleaseLocked(actor.readiness)
+		valid := authority == actor.adminEpoch.Load() && actor.ready.Load() && actor.readyForReleaseLocked(actor.readiness)
 		actor.mu.Unlock()
 
 		if valid {
@@ -70,7 +71,7 @@ func (actor *host) runWake(id idle.TransitionID, started time.Time, authority ui
 	var stamp readinessStamp
 
 	if err == nil {
-		ctx, cancel := context.WithTimeout(actor.ctx, 120*time.Second)
+		ctx, cancel := context.WithTimeout(actor.ctx, bootToReadyTimeout)
 		stamp, err = actor.bootToReady(ctx, id, started, authority)
 
 		cancel()

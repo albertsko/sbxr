@@ -1,0 +1,4 @@
+# Format: ARCH sha256:OCI_MANIFEST_HEX. Only add reviewed, reproduced native manifests.
+# Evidence: https://github.com/albertsko/sbxr/actions/runs/46434663523
+amd64 sha256:8576baa9b6bed25b877d4504ea6077b0c452c999b7282c2d9b1da8d6ababba1c
+arm64 sha256:cd4e80e9aef55afc7f60c2c11bae48d07afa89047fc48786b35471d650e1b229

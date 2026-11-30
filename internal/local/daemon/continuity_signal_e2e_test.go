@@ -20,15 +20,19 @@ func TestContinuityResumeSignal(t *testing.T) { //nolint:paralleltest // SIGUSR2
 	d := newEffectiveDNS()
 	d.SetOverride([]netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:5301")}, true)
 	d.setRunning(new(host), true)
+
 	events := make(chan nativePowerEvent)
 	applied := make(chan idle.ContinuityKind, 2)
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+
 		d.processPower(ctx, nil, events, func(_ context.Context, _ *host, kind idle.ContinuityKind) {
 			applied <- kind
 		})
 	}()
+
 	defer func() {
 		cancel()
 		<-done

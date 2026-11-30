@@ -24,14 +24,32 @@ func (actor *host) idleEventLocked(input idle.LifecycleInput) idle.LifecycleResu
 		return idle.LifecycleResult{State: actor.idleState, Effect: idle.EffectNone, Prepare: idle.PrepareRequest{}, Fence: idle.Fence{}}
 	}
 
+	startedCountdown := newCountdown(actor.idleState, next.State)
 	actor.idleState = next.State
 	actor.transition.Store(uint64(next.State.TransitionID))
+
+	if startedCountdown && actor.daemon != nil && actor.control.BootID != "" {
+		go actor.dropCleanCache(actor.control)
+	}
 
 	if next.Effect == idle.EffectPrepareIdleStop {
 		go actor.prepareStop(next.Prepare, actor.control, actor.admission.tracker())
 	}
 
 	return next
+}
+
+func newCountdown(previous, next idle.LifecycleState) bool {
+	return next.Phase == idle.PhaseCountdown && !next.QuietSince.IsZero() &&
+		(previous.Phase != idle.PhaseCountdown || !next.QuietSince.Equal(previous.QuietSince))
+}
+
+func (actor *host) dropCleanCache(binding bootControl) {
+	client := guestclient.New(actor.agentSocket())
+	if err := client.DropCleanCache(actor.ctx, binding.BootID, binding.Token); err != nil {
+		const errorKey = "error"
+		actor.logger.DebugContext(actor.ctx, "guest cache advisory unavailable", slog.Any(errorKey, err))
+	}
 }
 
 func (actor *host) idleStatusLocked() api.IdleStatus {

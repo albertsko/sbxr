@@ -35,6 +35,10 @@ jobs:
           done
           diff <(sort all) <(sort shards)
           printf 'groups=%s\n' "$groups" >>"$GITHUB_OUTPUT"
+      - uses: ./.github/actions/apt-index-cache
+        with:
+          suite: resolute
+          arch: amd64
       - id: image
         run: |
           dir="$(mise run image:build --arch amd64 --print-dir)"

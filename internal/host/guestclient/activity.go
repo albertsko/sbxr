@@ -2,11 +2,19 @@ package guestclient
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
+
+// DropCleanCache schedules a best-effort advisory. Its reply is never activity evidence.
+func (c *Client) DropCleanCache(ctx context.Context, bootID string, token [32]byte) error {
+	params := guestapi.BindControlRequest{BootID: bootID, Token: hex.EncodeToString(token[:])}
+
+	return c.callWithTimeout(ctx, time.Second, guestapi.MethodDropCleanCache, params, &struct{}{})
+}
 
 // Activity reads one guest observation. Incomplete results are never idle evidence.
 func (c *Client) Activity(ctx context.Context) (guestapi.GuestActivity, error) {
