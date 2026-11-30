@@ -10,6 +10,10 @@ import (
 	"github.com/albertsko/sbxr/internal/platform/darwin/dnsconfig"
 )
 
+func readPhysicalDNS(ctx context.Context) (dnsconfig.Config, error) {
+	return dnsconfig.Read(ctx)
+}
+
 func systemDNSServers(ctx context.Context, name string) ([]netip.AddrPort, error) {
 	config, err := dnsconfig.Read(ctx)
 	if err != nil {
