@@ -296,14 +296,10 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 		} else {
 			observation.Reason = "engine_inventory_unavailable"
 		}
-
-		if active, err := proxy.activeSolves(ctx); err == nil {
-			observation.Counts.Builds = active
-		} else {
-			observation.Reason = "build_history_unavailable"
-		}
 	}
 
+	active, historyErr := proxy.activeSolves(ctx)
+	recordBuildHistory(&observation, active, historyErr)
 	observation = proxy.activity.finishInventory(observation)
 
 	if request.Method == "" {

@@ -7,7 +7,24 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
+
+func recordBuildHistory(observation *guestapi.GuestActivity, active uint32, err error) {
+	if err != nil {
+		observation.Reason = "build_history_unavailable"
+		return
+	}
+
+	observation.Counts.Builds = active
+	// BuildKit v0.35.1 Control.Solve passes req.Internal directly to llbsolver.Solve.
+	// An independent internal solve has no history record, including after its client disconnects.
+	// The controller's buildCount is private. Positive history counts are only a lower bound.
+	if observation.Reason == "" {
+		observation.Reason = "internal_solve_inventory_unavailable"
+	}
+}
 
 // activeSolves counts positive running records. An empty list alone is not a fence.
 func (proxy *Proxy) activeSolves(ctx context.Context) (uint32, error) {

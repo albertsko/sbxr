@@ -211,3 +211,24 @@ func TestEventFeedRequiresSubscriptionWitness(t *testing.T) {
 		}
 	})
 }
+
+func TestHistoryIsOnlyAPositiveBuildCount(t *testing.T) {
+	t.Parallel()
+
+	o := newObserver()
+	if err := o.beginAdmission(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+
+	o.event()
+
+	for _, active := range []uint32{0, 2} {
+		observation := o.snapshot()
+		recordBuildHistory(&observation, active, nil)
+
+		got := o.finishInventory(observation)
+		if got.Complete || got.Counts.Builds != active || got.Reason != "internal_solve_inventory_unavailable" {
+			t.Fatalf("history count %d: %+v", active, got)
+		}
+	}
+}
