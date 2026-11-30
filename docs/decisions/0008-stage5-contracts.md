@@ -9,7 +9,7 @@ Each admitted operation receives a lifetime token before asynchronous dispatch. 
 Use fixed activity kinds. Counts describe overlapping reasons, not a total number of unique users.
 
 - `docker_connections`: physical Unix accept through final close, including silent peers, keep-alive, events, logs, queued wake, and hijacked streams.
-- `guest_docker_connections`: every public guest Unix/vsock client through close, including hijacked ownership after HTTP hands off the connection.
+- `guest_docker_connections`: count in-flight guest Docker requests through response completion and hijacked or upgraded streams through final cleanup. An idle public guest Unix/vsock connection between requests is diagnostic data, not activity. This does not change the external physical Unix admission rule or private-engine peer accounting.
 - `containers`: running, paused, restarting, and live-restore tasks.
 - `builds`, `buildkit_sessions`, `exec`, `attach`: actual guest work and session lifetimes. Exec creation alone is not execution. Detached work remains active until positively complete.
 - `published_tcp`, `published_udp`: accepted relays, including pending backend connect, and UDP peer sessions until their existing expiry. A bound listening socket is not activity.
