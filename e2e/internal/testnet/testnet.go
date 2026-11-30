@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -60,6 +61,7 @@ type Network struct {
 	CAPEM     []byte
 
 	services []service
+	dnsHold  atomic.Pointer[dnsReplyHold]
 
 	httpsMu       sync.Mutex
 	httpsHeader   string
@@ -125,6 +127,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		Addresses:     Addresses{},
 		CAPEM:         caPEM,
 		services:      nil,
+		dnsHold:       atomic.Pointer[dnsReplyHold]{},
 		httpsMu:       sync.Mutex{},
 		httpsHeader:   "",
 		httpsValue:    "",
@@ -186,7 +189,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		return nil, err
 	}
 
-	network.Addresses.DNS, err = network.startDNS(ctx, hostIP, handler)
+	network.Addresses.DNS, err = network.startDNS(ctx, hostIP, network.delayDNSReply(handler))
 	if err != nil {
 		return nil, err
 	}
