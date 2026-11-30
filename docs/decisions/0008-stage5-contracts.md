@@ -64,6 +64,12 @@ Never call unconditional guest shutdown or force-kill merely because idle prepar
 
 Arrivals after host commit queue for the next usable generation and cannot reach the outgoing VM. Guest arrivals during preparation either invalidate it or wait behind admission. Published-port and egress arrivals cannot enter a committed draining generation.
 
+### Coordinator clarification, 2026-11-30: prepare deadline
+
+The one-second G2 deadline applies to `Activity` polling. `PrepareIdleStop` has a separate **10-second deadline**, measured from dispatch on the host's monotonic clock. Close guest admission before taking one inventory of each source: engine replay and reconciliation, build history, executors, units and cgroups, and private engine peers. If prepare times out or fails, abort the reservation and reopen admission. It cannot authorize shutdown.
+
+Start the returned fence's validity period at successful prepare completion, not at dispatch. `CommitIdleStop` still checks the live fence and performs its own final recheck. Record elapsed prepare time in the lifecycle audit for successful and failed prepares.
+
 ## G4. Idle timeout
 
 `idle_timeout` defaults to `15m`. Global defaults and per-host overrides keep existing precedence. Zero disables automatic stop; negative values are invalid.
