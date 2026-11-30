@@ -80,6 +80,17 @@ for ((i=0; i<60; i++)); do
 done
 exit 1`)
 	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Builds == 1 })
+
+	const (
+		// Start a fresh line after the interactive shell's command marker.
+		inspect = `printf '\n'
+docker buildx history inspect --format 'solve-state={{.Status}}' "$(cat /tmp/private-build-ref)"`
+		running = "running"
+	)
+	if state := privateSolveState(t, requireGuestCommand(t, vm, inspect)); state != running {
+		t.Fatalf("private solve before killing client = %q, want running", state)
+	}
+
 	requireGuestCommand(t, vm, `kill -KILL -- "-$(cat /tmp/private-build-pid)"`)
 
 	// Each shell has closed before sampling. Check the same solve independently of client or peer state.
@@ -91,24 +102,42 @@ exit 1`)
 			t.Fatal(err)
 		}
 
-		out := requireGuestCommand(t, vm, `set -eu
-docker buildx history inspect "$(cat /tmp/private-build-ref)" >/tmp/private-build-history
-awk '/^Status:/ {print "solve-state=" $2}' /tmp/private-build-history`)
-		switch {
-		case strings.Contains(out, "solve-state=Running"):
+		state := privateSolveState(t, requireGuestCommand(t, vm, inspect))
+		switch state {
+		case running:
 			if a.Counts.Builds == 0 {
 				t.Fatalf("lost running private solve after client and shell exit: %+v", a)
 			}
-		case strings.Contains(out, "solve-state=Canceled"), strings.Contains(out, "solve-state=Error"), strings.Contains(out, "solve-state=Failed"):
+		case "canceled", "failed":
 			waitForActivity(t, vm, func(a guestapi.GuestActivity) bool {
 				return a.Counts.Builds == 0 && (a.Complete || a.Reason == guestapi.ActivityIncomplete)
 			})
 
 			return
 		default:
-			t.Fatalf("unclassified private solve: %s", out)
+			t.Fatalf("unclassified private solve: %q", state)
 		}
 	}
 
 	t.Fatal("private solve did not reach a terminal history state")
+}
+
+func privateSolveState(t *testing.T, output string) string {
+	t.Helper()
+
+	var states []string
+
+	for line := range strings.SplitSeq(output, "\n") {
+		if state, ok := strings.CutPrefix(line, "solve-state="); ok {
+			states = append(states, state)
+		}
+	}
+
+	if len(states) != 1 {
+		t.Fatalf("expected one private solve state: %q", output)
+	}
+
+	t.Logf("solve-state=%s", states[0])
+
+	return states[0]
 }
