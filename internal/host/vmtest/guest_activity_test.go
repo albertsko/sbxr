@@ -3,6 +3,7 @@
 package vmtest
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -48,10 +49,8 @@ mkdir "$group"
 nohup setsid sleep infinity </dev/null >/dev/null 2>&1 &
 echo "$!" >/tmp/unowned-pid
 echo "$!" >"$group/cgroup.procs"
-timeout 8 sh -c 'until journalctl -b -u sbxr-guest.service --no-pager -o cat | grep -q "no unit owns populated cgroup.*sbxr-unowned"; do sleep .1; done'`)
-	unknown := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool {
-		return !a.Complete && a.Reason == "unit_observer_unavailable"
-	})
+grep -qx 'populated 1' "$group/cgroup.events"`)
+	unknown := waitForUnownedCgroup(t, vm)
 	requireGuestCommand(t, vm, `kill "$(cat /tmp/unowned-pid)"`)
 	recovered := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Complete })
 
@@ -95,6 +94,45 @@ echo "$!" >/tmp/solve-pid`)
 	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool {
 		return a.BootID == initial.BootID && a.ObserverEpoch != ended.ObserverEpoch && a.Counts.Containers == 1
 	})
+}
+
+// Keep the cgroup populated past one full reading lifetime.
+// Otherwise the test could see the setup shell's unit-change signal and remove the cgroup before reconciliation.
+func waitForUnownedCgroup(t *testing.T, vm *runningVM) guestapi.GuestActivity {
+	t.Helper()
+
+	const freshness = 3 * time.Second // G2: poll each second; evidence expires after three seconds.
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*freshness)
+	defer cancel()
+
+	select {
+	case <-time.After(freshness):
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+
+	for {
+		a, err := vm.client.Activity(ctx)
+		if err == nil {
+			if a.Complete {
+				t.Fatalf("complete evidence with a populated unowned cgroup: %+v", a)
+			}
+
+			if a.Reason == "unit_observer_unavailable" {
+				return a
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			t.Fatalf("unowned cgroup never reported: %+v, activity error: %v, deadline: %v", a, err, ctx.Err())
+		case <-tick.C:
+		}
+	}
 }
 
 func waitForActivity(t *testing.T, vm *runningVM, accept func(guestapi.GuestActivity) bool) guestapi.GuestActivity {
