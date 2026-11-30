@@ -131,6 +131,7 @@ input_key() {
 		sha256sum scripts/guest-kernel/{assert-config,validate-kernel}.py
 		tree_digest images | sed 's/^/images /'
 		tree_digest scripts/apt-mirror | sed 's/^/relay /'
+		tree_digest internal/logging | sed 's/^/relay logging /'
 		printf 'relay module %s %s\n' "$(sha256_of go.mod)" "$(sha256_of go.sum)"
 		printf 'task %s\n' "$(sha256_of tasks/image/build)"
 		tree_digest "$staged_guest" | sed 's/^/guest /'

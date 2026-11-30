@@ -8,6 +8,7 @@ on:
       - patches/libkrun/**
       - scripts/_lib.sh
       - scripts/apt-mirror/**
+      - internal/logging/**
       - scripts/libkrun/**
       - tasks/libkrun/**
       - .github/workflows/libkrun.yml
