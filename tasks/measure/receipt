@@ -18,6 +18,10 @@ cp "$image"/{manifest.json,packages.tsv,SHA256SUMS} "$dir/"
 	shasum -a 256 manifest.json kernel libkrun*
 	if [[ -f sbxr-keychain-helper ]]; then shasum -a 256 sbxr-keychain-helper; fi
 ) >"$dir/payload.sha256"
+if [[ -n "${SBXR_MEASURE_DYLIB:-}" ]]; then
+	# payload.sha256 describes the development layout, not the private diagnostic substitution.
+	shasum -a 256 "$SBXR_MEASURE_DYLIB" >"$dir/diagnostic-dylib.sha256"
+fi
 mise current >"$dir/tool-versions.txt"
 if [[ "$(uname -s)" == Darwin ]]; then
 	{ sw_vers && sysctl hw.model hw.memsize hw.ncpu machdep.cpu.brand_string; } >"$dir/hardware.txt"
