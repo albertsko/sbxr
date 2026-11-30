@@ -80,6 +80,11 @@ jobs:
           arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}
       - name: Build and check the candidate patch set
         run: mise run libkrun:build
+      - name: Verify the archived Darwin bundle
+        if: runner.os == 'macOS'
+        run: |
+          tar -xzf dist/libkrun/darwin-arm64/*.tar.gz -C "$RUNNER_TEMP" libkrun.1.dylib
+          mise exec -- scripts/libkrun/check.sh darwin-arm64 "$RUNNER_TEMP/libkrun.1.dylib"
       - if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

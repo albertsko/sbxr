@@ -37,13 +37,18 @@ helper="$tmp/libexec/sbxr/sbxr-keychain-helper"
 codesign -d --entitlements :- "$tmp/bin/sbxr" >"$tmp/entitlements.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.hypervisor' "$tmp/entitlements.plist")" == true ]]
 lib="$tmp/libexec/sbxr/libkrun.1.dylib"
-[[ "$(otool -D "$lib" | sed -n '2p')" == '@loader_path/libkrun.1.dylib' ]]
+otool -hv "$lib" | grep -w BUNDLE
+otool -l "$lib" >"$tmp/lib-commands"
+if grep -q 'cmd LC_ID_DYLIB' "$tmp/lib-commands"; then
+	echo "unexpected install name in libkrun bundle" >&2
+	exit 1
+fi
 [[ "$(vtool -show-build "$lib" | awk '$1 == "minos" {print $2}')" == "$LIBKRUN_MACOS_MIN" ]]
 otool -L "$lib" >"$tmp/deps"
 awk 'NR > 1 {print $1}' "$tmp/deps" >"$tmp/names"
 while read -r dep; do
 	case "$dep" in
-	@loader_path/libkrun.1.dylib | /usr/lib/libSystem.B.dylib | /usr/lib/libiconv.2.dylib | /System/Library/Frameworks/Hypervisor.framework/Versions/A/Hypervisor) ;;
+	/usr/lib/libSystem.B.dylib | /usr/lib/libiconv.2.dylib | /System/Library/Frameworks/Hypervisor.framework/Versions/A/Hypervisor) ;;
 	*)
 		echo "unexpected dylib dependency: $dep" >&2
 		exit 1
