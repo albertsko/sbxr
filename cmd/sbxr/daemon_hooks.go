@@ -48,10 +48,9 @@ func daemonHooks() daemon.Hooks {
 
 func startDockerEndpoint(ctx context.Context, opts daemon.DockerEndpointOptions) (io.Closer, error) {
 	endpoint, err := dockerapi.New(dockerapi.Options{
-		AcquireActivity: opts.AcquireActivity,
-		SocketPath:      opts.SocketPath,
-		Dial:            opts.Dial,
-		Logger:          opts.Logger,
+		Reserve:    opts.Reserve,
+		SocketPath: opts.SocketPath,
+		Logger:     opts.Logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create Docker endpoint: %w", err)

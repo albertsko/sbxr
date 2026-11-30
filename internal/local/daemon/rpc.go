@@ -189,7 +189,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, peer shellPeer, request json
 			return nil, fmt.Errorf("%w: host VM %q", errNotFound, params.Name)
 		}
 
-		if err := actor.wake(ctx, audit.Manual); err != nil {
+		if err := actor.wake(ctx, audit.Manual, actor.adminEpoch.Load()); err != nil {
 			return nil, err
 		}
 
@@ -428,17 +428,15 @@ func (daemon *Daemon) serveShell(
 		return writeShellError(writer, request.ID, fmt.Errorf("%w: host VM %q", errNotFound, params.Name))
 	}
 
-	release := actor.admission.acquire("host_shell")
+	authority := actor.adminEpoch.Load()
+
+	tracker, release := actor.admission.reserveDemand("host_shell")
 	if release == nil {
 		return writeShellError(writer, request.ID, errors.New("host VM admission is closed"))
 	}
 	defer release()
 
-	if err := actor.start(ctx); err != nil {
-		return writeShellError(writer, request.ID, err)
-	}
-
-	session, err := actor.openShell(ctx, peer, guestapi.ShellResize{
+	session, err := actor.openShell(ctx, authority, tracker, peer, guestapi.ShellResize{
 		Rows:    params.Rows,
 		Columns: params.Columns,
 	})
