@@ -62,6 +62,7 @@ type host struct {
 	trustMu               sync.Mutex
 	admission             admission
 	control               bootControl
+	dockerInputFrames     bool
 	readiness             readinessStamp
 	power                 hostPower
 	idleState             idle.LifecycleState
@@ -148,7 +149,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		ctx:       hostCtx,
 		cancel:    cancel,
 		trustMu:   sync.Mutex{},
-		admission: admission{}, control: bootControl{}, readiness: readinessStamp{}, idleState: idle.LifecycleState{}, idleStopStarted: time.Time{}, idleCommitting: false,
+		admission: admission{}, control: bootControl{}, readiness: readinessStamp{}, dockerInputFrames: false, idleState: idle.LifecycleState{}, idleStopStarted: time.Time{}, idleCommitting: false,
 		reconcileAfter: time.Time{}, unknownSpawn: false, wakes: idle.WakeGroup{}, ready: atomic.Bool{}, adminEpoch: atomic.Uint64{}, transition: atomic.Uint64{}, power: hostPower{},
 		mu:           sync.Mutex{},
 		lifecycle:    api.HostStateStopped,
@@ -1473,6 +1474,7 @@ func (actor *host) dialDocker(ctx context.Context, authority uint64, tracker *id
 	// A stop or continuity event may have invalidated the shared wake result during the dial.
 	actor.mu.Lock()
 	valid = actor.adminEpoch.Load() == authority && actor.admission.tracker() == tracker && actor.readyForReleaseLocked(stamp)
+	framed := actor.dockerInputFrames
 	actor.mu.Unlock()
 
 	if !valid || ctx.Err() != nil {
@@ -1480,7 +1482,11 @@ func (actor *host) dialDocker(ctx context.Context, authority uint64, tracker *id
 		return nil, errWakeFailed
 	}
 
-	return dockerapi.GuestStream(conn), nil
+	if framed {
+		return dockerapi.GuestStream(conn), nil
+	}
+
+	return conn, nil
 }
 
 // The libkrun Unix acceptor has a backlog of five. A shared wake releases up to 128 clients at once.

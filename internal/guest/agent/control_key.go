@@ -36,7 +36,7 @@ func (s *Server) bindControl(conn net.Conn, request guestapi.Request) guestapi.R
 		}
 	}
 
-	return resultResponse(request.ID, guestapi.BindControlResponse{Bound: true})
+	return resultResponse(request.ID, guestapi.BindControlResponse{Bound: true, DockerInputFrames: request.Method == guestapi.MethodBindControlCapabilities})
 }
 
 func controlDigest(value string) ([sha256.Size]byte, bool) {

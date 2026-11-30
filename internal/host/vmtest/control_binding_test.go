@@ -25,6 +25,11 @@ func TestHostControlBinding(t *testing.T) { //nolint:paralleltest // One VM owns
 		t.Fatal("control binding accepted the wrong boot")
 	}
 
+	capabilities, err := vm.client.BindControlCapabilities(t.Context(), info.BootID, token)
+	if err != nil || !capabilities.DockerInputFrames {
+		t.Fatalf("guest Docker input frames = %t, bind error = %v", capabilities.DockerInputFrames, err)
+	}
+
 	for range 2 {
 		if err := vm.client.BindControl(t.Context(), info.BootID, token); err != nil {
 			t.Fatal(err)

@@ -45,7 +45,10 @@ const (
 	MethodTrustReport   Method = "Trust.Report"
 )
 
-const MethodBindControl = "Control.Bind"
+const (
+	MethodBindControl             = "Control.Bind"
+	MethodBindControlCapabilities = "Control.BindCapabilities"
+)
 
 // BindControlRequest establishes the host capability for one guest boot.
 type BindControlRequest struct {
@@ -54,7 +57,8 @@ type BindControlRequest struct {
 }
 
 type BindControlResponse struct {
-	Bound bool `json:"bound"`
+	Bound             bool `json:"bound"`
+	DockerInputFrames bool `json:"docker_input_frames,omitzero"`
 }
 
 const (
