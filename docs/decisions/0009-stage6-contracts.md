@@ -231,6 +231,8 @@ Run `mise run ci` before completion. Keep compile/lint coverage for all three ta
 
 Order runtime qualification: local macOS arm64 first, then hosted Linux amd64 after an authorized push. Do not run Linux arm64 VM/e2e verification in Stage 6, including Lima. Its full pass follows Stage 6 under the coordinator. Image building for arm64 is not runtime qualification.
 
+**Amendment (coordinator, 2026-11-30):** This order applies to qualifying code changes. For release candidates, run hosted exact-archive checks at assembly and collect the physical Apple Silicon boot receipt for the same Darwin archive digest checked at assembly. Promotion requires both hosted and physical receipts. Their order does not change the bytes promoted.
+
 Hosted checks cover image reproducibility, archive layout/checksums/ABI, helper identity, signature metadata, and installed upgrade. Hosted Linux amd64 also runs real KVM VM/e2e and exact-archive quickstart. Hosted macOS runs isolated no-UI keychain and Homebrew installation/upgrade checks, not a claimed HVF boot. Physical quiet-host measurement and exact Apple Silicon boot retain separate evidence.
 
 Complete Stage 6 only when H1-H10 pass on the required current platforms. Report deferred Linux arm64 runtime honestly. A full product claim also requires closure of pre-existing fixed requirements, including opt-in shares, rather than silently ignoring configured functionality.
