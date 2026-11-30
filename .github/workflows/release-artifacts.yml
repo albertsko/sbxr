@@ -36,6 +36,15 @@ jobs:
           cache: false
           install_args: go github:goreleaser/goreleaser github:indygreg/apple-platform-rs
       - run: pipx install uv==0.8.22
+      - name: Compute image content key
+        id: image
+        run: |
+          dir="$(mise run image:build --arch amd64 --print-dir)"
+          printf 'key=%s\n' "$(basename "$(dirname "$dir")")" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/sbxr/deps/image
+          key: image-linux-amd64-${{ steps.image.outputs.key }}
       - name: Enable foreign architecture image builds
         run: |
           sudo apt-get update

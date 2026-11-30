@@ -13,6 +13,8 @@ jobs:
     name: Prepare image and verify shard coverage
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      BUILDKIT_PROGRESS: plain
     outputs:
       image: ${{ steps.image.outputs.key }}
       groups: ${{ steps.coverage.outputs.groups }}
@@ -40,7 +42,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/deps/image
-          key: e2e-image-linux-amd64-${{ steps.image.outputs.key }}
+          key: image-linux-amd64-${{ steps.image.outputs.key }}
       - run: mise run image:build --arch amd64
   e2e:
     name: linux-amd64 KVM (${{ matrix.group }})
@@ -89,7 +91,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/deps/image
-          key: e2e-image-linux-amd64-${{ needs.prepare.outputs.image }}
+          key: image-linux-amd64-${{ needs.prepare.outputs.image }}
           fail-on-cache-miss: true
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
