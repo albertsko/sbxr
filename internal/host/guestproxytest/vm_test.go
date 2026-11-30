@@ -324,6 +324,12 @@ func shutdownProxyVM(t *testing.T, vm *proxyVM) {
 		t.Fatalf("shut down guest: %v; console:\n%s", err, readVMConsole(vm.consolePath))
 	}
 
+	waitVMExit(ctx, t, vm)
+}
+
+func waitVMExit(ctx context.Context, t *testing.T, vm *proxyVM) {
+	t.Helper()
+
 	select {
 	case err := <-vm.done:
 		vm.stopped = true
