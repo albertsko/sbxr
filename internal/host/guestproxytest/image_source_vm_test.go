@@ -44,7 +44,9 @@ func TestImageSourceRealVM(t *testing.T) { //nolint:paralleltest // One VM test 
 	importImageSourceFixture(t, docker)
 
 	beforeVolumes := sortedFields(docker.run(nil, "volume", "ls", "--quiet"))
-	source := dockerproxy.NewImageSource(relaySocket)
+	// The image reader intentionally closes archive responses after the first tar entry.
+	// Give it the mapped socket directly so its cancellation reaches the guest, not a second stream copier.
+	source := dockerproxy.NewImageSource(vm.dockerSocket)
 	t.Cleanup(source.Close)
 
 	image, err := source.Inspect(t.Context(), "sbxr-image-source:vm")
@@ -78,8 +80,9 @@ func TestImageSourceRealVM(t *testing.T) { //nolint:paralleltest // One VM test 
 		t.Fatalf("relative symlink roots = %q, found %t", roots, found)
 	}
 
-	if _, _, err := source.Roots(t.Context(), image.ID, []string{"/roots/large.pem"}); err == nil {
-		t.Fatal("oversized root succeeded")
+	if _, _, err := source.Roots(t.Context(), image.ID, []string{"/roots/large.pem"}); err == nil ||
+		!strings.Contains(err.Error(), "image trust root exceeds 4194304 bytes") {
+		t.Fatalf("oversized root: want size rejection, got %v", err)
 	}
 
 	if _, _, err := source.Roots(
