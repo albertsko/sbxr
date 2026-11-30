@@ -18,7 +18,6 @@ if sys.version_info < (3, 11):
 MEMBERS = {"kernel", "System.map", "kernel.config", "modules.builtin",
            "modules.builtin.modinfo", "COPYING", "NOTICE"}
 ROOT = Path(__file__).resolve().parents[2]
-BUILDER_REF = ROOT / "scripts/guest-kernel/builder.ref"
 
 
 def require(condition, message):
@@ -44,17 +43,15 @@ def unpack(archive, stage):
     require(not remaining, f"missing kernel members: {sorted(remaining)}")
 
 
-def verify_builder(manifest, arch, ref):
-    rows = [fields for line in ref.read_text().splitlines()
-            if (fields := line.split()) and fields[0] == arch]
-    require(len(rows) == 1 and len(rows[0]) == 2 and re.fullmatch(r"sha256:[0-9a-f]{64}", rows[0][1]),
-            f"missing, invalid or duplicate {arch} builder in {ref}")
-    require(manifest.get("builder") == f"sbxr-kernel-builder@{rows[0][1]}", f"invalid kernel manifest builder for {arch}")
+def verify_builder(manifest, arch, env):
+    digest = env.get(f"KERNEL_BUILDER_{arch.upper()}", "")
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", digest), f"missing or invalid {arch} builder pin")
+    require(manifest.get("builder") == f"sbxr-kernel-builder@{digest}", f"invalid kernel manifest builder for {arch}")
 
 
 def verify(stage, arch, env):
     manifest = json.loads((stage / "manifest.json").read_text())
-    verify_builder(manifest, arch, BUILDER_REF)
+    verify_builder(manifest, arch, env)
     release = f"{env['KERNEL_VERSION']}-{env['KERNEL_REVISION']}"
     require(re.fullmatch(r"[0-9][a-zA-Z0-9.+-]*", release)
             and env["KERNEL_RELEASE_TAG"] == f"guest-kernel-v{release}", "kernel release identity")

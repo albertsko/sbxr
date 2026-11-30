@@ -1,6 +1,6 @@
 # sbxr guest kernels
 
-The [guest-kernel contract](../../docs/decisions/0009-stage6-contracts.md#guest-kernel-user-decision-2026-11-30) defines the inputs, required configs and release gates. Each target builds on native Linux. [`builder.ref`](builder.ref) records one reviewed OCI manifest digest per architecture (`ARCH sha256:<digest>`). The kernel manifest uses `sbxr-kernel-builder@sha256:...` as an identity, not a registry address.
+The [guest-kernel contract](../../docs/decisions/0009-stage6-contracts.md#guest-kernel-user-decision-2026-11-30) defines the inputs, required configs and release gates. Each target builds on native Linux. [`mise.toml`](../../mise.toml) records the reviewed native OCI manifest digests in `KERNEL_BUILDER_AMD64` and `KERNEL_BUILDER_ARM64`. The kernel manifest uses `sbxr-kernel-builder@sha256:...` as an identity, not a registry address.
 
 ## Build without publishing
 

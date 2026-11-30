@@ -4,7 +4,7 @@ The [Stage 6 decision](decisions/0009-stage6-contracts.md#guest-kernel-user-deci
 
 ## Source and configuration
 
-The first target is [Linux 6.18.65](https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz). The two starting configs come from [libkrunfw commit `2169591`](https://github.com/smol-machines/libkrunfw/tree/216959180aca9b7c56125d48a121ae91f0b77d03). Do not import fork patches or ship libkrunfw. The approved hashes, signer policy, config requirements, exclusions and artifact layout are in [K2-K7](decisions/0009-stage6-contracts.md#k2-source-and-seed-verification). `mise.toml` is the build pin authority.
+The first target is [Linux 6.18.65](https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz). The two starting configs come from [libkrunfw commit `2169591`](https://github.com/smol-machines/libkrunfw/tree/216959180aca9b7c56125d48a121ae91f0b77d03). Do not import fork patches or ship libkrunfw. The approved hashes, signer policy, config requirements, exclusions and artifact layout are in [K2-K7](decisions/0009-stage6-contracts.md#k2-source-and-seed-verification). `mise.toml` is the build pin authority, including `KERNEL_BUILDER_ARM64` and `KERNEL_BUILDER_AMD64` for the native OCI builders.
 
 Apply shared requirements and then architecture-specific fragments. Resolve with `olddefconfig` and inspect the resulting config, not just the fragments. Preserve other seed choices unless the change has a reviewed reason. Required Docker, filesystem, virtio, confinement and firewall support must be builtin. Check `modules.builtin` and `modules.builtin.modinfo` against kmod lookups. Do not ship `.ko` files or enable TSI. Use the raw `Image` on arm64 and linked ELF `vmlinux` on amd64.
 

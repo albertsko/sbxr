@@ -10,7 +10,6 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
 
 stage = runpy.run_path(str(Path(__file__).with_name("stage.py")))
 
@@ -23,10 +22,8 @@ class KernelArchive(unittest.TestCase):
         self.archive = self.root / "archive.tar.gz"
         self.dest = self.root / "stage"
         self.builders = {"arm64": "sha256:" + "1" * 64, "amd64": "sha256:" + "2" * 64}
-        self.ref = self.root / "builder.ref"
-        self.ref.write_text("".join(f"{arch} {digest}\n" for arch, digest in self.builders.items()))
-        self.enterContext(patch.dict(stage["verify"].__globals__, BUILDER_REF=self.ref))
         self.env = {
+            **{f"KERNEL_BUILDER_{arch.upper()}": digest for arch, digest in self.builders.items()},
             "KERNEL_VERSION": "6.18.65", "KERNEL_REVISION": "sbxr.1",
             "KERNEL_RELEASE_TAG": "guest-kernel-v6.18.65-sbxr.1", "KERNEL_EPOCH": "1",
             "KERNEL_SOURCE_SHA256": "a" * 64,
@@ -87,9 +84,9 @@ class KernelArchive(unittest.TestCase):
         for arch, other in (("arm64", "amd64"), ("amd64", "arm64")):
             manifest = {"builder": "sbxr-kernel-builder@" + self.builders[arch]}
             with self.subTest(arch=arch):
-                stage["verify_builder"](manifest, arch, self.ref)
+                stage["verify_builder"](manifest, arch, self.env)
                 with self.assertRaisesRegex(ValueError, "manifest builder"):
-                    stage["verify_builder"](manifest, other, self.ref)
+                    stage["verify_builder"](manifest, other, self.env)
 
     def test_bad_members(self):
         for name, kind in (("../outside", tarfile.REGTYPE), ("kernel", tarfile.REGTYPE),

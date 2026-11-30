@@ -487,7 +487,7 @@ The source companion must contain the exact complete Linux source, license/notic
 
 Sources: `scripts/libkrun/release.sh`, `.github/workflows/libkrun.yml`, and [GPLv2 section 3](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html#section3).
 
-**Amendment (coordinator, 2026-11-30):** Keep the per-target builder pins in [`scripts/guest-kernel/builder.ref`](../../scripts/guest-kernel/builder.ref), not `mise.toml`. Each kernel archive reproduced across independent [branch run 46446701129](https://github.com/albertsko/sbxr/actions/runs/46446701129) and [tag run 46464935140](https://github.com/albertsko/sbxr/actions/runs/46464935140), with identical `SHA256SUMS`.
+**Amendment (coordinator, 2026-11-30):** Keep the per-target builder pins `KERNEL_BUILDER_AMD64` and `KERNEL_BUILDER_ARM64` in [`mise.toml`](../../mise.toml). Each kernel archive reproduced across independent [branch run 46446701129](https://github.com/albertsko/sbxr/actions/runs/46446701129) and [tag run 46464935140](https://github.com/albertsko/sbxr/actions/runs/46464935140), with identical `SHA256SUMS`.
 
 ### K8. Image integration
 

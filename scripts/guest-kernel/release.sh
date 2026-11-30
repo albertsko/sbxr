@@ -34,7 +34,8 @@ if [[ ${3:-} == builder-only ]]; then
 	exit 0
 fi
 
-awk -v arch="$arch" '$1 == arch {print}' "$scripts/builder.ref" | cmp - "$scratch/candidate.ref"
+pin="KERNEL_BUILDER_${arch^^}"
+[[ "$digest" == "${!pin:?missing builder pin}" ]]
 rm -- "$second/builder.oci.tar"
 export KERNEL_BUILDER="sbxr-kernel-builder@$digest"
 image=$("$scripts/build-builder.sh" load "$arch" "$archive" "$digest")
