@@ -231,7 +231,9 @@ func TestReadSwitchResponseReturnsBufferedRawBytes(t *testing.T) {
 	const raw = "raw shell bytes"
 
 	var response bytes.Buffer
-	if err := jsonrpc.NewWriter(&response).WriteResult(9, api.HostShellResult{}); err != nil {
+
+	const capability = "opaque-session"
+	if err := jsonrpc.NewWriter(&response).WriteResult(9, api.HostShellResult{Capability: capability}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -246,6 +248,10 @@ func TestReadSwitchResponseReturnsBufferedRawBytes(t *testing.T) {
 
 	if string(buffered) != raw {
 		t.Errorf("buffered bytes = %q, want %q", buffered, raw)
+	}
+
+	if result.Capability != capability {
+		t.Error("switch response did not return the shell capability")
 	}
 }
 

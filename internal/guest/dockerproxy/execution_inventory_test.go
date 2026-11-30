@@ -34,7 +34,7 @@ func observationTestProxy(t *testing.T, responses map[string]string) *Proxy {
 	}
 	t.Cleanup(transport.CloseIdleConnections)
 
-	return &Proxy{activity: newObserver(), transport: transport}
+	return &Proxy{activity: newObserver(), transport: transport, inventoryRoot: t.TempDir()}
 }
 
 func TestExecutionInventoryRejectsMissingEvidence(t *testing.T) {

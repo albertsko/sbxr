@@ -9,14 +9,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func peerUID(conn *net.UnixConn) (uint32, error) {
+func socketPeer(conn *net.UnixConn) (shellPeer, error) {
 	raw, err := conn.SyscallConn()
 	if err != nil {
-		return 0, fmt.Errorf("access daemon peer connection: %w", err)
+		return shellPeer{}, fmt.Errorf("access daemon peer connection: %w", err)
 	}
 
 	var (
-		uid           uint32
+		peer          shellPeer
 		credentialErr error
 	)
 
@@ -27,14 +27,15 @@ func peerUID(conn *net.UnixConn) (uint32, error) {
 			return
 		}
 
-		uid = credential.Uid
+		peer.uid = credential.Uid
+		peer.pid, credentialErr = unix.GetsockoptInt(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERPID)
 	}); err != nil {
-		return 0, fmt.Errorf("inspect daemon peer connection: %w", err)
+		return shellPeer{}, fmt.Errorf("inspect daemon peer connection: %w", err)
 	}
 
 	if credentialErr != nil {
-		return 0, fmt.Errorf("inspect daemon peer credentials: %w", credentialErr)
+		return shellPeer{}, fmt.Errorf("inspect daemon peer credentials: %w", credentialErr)
 	}
 
-	return uid, nil
+	return peer, nil
 }

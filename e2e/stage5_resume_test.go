@@ -122,6 +122,10 @@ var bootPattern = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit
 func stage5ShellCommand(ctx context.Context, host string) *exec.Cmd {
 	const launch = `stty rows 24 cols 80 -echo && exec "$SBXR_TEST_SHELL_BINARY" host shell "$SBXR_TEST_SHELL_HOST"`
 
+	return scriptShellCommand(ctx, host, launch)
+}
+
+func scriptShellCommand(ctx context.Context, host, launch string) *exec.Cmd {
 	args := []string{"-q", os.DevNull, "/bin/sh", "-c", launch}
 	if runtime.GOOS == linuxOS {
 		// util-linux uses -c for the command and -e to propagate its exit status.

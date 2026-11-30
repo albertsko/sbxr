@@ -10,7 +10,6 @@ import (
 
 	"github.com/albertsko/sbxr/internal/host/audit"
 
-	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/local/config"
 	"github.com/albertsko/sbxr/internal/local/jsonrpc"
 	"github.com/albertsko/sbxr/internal/local/state"
@@ -30,14 +29,14 @@ func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) 
 		_ = conn.Close()
 	}()
 
-	uid, err := peerUID(conn)
+	peer, err := socketPeer(conn)
 	if err != nil {
 		daemon.logger.WarnContext(ctx, "daemon peer credential check failed", logging.Err(err))
 		return
 	}
 
-	if uid != daemon.ownerUID {
-		daemon.logger.WarnContext(ctx, "daemon peer UID denied")
+	if peer.uid != daemon.ownerUID || peer.pid <= 0 {
+		daemon.logger.WarnContext(ctx, "daemon peer credentials denied")
 		return
 	}
 
@@ -64,6 +63,7 @@ func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) 
 		handled, end, streamErr := daemon.handleStreamingRequest(
 			ctx,
 			conn,
+			peer,
 			writer,
 			request,
 		)
@@ -79,7 +79,7 @@ func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) 
 			continue
 		}
 
-		result, callErr := daemon.dispatch(ctx, request)
+		result, callErr := daemon.dispatch(ctx, peer, request)
 		if callErr != nil {
 			if err := writer.WriteError(request.ID, rpcError(callErr)); err != nil {
 				return
@@ -102,12 +102,13 @@ func (daemon *Daemon) handleConnection(ctx context.Context, conn *net.UnixConn) 
 func (daemon *Daemon) handleStreamingRequest(
 	ctx context.Context,
 	conn *net.UnixConn,
+	peer shellPeer,
 	writer *jsonrpc.Writer,
 	request jsonrpc.Request,
 ) (bool, bool, error) {
 	switch request.Method { //nolint:exhaustive // Only streaming methods are handled here.
 	case api.MethodHostShell:
-		return true, true, daemon.serveShell(ctx, conn, writer, request)
+		return true, true, daemon.serveShell(ctx, conn, peer, writer, request)
 	case api.MethodEgressDenied:
 		var params api.EgressDeniedRequest
 		if err := request.DecodeParams(&params); err != nil {
@@ -130,7 +131,7 @@ func (daemon *Daemon) handleStreamingRequest(
 }
 
 //nolint:cyclop,gocognit,funlen // The switch is the protocol's auditable method allowlist.
-func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (any, error) {
+func (daemon *Daemon) dispatch(ctx context.Context, peer shellPeer, request jsonrpc.Request) (any, error) {
 	switch request.Method {
 	case api.MethodDaemonStatus:
 		var params api.DaemonStatusRequest
@@ -353,6 +354,13 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 
 	case api.MethodHostShell:
 		return nil, errors.New("Host.Shell must use the streaming dispatcher")
+	case api.MethodHostShellResize:
+		var params api.HostShellResizeRequest
+		if err := request.DecodeParams(&params); err != nil {
+			return nil, invalidParams(err)
+		}
+
+		return struct{}{}, daemon.resizeShell(ctx, peer, params)
 
 	default:
 		return nil, &jsonrpc.Error{
@@ -406,6 +414,7 @@ func rpcError(err error) *jsonrpc.Error {
 func (daemon *Daemon) serveShell(
 	ctx context.Context,
 	conn *net.UnixConn,
+	peer shellPeer,
 	writer *jsonrpc.Writer,
 	request jsonrpc.Request,
 ) error {
@@ -429,24 +438,23 @@ func (daemon *Daemon) serveShell(
 		return writeShellError(writer, request.ID, err)
 	}
 
-	shell, err := guestclient.New(actor.agentSocket()).OpenShell(ctx, guestapi.ShellResize{
+	session, err := actor.openShell(ctx, peer, guestapi.ShellResize{
 		Rows:    params.Rows,
 		Columns: params.Columns,
 	})
 	if err != nil {
 		return writeShellError(writer, request.ID, err)
 	}
-	defer func() {
-		_ = shell.Close()
-	}()
+	defer session.close()
 
-	if err := writer.WriteResult(request.ID, api.HostShellResult{}); err != nil {
+	shell := session.shell
+
+	if err := writer.WriteResult(request.ID, api.HostShellResult{Capability: session.capability}); err != nil {
 		return fmt.Errorf("write Host.Shell success response: %w", err)
 	}
 
 	stop := context.AfterFunc(ctx, func() {
 		_ = conn.Close()
-		_ = shell.Close()
 	})
 	defer stop()
 
@@ -455,8 +463,10 @@ func (daemon *Daemon) serveShell(
 	go relay(done, conn, shell)
 
 	first := <-done
+
+	session.close()
+
 	_ = conn.Close()
-	_ = shell.Close()
 	second := <-done
 
 	return errors.Join(first, second)

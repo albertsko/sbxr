@@ -14,6 +14,7 @@ const (
 	MethodHostRemove      Method = "Host.Remove"
 	MethodHostUse         Method = "Host.Use"
 	MethodHostShell       Method = "Host.Shell"
+	MethodHostShellResize Method = "Host.ShellResize"
 	MethodConfigWrite     Method = "Config.Write"
 	MethodConfigStatus    Method = "Config.Status"
 	MethodEgressList      Method = "Egress.List"

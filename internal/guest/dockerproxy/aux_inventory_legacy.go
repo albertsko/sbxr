@@ -12,7 +12,11 @@ import (
 // A pathological guest mount must not pin the observer or accumulate blocked workers across polls.
 var legacyScanSlot = make(chan struct{}, 1)
 
-func legacyInventory(ctx context.Context) string {
+func legacyInventory(ctx context.Context, root string) string {
+	if !filepath.IsAbs(root) {
+		return auxUnknown
+	}
+
 	select {
 	case legacyScanSlot <- struct{}{}:
 	case <-ctx.Done():
@@ -22,7 +26,8 @@ func legacyInventory(ctx context.Context) string {
 	done := make(chan string, 1)
 
 	go func() {
-		reason := legacyDirectoryReason(ctx, "/run/docker/plugins", "/etc/docker/plugins", "/usr/lib/docker/plugins")
+		reason := legacyDirectoryReason(ctx, filepath.Join(root, "run", "docker", "plugins"),
+			filepath.Join(root, "etc", "docker", "plugins"), filepath.Join(root, "usr", "lib", "docker", "plugins"))
 
 		<-legacyScanSlot
 
