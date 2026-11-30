@@ -11,7 +11,23 @@ import (
 func TestContinuityDropsUnexpiredCredentials(t *testing.T) {
 	t.Parallel()
 
-	dir, err := filepath.EvalSymlinks(t.TempDir())
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.MkdirTemp(home, ".sbxr-continuity-") //nolint:usetesting // Credential checks reject world-writable ancestors such as /tmp.
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
+
+	dir, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
