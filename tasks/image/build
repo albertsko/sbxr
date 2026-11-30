@@ -16,7 +16,7 @@ ROOT_HASH_SEED=b7f7c968-3cd6-41b3-8e39-3cc0dca34e82
 
 PINS=(
 	UBUNTU_IMAGE UBUNTU_SNAPSHOT KERNEL_VERSION KERNEL_REVISION KERNEL_EPOCH KERNEL_SOURCE_SHA256
-	KERNEL_SEED_COMMIT KERNEL_BUILDER KERNEL_RELEASE_TAG KERNEL_SOURCE_ARCHIVE_SHA256 E2FSPROGS_VERSION
+	KERNEL_SEED_COMMIT KERNEL_RELEASE_TAG E2FSPROGS_VERSION
 	BUILDKIT_IMAGE DOCKERFILE_SYNTAX CA_BUNDLE_URL CA_BUNDLE_SHA256
 	DOCKER_CE_VERSION DOCKER_CE_CLI_VERSION CONTAINERD_IO_VERSION
 	DOCKER_BUILDX_PLUGIN_VERSION DOCKER_COMPOSE_PLUGIN_VERSION
@@ -51,11 +51,13 @@ for pin in "${PINS[@]}"; do
 done
 
 for target_arch in "${arches[@]}"; do
-	for prefix in KERNEL_ARCHIVE_SHA256 KERNEL_SEED_SHA256; do
-		pin="${prefix}_${target_arch^^}"
+	for pin in "KERNEL_SEED_SHA256_${target_arch^^}" "KERNEL_ARCHIVE_SHA256_${target_arch^^}" KERNEL_SOURCE_ARCHIVE_SHA256; do
+		# A development build can locate an empty cache before a kernel release is published.
+		[[ "$print_dir" == true && -z "${!pin:-}" ]] && continue
 		[[ "${!pin:-}" =~ ^[0-9a-f]{64}$ ]] || die "missing or invalid $pin"
 	done
 done
+[[ "$print_dir" == true || -n "${KERNEL_BUILDER:-}" ]] || die "missing KERNEL_BUILDER"
 for validator in scripts/guest-kernel/{assert-config,validate-kernel}.py; do
 	[[ -f "$validator" ]] || die "missing kernel validator: $validator"
 done
@@ -117,9 +119,8 @@ input_key() {
 		for pin in "${PINS[@]}"; do
 			printf 'pin %s=%s\n' "$pin" "${!pin}"
 		done
-		for prefix in KERNEL_ARCHIVE_SHA256 KERNEL_SEED_SHA256; do
-			pin="${prefix}_${target_arch^^}"
-			printf 'pin %s=%s\n' "$pin" "${!pin:?$pin is not set}"
+		for pin in "KERNEL_ARCHIVE_SHA256_${target_arch^^}" "KERNEL_SEED_SHA256_${target_arch^^}" KERNEL_SOURCE_ARCHIVE_SHA256 KERNEL_BUILDER; do
+			printf 'pin %s=%s\n' "$pin" "${!pin:-unpublished}"
 		done
 		for deb in "${DEBS[@]}"; do
 			pin="${deb}_SHA256_LINUX_${target_arch^^}"
