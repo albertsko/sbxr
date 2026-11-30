@@ -2,9 +2,12 @@
 # Run on Linux with the final .config, either offline or in the guest.
 set -euo pipefail
 config=$1
-report=$(mktemp)
-trap 'rm -f "$report"' EXIT
-NO_COLOR=1 sh "$(dirname "$0")/vendor/check-config.sh.upstream" "$config" >"$report" || true
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+report=$work/report
+gzip -dc "$(dirname "$0")/vendor/check-config.sh.upstream.gz" >"$work/check-config"
+echo "07dd6666c6f1edb3c8f6e534aeb0926683967e4dca358c4e7df53582713f7f4d  $work/check-config" | sha256sum -c
+NO_COLOR=1 sh "$work/check-config" "$config" >"$report" || true
 cat "$report"
 grep -Fx 'Generally Necessary:' "$report"
 grep -Fx 'Optional Features:' "$report"

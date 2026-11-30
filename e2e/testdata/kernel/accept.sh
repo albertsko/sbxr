@@ -2,7 +2,6 @@
 set -euxo pipefail
 
 cd /tmp/kernel-acceptance
-echo '07dd6666c6f1edb3c8f6e534aeb0926683967e4dca358c4e7df53582713f7f4d  vendor/check-config.sh.upstream' | sha256sum -c
 config="/boot/config-$(uname -r)"
 if [[ -r /proc/config.gz ]]; then
 	gzip -dc /proc/config.gz >running.config
