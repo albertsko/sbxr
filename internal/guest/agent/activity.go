@@ -68,15 +68,22 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	if err != nil {
 		return errorResponse(request.ID, errorInternal, "guest observer epoch unavailable")
 	}
-	observation.ObserverEpoch = wireEpoch
-	observation.Sequence += after.unitSequence + after.shellSequence
-
 	if before != after {
 		observation.Reason = "inventory_changed"
 	}
 
 	// Engine counts follow work independently of its submitting peer. Admission counts cover the live submitters.
 	observation.Complete = observation.Complete && observation.Reason == ""
+
+	sample := observationSample{
+		proxy: observation.Sequence, units: after.unitSequence, shells: after.shellSequence,
+		counts: observation.Counts, complete: observation.Complete,
+	}
+	wireSequence, err := s.sequence.publish(wireEpoch, sample)
+	if err != nil {
+		return errorResponse(request.ID, errorInternal, "guest observation sequence unavailable")
+	}
+	observation.ObserverEpoch, observation.Sequence = wireEpoch, wireSequence
 
 	return resultResponse(request.ID, observation)
 }

@@ -59,6 +59,7 @@ func DefaultConfig() Config {
 type Server struct {
 	idleGate     agentGate
 	epochs       *observerEpochs
+	sequence     observationSequence
 	units        unitWatcher
 	controlKey   atomic.Pointer[[sha256.Size]byte]
 	clock        clockState
@@ -121,6 +122,7 @@ func New(config Config) *Server {
 	return &Server{
 		idleGate:      agentGate{},
 		epochs:        newObserverEpochs(filepath.Dir(config.TrustSocket)),
+		sequence:      observationSequence{},
 		units:         unitWatcher{},
 		controlKey:    atomic.Pointer[[sha256.Size]byte]{},
 		clock:         clockState{},
