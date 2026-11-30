@@ -23,7 +23,8 @@ for controller in cpu cpuset io memory pids; do
 	grep -w "$controller" /sys/fs/cgroup/cgroup.controllers
 done
 test "$(cat /sys/module/apparmor/parameters/enabled)" = Y
-test -z "$(systemctl --failed --no-legend --plain)"
+failed=$(systemctl --failed --no-legend --plain)
+test -z "$failed"
 test -c /dev/hvc0
 test "$(cat /proc/sys/kernel/random/entropy_avail)" -gt 0
 test "$(findmnt -no FSTYPE /etc)" = overlay
