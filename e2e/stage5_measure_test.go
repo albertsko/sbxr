@@ -42,6 +42,11 @@ func testStage5Measurements(t *testing.T) {
 	t.Helper()
 
 	recipe := os.Getenv("SBXR_MEASURE_RECIPE")
+	if recipe == "idle-latency" {
+		runIdleLatency(t)
+		return
+	}
+
 	if recipe == "full-ledger" {
 		runOwnedLedger(t)
 		return
@@ -209,6 +214,34 @@ func testStage5Measurements(t *testing.T) {
 
 	if result.Enforced && !*result.WithinLimit {
 		t.Errorf("median physical memory growth %d bytes must be below %d", median, result.LimitBytes)
+	}
+}
+
+func runIdleLatency(t *testing.T) {
+	t.Helper()
+
+	host := e2eSuite.primaryHost
+	for _, wake := range []string{"cold", "warm"} {
+		e2eSuite.cli(t, "host", "stop", host, "--json")
+
+		start := time.Now()
+
+		e2eSuite.docker(t, host, "info", "--format", "{{.ServerVersion}}")
+
+		info := time.Since(start)
+		status := waitForMeasurementIdle(t)
+		buildStart := time.Now()
+
+		testScratchBuild(t)
+
+		build := time.Since(buildStart)
+		t.Logf("idle-latency %s docker_info=%s build_after_idle=%s", wake, info, build)
+
+		if status.Host.Idle.LastWakeDurationMS == nil {
+			t.Fatal("missing admitted-to-ready wake duration")
+		}
+
+		t.Logf("idle-latency %s accepted_to_ready_ms=%d", wake, *status.Host.Idle.LastWakeDurationMS)
 	}
 }
 
