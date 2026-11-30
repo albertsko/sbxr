@@ -12,6 +12,31 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def init_text_entry(data, file_offset, virtual_entry, segment_offset, segment_filesz):
+    # Linux 6.18 arch/x86/kernel/head_64.S puts startup_64 in __INIT.
+    # arch/x86/kernel/vmlinux.lds.S places INIT_TEXT_SECTION after :data.
+    # This PROGBITS section is AX even when the enclosing PT_LOAD is RW.
+    shoff, = struct.unpack_from("<Q", data, 40)
+    entsize, count, strings = struct.unpack_from("<HHH", data, 58)
+    if entsize != 64 or not (0 < strings < count) or shoff < 64:
+        return False
+    if shoff + count * entsize > len(data):
+        return False
+    sections = [struct.unpack_from("<IIQQQQ", data, shoff + i * entsize) for i in range(count)]
+    _, kind, _, _, offset, size = sections[strings]
+    if kind != 3 or offset + size > len(data):
+        return False
+    names = data[offset:offset + size]
+    for name, kind, flags, va, offset, size in sections:
+        if not names.startswith(b".init.text\0", name) or kind != 1 or flags & 7 != 6:
+            continue
+        if not segment_offset <= offset <= file_offset < offset + size <= segment_offset + segment_filesz:
+            continue
+        if virtual_entry == va + file_offset - offset:
+            return True
+    return False
+
+
 def validate(arch, data, ram, initrd):
     require(0 < ram < 1 << 64 and 0 <= initrd < ram, "invalid guest layout")
     if arch == "arm64":
@@ -48,7 +73,11 @@ def validate(arch, data, ram, initrd):
         require(MIB <= pa <= pa + ms <= ceiling, "PT_LOAD outside free guest RAM")
         if ms:
             ranges.append((pa, pa + ms))
-        executable_entry |= bool(flags & 1 and pa <= entry < pa + fs)
+        if pa <= entry < pa + fs:
+            delta = entry - pa
+            executable_entry |= bool(flags & 1) or init_text_entry(
+                data, offset + delta, va + delta, offset, fs
+            )
     ranges.sort()
     require(all(a[1] <= b[0] for a, b in zip(ranges, ranges[1:])), "overlapping PT_LOAD")
     require(executable_entry, "physical entry not in executable loaded bytes")

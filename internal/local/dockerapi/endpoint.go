@@ -22,24 +22,24 @@ const (
 	logKeySocketPath = "socket_path"
 )
 
+// Dial connects an accepted client to its verified backend.
+type Dial func(context.Context) (net.Conn, error)
+
 // Options configures an [Endpoint].
 type Options struct {
-	// AcquireActivity runs before dispatch. A nil release refuses this connection.
-	//exhaustruct:optional
-	AcquireActivity func(string) func()
-	SocketPath      string
-	Dial            func(context.Context) (net.Conn, error)
-	Logger          *slog.Logger
+	// Reserve captures demand and authority at accept, before the asynchronous dial.
+	Reserve    func() (Dial, func())
+	SocketPath string
+	Logger     *slog.Logger
 }
 
 // Endpoint owns a local Docker API listener.
 type Endpoint struct {
-	acquireActivity func(string) func()
-	socketPath      string
-	socketID        socketIdentity
-	dial            func(context.Context) (net.Conn, error)
-	logger          *slog.Logger
-	listener        *net.UnixListener
+	reserve    func() (Dial, func())
+	socketPath string
+	socketID   socketIdentity
+	logger     *slog.Logger
+	listener   *net.UnixListener
 
 	mu          sync.Mutex
 	connections map[*connection]struct{}
@@ -70,7 +70,7 @@ func New(options Options) (*Endpoint, error) {
 		return nil, fmt.Errorf("docker API socket path must be absolute: %q", options.SocketPath)
 	}
 
-	if options.Dial == nil {
+	if options.Reserve == nil {
 		return nil, errors.New("docker API backend dial function is required")
 	}
 
@@ -118,19 +118,18 @@ func New(options Options) (*Endpoint, error) {
 	}
 
 	return &Endpoint{
-		acquireActivity: options.AcquireActivity,
-		socketPath:      options.SocketPath,
-		socketID:        socketID,
-		dial:            options.Dial,
-		logger:          logger,
-		listener:        listener,
-		mu:              sync.Mutex{},
-		connections:     make(map[*connection]struct{}),
-		serveCalled:     false,
-		closed:          false,
-		wg:              sync.WaitGroup{},
-		closeOnce:       sync.Once{},
-		closeErr:        nil,
+		reserve:     options.Reserve,
+		socketPath:  options.SocketPath,
+		socketID:    socketID,
+		logger:      logger,
+		listener:    listener,
+		mu:          sync.Mutex{},
+		connections: make(map[*connection]struct{}),
+		serveCalled: false,
+		closed:      false,
+		wg:          sync.WaitGroup{},
+		closeOnce:   sync.Once{},
+		closeErr:    nil,
 	}, nil
 }
 
@@ -255,14 +254,11 @@ func (endpoint *Endpoint) startConnection(ctx context.Context, client net.Conn) 
 		return false
 	}
 
-	var release func()
-	if endpoint.acquireActivity != nil {
-		release = endpoint.acquireActivity("docker_connections")
-		if release == nil {
-			_ = client.Close()
+	dial, release := endpoint.reserve()
+	if dial == nil {
+		_ = client.Close()
 
-			return true
-		}
+		return true
 	}
 
 	endpoint.connections[active] = struct{}{}
@@ -273,7 +269,7 @@ func (endpoint *Endpoint) startConnection(ctx context.Context, client net.Conn) 
 
 		defer endpoint.finishConnection(active)
 
-		if err := endpoint.relay(ctx, active); err != nil &&
+		if err := endpoint.relay(ctx, active, dial); err != nil &&
 			!errors.Is(err, context.Canceled) &&
 			!errors.Is(err, net.ErrClosed) {
 			endpoint.logger.DebugContext(
@@ -301,12 +297,12 @@ func (endpoint *Endpoint) finishConnection(active *connection) {
 	endpoint.mu.Unlock()
 }
 
-func (endpoint *Endpoint) relay(ctx context.Context, active *connection) error {
+func (endpoint *Endpoint) relay(ctx context.Context, active *connection, dial Dial) error {
 	dialCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	stopWatching := watchDisconnect(active.client, cancel)
-	backend, err := endpoint.dial(dialCtx)
+	backend, err := dial(dialCtx)
 
 	stopWatching()
 

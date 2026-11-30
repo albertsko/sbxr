@@ -41,10 +41,26 @@ class AssertConfigTest(unittest.TestCase):
         for name in ("AUDITSYSCALL", "PHYSICAL_START", "LSM", "MODULES", "EXTRA_DRIVER", "TSI"):
             self.assertIn(f"CONFIG_{name}:", result.stderr)
 
+    def test_systemd_binfmt_automount_requires_both_filesystems(self):
+        for arch in ("amd64", "arm64"):
+            for name in ("AUTOFS_FS", "BINFMT_MISC"):
+                with self.subTest(arch=arch, name=name):
+                    config = self.config(arch).replace(f"CONFIG_{name}=y\n", "")
+                    result = self.run_check(arch, config)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"CONFIG_{name}: expected y", result.stderr)
+
     def test_wrong_arch(self):
         result = self.run_check("arm64", self.config("amd64"))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CONFIG_ARM64_4K_PAGES:", result.stderr)
+
+    def test_engine_inventory_requires_unix_diag(self):
+        for arch in ("arm64", "amd64"):
+            config = self.config(arch).replace("CONFIG_UNIX_DIAG=y", "# CONFIG_UNIX_DIAG is not set")
+            result = self.run_check(arch, config)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("CONFIG_UNIX_DIAG: expected y", result.stderr)
 
     def test_ambiguous_config_rejected(self):
         result = self.run_check("arm64", self.config("arm64") + "CONFIG_MODULES=y\n")

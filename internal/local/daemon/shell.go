@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"fmt"
 
+	"github.com/albertsko/sbxr/internal/host/audit"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/local/idle"
 	"github.com/albertsko/sbxr/internal/proto/api"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
@@ -41,18 +43,67 @@ func (actor *host) shellRuntimeLocked() shellRuntime {
 	return shellRuntime{bootID: actor.control.BootID, generation: actor.vm.Generation}
 }
 
-func (actor *host) openShell(ctx context.Context, peer shellPeer, size guestapi.ShellResize) (*shellSession, error) {
-	actor.mu.Lock()
+// A nonempty runtime with ready=false can rejoin a new clock barrier before sending the guest hello.
+func (actor *host) shellAdmissionLocked(authority uint64, tracker *idle.Tracker, pinned shellRuntime) (shellRuntime, bool) {
+	current := actor.shellRuntimeLocked()
+	if actor.adminEpoch.Load() != authority || current == (shellRuntime{}) || actor.admission.tracker() != tracker ||
+		(pinned != (shellRuntime{}) && current != pinned) {
+		return shellRuntime{}, false
+	}
 
-	runtime := actor.shellRuntimeLocked()
-	if runtime == (shellRuntime{}) {
+	if actor.readyForReleaseLocked(actor.readiness) {
+		return current, true
+	}
+
+	if actor.readiness.bootID == current.bootID && actor.readiness.generation == current.generation &&
+		(actor.power.blocked || actor.power.revision != actor.readiness.power) {
+		return current, false
+	}
+
+	return shellRuntime{}, false
+}
+
+func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idle.Tracker, peer shellPeer, size guestapi.ShellResize) (*shellSession, error) {
+	waitCtx, stopWaiting := context.WithTimeout(ctx, actor.daemon.stopTimeout+bootToReadyTimeout)
+	defer stopWaiting()
+
+	var runtime shellRuntime
+
+	for {
+		if err := actor.wake(waitCtx, audit.Demand, authority); err != nil {
+			return nil, err
+		}
+
+		actor.mu.Lock()
+		if err := waitCtx.Err(); err != nil {
+			actor.mu.Unlock()
+			return nil, fmt.Errorf("wait for shell readiness: %w", err)
+		}
+
+		var ready bool
+
+		runtime, ready = actor.shellAdmissionLocked(authority, tracker, runtime)
+		if ready {
+			break
+		}
+
 		actor.mu.Unlock()
-		return nil, errShellExpired
+
+		if runtime == (shellRuntime{}) {
+			return nil, errWakeFailed
+		}
 	}
 
 	lifetime, cancel := context.WithCancel(ctx)
+	stopHandshake := context.AfterFunc(waitCtx, cancel)
 	shell, err := guestclient.New(actor.agentSocket()).OpenShell(lifetime, size)
+	inTime := stopHandshake()
 	actor.mu.Unlock()
+
+	if !inTime && err == nil {
+		_ = shell.Close()
+		err = waitCtx.Err()
+	}
 
 	if err != nil {
 		cancel()

@@ -24,10 +24,10 @@ func reclaimTrace(dir string) *os.File {
 	return file
 }
 
-// stage5TestBoundary stops only the tagged test daemon at an explicitly armed transition.
+// stage5TestBoundary marks an explicitly armed transition and stops the daemon at crash boundaries.
 func stage5TestBoundary(dir, name string) {
 	switch name {
-	case "stop_persisted", "stop_requested", "wake_spawned":
+	case "stop_persisted", "stop_requested", "wake_spawned", "resume_check":
 	default:
 		return
 	}
@@ -43,7 +43,9 @@ func stage5TestBoundary(dir, name string) {
 		return
 	}
 
-	_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+	if name != "resume_check" {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+	}
 }
 
 // stage5TestSpawn records actual process starts only when a test owns an armed ledger.

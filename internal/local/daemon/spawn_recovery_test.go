@@ -46,28 +46,29 @@ func TestSpawnRecoveryQueuesDockerThroughNativeRefresh(t *testing.T) {
 	}
 	defer backend.Close()
 
+	// The tagged native event loop registers process-wide signals outside the waiter bubble.
+	dns := actor.daemon.dns
+	dns.SetOverride([]netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:5301")}, true)
+
+	events := make(chan nativePowerEvent, 1)
+	events <- nativeRefresh
+
+	refresh, done := context.WithCancel(t.Context())
+	dns.processPower(refresh, actor.daemon, events, func(ctx context.Context, h *host, kind idle.ContinuityKind) {
+		applyPowerEvent(ctx, h, kind)
+		done()
+	})
+
 	synctest.Test(t, func(t *testing.T) {
-		dns := actor.daemon.dns
-		dns.SetOverride([]netip.AddrPort{netip.MustParseAddrPort("127.0.0.1:5301")}, true)
-
-		events := make(chan nativePowerEvent, 1)
-		events <- nativeRefresh
-
-		refresh, done := context.WithCancel(t.Context())
-		dns.processPower(refresh, actor.daemon, events, func(ctx context.Context, h *host, kind idle.ContinuityKind) {
-			applyPowerEvent(ctx, h, kind)
-			done()
-		})
-
 		tracker := actor.admission.tracker()
-		if !actor.power.blocked || actor.admission.acquireRuntime(tracker, "dns_queries") != nil || actor.admission.acquire("host_rpc") != nil {
+		if !actor.power.blocked || actor.admission.acquireRuntime(tracker, "dns_queries") != nil {
 			t.Fatal("startup refresh did not close runtime admission")
 		}
 
 		queue := func(ctx context.Context) <-chan error {
 			t.Helper()
 
-			release := actor.admission.acquireDockerDemand("docker_connections")
+			dial, release := actor.reserveDocker()
 			if release == nil {
 				t.Fatal("recovery dropped Docker demand")
 			}
@@ -75,7 +76,7 @@ func TestSpawnRecoveryQueuesDockerThroughNativeRefresh(t *testing.T) {
 			result := make(chan error, 1)
 
 			go func() {
-				conn, err := actor.dialDocker(ctx)
+				conn, err := dial(ctx)
 				if conn != nil {
 					_ = conn.Close()
 				}
@@ -110,7 +111,7 @@ func TestSpawnRecoveryQueuesDockerThroughNativeRefresh(t *testing.T) {
 		actor.readiness, _ = actor.securityStampLocked()
 		actor.power.blocked = false
 		actor.vm.Intent = ""
-		actor.admission.pause(false)
+		actor.admission.resume()
 		actor.mu.Unlock()
 
 		if err := <-second; err != nil {
@@ -119,12 +120,6 @@ func TestSpawnRecoveryQueuesDockerThroughNativeRefresh(t *testing.T) {
 
 		if actor.vm.Generation != generation || !slices.Equal(bootWorkers, actor.vm.Processes) || tracker.Snapshot().Counts.DockerConnections != 0 {
 			t.Fatal("recovery replaced the worker or leaked demand")
-		}
-
-		actor.admission.pause(true)
-
-		if actor.admission.acquireDockerDemand("docker_connections") != nil {
-			t.Fatal("recovery exception survived readiness")
 		}
 	})
 }
@@ -183,13 +178,13 @@ func recoverSpawnedWorker(t *testing.T, actor *host) []state.ProcessIdentity {
 		t.Fatal("changed worker identity was adopted")
 	}
 
-	actor.admission.pause(true)
+	actor.pauseForClockLocked()
 
-	if actor.admission.acquireDockerDemand("docker_connections") != nil {
+	if actor.admission.acquireDemand("docker_connections") != nil {
 		t.Fatal("unverified worker enabled recovery demand")
 	}
 
-	actor.admission.pause(false)
+	actor.admission.resume()
 
 	actor.vm.Processes[1] = vm
 	if err := actor.adopt(t.Context()); err != nil {
@@ -214,18 +209,23 @@ func TestExplicitStopBeatsQueuedSpawnRecovery(t *testing.T) {
 			ctx: t.Context(), logger: service.logger, daemon: service, name: testHostName, lifecycle: api.HostStateRunning,
 			vm: state.VM{DesiredRunning: true, Generation: 1, Intent: state.IntentWake},
 		}
-		actor.admission.recoverWake()
-		actor.admission.pause(true)
+		actor.admission.pauseRuntime(true)
 
-		release := actor.admission.acquireDockerDemand("docker_connections")
+		dial, release := actor.reserveDocker()
 		if release == nil {
 			t.Fatal("expected a queued caller")
 		}
 		defer release()
 
+		lateDial, lateRelease := actor.reserveDocker()
+		if lateRelease == nil {
+			t.Fatal("expected a second queued caller")
+		}
+		defer lateRelease()
+
 		result := make(chan error, 1)
 
-		go func() { _, err := actor.dialDocker(t.Context()); result <- err }()
+		go func() { _, err := dial(t.Context()); result <- err }()
 
 		synctest.Wait()
 
@@ -235,6 +235,10 @@ func TestExplicitStopBeatsQueuedSpawnRecovery(t *testing.T) {
 
 		if err := <-result; !errors.Is(err, errWakeFailed) {
 			t.Fatalf("stopped waiter returned %v", err)
+		}
+
+		if _, err := lateDial(t.Context()); !errors.Is(err, errWakeFailed) {
+			t.Fatalf("pre-stop reservation started after stop: %v", err)
 		}
 
 		if actor.vm.DesiredRunning || actor.vm.Generation != 1 {

@@ -23,7 +23,7 @@ func (actor *host) clearPowerLocked() {
 	}
 
 	actor.power = hostPower{revision: actor.power.revision + 1, suspended: false, blocked: false, invalidate: false, nextCheck: time.Time{}}
-	actor.admission.pause(false)
+	actor.admission.resume()
 }
 
 func applyPowerEvent(ctx context.Context, actor *host, kind idle.ContinuityKind) {
@@ -35,8 +35,7 @@ func applyPowerEvent(ctx context.Context, actor *host, kind idle.ContinuityKind)
 
 	now := time.Now()
 	actor.power.revision++
-	actor.power.blocked = true
-	actor.admission.pause(true)
+	actor.pauseForClockLocked()
 	actor.idleEventLocked(continuityInput(kind, now))
 
 	switch kind {
@@ -51,7 +50,18 @@ func applyPowerEvent(ctx context.Context, actor *host, kind idle.ContinuityKind)
 	actor.power.invalidate = true
 	actor.power.nextCheck = time.Time{}
 	actor.mu.Unlock()
+
+	if kind == idle.ContinuityResume {
+		stage5TestBoundary(actor.paths.Dir, "resume_check")
+	}
+
 	actor.checkGuestClock(ctx)
+}
+
+func (actor *host) pauseForClockLocked() {
+	actor.power.blocked = true
+	// Even before boot binding, a running network belongs to a spawned or verified adopted worker.
+	actor.admission.pauseRuntime(actor.lifecycle == api.HostStateRunning && actor.network != nil && actor.vm.DesiredRunning)
 }
 
 func (actor *host) checkGuestClock(ctx context.Context) {
@@ -96,8 +106,7 @@ func (actor *host) checkGuestClock(ctx context.Context) {
 
 	if err != nil {
 		actor.power.revision++
-		actor.power.blocked = true
-		actor.admission.pause(true)
+		actor.pauseForClockLocked()
 		actor.power.nextCheck = time.Now().Add(time.Second)
 		actor.idleEventLocked(continuityInput(idle.ContinuityGap, time.Now()))
 		actor.logger.WarnContext(ctx, "guest clock unavailable; new admissions paused")
@@ -106,5 +115,5 @@ func (actor *host) checkGuestClock(ctx context.Context) {
 	}
 
 	actor.power.blocked = false
-	actor.admission.pause(false)
+	actor.admission.resume()
 }

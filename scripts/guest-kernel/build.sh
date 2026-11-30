@@ -19,14 +19,16 @@ esac
 
 [[ $# == 1 ]]
 host=$(uname -m)
-if [[ $host != x86_64 && ! ($host == aarch64 && ${KERNEL_NATIVE_PREVIEW:-0} == 1) ]]; then
-	echo "K6 requires an amd64 builder (arm64 is preview-only)" >&2
-	exit 1
-fi
 case "$host/$arch" in
+aarch64/arm64 | x86_64/amd64) ;;
 aarch64/amd64) export CROSS_COMPILE=x86_64-linux-gnu- ;;
 x86_64/arm64) export CROSS_COMPILE=aarch64-linux-gnu- ;;
+*) exit 1 ;;
 esac
+if [[ -n ${CROSS_COMPILE:-} && ${KERNEL_NATIVE_PREVIEW:-0} != 1 ]]; then
+	echo 'Cross compilation is for previews only. Releases require the native target builder.' >&2
+	exit 1
+fi
 [[ ${KERNEL_BUILDER:?} =~ (^|@)sha256:[0-9a-f]{64}$ && ${KERNEL_EPOCH:?} =~ ^[0-9]+$ ]]
 : "${KERNEL_VERSION:?}" "${KERNEL_REVISION:?}" "${KERNEL_SOURCE_SHA256:?}" "${KERNEL_SEED_COMMIT:?}"
 seed_sha=KERNEL_SEED_SHA256_${arch^^}
