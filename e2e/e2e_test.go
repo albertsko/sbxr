@@ -58,6 +58,7 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 		{name: "stopped_host_wakes", run: testStoppedHostWakes},
 		{name: "stage5_measurements", run: testStage5Measurements},
 		{name: "stage5_dns_refresh", run: testStage5DNSRefresh},
+		{name: "stage5_idle_activity", run: testStage5IdleActivity},
 		{name: "remove_leaves_nothing", run: testRemoveLeavesNothing},
 	}
 	for _, step := range steps {
