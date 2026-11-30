@@ -31,8 +31,10 @@ for target in darwin-arm64 linux-amd64 linux-arm64; do
 		;;
 	linux-*) lib=libkrun.so.1 ;;
 	esac
-	cp "$cache_root/$target/$lib" "$dest/"
-	cp "$image_dir/kernel" "$image_dir/initramfs.cpio" "$image_dir/root.ext4" "$image_dir/manifest.json" "$dest/"
+	install -m 0755 "$cache_root/$target/$lib" "$dest/$lib"
+	for file in kernel initramfs.cpio root.ext4 manifest.json; do
+		install -m 0644 "$image_dir/$file" "$dest/$file"
+	done
 done
 
 printf 'release payloads: %s\n' "$payloads"

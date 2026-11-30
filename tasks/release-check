@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
-#MISE description="Validate .goreleaser.yaml"
+#MISE description="Validate GoReleaser configuration or check a built distribution"
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-exec goreleaser check
+if [[ $# == 0 ]]; then
+	exec goreleaser check
+fi
+[[ $# == 2 ]] || {
+	echo 'usage: release-check [dist version]' >&2
+	exit 2
+}
+exec uv run --no-project packaging/check-archives.py "$1" "$2"
