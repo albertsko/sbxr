@@ -43,7 +43,9 @@ trap 'rm -rf -- "$tmp"' EXIT
 gh release download "$tag" --dir "$tmp"
 (cd -- "$tmp" && sha256sum --check --strict SHA256SUMS)
 for file in "${assets[@]}"; do
-	gh attestation verify "$tmp/$(basename -- "$file")" --repo "$GITHUB_REPOSITORY"
+	gh attestation verify "$tmp/$(basename -- "$file")" --repo "$GITHUB_REPOSITORY" \
+		--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/libkrun.yml" \
+		--source-ref "refs/tags/$tag" --source-digest "$(git rev-parse HEAD)"
 done
 
 printf '\nPaste into the libkrun block of mise.toml:\n'
