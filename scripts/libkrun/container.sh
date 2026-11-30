@@ -45,12 +45,17 @@ ca_bundle="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
 [[ -f "$ca_bundle" ]] || ca_bundle=/etc/ssl/cert.pem
 cp -L "$ca_bundle" "$tmp/sbxr/ca-certificates.crt"
 
-cache="$HOME/.cache/sbxr/apt-index/ubuntu/$LIBKRUN_LINUX_APT_SNAPSHOT/$arch/jammy"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/apt-snapshot/jammy-snapshot.ubuntu.com/$LIBKRUN_LINUX_APT_SNAPSHOT"
 mkdir -p "$cache" "$tmp/sbxr/apt-index"
 cp -R "$cache/." "$tmp/sbxr/apt-index/"
 docker cp "$tmp/sbxr/." "$container:/sbxr"
-docker start --attach "$container" || die "the build failed in the container"
-docker cp "$container:/sbxr/apt-index/." "$cache"
+status=0
+docker start --attach "$container" || status=$?
+mkdir "$tmp/downloaded"
+docker cp "$container:/sbxr/apt-index/." "$tmp/downloaded"
+# Preserve complete indexes even if package downloads or compilation failed later.
+rsync -r --ignore-existing --exclude='.fetch-*' "$tmp/downloaded/" "$cache/"
+[[ "$status" == 0 ]] || die "the build failed in the container"
 
 docker cp "$container:/out/." "$tmp/out"
 for dir in "$tmp"/out/*/; do
