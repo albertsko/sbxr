@@ -17,9 +17,18 @@ block=
 if [ -f /run/sbxr-relay/block-snapshot-pool ]; then block=-block-snapshot-pool; fi
 SSL_CERT_FILE=/run/sbxr-bootstrap/ca.pem /run/sbxr-relay/apt-mirror \
     -snapshot "$UBUNTU_SNAPSHOT" -arch "$(dpkg --print-architecture)" \
-    -cache "${APT_MIRROR_CACHE:-$tmp/cache}" $block &
+    -cache "${APT_MIRROR_CACHE:-$tmp/cache}" -address-file "$tmp/address" $block &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; rm -rf "$tmp"' EXIT
+
+# Keep apt list names stable while concurrent BuildKit steps listen on separate ports.
+for _ in $(seq 1 100); do
+    [ ! -s "$tmp/address" ] || break
+    kill -0 "$pid" || exit 1
+    sleep 0.1
+done
+if [ ! -s "$tmp/address" ]; then echo "apt relay did not publish its address" >&2; exit 1; fi
+proxy="http://$(cat "$tmp/address")"
 
 # apt update queues both the ordinary URI and the snapshot URI. Coalesce them to fetch each index once.
 # For install/download, give the shadowed ordinary URI a distinct name so apt selects the snapshot index.
@@ -28,10 +37,12 @@ if [ "$1" = update ]; then host=127.0.0.1; fi
 sed "s|^URIs: .*|URIs: http://$host:18765/ubuntu/$UBUNTU_SNAPSHOT/\nSnapshot: yes|" \
     /etc/apt/sources.list.d/ubuntu.sources >"$tmp/relay.sources"
 uri='http://127.0.0.1:18765/ubuntu/@SNAPSHOTID@/'
-apt-get -o Dir::Etc::sourcelist="$tmp/relay.sources" -o Dir::Etc::sourceparts=- \
+# A builder's no_proxy often includes loopback and overrides even apt's host-specific proxy.
+no_proxy='' NO_PROXY='' apt-get -o Dir::Etc::sourcelist="$tmp/relay.sources" -o Dir::Etc::sourceparts=- \
     -o Acquire::Snapshots::URI::Host::"$host"="$uri" \
     -o Acquire::Snapshots::URI::Override::Origin::Ubuntu="$uri" \
-    -o Acquire::http::Proxy::127.0.0.1=DIRECT -o Acquire::http::Timeout=600 \
+    -o Acquire::http::Proxy::127.0.0.1="$proxy" -o Acquire::http::Proxy::localhost="$proxy" \
+    -o Acquire::http::Timeout=600 \
     -o Acquire::Retries=8 -o APT::Update::Error-Mode=any \
     -o APT::Get::Always-Include-Phased-Updates=true --snapshot "$UBUNTU_SNAPSHOT" "$@"
 SH
