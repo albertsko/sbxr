@@ -65,7 +65,11 @@ def evidence(run):
             or receipt["host_condition"] != "quiet" or data["measurement_error"]
             or not kernel["archive"] or states != ["newly-created-host", "persistent", "persistent"]):
         raise ValueError(f"{run}: incomplete or non-quiet acceptance evidence")
-    controls = [kernel["host"], (run / "hardware.txt").read_text(), data["guest"], data["platform"],
+    hardware = (run / "hardware.txt").read_text().splitlines()
+    # Linux lscpu includes live frequency and utilization. Keep the raw file, not those counters as identity.
+    if data["platform"].startswith("linux/"):
+        hardware = [line for line in hardware if "MHz" not in line and "scaling" not in line]
+    controls = [kernel["host"], hardware, data["guest"], data["platform"],
                 manifest["ubuntu_image"], manifest["ubuntu_snapshot"], receipt["harness_blob"],
                 [line for line in (run / "packages.tsv").read_text().splitlines()
                  if not line.startswith(("linux-image-", "linux-modules-"))],
