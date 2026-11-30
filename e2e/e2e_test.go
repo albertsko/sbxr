@@ -48,6 +48,7 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 		run  func(*testing.T)
 	}{
 		{name: "initialize", run: testInitialize},
+		{name: "shell_resize", run: testShellResize},
 		{name: "golden_path", run: testGoldenPath},
 		{name: "container_trust_rotation", run: testContainerTrustRotation},
 		{name: "credentials", run: testCredentials},
