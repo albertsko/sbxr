@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -29,7 +30,7 @@ func testMirror(t *testing.T) *mirror {
 
 	t.Cleanup(func() { _ = root.Close() })
 
-	return &mirror{snapshot: "20261115T000000Z", arch: "amd64", cache: root, client: newClient()}
+	return &mirror{logger: slog.New(slog.NewTextHandler(t.Output(), nil)), snapshot: "20261115T000000Z", arch: "amd64", cache: root, client: newClient()}
 }
 
 func TestInvalidPaths(t *testing.T) {
