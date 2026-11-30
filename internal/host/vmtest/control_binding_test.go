@@ -26,13 +26,17 @@ func TestHostControlBinding(t *testing.T) { //nolint:paralleltest // One VM owns
 	}
 
 	capabilities, err := vm.client.BindControlCapabilities(t.Context(), info.BootID, token)
-	if err != nil || !capabilities.DockerInputFrames {
-		t.Fatalf("guest Docker input frames = %t, bind error = %v", capabilities.DockerInputFrames, err)
+	if err != nil {
+		t.Fatal("guest rejected capability binding")
+	}
+
+	if !capabilities.DockerInputFrames {
+		t.Fatal("guest did not advertise Docker input frames")
 	}
 
 	for range 2 {
 		if err := vm.client.BindControl(t.Context(), info.BootID, token); err != nil {
-			t.Fatal(err)
+			t.Fatal("guest rejected repeated binding")
 		}
 	}
 
@@ -45,13 +49,17 @@ func TestHostControlBinding(t *testing.T) { //nolint:paralleltest // One VM owns
 	}
 
 	sample, err := vm.client.ClockSample(t.Context(), info.BootID, token)
-	if err != nil || sample.Before(time.Unix(0, 0)) {
-		t.Fatalf("authenticated guest clock sample = %s, %v", sample, err)
+	if err != nil {
+		t.Fatal("guest rejected authenticated clock sample")
+	}
+
+	if sample.Before(time.Unix(0, 0)) {
+		t.Fatal("guest clock sample predates the Unix epoch")
 	}
 
 	t.Log(requireGuestCommand(t, vm, `timeout 20 /usr/libexec/sbxr/vm-probe check-local-binding`))
 
 	if err := vm.client.BindControl(t.Context(), info.BootID, token); err != nil {
-		t.Fatal(err)
+		t.Fatal("guest rejected binding after local probe")
 	}
 }
