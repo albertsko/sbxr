@@ -318,7 +318,7 @@ func testInitialize(t *testing.T) {
 
 	e2eSuite.initialized = true
 
-	if err := e2eSuite.applySystemdUnitWrapper(t.Context()); err != nil {
+	if err := e2eSuite.configureFixtureUnit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
