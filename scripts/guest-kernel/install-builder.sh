@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+umask 022
+export DEBIAN_FRONTEND=noninteractive LANG=C LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=0
+export PYTHONHASHSEED=0 PERL_HASH_SEED=0 PERL_PERTURB_KEYS=0
 snapshot=20261128T000000Z
 arch=$(dpkg --print-architecture)
 address=$(mktemp)
@@ -40,6 +42,16 @@ apt_snapshot install -y --no-install-recommends \
 	libelf-dev=0.194-4 libssl-dev=3.5.5-1ubuntu3.7 lld=1:21.1.6-71 lld-21=1:21.1.8-6ubuntu1 \
 	llvm=1:21.1.6-71 llvm-21=1:21.1.8-6ubuntu1 make=4.4.1-3 pkg-config=2.5.1-4 \
 	python3=3.14.3-0ubuntu2 xz-utils=5.8.3-1ubuntu0.1 zstd=1.5.7+dfsg-3
-dpkg-query -W -f='${binary:Package}=${Version}\n' >/usr/local/share/kernel-builder-packages
-rm -rf /var/lib/apt/lists/*
-rm /tmp/kernel-relay.sources
+dpkg-query -W -f='${binary:Package}=${Version}\n' | sort >/usr/local/share/kernel-builder-packages
+install -d -m 1777 /build
+
+# Package scripts record transaction times, inode numbers and temporary file names.
+rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*-old /var/lib/dpkg/*-old \
+	/var/cache/ldconfig/aux-cache /var/lib/apt/periodic/* /var/lib/systemd/random-seed
+find /var/log -type f -delete
+find /usr -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+ldconfig -i -X
+rm -f /var/cache/ldconfig/aux-cache
+rm -f /var/lib/dbus/machine-id
+: >/etc/machine-id
+rm -rf /tmp/* /var/tmp/*
