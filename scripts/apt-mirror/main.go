@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/albertsko/sbxr/internal/logging"
 )
 
 const address = "127.0.0.1:18765"
@@ -27,6 +29,7 @@ var (
 )
 
 type mirror struct {
+	logger    *slog.Logger
 	snapshot  string
 	arch      string
 	cache     *os.Root
@@ -35,12 +38,21 @@ type mirror struct {
 }
 
 func main() {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if err := run(context.Background(), logger); err != nil {
+		logger.Error("apt mirror failed", logging.Err(err))
+		os.Exit(1) //nolint:forbidigo // The command entry point owns the exit status.
+	}
+}
+
+func run(ctx context.Context, logger *slog.Logger) error {
 	var (
 		m           mirror
 		cache       string
 		addressFile string
 	)
 
+	m.logger = logger
 	flag.StringVar(&m.snapshot, "snapshot", "", "Ubuntu snapshot timestamp")
 	flag.StringVar(&m.arch, "arch", "", "arm64 or amd64")
 	flag.StringVar(&cache, "cache", "", "directory for this snapshot's dists tree")
@@ -51,30 +63,33 @@ func main() {
 	_, err := time.Parse("20060102T150405Z", m.snapshot)
 	if err != nil || (m.arch != "arm64" && m.arch != "amd64") || cache == "" || flag.NArg() != 0 {
 		flag.Usage()
-		log.Fatal("invalid apt-mirror arguments")
+		return errors.New("invalid apt-mirror arguments")
 	}
 
 	if err := os.MkdirAll(cache, 0o700); err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("create cache directory: %w", err)
 	}
 
 	m.cache, err = os.OpenRoot(cache)
 	if err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("open cache directory: %w", err)
 	}
+
+	defer func() { _ = m.cache.Close() }()
 
 	m.client = newClient()
 
-	listener, err := listen(context.Background(), addressFile)
+	listener, err := listen(ctx, addressFile)
 	if err != nil {
-		log.Fatal(err)
+		return fmt.Errorf("listen for apt requests: %w", err)
 	}
 
 	srv := &http.Server{ //nolint:exhaustruct_v5 // Use defaults for optional server hooks.
 		Handler: &m, ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: time.Minute, WriteTimeout: 10 * time.Minute,
 	}
-	log.Fatal(srv.Serve(listener))
+
+	return fmt.Errorf("serve apt requests: %w", srv.Serve(listener))
 }
 
 func listen(ctx context.Context, addressFile string) (net.Listener, error) {
@@ -180,7 +195,7 @@ func (m *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		log.Printf("fetch %q: %q", rel, err.Error()) //nolint:gosec // Both strings are quoted to escape control characters.
+		m.logger.ErrorContext(r.Context(), "mirror fetch failed", slog.String(logging.KeyPath, rel), logging.Err(err))
 		http.Error(w, "mirror fetch failed", http.StatusBadGateway)
 
 		return

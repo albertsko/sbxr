@@ -3,11 +3,15 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"net"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/host/audit"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/local/idle"
+	"github.com/albertsko/sbxr/internal/local/unixpeer"
 	"github.com/albertsko/sbxr/internal/proto/api"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
@@ -63,21 +67,50 @@ func (actor *host) shellAdmissionLocked(authority uint64, tracker *idle.Tracker,
 	return shellRuntime{}, false
 }
 
-func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idle.Tracker, peer shellPeer, size guestapi.ShellResize) (*shellSession, error) {
-	waitCtx, stopWaiting := context.WithTimeout(ctx, actor.daemon.stopTimeout+bootToReadyTimeout)
+func watchShellPeer(ctx context.Context, conn *net.UnixConn, cancel context.CancelFunc) func() {
+	watching, stop := context.WithCancel(ctx)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-watching.Done():
+				return
+			case <-ticker.C:
+				if closed, err := unixpeer.ReaderClosed(conn); closed || err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	return func() {
+		stop()
+		<-done
+	}
+}
+
+func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idle.Tracker, peer shellPeer, size guestapi.ShellResize, conn *net.UnixConn) (*shellSession, error) {
+	waitCtx, stopWaiting := context.WithTimeoutCause(ctx, actor.daemon.stopTimeout+bootToReadyTimeout, errWakeTimeout)
 	defer stopWaiting()
 
 	var runtime shellRuntime
 
 	for {
 		if err := actor.wake(waitCtx, audit.Demand, authority); err != nil {
-			return nil, err
+			return nil, shellAdmissionError(waitCtx, err)
 		}
 
 		actor.mu.Lock()
 		if err := waitCtx.Err(); err != nil {
 			actor.mu.Unlock()
-			return nil, fmt.Errorf("wait for shell readiness: %w", err)
+			return nil, shellAdmissionError(waitCtx, err)
 		}
 
 		var ready bool
@@ -94,6 +127,12 @@ func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idl
 		}
 	}
 
+	// The barrier can open between peer probes. Recheck before sending the guest hello.
+	if closed, err := unixpeer.ReaderClosed(conn); closed || err != nil {
+		actor.mu.Unlock()
+		return nil, context.Canceled
+	}
+
 	lifetime, cancel := context.WithCancel(ctx)
 	stopHandshake := context.AfterFunc(waitCtx, cancel)
 	shell, err := guestclient.New(actor.agentSocket()).OpenShell(lifetime, size)
@@ -107,7 +146,7 @@ func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idl
 
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("open guest shell: %w", err)
+		return nil, shellAdmissionError(waitCtx, fmt.Errorf("open guest shell: %w", err))
 	}
 
 	session := &shellSession{
@@ -129,6 +168,18 @@ func (session *shellSession) close() {
 	daemon.mu.Unlock()
 
 	_ = session.shell.Close()
+}
+
+func shellAdmissionError(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), errWakeTimeout) {
+		return errWakeTimeout
+	}
+
+	if ctx.Err() != nil {
+		return fmt.Errorf("wait for shell readiness: %w", ctx.Err())
+	}
+
+	return err
 }
 
 func (daemon *Daemon) resizeShell(ctx context.Context, peer shellPeer, params api.HostShellResizeRequest) error {

@@ -95,7 +95,7 @@ func StartSuite(ctx context.Context, hostIP string) (*Network, error) {
 			return nil, fmt.Errorf("open HTTPS fixture lease: %w", err)
 		}
 
-		if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
+		if err := reserveHTTPS(ctx, file); err != nil {
 			_ = file.Close()
 
 			return nil, fmt.Errorf("reserve HTTPS fixture: %w", err)
@@ -119,6 +119,32 @@ func StartSuite(ctx context.Context, hostIP string) (*Network, error) {
 	network.httpsLease = lease
 
 	return network, nil
+}
+
+// A competing VM suite may hold port 443 through its serial tests.
+func reserveHTTPS(ctx context.Context, file *os.File) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("wait for HTTPS lease: %w", err)
+		}
+
+		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return nil
+		}
+
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			return fmt.Errorf("lock HTTPS lease: %w", err)
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // HTTPSObservation is bounded fixture metadata that never contains a credential value.

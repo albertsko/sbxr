@@ -436,13 +436,22 @@ func (daemon *Daemon) serveShell(
 	}
 	defer release()
 
-	session, err := actor.openShell(ctx, authority, tracker, peer, guestapi.ShellResize{
+	peerCtx, cancelPeer := context.WithCancel(ctx)
+	defer cancelPeer()
+
+	stopWatching := watchShellPeer(peerCtx, conn, cancelPeer)
+
+	session, err := actor.openShell(peerCtx, authority, tracker, peer, guestapi.ShellResize{
 		Rows:    params.Rows,
 		Columns: params.Columns,
-	})
+	}, conn)
+
+	stopWatching()
+
 	if err != nil {
 		return writeShellError(writer, request.ID, err)
 	}
+
 	defer session.close()
 
 	shell := session.shell

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/local/paths"
-	"golang.org/x/sys/unix"
+	"github.com/albertsko/sbxr/internal/local/unixpeer"
 )
 
 const (
@@ -408,34 +408,12 @@ func peerReadClosed(conn net.Conn) (bool, error) {
 		return false, nil
 	}
 
-	rawConn, err := syscallConn.SyscallConn()
+	closed, err := unixpeer.ReaderClosed(syscallConn)
 	if err != nil {
 		return false, fmt.Errorf("inspect Docker API client: %w", err)
 	}
 
-	var sendErr error
-
-	if err := rawConn.Control(func(fd uintptr) {
-		if fd > uintptr(^uint(0)>>1) {
-			sendErr = errors.New("docker API client file descriptor exceeds int range")
-
-			return
-		}
-
-		_, sendErr = unix.SendmsgN(int(fd), nil, nil, nil, unix.MSG_NOSIGNAL)
-	}); err != nil {
-		return false, fmt.Errorf("inspect Docker API client: %w", err)
-	}
-
-	if errors.Is(sendErr, syscall.EPIPE) || errors.Is(sendErr, syscall.ECONNRESET) {
-		return true, nil
-	}
-
-	if sendErr != nil {
-		return false, fmt.Errorf("inspect Docker API client read side: %w", sendErr)
-	}
-
-	return false, nil
+	return closed, nil
 }
 
 func closeWrite(conn net.Conn) error {

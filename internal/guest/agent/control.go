@@ -36,7 +36,7 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 		switch string(request.Method) {
 		case guestapi.MethodDropCleanCache:
 			response = s.dropCleanCache(ctx, conn, request)
-		case guestapi.MethodBindControl:
+		case guestapi.MethodBindControl, guestapi.MethodBindControlCapabilities:
 			response = s.bindControl(conn, request)
 		case guestapi.MethodClockSample:
 			response = s.clockSample(conn, request)

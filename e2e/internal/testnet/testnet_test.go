@@ -7,6 +7,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -221,5 +223,34 @@ func TestGeneratedCertificateIdentifiesItsAuthority(t *testing.T) {
 
 	if !bytes.Equal(serverCertificate.AuthorityKeyId, caCertificate.SubjectKeyId) {
 		t.Fatal("server authority key identifier does not match the test CA")
+	}
+}
+
+func TestContendedHTTPSLeaseHonorsDeadline(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "https.lock")
+
+	owner, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+
+	if err := reserveHTTPS(t.Context(), owner); err != nil {
+		t.Fatal(err)
+	}
+
+	waiter, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer waiter.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	if err := reserveHTTPS(ctx, waiter); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("contended lease: got %v, want deadline exceeded", err)
 	}
 }

@@ -110,7 +110,8 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 		return err
 	}
 
-	if err := client.BindControl(ctx, bootID, binding.Token); err != nil {
+	capabilities, err := client.BindControlCapabilities(ctx, bootID, binding.Token)
+	if err != nil {
 		return fmt.Errorf("bind boot control: %w", err)
 	}
 
@@ -155,6 +156,7 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 	}
 
 	actor.control = binding
+	actor.dockerInputFrames = capabilities.DockerInputFrames
 	actor.readiness = stamp
 	actor.power.blocked = false
 	actor.power.nextCheck = time.Now().Add(10 * time.Second)

@@ -62,6 +62,7 @@ type host struct {
 	trustMu               sync.Mutex
 	admission             admission
 	control               bootControl
+	dockerInputFrames     bool
 	readiness             readinessStamp
 	power                 hostPower
 	idleState             idle.LifecycleState
@@ -148,7 +149,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		ctx:       hostCtx,
 		cancel:    cancel,
 		trustMu:   sync.Mutex{},
-		admission: admission{}, control: bootControl{}, readiness: readinessStamp{}, idleState: idle.LifecycleState{}, idleStopStarted: time.Time{}, idleCommitting: false,
+		admission: admission{}, control: bootControl{}, readiness: readinessStamp{}, dockerInputFrames: false, idleState: idle.LifecycleState{}, idleStopStarted: time.Time{}, idleCommitting: false,
 		reconcileAfter: time.Time{}, unknownSpawn: false, wakes: idle.WakeGroup{}, ready: atomic.Bool{}, adminEpoch: atomic.Uint64{}, transition: atomic.Uint64{}, power: hostPower{},
 		mu:           sync.Mutex{},
 		lifecycle:    api.HostStateStopped,
@@ -1439,22 +1440,26 @@ func (actor *host) checkProcesses() {
 func (actor *host) reserveDocker() (dockerapi.Dial, func()) {
 	authority := actor.adminEpoch.Load()
 
-	release := actor.admission.acquireDemand("docker_connections")
+	tracker, release := actor.admission.reserveDemand("docker_connections")
 	if release == nil {
 		return nil, nil
 	}
 
-	return func(ctx context.Context) (net.Conn, error) { return actor.dialDocker(ctx, authority) }, release
+	return func(ctx context.Context) (net.Conn, error) { return actor.dialDocker(ctx, authority, tracker) }, release
 }
 
-func (actor *host) dialDocker(ctx context.Context, authority uint64) (net.Conn, error) {
+func (actor *host) dialDocker(ctx context.Context, authority uint64, tracker *idle.Tracker) (net.Conn, error) {
+	if actor.admission.tracker() != tracker {
+		return nil, errWakeFailed
+	}
+
 	if err := actor.wake(ctx, audit.Demand, authority); err != nil {
 		return nil, err
 	}
 
 	actor.mu.Lock()
 	stamp := actor.readiness
-	valid := actor.adminEpoch.Load() == authority && actor.readyForReleaseLocked(stamp)
+	valid := actor.adminEpoch.Load() == authority && actor.admission.tracker() == tracker && actor.readyForReleaseLocked(stamp)
 	actor.mu.Unlock()
 
 	if !valid {
@@ -1468,7 +1473,8 @@ func (actor *host) dialDocker(ctx context.Context, authority uint64) (net.Conn, 
 
 	// A stop or continuity event may have invalidated the shared wake result during the dial.
 	actor.mu.Lock()
-	valid = actor.adminEpoch.Load() == authority && actor.readyForReleaseLocked(stamp)
+	valid = actor.adminEpoch.Load() == authority && actor.admission.tracker() == tracker && actor.readyForReleaseLocked(stamp)
+	framed := actor.dockerInputFrames
 	actor.mu.Unlock()
 
 	if !valid || ctx.Err() != nil {
@@ -1476,7 +1482,11 @@ func (actor *host) dialDocker(ctx context.Context, authority uint64) (net.Conn, 
 		return nil, errWakeFailed
 	}
 
-	return dockerapi.GuestStream(conn), nil
+	if framed {
+		return dockerapi.GuestStream(conn), nil
+	}
+
+	return conn, nil
 }
 
 // The libkrun Unix acceptor has a backlog of five. A shared wake releases up to 128 clients at once.
