@@ -420,7 +420,10 @@ func (s *suite) configureFixtureUnit(ctx context.Context) error {
 }
 
 func (s *suite) configureFixtureLaunchd(ctx context.Context) error {
-	const label = "dev.sbxr.daemon"
+	label := os.Getenv("SBXR_E2E_LABEL")
+	if label == "" {
+		return errors.New("missing private launchd fixture label")
+	}
 
 	domain := "gui/" + strconv.Itoa(os.Getuid())
 	path := filepath.Join(environmentValue(s.env, "HOME"), "Library", "LaunchAgents", label+".plist")
@@ -626,10 +629,7 @@ func (s *suite) startRegistry() error {
 }
 
 func (s *suite) startTestNetwork() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	network, err := testnet.Start(ctx, s.hostIP)
+	network, err := testnet.StartSuite(context.Background(), s.hostIP)
 	if err != nil {
 		return fmt.Errorf("start test network: %w", err)
 	}

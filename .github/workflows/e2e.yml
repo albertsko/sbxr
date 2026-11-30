@@ -9,12 +9,53 @@ concurrency:
   group: e2e-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  prepare:
+    name: Prepare image and verify shard coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      BUILDKIT_PROGRESS: plain
+    outputs:
+      image: ${{ steps.image.outputs.key }}
+      groups: ${{ steps.coverage.outputs.groups }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          minimum_release_age: 7d
+      - name: Require every package exactly once (no test-name filters)
+        id: coverage
+        run: |
+          groups='["suite","helpers"]'
+          go -C e2e list ./... > all
+          for group in $(jq -r '.[]' <<<"$groups"); do
+            SBXR_E2E_GROUP="$group" tasks/test-e2e --list-packages >> shards
+          done
+          diff <(sort all) <(sort shards)
+          printf 'groups=%s\n' "$groups" >>"$GITHUB_OUTPUT"
+      - id: image
+        run: |
+          dir="$(mise run image:build --arch amd64 --print-dir)"
+          printf 'key=%s\n' "$(basename "$(dirname "$dir")")" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/sbxr/deps/image
+          key: image-linux-amd64-${{ steps.image.outputs.key }}
+      - run: mise run image:build --arch amd64
   e2e:
-    name: linux-amd64 KVM
+    name: linux-amd64 KVM (${{ matrix.group }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.prepare.outputs.groups) }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
       BUILDKIT_PROGRESS: plain
+      SBXR_E2E_GROUP: ${{ matrix.group }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,15 +88,11 @@ jobs:
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
         with:
           minimum_release_age: 7d
-      - name: Compute image content key
-        id: image
-        run: |
-          dir="$(mise run image:build --arch amd64 --print-dir)"
-          printf 'key=%s\n' "$(basename "$(dirname "$dir")")" >>"$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/deps/image
-          key: e2e-image-linux-amd64-${{ steps.image.outputs.key }}
+          key: image-linux-amd64-${{ needs.prepare.outputs.image }}
+          fail-on-cache-miss: true
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/e2e/images
@@ -73,6 +110,6 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-linux-amd64-${{ github.sha }}
+          name: e2e-linux-amd64-${{ matrix.group }}-${{ github.sha }}
           path: artifacts/e2e/
           if-no-files-found: error

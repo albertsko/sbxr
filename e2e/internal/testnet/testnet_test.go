@@ -18,15 +18,12 @@ import (
 func TestNetworkStartsAndEveryServiceAnswers(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-
-	hostIP, err := PhysicalHostIP(ctx)
+	hostIP, err := PhysicalHostIP(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	network, err := Start(ctx, hostIP)
+	network, err := StartSuite(t.Context(), hostIP)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +49,9 @@ func TestNetworkStartsAndEveryServiceAnswers(t *testing.T) {
 			t.Errorf("%s address is empty", name)
 		}
 	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 
 	network.ClearHTTPSRequests()
 

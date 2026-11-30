@@ -16,7 +16,13 @@ import (
 	"time"
 )
 
-const offSample = "off"
+const (
+	offSample    = "off"
+	kernelStream = "kernel-stream"
+	reclaimProbe = "reclaim"
+	traceProbe   = "trace"
+	order8Probe  = "order-8"
+)
 
 type memoryPair struct {
 	DataState           string    `json:"data_state"`
@@ -41,7 +47,7 @@ func testStage5Measurements(t *testing.T) {
 		return
 	}
 
-	if recipe == "reclaim" || recipe == "trace" || recipe == "drop-cache" || recipe == "order-8" {
+	if recipe == reclaimProbe || recipe == kernelStream || needsReclaimCounters(recipe) {
 		runReclaimProbe(t, recipe)
 		return
 	}
@@ -206,6 +212,20 @@ func testStage5Measurements(t *testing.T) {
 	}
 }
 
+func needsReclaimCounters(recipe string) bool {
+	return recipe == traceProbe || recipe == "drop-cache" || recipe == order8Probe
+}
+
+func TestMeasurementCounterRecipes(t *testing.T) {
+	t.Parallel()
+
+	for recipe, want := range map[string]bool{traceProbe: true, "drop-cache": true, order8Probe: true, kernelStream: false, reclaimProbe: false, "": false} {
+		if got := needsReclaimCounters(recipe); got != want {
+			t.Errorf("needsReclaimCounters(%q) = %t, want %t", recipe, got, want)
+		}
+	}
+}
+
 func runReclaimProbe(t *testing.T, recipe string) {
 	t.Helper()
 
@@ -214,10 +234,12 @@ func runReclaimProbe(t *testing.T, recipe string) {
 
 	var ledger *os.File
 
-	if recipe != "reclaim" {
+	if recipe != reclaimProbe {
 		e2eSuite.cli(t, "host", "stop", host, "--json")
 		ledger = armSpawnRecord(t, host)
+	}
 
+	if needsReclaimCounters(recipe) {
 		tracePath = filepath.Join(environmentValue(e2eSuite.env, "XDG_STATE_HOME"), "sbxr", "hosts", host, ".stage6-reclaim")
 		if err := os.WriteFile(tracePath, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -228,8 +250,10 @@ func runReclaimProbe(t *testing.T, recipe string) {
 		used, counters := physicalMemoryUsed(t)
 		t.Logf("diagnostic %s %s physical_used_bytes=%d\n%s", label, time.Now().UTC(), used, counters)
 
-		if tracePath != "" && label != offSample {
-			saveReclaimTrace(t, label, tracePath)
+		if ledger != nil && label != offSample {
+			if tracePath != "" {
+				saveReclaimTrace(t, label, tracePath)
+			}
 
 			pid, err := os.ReadFile(ledger.Name())
 			if err != nil {
@@ -243,7 +267,7 @@ func runReclaimProbe(t *testing.T, recipe string) {
 
 			t.Logf("diagnostic %s worker_footprint_bytes=%s", label, out)
 
-			if label == "second-idle" || label == "freed+60s" {
+			if label == "second-idle" || label == "freed+60s" || label == "idle" {
 				saveWorkerMemorySummary(t, label, strings.TrimSpace(string(pid)))
 			}
 		}
@@ -278,21 +302,28 @@ func runReclaimProbe(t *testing.T, recipe string) {
 		t.Logf("guest probe: %s", &output)
 	}
 
-	if tracePath != "" {
+	if ledger != nil {
 		sample(offSample)
 	}
 
 	e2eSuite.docker(t, host, "info", "--format", "{{.ServerVersion}}")
 
+	if recipe == kernelStream {
+		waitForMeasurementIdle(t)
+		sample("idle")
+
+		return
+	}
+
 	if tracePath != "" {
 		sample("ready")
 
 		intervention := "true"
-		if recipe != "trace" {
+		if recipe != traceProbe {
 			intervention = "echo 1 >/proc/sys/vm/drop_caches"
 		}
 
-		if recipe == "order-8" {
+		if recipe == order8Probe {
 			guest("echo 8 >/sys/module/page_reporting/parameters/page_reporting_order\ntest \"$(cat /sys/module/page_reporting/parameters/page_reporting_order)\" = 8")
 		}
 		// Match the guest shell and observations in both arms of the comparison.

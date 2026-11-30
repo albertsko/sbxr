@@ -5,10 +5,29 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-artifact_dir="${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/e2e}"
-rm -rf -- "$artifact_dir"
+packages=(./...)
+case "${SBXR_E2E_GROUP:-all}" in
+all) ;;
+suite) packages=(.) ;;
+helpers) packages=(./cmd/... ./internal/...) ;;
+*)
+	printf 'unknown e2e package group: %s\n' "$SBXR_E2E_GROUP" >&2
+	exit 1
+	;;
+esac
+if [[ "${1:-}" == --list-packages ]]; then
+	exec go -C e2e list "${packages[@]}"
+fi
+
+run_id="${SBXR_VM_SLOT:-local}-$$"
+artifact_dir="${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/e2e/$run_id}"
 mkdir -p "$artifact_dir"
 
+# shellcheck disable=SC1091
+source e2e/lock-setup.bash
+if [[ "$(uname -s)" == Darwin && -n "${SBXR_VM_SLOT:-}" ]]; then
+	export SBXR_E2E_HTTPS_LOCK=1
+fi
 timeout 60m mise run build
 test_root="$(mktemp -d "$PWD/bin/sbxr-e2e.XXXXXX")"
 trap 'rm -rf -- "$test_root"' EXIT
@@ -16,19 +35,25 @@ mkdir -p "$test_root/bin"
 # Helper integrity requires real, trusted parent directories. Preserve only the payload file links.
 cp -RP "$PWD/libexec" "$test_root/libexec"
 if [[ -n "${SBXR_MEASURE_DYLIB:-}" ]]; then
-	[[ "$(uname -s)" == Darwin && "${SBXR_MEASURE_RECIPE:-}" =~ ^(trace|drop-cache|order-8)$ ]]
+	[[ "$(uname -s)" == Darwin && "${SBXR_MEASURE_RECIPE:-}" =~ ^(trace|drop-cache|order-8|kernel-stream)$ ]]
 	codesign --verify --strict "$SBXR_MEASURE_DYLIB"
 	rm -- "$test_root/libexec/sbxr/libkrun.1.dylib"
 	install -m 0755 "$SBXR_MEASURE_DYLIB" "$test_root/libexec/sbxr/libkrun.1.dylib"
 	shasum -a 256 "$test_root/libexec/sbxr/libkrun.1.dylib"
 fi
-CGO_ENABLED=0 go build -tags=sbxr_e2e -o "$test_root/bin/sbxr" ./cmd/sbxr
+link_flags=()
+if [[ "$(uname -s)" == Darwin ]]; then
+	export SBXR_E2E_LABEL="dev.sbxr.daemon.e2e-$run_id"
+	link_flags+=("-ldflags=-X github.com/albertsko/sbxr/internal/local/unit.defaultLabel=$SBXR_E2E_LABEL")
+fi
+CGO_ENABLED=0 go build "${link_flags[@]}" -tags=sbxr_e2e -o "$test_root/bin/sbxr" ./cmd/sbxr
 if [[ "$(uname -s)" == Darwin ]]; then
 	codesign --force --sign - --entitlements packaging/entitlements.plist "$test_root/bin/sbxr"
 	codesign --verify --strict "$test_root/bin/sbxr"
 fi
 
 image_cache="$(timeout 20m tasks/test-e2e-images)"
+exec 7>&-
 # The image builder is not a Docker builder in the disposable guest.
 unset BUILDX_BUILDER
 # The main suite and the testnet package both exercise the host's real HTTPS port.
@@ -37,5 +62,5 @@ SBXR_E2E_ARTIFACT_DIR="$artifact_dir" \
 	SBXR_E2E_BINARY="$test_root/bin/sbxr" \
 	SBXR_E2E_IMAGE_CACHE="$image_cache" \
 	CGO_ENABLED=0 \
-	timeout 90m go -C e2e test -p=1 -timeout 85m -count=1 -v "$@" ./... \
+	timeout 90m go -C e2e test -p=1 -timeout 85m -count=1 -v "$@" "${packages[@]}" \
 	2>&1 | tee "$artifact_dir/test.log"
