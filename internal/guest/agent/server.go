@@ -3,9 +3,7 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -13,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,7 +58,7 @@ func DefaultConfig() Config {
 // Server serves control calls and shell streams.
 type Server struct {
 	idleGate     agentGate
-	activitySalt uint64
+	epochs       *observerEpochs
 	units        unitWatcher
 	controlKey   atomic.Pointer[[sha256.Size]byte]
 	clock        clockState
@@ -119,12 +118,9 @@ func New(config Config) *Server {
 		config.TrustWait = defaults.TrustWait
 	}
 
-	var salt [8]byte
-	rand.Read(salt[:])
-
 	return &Server{
 		idleGate:      agentGate{},
-		activitySalt:  binary.BigEndian.Uint64(salt[:]) &^ 1,
+		epochs:        newObserverEpochs(filepath.Dir(config.TrustSocket)),
 		units:         unitWatcher{},
 		controlKey:    atomic.Pointer[[sha256.Size]byte]{},
 		clock:         clockState{},
@@ -148,6 +144,10 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	defer s.dockerClient.CloseIdleConnections()
 
 	if listener.Addr().Network() == "vsock" {
+		if _, err := s.epochs.allocate(observerSources{}); err != nil {
+			// Clock and shell service do not require a usable idle proof.
+			s.logger.WarnContext(ctx, "guest observer startup epoch unavailable", logKeyError, err)
+		}
 		watchCtx, cancel := context.WithCancel(ctx)
 
 		var watchers sync.WaitGroup

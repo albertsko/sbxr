@@ -24,6 +24,13 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
+	// Serialize collection, not just publication: a slower earlier proxy
+	// response must not turn a retired source tuple into a newer epoch.
+	if err := s.epochs.begin(ctx); err != nil {
+		return errorResponse(request.ID, errorInternal, "guest observer busy")
+	}
+	defer s.epochs.end()
+
 	before := s.localActivityMark()
 
 	observation, err := s.proxyObservation(ctx)
@@ -31,7 +38,6 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 		return errorResponse(request.ID, errorInternal, "guest proxy observation unavailable")
 	}
 
-	observation.ObserverEpoch ^= s.activitySalt
 	observation.BootID = boot
 
 	// Executor presence is positive evidence only. An engine-only solve may never start a process.
@@ -58,7 +64,11 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	}
 
 	after := s.localActivityMark()
-	observation.ObserverEpoch ^= after.gaps << 1
+	wireEpoch, err := s.epochs.assign(observerSources{proxy: observation.ObserverEpoch, unitGaps: after.gaps})
+	if err != nil {
+		return errorResponse(request.ID, errorInternal, "guest observer epoch unavailable")
+	}
+	observation.ObserverEpoch = wireEpoch
 	observation.Sequence += after.unitSequence + after.shellSequence
 
 	if before != after {
