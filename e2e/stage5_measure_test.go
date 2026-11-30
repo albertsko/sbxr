@@ -229,6 +229,9 @@ func runReclaimProbe(t *testing.T, recipe string) {
 				t.Fatalf("worker footprint: %v: %s", err, out)
 			}
 			t.Logf("diagnostic %s worker_footprint_bytes=%s", label, out)
+			if label == "second-idle" || label == "freed+60s" {
+				saveWorkerMemorySummary(t, label, strings.TrimSpace(string(pid)))
+			}
 		}
 	}
 	guest := func(script string) {
@@ -300,6 +303,28 @@ func runReclaimProbe(t *testing.T, recipe string) {
 	time.Sleep(50 * time.Second)
 	sample("freed+60s")
 	guest(string(probe))
+}
+
+func saveWorkerMemorySummary(t *testing.T, label, pid string) {
+	t.Helper()
+
+	for _, command := range [][]string{
+		{"/usr/bin/footprint", "--format", "bytes", "--swapped", "--wired", "--pid", pid},
+		{"/usr/bin/vmmap", "-summary", pid},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		out, err := exec.CommandContext(ctx, command[0], command[1:]...).CombinedOutput() //nolint:gosec // Both tools are fixed OS paths.
+		cancel()
+
+		file := filepath.Join(e2eSuite.artifactDir, filepath.Base(command[0])+"-"+label+".txt")
+		if writeErr := os.WriteFile(file, out, 0o600); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+
+		if err != nil {
+			t.Logf("worker memory summary unavailable: %s: %v", command[0], err)
+		}
+	}
 }
 
 func saveReclaimTrace(t *testing.T, label, path string) {
