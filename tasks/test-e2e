@@ -5,8 +5,9 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-artifact_dir="${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/e2e}"
-rm -rf -- "$artifact_dir"
+
+run_id="${SBXR_VM_SLOT:-local}-$$"
+artifact_dir="${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/e2e/$run_id}"
 mkdir -p "$artifact_dir"
 
 timeout 60m mise run build
@@ -22,7 +23,12 @@ if [[ -n "${SBXR_MEASURE_DYLIB:-}" ]]; then
 	install -m 0755 "$SBXR_MEASURE_DYLIB" "$test_root/libexec/sbxr/libkrun.1.dylib"
 	shasum -a 256 "$test_root/libexec/sbxr/libkrun.1.dylib"
 fi
-CGO_ENABLED=0 go build -tags=sbxr_e2e -o "$test_root/bin/sbxr" ./cmd/sbxr
+link_flags=()
+if [[ "$(uname -s)" == Darwin ]]; then
+	export SBXR_E2E_LABEL="dev.sbxr.daemon.e2e-$run_id"
+	link_flags+=("-ldflags=-X github.com/albertsko/sbxr/internal/local/unit.defaultLabel=$SBXR_E2E_LABEL")
+fi
+CGO_ENABLED=0 go build "${link_flags[@]}" -tags=sbxr_e2e -o "$test_root/bin/sbxr" ./cmd/sbxr
 if [[ "$(uname -s)" == Darwin ]]; then
 	codesign --force --sign - --entitlements packaging/entitlements.plist "$test_root/bin/sbxr"
 	codesign --verify --strict "$test_root/bin/sbxr"

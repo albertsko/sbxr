@@ -14,10 +14,12 @@ import (
 )
 
 const (
-	defaultLabel       = "dev.sbxr.daemon"
 	defaultSystemdName = "sbxr.service"
 	defaultStopSeconds = 30
 )
+
+// The Darwin e2e task links a private job label into its disposable binary.
+var defaultLabel = "dev.sbxr.daemon"
 
 // Options configures one user unit installation.
 type Options struct {

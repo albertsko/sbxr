@@ -28,10 +28,9 @@ timeout 5m golangci-lint run --allow-serial-runners --build-tags=vm "${vm_packag
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-test-vm.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
-artifact_dir="${SBXR_VM_ARTIFACT_DIR:-$PWD/artifacts/vm}"
+artifact_dir="${SBXR_VM_ARTIFACT_DIR:-$PWD/artifacts/vm/${SBXR_VM_SLOT:-local}-$$}"
 test_timeout="${SBXR_VM_TEST_TIMEOUT:-60m}"
 test_shell_timeout="${SBXR_VM_TEST_SHELL_TIMEOUT:-65m}"
-rm -rf -- "$artifact_dir"
 mkdir -p "$artifact_dir"
 
 timeout 5m mise run deps:libkrun:download --target "$target" >/dev/null
