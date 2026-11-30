@@ -1,6 +1,9 @@
 package api
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // DaemonStatusRequest requests daemon and host VM status.
 type DaemonStatusRequest struct{}
@@ -98,7 +101,29 @@ type HostShellRequest struct {
 }
 
 // HostShellResult acknowledges the switch to a raw shell stream.
-type HostShellResult struct{}
+type HostShellResult struct {
+	Capability string `json:"capability"`
+}
+
+// HostShellResizeRequest changes a live PTY through a separate control connection.
+type HostShellResizeRequest struct {
+	Capability string `json:"capability"`
+	Rows       uint16 `json:"rows"`
+	Columns    uint16 `json:"columns"`
+}
+
+// Validate rejects malformed requests without including the capability in errors.
+func (r HostShellResizeRequest) Validate() error {
+	if r.Capability == "" || len(r.Capability) > 128 {
+		return errors.New("invalid shell capability")
+	}
+
+	if r.Rows == 0 || r.Columns == 0 {
+		return errors.New("terminal dimensions must be nonzero")
+	}
+
+	return nil
+}
 
 // ConfigWriteRequest requests a validated write below the sbxr config directory.
 type ConfigWriteRequest struct {
