@@ -148,21 +148,6 @@ output_dir() {
 	printf '%s/sbxr/deps/image/%s/linux-%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}" "$(input_key "$target_arch")" "$target_arch"
 }
 
-# Each input change adds a cache entry of about 1.4 GiB. Keep the newest entries, and keep any
-# entry used in the last two hours, because a running VM test (at most 80 minutes) may still read it.
-prune_cache() {
-	local root="$1" current="$2" entry
-	local -i kept=0
-	while IFS= read -r entry; do
-		[[ -n "$entry" && "$entry" != "$current" ]] || continue
-		if ((kept < 4)) || [[ -n "$(find "$entry" -maxdepth 0 -mmin -120)" ]]; then
-			kept+=1
-			continue
-		fi
-		rm -rf -- "$entry"
-	done < <(find "$root" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -exec ls -dt {} + 2>/dev/null)
-}
-
 guest_stage=""
 temp_builder=""
 cleanup() {
@@ -352,6 +337,8 @@ for target_arch in "${arches[@]}"; do
 	rm -rf "$work"
 	work=""
 	touch "$parent"
-	prune_cache "$(dirname "$parent")" "$parent"
+	if [[ -z "$out" ]]; then
+		python3 -I scripts/image/prune.py "$parent"
+	fi
 	printf '%s\n' "$dest"
 done

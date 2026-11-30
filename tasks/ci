@@ -11,6 +11,7 @@ tasks/vet
 tasks/lint
 tasks/test
 python3 -I images/kernel/test_stage.py
+python3 -B -m unittest discover -s scripts/image
 python3 -I images/initramfs/test_build.py
 if [[ "$(go env GOOS)" == darwin ]]; then
 	SBXR_SKIP_DARWIN_SIGNING=1 tasks/build
