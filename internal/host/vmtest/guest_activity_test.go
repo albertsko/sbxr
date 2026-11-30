@@ -23,7 +23,10 @@ func TestProxyActivityIPC(t *testing.T) { //nolint:paralleltest // One VM owns t
 	info := waitForGuest(t, vm)
 	defer shutdownVM(t, vm)
 
-	initial := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Connections == 0 })
+	// Docker can answer before the unit observer has established its initial epoch.
+	initial := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool {
+		return a.Complete && a.Counts.Connections == 0
+	})
 	if initial.BootID != info.BootID {
 		t.Fatalf("unexpected guest identity: %+v", initial)
 	}
@@ -33,7 +36,8 @@ func TestProxyActivityIPC(t *testing.T) { //nolint:paralleltest // One VM owns t
 	requireGuestCommand(t, vm, `kill "$(cat /tmp/public-client)"`)
 	ended := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Connections == 0 })
 
-	if initial.ObserverEpoch != ended.ObserverEpoch || initial.Sequence >= busy.Sequence || busy.Sequence >= ended.Sequence {
+	if initial.ObserverEpoch != busy.ObserverEpoch || busy.ObserverEpoch != ended.ObserverEpoch ||
+		initial.Sequence >= busy.Sequence || busy.Sequence >= ended.Sequence {
 		t.Fatalf("unexpected observation sequence: %+v, %+v, %+v", initial, busy, ended)
 	}
 
