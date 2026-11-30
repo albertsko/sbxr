@@ -1,8 +1,9 @@
 package guestapi
 
 const (
-	MethodClockSample = "Clock.Sample"
-	MethodClockAdjust = "Clock.Adjust"
+	MethodDropCleanCache = "DropCleanCache"
+	MethodClockSample    = "Clock.Sample"
+	MethodClockAdjust    = "Clock.Adjust"
 )
 
 // ClockSampleRequest binds the sample to a guest boot, host capability and request nonce.
