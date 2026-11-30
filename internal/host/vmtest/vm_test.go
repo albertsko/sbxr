@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -88,7 +89,9 @@ func TestGuestPoweroffExitsVM(t *testing.T) { //nolint:paralleltest // One VM te
 	assertGuestInfo(t, info)
 
 	result := runGuestCommand(t, vm, "poweroff")
-	if result.err == nil && result.status != 0 {
+	// Shutdown may terminate the shell's poweroff command before the guest finishes exiting.
+	// waitForVMExit below still requires the VMM itself to exit successfully.
+	if result.err == nil && result.status != 0 && result.status != 128+int(syscall.SIGTERM) {
 		t.Fatalf("guest poweroff exited %d; output:\n%s", result.status, result.output)
 	}
 
