@@ -35,7 +35,8 @@ def manifest(candidate):
     archive = f"sbxr_{version}_darwin_arm64.tar.gz"
     url = f"https://github.com/albertsko/sbxr/releases/download/v{version}/{archive}"
     for field, value in (("url", url), ("sha256", archives[archive]), ("version", version)):
-        if [line.strip() for line in formula if line.strip().startswith(field + " ")] != [f'{field} "{value}"']:
+        # Nested Homebrew resources have their own URLs and checksums.
+        if [line for line in formula if line.startswith(f"  {field} ")] != [f'  {field} "{value}"']:
             raise ValueError(f"unexpected formula {field}")
     return record["tag"], {**files, **{name: sha(candidate / name) for name in ("checksums.txt", "record.json")}}
 

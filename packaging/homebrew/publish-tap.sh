@@ -18,7 +18,9 @@ if ! cmp -s candidate/sbxr.rb "$tap/$file"; then
 	if [[ -e "$tap/$file" ]]; then
 		# Only advance a known, unmodified earlier release. Never repair drift or downgrade.
 		old="$(sed -n 's/^  version "\([0-9][0-9A-Za-z.+-]*\)"$/\1/p' "$tap/$file")"
-		[[ -n "$old" ]] && dpkg --compare-versions "$old" lt "$version" || exit 1
+		[[ -n "$old" && "$old" != "$version" ]]
+		# dpkg's tilde sorts prereleases before the corresponding stable version.
+		dpkg --compare-versions "${old/-/\~}" lt "${version/-/\~}"
 		curl --fail --silent --show-error --location \
 			"https://github.com/albertsko/sbxr/releases/download/v$old/sbxr.rb" -o "$tmp/sbxr.rb"
 		cmp "$tmp/sbxr.rb" "$tap/$file"
