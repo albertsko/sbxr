@@ -1,0 +1,11 @@
+Physical footprint:         1.2G
+Physical footprint (peak):  1.2G
+REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced) 
+Malloc Guard Page                 3488K       0K       0K       0K       0K       0K       0K        4         see MALLOC ZONE table below
+Malloc Large (empty)              2384K    2368K    2368K       0K       0K       0K       0K        1         see MALLOC ZONE table below
+Malloc Metadata                    192K     192K     192K       0K       0K       0K       0K        3         see MALLOC ZONE table below
+Malloc Metadata metadata          1216K     336K     336K       0K       0K       0K       0K        2         see MALLOC ZONE table below
+Malloc Nano metadata                32K      32K      32K       0K       0K       0K       0K        1         see MALLOC ZONE table below
+Malloc Small                      16.0M    2288K    2288K       0K       0K       0K       0K        6         see MALLOC ZONE table below
+Malloc Small (empty)              8176K      48K      48K       0K       0K       0K       0K        2         see MALLOC ZONE table below
+Malloc Tiny                       4096K     128K     128K       0K       0K       0K       0K        1         see MALLOC ZONE table below
