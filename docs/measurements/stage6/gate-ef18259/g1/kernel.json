@@ -1,0 +1,16 @@
+{
+  "host": "Alberts-MacBook-Pro.local",
+  "kernel_release": "6.18.65-sbxr.1",
+  "kernel_sha256": "ef37cd1f02750a2497409c9e61e5c067c59504466a428f585f4048bf14acbc3a",
+  "sizes": {
+    "kernel": 16050184,
+    "initramfs.cpio": 2022564,
+    "root.ext4": 1060110336
+  },
+  "pt_load": null,
+  "archive": {
+    "name": "sbxr-kernel-v6.18.65-sbxr.1-linux-arm64.tar.gz",
+    "bytes": 7581366,
+    "sha256": "955a2e59ac392be8cabee4c18ba9a30e90ce2cc4f6cd478c067f3316ac3d2051"
+  }
+}
