@@ -763,6 +763,7 @@ func (actor *host) spawnVM(networkFile *os.File) (state.ProcessIdentity, error) 
 	command.SysProcAttr = childProcessAttributes()
 	command.Stdout = io.Discard
 	command.Stderr = io.Discard
+
 	if trace := reclaimTrace(actor.paths.Dir); trace != nil {
 		command.Stderr = trace
 		defer func() { _ = trace.Close() }()
