@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -96,20 +97,20 @@ func watchShellPeer(ctx context.Context, conn *net.UnixConn, cancel context.Canc
 }
 
 func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idle.Tracker, peer shellPeer, size guestapi.ShellResize, conn *net.UnixConn) (*shellSession, error) {
-	waitCtx, stopWaiting := context.WithTimeout(ctx, actor.daemon.stopTimeout+bootToReadyTimeout)
+	waitCtx, stopWaiting := context.WithTimeoutCause(ctx, actor.daemon.stopTimeout+bootToReadyTimeout, errWakeTimeout)
 	defer stopWaiting()
 
 	var runtime shellRuntime
 
 	for {
 		if err := actor.wake(waitCtx, audit.Demand, authority); err != nil {
-			return nil, err
+			return nil, shellAdmissionError(waitCtx, err)
 		}
 
 		actor.mu.Lock()
 		if err := waitCtx.Err(); err != nil {
 			actor.mu.Unlock()
-			return nil, fmt.Errorf("wait for shell readiness: %w", err)
+			return nil, shellAdmissionError(waitCtx, err)
 		}
 
 		var ready bool
@@ -145,7 +146,7 @@ func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idl
 
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("open guest shell: %w", err)
+		return nil, shellAdmissionError(waitCtx, fmt.Errorf("open guest shell: %w", err))
 	}
 
 	session := &shellSession{
@@ -167,6 +168,18 @@ func (session *shellSession) close() {
 	daemon.mu.Unlock()
 
 	_ = session.shell.Close()
+}
+
+func shellAdmissionError(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), errWakeTimeout) {
+		return errWakeTimeout
+	}
+
+	if ctx.Err() != nil {
+		return fmt.Errorf("wait for shell readiness: %w", ctx.Err())
+	}
+
+	return err
 }
 
 func (daemon *Daemon) resizeShell(ctx context.Context, peer shellPeer, params api.HostShellResizeRequest) error {
