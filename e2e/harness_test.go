@@ -1401,7 +1401,8 @@ func (s *suite) sbxrProcesses(ctx context.Context) ([]processInfo, error) {
 			return nil, fmt.Errorf("parse process line %q: %w", line, parseErr)
 		}
 
-		processes = append(processes, processInfo{pid: pid, command: strings.TrimSpace(strings.TrimPrefix(line, fields[0]))})
+		command := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), fields[0]))
+		processes = append(processes, processInfo{pid: pid, command: command})
 	}
 
 	return processes, nil
