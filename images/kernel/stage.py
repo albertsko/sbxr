@@ -11,6 +11,9 @@ import sys
 import tarfile
 import tempfile
 
+if sys.version_info < (3, 11):
+    raise SystemExit("images/kernel/stage.py needs Python 3.11 or newer (hashlib.file_digest)")
+
 
 MEMBERS = {"kernel", "System.map", "kernel.config", "modules.builtin",
            "modules.builtin.modinfo", "COPYING", "NOTICE"}

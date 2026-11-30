@@ -235,7 +235,7 @@ build_arch() {
 	else
 		curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 "$base_url/$asset" -o "$work/kernel.tar.gz"
 	fi
-	kernel_release="$(uv run --no-project --python '>=3.11' python -I images/kernel/stage.py "$work/kernel.tar.gz" "$work/kernel" "$target_arch")"
+	kernel_release="$(python3 -I images/kernel/stage.py "$work/kernel.tar.gz" "$work/kernel" "$target_arch")"
 
 	mkdir -p "$work/relay/index" "$index"
 	cp -R "$index/." "$work/relay/index/"
