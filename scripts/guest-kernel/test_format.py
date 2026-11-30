@@ -48,3 +48,21 @@ class LoadRanges(unittest.TestCase):
         struct.pack_into("<H", data, 56, 2)
         with self.assertRaisesRegex(ValueError, "overlapping"):
             validate("amd64", data, 512 * MIB, MIB)
+
+    def test_init_text_in_rw_load(self):
+        # Both Ubuntu 7.0.0-44 and vanilla 6.18.65 place startup_64 here.
+        data = elf() + bytearray(224)
+        struct.pack_into("<I", data, 68, 6)
+        struct.pack_into("<Q", data, 40, 192)
+        struct.pack_into("<HHH", data, 58, 64, 3, 1)
+        struct.pack_into("<IIQQQQ", data, 256, 0, 3, 0, 0, 384, 12)
+        data[384:396] = b"\0.init.text\0"
+        struct.pack_into("<IIQQQQ", data, 320, 1, 1, 6, 0xFFFFFFFF81000000, 176, 16)
+        validate("amd64", data, 512 * MIB, MIB)
+        for offset, fmt, value in ((324, "I", 8), (328, "Q", 3), (328, "Q", 7),
+                                    (336, "Q", 0), (344, "Q", 175), (352, "Q", 17),
+                                    (58, "H", 0), (384+1, "B", ord("x"))):
+            bad = bytearray(data)
+            struct.pack_into("<" + fmt, bad, offset, value)
+            with self.subTest(offset=offset, value=value), self.assertRaises(ValueError):
+                validate("amd64", bad, 512 * MIB, MIB)
