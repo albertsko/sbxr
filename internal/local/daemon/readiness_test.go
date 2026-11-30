@@ -39,6 +39,39 @@ func TestLiveRPCWaitsForUnpublishedCARotation(t *testing.T) {
 	}
 }
 
+func TestDockerReservationRejectsRecoveredWorker(t *testing.T) {
+	t.Parallel()
+	actor := newReadinessHost(t)
+	actor.daemon = newUnservedTestDaemon(t)
+
+	dial, release := actor.reserveDocker()
+	if release == nil {
+		t.Fatal("ready worker refused reservation")
+	}
+	defer release()
+
+	// Recovery retires demand and publishes a new boot without changing administrative authority.
+	actor.admission.retire()
+	actor.vm.Generation++
+	actor.vm.GuestBootID = "recovered-worker"
+	actor.control.BootID = actor.vm.GuestBootID
+	actor.readiness, _ = actor.securityStampLocked()
+	actor.ready.Store(true)
+
+	if !actor.readyForReleaseLocked(actor.readiness) {
+		t.Fatal("replacement is not ready")
+	}
+
+	conn, err := dial(t.Context())
+	if conn != nil {
+		_ = conn.Close()
+	}
+
+	if !errors.Is(err, errWakeFailed) {
+		t.Fatalf("delayed reservation reached replacement: %v", err)
+	}
+}
+
 func TestLiveRPCAllowsVerifiedDegradedCA(t *testing.T) {
 	t.Parallel()
 	actor := newReadinessHost(t)
