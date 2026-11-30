@@ -1,0 +1,15 @@
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+  0 7403k    0 42691    0     0   198k      0  0:00:37 --:--:--  0:00:37  198k100 7403k  100 7403k    0     0  31.4M      0 --:--:-- --:--:-- --:--:--  378M
+image: arm64: snapshot indexes
+
+image: arm64: rootfs tar
+
+image: arm64: rootfs OCI layout with rewrite-timestamp
+sha256:cbfc571a796ae42fe5b04018f0cc637a30fc0165f601583954cc1f2b39c1e245
+image: arm64: kernel and initramfs
+
+image: arm64: ext4 root image
+
+/tmp/tmp.5ROdz87Not/build/linux-arm64

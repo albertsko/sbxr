@@ -1,0 +1,61 @@
+[test-vm] $ ~/dev/github.com/albertsko/sbxr-worktrees/stage1/tasks/test-vm
+0 issues.
+[deps:libkrun:download] $ ~/dev/github.com/albertsko/sbxr-worktrees/stage1/tasks/deps/libkrun/download --target darwin-arm64
+libkrun: source: verified cache for the pinned GitHub release
+[guest:build] $ ~/dev/github.com/albertsko/sbxr-worktrees/stage1/tasks/guest/build --arch arm64 --out /var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T//sbxr-test-vm.dvj3H4/guest
+/private/var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T/sbxr-test-vm.dvj3H4/guest/linux-arm64/root
+[test-e2e-images] $ ~/dev/github.com/albertsko/sbxr-worktrees/stage1/tasks/test-e2e-images
+[image:build] $ ~/dev/github.com/albertsko/sbxr-worktrees/stage1/tasks/image/build --arch arm64
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100 7403k  100 7403k    0     0  11.5M      0 --:--:-- --:--:-- --:--:-- 11.5M
+image: arm64: snapshot indexes
+
+image: arm64: rootfs tar
+
+image: arm64: rootfs OCI layout with rewrite-timestamp
+sha256:cc44dec84baf5f9edb3346317100c5b542c222012e3cf3f7ac1ae2ca329f00d1
+image: arm64: kernel and initramfs
+
+image: arm64: ext4 root image
+
+/Users/albertsko/.cache/sbxr/deps/image/cf0d18615d5a669fd235faf25f02baa6/linux-arm64
+[image:build] $ ~/dev/github.com/albertsko/sbxr-worktrees/stage1/tasks/image/build --arch arm64 --print-dir
+/var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T//sbxr-test-vm.dvj3H4/sbxr: replacing existing signature
+=== RUN   TestPrivateBuildAfterShellExit
+    build_history_test.go:90: solve-state=running
+    build_history_test.go:105: solve-state=canceled
+--- PASS: TestPrivateBuildAfterShellExit (7.53s)
+=== RUN   TestHostControlBinding
+    control_binding_test.go:60: ]3008;end=04ff7b96-962d-4768-8620-ffab7c0543cf;exit=success\]3008;start=510814e9-d82b-4569-9833-2b33a42a17de;type=shell;machineid=ddb700a4b797490daeb00faa0d4d610a;user=root;hostname=localhost.localdomain;bootid=3f121c4a-79ed-4a02-8732-c68ddcbf4e1d;pid=920;cwd=/\[?2004h]0;root@localhost: /root@localhost:/# [?2004l
+        ]3008;start=28fcb4fe-546d-4e11-8f4e-a8cd631d643c;type=command;machineid=ddb700a4b797490daeb00faa0d4d610a;user=root;hostname=localhost.localdomain;bootid=3f121c4a-79ed-4a02-8732-c68ddcbf4e1d;pid=920;cwd=/\CID 1: agent denied binding
+        CID 1: agent denied binding
+        CID 1: agent denied binding
+        CID 3: agent denied binding
+        CID 3: agent denied binding
+        CID 3: agent denied binding
+        ]3008;end=28fcb4fe-546d-4e11-8f4e-a8cd631d643c;exit=success\]3008;start=510814e9-d82b-4569-9833-2b33a42a17de;type=shell;machineid=ddb700a4b797490daeb00faa0d4d610a;user=root;hostname=localhost.localdomain;bootid=3f121c4a-79ed-4a02-8732-c68ddcbf4e1d;pid=920;cwd=/\[?2004h]0;root@localhost: /root@localhost:/# [?2004l
+        ]3008;start=4a9fb4fe-2dd4-4395-8edb-6ba2270ec135;type=command;machineid=ddb700a4b797490daeb00faa0d4d610a;user=root;hostname=localhost.localdomain;bootid=3f121c4a-79ed-4a02-8732-c68ddcbf4e1d;pid=920;cwd=/\]3008;end=4a9fb4fe-2dd4-4395-8edb-6ba2270ec135;exit=success\]3008;start=510814e9-d82b-4569-9833-2b33a42a17de;type=shell;machineid=ddb700a4b797490daeb00faa0d4d610a;user=root;hostname=localhost.localdomain;bootid=3f121c4a-79ed-4a02-8732-c68ddcbf4e1d;pid=920;cwd=/\[?2004h]0;root@localhost: /root@localhost:/# [?2004l
+        ]3008;start=11a863fa-d2a4-44b3-944e-464fcc662f4f;type=command;machineid=ddb700a4b797490daeb00faa0d4d610a;user=root;hostname=localhost.localdomain;bootid=3f121c4a-79ed-4a02-8732-c68ddcbf4e1d;pid=920;cwd=/\
+--- PASS: TestHostControlBinding (5.03s)
+PASS
+ok  	github.com/albertsko/sbxr/internal/host/vmtest	12.856s
+testing: warning: no tests to run
+PASS
+ok  	github.com/albertsko/sbxr/internal/host/vmm	0.221s [no tests to run]
+testing: warning: no tests to run
+PASS
+ok  	github.com/albertsko/sbxr/internal/local/dockerapi	0.186s [no tests to run]
+=== RUN   TestKernelLayoutRandomization
+    kaslr_vm_test.go:76: KASLR boots=3 virtual_base_varies=false virtual_distinct=1 physical_base_varies=false physical_distinct=1
+--- PASS: TestKernelLayoutRandomization (8.63s)
+=== RUN   TestKernelAcceptance
+--- PASS: TestKernelAcceptance (7.38s)
+=== RUN   TestVMDockerPublishedPortLifecycle
+--- PASS: TestVMDockerPublishedPortLifecycle (14.73s)
+PASS
+ok  	github.com/albertsko/sbxr/internal/host/guestproxytest	30.955s
+testing: warning: no tests to run
+PASS
+ok  	github.com/albertsko/sbxr/internal/local/daemon	0.269s [no tests to run]

@@ -1,0 +1,157 @@
+[ci] $ ~/dev/github.com/albertsko/sbxr-worktrees/stage1/tasks/ci
+hk ~/dev/github.com/albertsko/sbxr-worktrees/stage1/hk.pkl is valid
+  files - Fetching git status
+  files - Fetching all files in repo
+  files - Fetching all files in repo (877 files)
+✔ files - Fetching all files in repo (877 files)
+❯ go-format
+  go-format – 858 files –  – golangci-lint fmt --diff
+❯ shell-format  [                  ] 0/12
+  shell-format – 5 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore tasks/release/check-upgrade …
+  shell-format – 5 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore scripts/libkrun/container.sh …
+  shell-format – 5 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore scripts/guest-kernel/stage.sh …
+❯ markdown-format
+  shell-format – 5 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore tasks/test-measure …
+  shell-format – 6 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore scripts/guest-kernel/build-builder.sh …
+  shell-format – 6 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore packaging/check-image-repro.sh …
+  shell-format – 6 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore e2e/lock-setup.bash …
+  shell-format – 5 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore tasks/image/build …
+  shell-format – 5 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore tasks/deps/libkrun/download …
+  markdown-format – 41 files – **/*.md – oxfmt --check .github/pull_request_template.md …
+  shell-format – 5 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore tasks/schema/generate …
+  markdown-format – Checking formatting...
+  markdown-format – 41 files – **/*.md – oxfmt --check .github/pull_request_template.md …
+  markdown-format – All matched files use the correct format.
+  markdown-format – Finished in 2ms on 41 files using 12 threads.
+✔ markdown-format
+  shell-format – 5 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore tasks/build …
+❯ shell-format  [=>                ] 1/12
+❯ shell-format  [==>               ] 2/12
+❯ shell-format  [====>             ] 3/12
+❯ shell-format  [=======>          ] 5/12
+  shell-format – 5 files – (**/*.sh **/*.bash **/*.mksh **/*.bats **/*.zsh) OR (types: sh, bash, zsh) – shfmt -d --apply-ignore tasks/measure/diagnose …
+❯ shell-format  [========>         ] 6/12
+❯ shell-format  [==========>       ] 7/12
+❯ shell-format  [=============>    ] 9/12
+❯ shell-format  [==============>   ] 10/12
+❯ shell-format  [================> ] 11/12
+❯ shell-format  [==================] 12/12
+❯ shell-format
+✔ shell-format
+✔ go-format
+  files - Fetching git status
+  files - Fetching all files in repo
+  files - Fetching all files in repo (877 files)
+✔ files - Fetching all files in repo (877 files)
+❯ go-project
+  go-project – 550 files – **/*.go go.mod go.sum .golangci.yml – golangci-lint config verify && golangci-lint run && go mod tidy -diff && go fix -diff ./...
+  go-project – 0 issues.
+✔ go-project
+❯ shellcheck  [                  ] 0/12
+  shellcheck – 5 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck scripts/guest-kernel/stage.sh …
+  shellcheck – 5 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck tasks/measure/diagnose …
+  shellcheck – 5 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck tasks/test-measure …
+  shellcheck – 6 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck scripts/guest-kernel/build-builder.sh …
+  shellcheck – 5 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck tasks/release/check-upgrade …
+  shellcheck – 5 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck tasks/schema/generate …
+  shellcheck – 5 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck tasks/deps/libkrun/download …
+  shellcheck – 6 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck e2e/lock-setup.bash …
+  shellcheck – 5 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck tasks/image/build …
+  shellcheck – 5 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck tasks/build …
+  shellcheck – 5 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck scripts/libkrun/container.sh …
+❯ jactionlint
+  jactionlint – 858 files –  – jactionlint
+❯ shellcheck  [=>                ] 1/12
+❯ shellcheck  [==>               ] 2/12
+  shellcheck – 6 files – (**/*.sh **/*.bash) OR (types: sh, bash) – shellcheck packaging/check-image-repro.sh …
+❯ shellcheck  [====>             ] 3/12
+❯ shellcheck  [=====>            ] 4/12
+❯ shellcheck  [=======>          ] 5/12
+❯ shellcheck  [========>         ] 6/12
+❯ shellcheck  [==========>       ] 7/12
+❯ shellcheck  [===========>      ] 8/12
+❯ shellcheck  [=============>    ] 9/12
+❯ shellcheck  [==============>   ] 10/12
+❯ shellcheck  [================> ] 11/12
+❯ shellcheck  [==================] 12/12
+❯ shellcheck
+✔ shellcheck
+✔ jactionlint
+0 issues.
+0 issues.
+0 issues.
+0 issues.
+0 issues.
+ok  	github.com/albertsko/sbxr/cmd/sbxr	(cached)
+ok  	github.com/albertsko/sbxr/cmd/sbxr-guest	(cached)
+ok  	github.com/albertsko/sbxr/internal/assert	(cached)
+ok  	github.com/albertsko/sbxr/internal/guest/agent	(cached)
+ok  	github.com/albertsko/sbxr/internal/guest/dockerproxy	(cached)
+ok  	github.com/albertsko/sbxr/internal/guest/dockerproxy/trust	(cached)
+ok  	github.com/albertsko/sbxr/internal/guest/hostclient	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/audit	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/ca	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/creds	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/egress/classify	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/egress/intercept	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/egress/policy	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/fdkeeper	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/guestclient	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/hostapi	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/layout	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/network/continuity	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/network/flows	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/network/link	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/network/publish	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/network/resolver	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/network/stack	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/roots	(cached)
+ok  	github.com/albertsko/sbxr/internal/host/vmm	(cached)
+ok  	github.com/albertsko/sbxr/internal/lintcheck	(cached)
+ok  	github.com/albertsko/sbxr/internal/local/cli	(cached)
+ok  	github.com/albertsko/sbxr/internal/local/config	(cached)
+?   	github.com/albertsko/sbxr/internal/local/config/schema/cmd	[no test files]
+ok  	github.com/albertsko/sbxr/internal/local/daemon	(cached)
+ok  	github.com/albertsko/sbxr/internal/local/dockerapi	(cached)
+ok  	github.com/albertsko/sbxr/internal/local/dockerctx	1.327s
+ok  	github.com/albertsko/sbxr/internal/local/idle	(cached)
+ok  	github.com/albertsko/sbxr/internal/local/jsonrpc	(cached)
+ok  	github.com/albertsko/sbxr/internal/local/paths	(cached)
+ok  	github.com/albertsko/sbxr/internal/local/state	(cached)
+ok  	github.com/albertsko/sbxr/internal/local/unit	(cached)
+?   	github.com/albertsko/sbxr/internal/local/unixpeer	[no test files]
+ok  	github.com/albertsko/sbxr/internal/logging	(cached)
+ok  	github.com/albertsko/sbxr/internal/platform/darwin/backupexclude	(cached)
+ok  	github.com/albertsko/sbxr/internal/platform/darwin/dnsconfig	(cached)
+ok  	github.com/albertsko/sbxr/internal/platform/darwin/power	(cached)
+ok  	github.com/albertsko/sbxr/internal/platform/darwin/secretstore	1.239s
+?   	github.com/albertsko/sbxr/internal/platform/darwin/secretstore/cmd/sbxr-keychain-helper	[no test files]
+ok  	github.com/albertsko/sbxr/internal/platform/linux/dnsconfig	(cached)
+ok  	github.com/albertsko/sbxr/internal/platform/linux/power	(cached)
+ok  	github.com/albertsko/sbxr/internal/proto/api	(cached)
+ok  	github.com/albertsko/sbxr/internal/proto/guestapi	(cached)
+ok  	github.com/albertsko/sbxr/scripts/apt-mirror	(cached)
+ok  	github.com/albertsko/sbxr/e2e/internal/measurement	1.233s
+.../var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T/tmpu300l22l/tmpiz2kc6m3/validated/kernel: not an arm64 Image
+/var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T/tmpu300l22l/tmpi_da8ypg/validated/kernel.config:1: invalid config line: invalid
+...
+----------------------------------------------------------------------
+Ran 6 tests in 0.140s
+
+OK
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.005s
+
+OK
+.
+----------------------------------------------------------------------
+Ran 1 test in 0.002s
+
+OK
+initramfs: wrote 5928 bytes to /var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T/tmp0oyjk46w/initramfs.cpio
+initramfs: wrote 5928 bytes to /var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T/tmp0oyjk46w/initramfs.cpio
+VM payloads are not cached; built bin/sbxr without VM payloads. Run: mise run deps
+  • checking                                  path=.goreleaser.yaml
+  • 1 configuration file(s) validated
+  • thanks for using GoReleaser!

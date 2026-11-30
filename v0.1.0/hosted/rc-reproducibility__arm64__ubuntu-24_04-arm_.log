@@ -1,0 +1,724 @@
+﻿2026-11-30T23:03:16.7367993Z Current runner version: '2.338.2'
+2026-11-30T23:03:16.7403384Z ##[group]Runner Image Provisioner
+2026-11-30T23:03:16.7404944Z Hosted Compute Agent
+2026-11-30T23:03:16.7405621Z Version: 20261111.635
+2026-11-30T23:03:16.7406309Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-11-30T23:03:16.7407202Z Build Date: 2026-11-11T01:49:01Z
+2026-11-30T23:03:16.7407960Z Worker ID: {e77fee7c-9959-4700-b368-7bdd9e79538f}
+2026-11-30T23:03:16.7408709Z Region: northcentralus
+2026-11-30T23:03:16.7409444Z Cloud: Azure
+2026-11-30T23:03:16.7410312Z ##[endgroup]
+2026-11-30T23:03:16.7413402Z ##[group]Operating System
+2026-11-30T23:03:16.7414184Z Ubuntu
+2026-11-30T23:03:16.7414730Z 24.04.5
+2026-11-30T23:03:16.7415353Z LTS
+2026-11-30T23:03:16.7415878Z ##[endgroup]
+2026-11-30T23:03:16.7416605Z ##[group]Runner Image
+2026-11-30T23:03:16.7417247Z Image: ubuntu-24.04-arm
+2026-11-30T23:03:16.7417855Z Version: 20261122.193.1
+2026-11-30T23:03:16.7419393Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261122.193/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+2026-11-30T23:03:16.7421656Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261122.193
+2026-11-30T23:03:16.7422688Z ##[endgroup]
+2026-11-30T23:03:16.7424563Z ##[group]GITHUB_TOKEN Permissions
+2026-11-30T23:03:16.7428387Z Contents: read
+2026-11-30T23:03:16.7429094Z Metadata: read
+2026-11-30T23:03:16.7430225Z ##[endgroup]
+2026-11-30T23:03:16.7434479Z Secret source: Actions
+2026-11-30T23:03:16.7435676Z Cache mode: write
+2026-11-30T23:03:16.7436962Z Prepare workflow directory
+2026-11-30T23:03:16.7891067Z Prepare all required actions
+2026-11-30T23:03:16.7947719Z Getting action download info
+2026-11-30T23:03:17.0976084Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-11-30T23:03:17.2151325Z Download action repository 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333' (SHA:9000827ccba6bdab643e8b6fd33ac0654aef8333)
+2026-11-30T23:03:17.4888415Z Download action repository 'jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b' (SHA:b44d12e7d0d8ee7461bb893e1b1993500433185b)
+2026-11-30T23:03:18.0187782Z Download action repository 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' (SHA:cf430e030ddbb5b0abf93d22962f4752f3646cd9)
+2026-11-30T23:03:18.2234497Z Complete job name: reproducibility (arm64, ubuntu-24.04-arm)
+2026-11-30T23:03:18.3441832Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-11-30T23:03:18.3443770Z with:
+2026-11-30T23:03:18.3444607Z   persist-credentials: false
+2026-11-30T23:03:18.3445353Z   repository: albertsko/sbxr
+2026-11-30T23:03:18.3451975Z   token: ***
+2026-11-30T23:03:18.3452805Z   ssh-strict: true
+2026-11-30T23:03:18.3453379Z   ssh-user: git
+2026-11-30T23:03:18.3454477Z   clean: true
+2026-11-30T23:03:18.3455147Z   sparse-checkout-cone-mode: true
+2026-11-30T23:03:18.3455915Z   fetch-depth: 1
+2026-11-30T23:03:18.3456621Z   fetch-tags: false
+2026-11-30T23:03:18.3457321Z   show-progress: true
+2026-11-30T23:03:18.3457898Z   lfs: false
+2026-11-30T23:03:18.3458531Z   submodules: false
+2026-11-30T23:03:18.3459174Z   set-safe-directory: true
+2026-11-30T23:03:18.3460400Z   allow-unsafe-pr-checkout: false
+2026-11-30T23:03:18.3461930Z ##[endgroup]
+2026-11-30T23:03:18.4443526Z Syncing repository: albertsko/sbxr
+2026-11-30T23:03:18.4446256Z ##[group]Getting Git version info
+2026-11-30T23:03:18.4447559Z Working directory is '/home/runner/work/sbxr/sbxr'
+2026-11-30T23:03:18.4449109Z [command]/usr/bin/git version
+2026-11-30T23:03:18.4505397Z git version 2.56.1
+2026-11-30T23:03:18.4525191Z ##[endgroup]
+2026-11-30T23:03:18.4535670Z Temporarily overriding HOME='/home/runner/work/_temp/549a783c-8b84-409e-bf3c-eba6d1f23efc' before making global git config changes
+2026-11-30T23:03:18.4537918Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-30T23:03:18.4541648Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/sbxr/sbxr
+2026-11-30T23:03:18.4580007Z Deleting the contents of '/home/runner/work/sbxr/sbxr'
+2026-11-30T23:03:18.4584300Z ##[group]Determining repository object format
+2026-11-30T23:03:18.4586001Z ##[endgroup]
+2026-11-30T23:03:18.4587247Z ##[group]Initializing the repository
+2026-11-30T23:03:18.4591222Z [command]/usr/bin/git init /home/runner/work/sbxr/sbxr
+2026-11-30T23:03:18.4680333Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-11-30T23:03:18.4691561Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-11-30T23:03:18.4693274Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-11-30T23:03:18.4695449Z hint: call:
+2026-11-30T23:03:18.4696123Z hint:
+2026-11-30T23:03:18.4697018Z hint: 	git config --global init.defaultBranch <name>
+2026-11-30T23:03:18.4697946Z hint:
+2026-11-30T23:03:18.4698722Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-11-30T23:03:18.4703108Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-11-30T23:03:18.4704459Z hint:
+2026-11-30T23:03:18.4705084Z hint: 	git branch -m <name>
+2026-11-30T23:03:18.4706001Z hint:
+2026-11-30T23:03:18.4706915Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-11-30T23:03:18.4708320Z Initialized empty Git repository in /home/runner/work/sbxr/sbxr/.git/
+2026-11-30T23:03:18.4711412Z [command]/usr/bin/git remote add origin https://github.com/albertsko/sbxr
+2026-11-30T23:03:18.4732812Z ##[endgroup]
+2026-11-30T23:03:18.4733919Z ##[group]Disabling automatic garbage collection
+2026-11-30T23:03:18.4736355Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-30T23:03:18.4775470Z ##[endgroup]
+2026-11-30T23:03:18.4777170Z ##[group]Setting up auth
+2026-11-30T23:03:18.4778205Z Removing SSH command configuration
+2026-11-30T23:03:18.4780120Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T23:03:18.4824111Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T23:03:18.5185755Z Removing HTTP extra header
+2026-11-30T23:03:18.5189520Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T23:03:18.5229435Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T23:03:18.5494767Z Removing includeIf entries pointing to credentials config files
+2026-11-30T23:03:18.5498662Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T23:03:18.5537693Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T23:03:18.5793052Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-055985ec-2148-482c-8884-d88981ecec15.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-11-30T23:03:18.5837949Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/sbxr/sbxr/.git.path /home/runner/work/_temp/git-credentials-055985ec-2148-482c-8884-d88981ecec15.config
+2026-11-30T23:03:18.5877108Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/sbxr/sbxr/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-055985ec-2148-482c-8884-d88981ecec15.config
+2026-11-30T23:03:18.5915113Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-055985ec-2148-482c-8884-d88981ecec15.config
+2026-11-30T23:03:18.5951575Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-055985ec-2148-482c-8884-d88981ecec15.config
+2026-11-30T23:03:18.5986538Z ##[endgroup]
+2026-11-30T23:03:18.5988397Z ##[group]Fetching the repository
+2026-11-30T23:03:18.5993389Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +refs/tags/v0.1.0:refs/tags/v0.1.0
+2026-11-30T23:03:19.2663408Z From https://github.com/albertsko/sbxr
+2026-11-30T23:03:19.2665457Z  * [new tag]         v0.1.0     -> v0.1.0
+2026-11-30T23:03:19.2671393Z [command]/usr/bin/git tag --list v0.1.0
+2026-11-30T23:03:19.2712556Z v0.1.0
+2026-11-30T23:03:19.2720825Z [command]/usr/bin/git rev-parse refs/tags/v0.1.0^{commit}
+2026-11-30T23:03:19.2751571Z c1bbe81fe4ed0cf10758733e0c73b6ff5d188b8c
+2026-11-30T23:03:19.2757042Z ##[endgroup]
+2026-11-30T23:03:19.2758327Z ##[group]Determining the checkout info
+2026-11-30T23:03:19.2759649Z ##[endgroup]
+2026-11-30T23:03:19.2760819Z [command]/usr/bin/git sparse-checkout disable
+2026-11-30T23:03:19.2809987Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-11-30T23:03:19.2846522Z ##[group]Checking out the ref
+2026-11-30T23:03:19.2849272Z [command]/usr/bin/git checkout --progress --force refs/tags/v0.1.0
+2026-11-30T23:03:19.3342141Z Note: switching to 'refs/tags/v0.1.0'.
+2026-11-30T23:03:19.3342840Z 
+2026-11-30T23:03:19.3343508Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-11-30T23:03:19.3345051Z changes and commit them, and you can discard any commits you make in this
+2026-11-30T23:03:19.3346608Z state without impacting any branches by switching back to a branch.
+2026-11-30T23:03:19.3347492Z 
+2026-11-30T23:03:19.3348154Z If you want to create a new branch to retain commits you create, you may
+2026-11-30T23:03:19.3349865Z do so (now or later) by using -c with the switch command. Example:
+2026-11-30T23:03:19.3350858Z 
+2026-11-30T23:03:19.3351336Z   git switch -c <new-branch-name>
+2026-11-30T23:03:19.3351992Z 
+2026-11-30T23:03:19.3352425Z Or undo this operation with:
+2026-11-30T23:03:19.3353003Z 
+2026-11-30T23:03:19.3353411Z   git switch -
+2026-11-30T23:03:19.3353896Z 
+2026-11-30T23:03:19.3354654Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-11-30T23:03:19.3355649Z 
+2026-11-30T23:03:19.3356114Z HEAD is now at c1bbe81 merge: Stage 1 (stage1/sbxr)
+2026-11-30T23:03:19.3359009Z ##[endgroup]
+2026-11-30T23:03:19.3401897Z [command]/usr/bin/git log -1 --format=%H
+2026-11-30T23:03:19.3431595Z c1bbe81fe4ed0cf10758733e0c73b6ff5d188b8c
+2026-11-30T23:03:19.3442009Z ##[group]Removing auth
+2026-11-30T23:03:19.3444192Z Removing SSH command configuration
+2026-11-30T23:03:19.3446621Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T23:03:19.3484181Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T23:03:19.3727499Z Removing HTTP extra header
+2026-11-30T23:03:19.3730376Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T23:03:19.3766299Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T23:03:19.4023419Z Removing includeIf entries pointing to credentials config files
+2026-11-30T23:03:19.4027780Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T23:03:19.4058723Z includeif.gitdir:/home/runner/work/sbxr/sbxr/.git.path
+2026-11-30T23:03:19.4060610Z includeif.gitdir:/home/runner/work/sbxr/sbxr/.git/worktrees/*.path
+2026-11-30T23:03:19.4062162Z includeif.gitdir:/github/workspace/.git.path
+2026-11-30T23:03:19.4063573Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-11-30T23:03:19.4068519Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/sbxr/sbxr/.git.path
+2026-11-30T23:03:19.4096616Z /home/runner/work/_temp/git-credentials-055985ec-2148-482c-8884-d88981ecec15.config
+2026-11-30T23:03:19.4109799Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/sbxr/sbxr/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-055985ec\-2148\-482c\-8884\-d88981ecec15\.config
+2026-11-30T23:03:19.4149020Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/sbxr/sbxr/.git/worktrees/*.path
+2026-11-30T23:03:19.4176658Z /home/runner/work/_temp/git-credentials-055985ec-2148-482c-8884-d88981ecec15.config
+2026-11-30T23:03:19.4197569Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/sbxr/sbxr/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-055985ec\-2148\-482c\-8884\-d88981ecec15\.config
+2026-11-30T23:03:19.4230415Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-11-30T23:03:19.4258895Z /github/runner_temp/git-credentials-055985ec-2148-482c-8884-d88981ecec15.config
+2026-11-30T23:03:19.4276007Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-055985ec\-2148\-482c\-8884\-d88981ecec15\.config
+2026-11-30T23:03:19.4328290Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-11-30T23:03:19.4356489Z /github/runner_temp/git-credentials-055985ec-2148-482c-8884-d88981ecec15.config
+2026-11-30T23:03:19.4365284Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-055985ec\-2148\-482c\-8884\-d88981ecec15\.config
+2026-11-30T23:03:19.4405283Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T23:03:19.4645623Z Removing credentials config '/home/runner/work/_temp/git-credentials-055985ec-2148-482c-8884-d88981ecec15.config'
+2026-11-30T23:03:19.4655679Z ##[endgroup]
+2026-11-30T23:03:19.4944299Z ##[group]Run actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+2026-11-30T23:03:19.4945548Z with:
+2026-11-30T23:03:19.4946121Z   name: candidate
+2026-11-30T23:03:19.4946723Z   path: candidate
+2026-11-30T23:03:19.4947367Z   merge-multiple: false
+2026-11-30T23:03:19.4948035Z   repository: albertsko/sbxr
+2026-11-30T23:03:19.4948725Z   run-id: 46528851630
+2026-11-30T23:03:19.4949357Z   skip-decompress: false
+2026-11-30T23:03:19.4950369Z   digest-mismatch: error
+2026-11-30T23:03:19.4951043Z ##[endgroup]
+2026-11-30T23:03:19.6190616Z Downloading single artifact
+2026-11-30T23:03:19.7555500Z Preparing to download the following artifacts:
+2026-11-30T23:03:19.7557211Z - candidate (ID: 15432937538, Size: 749855650, Expected Digest: sha256:f7febc8cef08d5c964bbc055bbf959fe0fc9bae59b31f796b1c41139a74dc29c)
+2026-11-30T23:03:20.0241101Z Redirecting to blob download url: https://productionresultssa17.blob.core.windows.net/actions-results/af8444d6-c374-80a1-a93b-edc788678380/workflow-job-run-6a02556b-6b94-54b1-86cd-df6bbaef2985/artifacts/dda18a0e21ae47c53b4309434cbc02ae8bf764fa83a6defbb719431242722aa7.zip
+2026-11-30T23:03:20.0244401Z Starting download of artifact to: /home/runner/work/sbxr/sbxr/candidate
+2026-11-30T23:03:20.2565662Z (node:3087) [DEP0005] DeprecationWarning: Buffer() is deprecated due to security and usability issues. Please use the Buffer.alloc(), Buffer.allocUnsafe(), or Buffer.from() methods instead.
+2026-11-30T23:03:20.2568057Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-11-30T23:03:52.3680889Z SHA256 digest of downloaded artifact is f7febc8cef08d5c964bbc055bbf959fe0fc9bae59b31f796b1c41139a74dc29c
+2026-11-30T23:03:52.3681552Z Artifact download completed successfully.
+2026-11-30T23:03:52.3681882Z Total of 1 artifact(s) downloaded
+2026-11-30T23:03:52.3689374Z Download artifact has finished successfully
+2026-11-30T23:03:52.3937925Z ##[group]Run jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b
+2026-11-30T23:03:52.3938349Z with:
+2026-11-30T23:03:52.3938552Z   minimum_release_age: 7d
+2026-11-30T23:03:52.3938774Z   install_args: go
+2026-11-30T23:03:52.3939271Z   auto_update: false
+2026-11-30T23:03:52.3939473Z   install: true
+2026-11-30T23:03:52.3939668Z   monorepo: true
+2026-11-30T23:03:52.3940213Z   bootstrap: false
+2026-11-30T23:03:52.3940414Z   cache: true
+2026-11-30T23:03:52.3940598Z   cache_save: true
+2026-11-30T23:03:52.3940822Z   cache_save_post: false
+2026-11-30T23:03:52.3941076Z   cache_restore_retry_budget: 0s
+2026-11-30T23:03:52.3941318Z   cache_save_retry_budget: 0s
+2026-11-30T23:03:52.3941552Z   cache_key_prefix: mise-v1
+2026-11-30T23:03:52.3941780Z   cache_max_age_days: 30
+2026-11-30T23:03:52.3942004Z   experimental: false
+2026-11-30T23:03:52.3942206Z   log_level: info
+2026-11-30T23:03:52.3942398Z   reshim: false
+2026-11-30T23:03:52.3942592Z   add_shims_to_path: true
+2026-11-30T23:03:52.3945299Z   github_token: ***
+2026-11-30T23:03:52.3945521Z   persist_github_token: false
+2026-11-30T23:03:52.3945782Z   fetch_from_github: true
+2026-11-30T23:03:52.3945993Z   env: true
+2026-11-30T23:03:52.3946183Z   export_path: true
+2026-11-30T23:03:52.3946387Z   wings_enabled: false
+2026-11-30T23:03:52.3946623Z ##[endgroup]
+2026-11-30T23:03:52.5523654Z ##[group]Restoring mise cache
+2026-11-30T23:03:52.5573575Z [command]/usr/bin/ldd --version
+2026-11-30T23:03:52.5626075Z ldd (Ubuntu GLIBC 2.39-0ubuntu8.12) 2.39
+2026-11-30T23:03:52.5627170Z Copyright (C) 2024 Free Software Foundation, Inc.
+2026-11-30T23:03:52.5627896Z This is free software; see the source for copying conditions.  There is NO
+2026-11-30T23:03:52.5628423Z warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+2026-11-30T23:03:52.5628852Z Written by Roland McGrath and Ulrich Drepper.
+2026-11-30T23:03:52.6053601Z Hashed mise config files in 0.0s
+2026-11-30T23:03:52.7237672Z mise cache not found for mise-v1-linux-arm64-ubuntu24-arm64-4cd0e21a9a0795a14ec9aa5f0e7d1abff0492565770e43eafdf1e3e8afed1f33-p692-7777b39295ab52ebf8d3a00eb218bfee2f9bcdf6dba92be31d07817f45d22d72
+2026-11-30T23:03:52.7261651Z [command]/usr/bin/ldd --version
+2026-11-30T23:03:52.7296456Z ldd (Ubuntu GLIBC 2.39-0ubuntu8.12) 2.39
+2026-11-30T23:03:52.7297189Z Copyright (C) 2024 Free Software Foundation, Inc.
+2026-11-30T23:03:52.7298254Z This is free software; see the source for copying conditions.  There is NO
+2026-11-30T23:03:52.7298815Z warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+2026-11-30T23:03:52.7299286Z Written by Roland McGrath and Ulrich Drepper.
+2026-11-30T23:03:52.7318101Z Using curl to download mise
+2026-11-30T23:03:52.8317477Z Selected mise 2026.11.12, released 2026-11-21T11:26:01.000Z, with minimum_release_age=7d
+2026-11-30T23:03:52.8318516Z ##[group]Setup mise
+2026-11-30T23:03:52.8338772Z [command]/usr/local/bin/zstd --version
+2026-11-30T23:03:52.8367784Z *** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***
+2026-11-30T23:03:52.8382859Z [command]/usr/bin/tar --zstd --version
+2026-11-30T23:03:52.8414975Z tar (GNU tar) 1.35
+2026-11-30T23:03:52.8415539Z Copyright (C) 2023 Free Software Foundation, Inc.
+2026-11-30T23:03:52.8416220Z License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+2026-11-30T23:03:52.8416916Z This is free software: you are free to change and redistribute it.
+2026-11-30T23:03:52.8417528Z There is NO WARRANTY, to the extent permitted by law.
+2026-11-30T23:03:52.8417903Z 
+2026-11-30T23:03:52.8418162Z Written by John Gilmore and Jay Fenlason.
+2026-11-30T23:03:53.6688820Z Verified mise-v2026.11.12-linux-arm64.tar.zst against the signed packslip
+2026-11-30T23:03:53.6700737Z [command]/usr/bin/tar --zstd -xf /tmp/mise-action-sr10QJ/mise-v2026.11.12-linux-arm64.tar.zst -C /tmp/mise-action-sr10QJ
+2026-11-30T23:03:53.9506207Z [command]/usr/bin/mv /tmp/mise-action-sr10QJ/mise/bin/mise /home/runner/.local/share/mise/bin/mise
+2026-11-30T23:03:54.1898658Z ##[group]Setting env vars
+2026-11-30T23:03:54.1899579Z Setting MISE_LOG_LEVEL=info
+2026-11-30T23:03:54.1900893Z Setting MISE_TRUSTED_CONFIG_PATHS=/home/runner/work/sbxr/sbxr
+2026-11-30T23:03:54.1901588Z Setting MISE_YES=1
+2026-11-30T23:03:54.1902325Z Adding /home/runner/.local/share/mise/shims to PATH
+2026-11-30T23:03:54.1905171Z ##[group]Running mise --version
+2026-11-30T23:03:54.1923936Z [command]/home/runner/.local/share/mise/bin/mise --version
+2026-11-30T23:03:54.2001579Z 2026.11.12 linux-arm64 (2026-11-21)
+2026-11-30T23:03:54.2032314Z ##[endgroup]
+2026-11-30T23:03:54.2284217Z Detected a mise lock file, running `mise install --locked`
+2026-11-30T23:03:54.2285370Z ##[group]Running mise install --locked go
+2026-11-30T23:03:54.2303540Z [command]/home/runner/.local/share/mise/bin/mise install --locked go
+2026-11-30T23:03:54.2485868Z [2mmise[0m [2mby @jdx[0m – installing 1 tool
+2026-11-30T23:03:57.2481790Z [2mmise[0m [36m█████████████[0m[31m[0m[2m░░░[0m 0/1 · 3.0s
+2026-11-30T23:03:57.2482760Z   [34mgo[0m@1.27.4  extracting  3.0s
+2026-11-30T23:03:58.0751651Z [2mmise[0m [34mgo[0m@1.27.4 go version go1.27.4 linux/arm64
+2026-11-30T23:03:58.1198879Z [2mmise[0m [38;5;10m✓[0m [34mgo[0m@1.27.4  3.9s  [2mgo1.27.4.linux-arm64.tar.gz[0m
+2026-11-30T23:03:58.1200572Z [2mmise[0m [36m████████████████[0m[31m[0m[2m[0m 1/1 · installed 1 tool in 3.9s
+2026-11-30T23:03:58.1511566Z ##[endgroup]
+2026-11-30T23:03:58.1512039Z ##[group]Saving mise cache
+2026-11-30T23:03:58.1635746Z [command]/usr/bin/tar --posix -cf cache.tzst --exclude cache.tzst -P -C /home/runner/work/sbxr/sbxr --files-from manifest.txt --use-compress-program zstdmt
+2026-11-30T23:04:00.1529998Z Sent 27721728 of 122366896 (22.7%), 26.4 MBs/sec
+2026-11-30T23:04:01.1539969Z Sent 61603840 of 122366896 (50.3%), 29.4 MBs/sec
+2026-11-30T23:04:02.1529572Z Sent 98500608 of 122366896 (80.5%), 31.3 MBs/sec
+2026-11-30T23:04:02.9902360Z Sent 122366896 of 122366896 (100.0%), 30.4 MBs/sec
+2026-11-30T23:04:03.1299844Z Cache saved from /home/runner/.local/share/mise with key: mise-v1-linux-arm64-ubuntu24-arm64-4cd0e21a9a0795a14ec9aa5f0e7d1abff0492565770e43eafdf1e3e8afed1f33-p692-7777b39295ab52ebf8d3a00eb218bfee2f9bcdf6dba92be31d07817f45d22d72
+2026-11-30T23:04:03.1301161Z ##[endgroup]
+2026-11-30T23:04:03.1303211Z ##[group]Running mise ls
+2026-11-30T23:04:03.1319124Z [command]/home/runner/.local/share/mise/bin/mise ls
+2026-11-30T23:04:03.1522937Z github:golangci/golangci-lint      2.15.0 (missing)  ~/work/sbxr/sbxr/mise.toml  2.15.0
+2026-11-30T23:04:03.1523585Z github:goreleaser/goreleaser       2.20.2 (missing)  ~/work/sbxr/sbxr/mise.toml  2.20.2
+2026-11-30T23:04:03.1526180Z github:indygreg/apple-platform-rs  0.29.0 (missing)  ~/work/sbxr/sbxr/mise.toml  0.29.0
+2026-11-30T23:04:03.1526693Z github:jdx/hk                      2.12.0 (missing)  ~/work/sbxr/sbxr/mise.toml  2.12.0
+2026-11-30T23:04:03.1527173Z github:jdx/jactionlint             2.6.0 (missing)   ~/work/sbxr/sbxr/mise.toml  2.6.0
+2026-11-30T23:04:03.1527717Z github:koalaman/shellcheck         0.11.0 (missing)  ~/work/sbxr/sbxr/mise.toml  0.11.0
+2026-11-30T23:04:03.1528208Z github:mvdan/sh                    3.14.1 (missing)  ~/work/sbxr/sbxr/mise.toml  3.14.1
+2026-11-30T23:04:03.1528693Z github:oxc-project/oxc             0.78.0 (missing)  ~/work/sbxr/sbxr/mise.toml  0.78.0
+2026-11-30T23:04:03.1529151Z go                                 1.27.4            ~/work/sbxr/sbxr/mise.toml  1.27.4
+2026-11-30T23:04:03.1543782Z ##[endgroup]
+2026-11-30T23:04:03.1783440Z ##[group]Exporting mise environment variables
+2026-11-30T23:04:03.2063355Z [command]/home/runner/.local/share/mise/bin/mise env --json
+2026-11-30T23:04:03.2273639Z {
+2026-11-30T23:04:03.2274286Z   "BUILDKIT_IMAGE": "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c",
+2026-11-30T23:04:03.2274948Z   "CA_BUNDLE_SHA256": "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285",
+2026-11-30T23:04:03.2275461Z   "CA_BUNDLE_URL": "https://curl.se/ca/cacert-2026-11-05.pem",
+2026-11-30T23:04:03.2276596Z   "CONTAINERD_IO_SHA256_LINUX_AMD64": "47921d44c78dcaa8c490025b1602655eed448a3ce3f8df104aeb1ec6025db96c",
+2026-11-30T23:04:03.2277304Z   "CONTAINERD_IO_SHA256_LINUX_ARM64": "b32ffb2a9152e8fe38a4035292fe044c117a2328498fee9513133fc449b5351b",
+2026-11-30T23:04:03.2277824Z   "CONTAINERD_IO_VERSION": "2.4.2-4~ubuntu.26.04~resolute",
+2026-11-30T23:04:03.2278724Z   "DOCKERFILE_SYNTAX": "docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183",
+2026-11-30T23:04:03.2279485Z   "DOCKER_BUILDX_PLUGIN_SHA256_LINUX_AMD64": "969bbbb85df032d7a3f79153e009fb42ad1e659fafcc2d15a8f73420bbde78a4",
+2026-11-30T23:04:03.2280536Z   "DOCKER_BUILDX_PLUGIN_SHA256_LINUX_ARM64": "be64ebeab8719c48135002b5d46c97e40a5e182c9b8471f659598473582a972b",
+2026-11-30T23:04:03.2281108Z   "DOCKER_BUILDX_PLUGIN_VERSION": "0.39.1-1~ubuntu.26.04~resolute",
+2026-11-30T23:04:03.2281646Z   "DOCKER_CE_CLI_SHA256_LINUX_AMD64": "c051d6e212de9ab3b7bbe3d25119303b968f6ba701fe2bc4a74f2b09eef52d6c",
+2026-11-30T23:04:03.2282314Z   "DOCKER_CE_CLI_SHA256_LINUX_ARM64": "d964e76fe14f57f185890628137a722bb41c98d03a49138fc922efde45eccfb3",
+2026-11-30T23:04:03.2282831Z   "DOCKER_CE_CLI_VERSION": "29.10.1-1~ubuntu.26.04~resolute",
+2026-11-30T23:04:03.2283335Z   "DOCKER_CE_SHA256_LINUX_AMD64": "0cec06fead1cfeb293609d3cf0989c8498096ff7392e4266d2faf8f2dfe28e3a",
+2026-11-30T23:04:03.2283990Z   "DOCKER_CE_SHA256_LINUX_ARM64": "b2e0ae9a80cc7b65e0849a7703975358ebfd85403eeb2f7c2c0c5cce5e3a6c7e",
+2026-11-30T23:04:03.2284489Z   "DOCKER_CE_VERSION": "29.10.1-1~ubuntu.26.04~resolute",
+2026-11-30T23:04:03.2285018Z   "DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_AMD64": "c15670304afafe04c69459d8f1be629fbc398607d53fe8db4938af663ebf3210",
+2026-11-30T23:04:03.2285729Z   "DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_ARM64": "b06912fc4a2e1e648944ce2a1605768955412f615ca8a02221158d177a8750d0",
+2026-11-30T23:04:03.2286286Z   "DOCKER_COMPOSE_PLUGIN_VERSION": "5.8.1-1~ubuntu.26.04~resolute",
+2026-11-30T23:04:03.2286637Z   "E2FSPROGS_VERSION": "1.47.2-3ubuntu4",
+2026-11-30T23:04:03.2286971Z   "GOBIN": "/home/runner/.local/share/mise/installs/go/1.27.4/bin",
+2026-11-30T23:04:03.2287372Z   "GOROOT": "/home/runner/.local/share/mise/installs/go/1.27.4",
+2026-11-30T23:04:03.2287882Z   "KERNEL_ARCHIVE_SHA256_AMD64": "081b3bbbed3bd14cc3dcefde079d286e1499a93616409d59099409b13adcd929",
+2026-11-30T23:04:03.2288531Z   "KERNEL_ARCHIVE_SHA256_ARM64": "49a6b98a7d5faedd9b7167440ee915a3943bf1d34fe5de7f3f6b4c585374be07",
+2026-11-30T23:04:03.2289171Z   "KERNEL_BUILDER_AMD64": "sha256:8576baa9b6bed25b877d4504ea6077b0c452c999b7282c2d9b1da8d6ababba1c",
+2026-11-30T23:04:03.2290057Z   "KERNEL_BUILDER_ARM64": "sha256:cd4e80e9aef55afc7f60c2c11bae48d07afa89047fc48786b35471d650e1b229",
+2026-11-30T23:04:03.2290547Z   "KERNEL_EPOCH": "1795419529",
+2026-11-30T23:04:03.2290825Z   "KERNEL_RELEASE_TAG": "guest-kernel-v6.18.65-sbxr.2",
+2026-11-30T23:04:03.2291130Z   "KERNEL_REVISION": "sbxr.2",
+2026-11-30T23:04:03.2291440Z   "KERNEL_SEED_COMMIT": "216959180aca9b7c56125d48a121ae91f0b77d03",
+2026-11-30T23:04:03.2291944Z   "KERNEL_SEED_SHA256_AMD64": "cf45631778a1950f5301e653906f606daea2828f228106733aae9693580e5ed8",
+2026-11-30T23:04:03.2292553Z   "KERNEL_SEED_SHA256_ARM64": "fdc28a7fb373f4f2d62b61e868384f50148af50a18a0e2d0d854f2023eeb7fa0",
+2026-11-30T23:04:03.2293044Z   "KERNEL_SIGNER": "647F28654894E3BD457199BE38DBBDC86092693E",
+2026-11-30T23:04:03.2293555Z   "KERNEL_SOURCE_ARCHIVE_SHA256": "afb49dd113af693b61e05fb41f7e287a410fbcb865428416e0f6608b467bd92f",
+2026-11-30T23:04:03.2294178Z   "KERNEL_SOURCE_SHA256": "c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d",
+2026-11-30T23:04:03.2294775Z   "KERNEL_SOURCE_URL": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz",
+2026-11-30T23:04:03.2295196Z   "KERNEL_VERSION": "6.18.65",
+2026-11-30T23:04:03.2295495Z   "LIBKRUN_COMMIT": "c4d283c233bc0ae1993c289ec2a1b4da2242f1f8",
+2026-11-30T23:04:03.2297820Z   "LIBKRUN_DARWIN_SYSROOT_DEBS": "pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb 01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4\npool/main/g/glibc/libc6-dev_2.36-9+deb12u14_arm64.deb 8bc395bf2ee9939f1a6ae395f974cffdcf541d98f99adfe89ce7e4bef36d159e\npool/main/g/gcc-12/libgcc-12-dev_12.2.0-14+deb12u1_arm64.deb c83d28b7c3397c25f15ae17783fce78716a3d7cd415940940cc2af8dc4db8d6d\npool/main/l/linux/linux-libc-dev_6.1.176-1_arm64.deb eeca5ec13bed7206f8171fab9a48e84119dcc20cc79557f104628447a524ad10\n",
+2026-11-30T23:04:03.2300230Z   "LIBKRUN_DARWIN_SYSROOT_SNAPSHOT": "20261115T000000Z",
+2026-11-30T23:04:03.2300546Z   "LIBKRUN_GLIBC_FLOOR": "2.35",
+2026-11-30T23:04:03.2300819Z   "LIBKRUN_LINUX_APT_SNAPSHOT": "20261115T000000Z",
+2026-11-30T23:04:03.2301438Z   "LIBKRUN_LINUX_BUILDER": "docker.io/library/ubuntu:jammy-20261110@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde",
+2026-11-30T23:04:03.2302024Z   "LIBKRUN_MACOS_MIN": "14.0",
+2026-11-30T23:04:03.2302263Z   "LIBKRUN_REVISION": "sbxr.5",
+2026-11-30T23:04:03.2302706Z   "LIBKRUN_RUSTUP_SHA256_LINUX_AMD64": "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55",
+2026-11-30T23:04:03.2303385Z   "LIBKRUN_RUSTUP_SHA256_LINUX_ARM64": "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282",
+2026-11-30T23:04:03.2303866Z   "LIBKRUN_RUSTUP_VERSION": "1.29.3",
+2026-11-30T23:04:03.2304419Z   "LIBKRUN_RUST_VERSION": "1.100.0",
+2026-11-30T23:04:03.2304909Z   "LIBKRUN_SHA256_DARWIN_ARM64": "b8ecf357c08b03e937e9fde9ec259261e2995e8d6e2f61b2d590392428edfc12",
+2026-11-30T23:04:03.2305541Z   "LIBKRUN_SHA256_LINUX_AMD64": "0b9248cc3bdc5c15f0ed6c6927a21d3e70464bccbce96d640350f901b5d68a7e",
+2026-11-30T23:04:03.2306176Z   "LIBKRUN_SHA256_LINUX_ARM64": "9dce9ede2f9243c8f77cf3812bb8a2d7b2c2a7a95aa0136b818111f9595ad189",
+2026-11-30T23:04:03.2306629Z   "LIBKRUN_VERSION": "1.19.8",
+2026-11-30T23:04:03.2307878Z   "PATH": "/home/runner/.local/share/mise/installs/go/1.27.4/bin:/home/runner/.local/share/mise/shims:/home/runner/.local/share/mise/bin:/snap/bin:/home/runner/.local/bin:/opt/pipx_bin:/home/runner/.cargo/bin:/home/runner/.config/composer/vendor/bin:/home/runner/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games",
+2026-11-30T23:04:03.2309177Z   "SBXR_KEYCHAIN_HELPER_PROTOCOL": "1",
+2026-11-30T23:04:03.2309671Z   "SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64": "d998ce723e7dd87389f544ed7f736c5a9d7eac4844cdddeb89b5f73d66ae6b27",
+2026-11-30T23:04:03.2310375Z   "SBXR_KEYCHAIN_HELPER_VERSION": "2",
+2026-11-30T23:04:03.2310856Z   "UBUNTU_IMAGE": "ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db",
+2026-11-30T23:04:03.2311327Z   "UBUNTU_SNAPSHOT": "20261128T000000Z"
+2026-11-30T23:04:03.2311571Z }
+2026-11-30T23:04:03.2599558Z Adding /home/runner/.local/share/mise/installs/go/1.27.4/bin to PATH
+2026-11-30T23:04:03.2600915Z ##[endgroup]
+2026-11-30T23:04:03.2875197Z Prepare all required actions
+2026-11-30T23:04:03.2875883Z Getting action download info
+2026-11-30T23:04:03.4598747Z Download action repository 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9' (SHA:55cc8345863c7cc4c66a329aec7e433d2d1c52a9)
+2026-11-30T23:04:03.5809117Z ##[group]Run ./.github/actions/apt-index-cache
+2026-11-30T23:04:03.5809437Z with:
+2026-11-30T23:04:03.5809625Z   suite: resolute
+2026-11-30T23:04:03.5810160Z   arch: arm64
+2026-11-30T23:04:03.5810360Z env:
+2026-11-30T23:04:03.5810539Z   MISE_LOG_LEVEL: info
+2026-11-30T23:04:03.5810841Z   MISE_TRUSTED_CONFIG_PATHS: /home/runner/work/sbxr/sbxr
+2026-11-30T23:04:03.5811146Z   MISE_YES: 1
+2026-11-30T23:04:03.5811585Z   BUILDKIT_IMAGE: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+2026-11-30T23:04:03.5812206Z   CA_BUNDLE_SHA256: 427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285
+2026-11-30T23:04:03.5812735Z   CA_BUNDLE_URL: https://curl.se/ca/cacert-2026-11-05.pem
+2026-11-30T23:04:03.5813246Z   CONTAINERD_IO_SHA256_LINUX_AMD64: 47921d44c78dcaa8c490025b1602655eed448a3ce3f8df104aeb1ec6025db96c
+2026-11-30T23:04:03.5813889Z   CONTAINERD_IO_SHA256_LINUX_ARM64: b32ffb2a9152e8fe38a4035292fe044c117a2328498fee9513133fc449b5351b
+2026-11-30T23:04:03.5814474Z   CONTAINERD_IO_VERSION: 2.4.2-4~ubuntu.26.04~resolute
+2026-11-30T23:04:03.5815025Z   DOCKERFILE_SYNTAX: docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+2026-11-30T23:04:03.5815751Z   DOCKER_BUILDX_PLUGIN_SHA256_LINUX_AMD64: 969bbbb85df032d7a3f79153e009fb42ad1e659fafcc2d15a8f73420bbde78a4
+2026-11-30T23:04:03.5816853Z   DOCKER_BUILDX_PLUGIN_SHA256_LINUX_ARM64: be64ebeab8719c48135002b5d46c97e40a5e182c9b8471f659598473582a972b
+2026-11-30T23:04:03.5817400Z   DOCKER_BUILDX_PLUGIN_VERSION: 0.39.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.5817915Z   DOCKER_CE_CLI_SHA256_LINUX_AMD64: c051d6e212de9ab3b7bbe3d25119303b968f6ba701fe2bc4a74f2b09eef52d6c
+2026-11-30T23:04:03.5818563Z   DOCKER_CE_CLI_SHA256_LINUX_ARM64: d964e76fe14f57f185890628137a722bb41c98d03a49138fc922efde45eccfb3
+2026-11-30T23:04:03.5819053Z   DOCKER_CE_CLI_VERSION: 29.10.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.5819527Z   DOCKER_CE_SHA256_LINUX_AMD64: 0cec06fead1cfeb293609d3cf0989c8498096ff7392e4266d2faf8f2dfe28e3a
+2026-11-30T23:04:03.5820392Z   DOCKER_CE_SHA256_LINUX_ARM64: b2e0ae9a80cc7b65e0849a7703975358ebfd85403eeb2f7c2c0c5cce5e3a6c7e
+2026-11-30T23:04:03.5820875Z   DOCKER_CE_VERSION: 29.10.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.5821380Z   DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_AMD64: c15670304afafe04c69459d8f1be629fbc398607d53fe8db4938af663ebf3210
+2026-11-30T23:04:03.5822071Z   DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_ARM64: b06912fc4a2e1e648944ce2a1605768955412f615ca8a02221158d177a8750d0
+2026-11-30T23:04:03.5822607Z   DOCKER_COMPOSE_PLUGIN_VERSION: 5.8.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.5822946Z   E2FSPROGS_VERSION: 1.47.2-3ubuntu4
+2026-11-30T23:04:03.5823264Z   GOBIN: /home/runner/.local/share/mise/installs/go/1.27.4/bin
+2026-11-30T23:04:03.5823641Z   GOROOT: /home/runner/.local/share/mise/installs/go/1.27.4
+2026-11-30T23:04:03.5824132Z   KERNEL_ARCHIVE_SHA256_AMD64: 081b3bbbed3bd14cc3dcefde079d286e1499a93616409d59099409b13adcd929
+2026-11-30T23:04:03.5824742Z   KERNEL_ARCHIVE_SHA256_ARM64: 49a6b98a7d5faedd9b7167440ee915a3943bf1d34fe5de7f3f6b4c585374be07
+2026-11-30T23:04:03.5825363Z   KERNEL_BUILDER_AMD64: sha256:8576baa9b6bed25b877d4504ea6077b0c452c999b7282c2d9b1da8d6ababba1c
+2026-11-30T23:04:03.5825976Z   KERNEL_BUILDER_ARM64: sha256:cd4e80e9aef55afc7f60c2c11bae48d07afa89047fc48786b35471d650e1b229
+2026-11-30T23:04:03.5826425Z   KERNEL_EPOCH: 1795419529
+2026-11-30T23:04:03.5826681Z   KERNEL_RELEASE_TAG: guest-kernel-v6.18.65-sbxr.2
+2026-11-30T23:04:03.5826984Z   KERNEL_REVISION: sbxr.2
+2026-11-30T23:04:03.5827275Z   KERNEL_SEED_COMMIT: 216959180aca9b7c56125d48a121ae91f0b77d03
+2026-11-30T23:04:03.5827749Z   KERNEL_SEED_SHA256_AMD64: cf45631778a1950f5301e653906f606daea2828f228106733aae9693580e5ed8
+2026-11-30T23:04:03.5828748Z   KERNEL_SEED_SHA256_ARM64: fdc28a7fb373f4f2d62b61e868384f50148af50a18a0e2d0d854f2023eeb7fa0
+2026-11-30T23:04:03.5829265Z   KERNEL_SIGNER: 647F28654894E3BD457199BE38DBBDC86092693E
+2026-11-30T23:04:03.5830108Z   KERNEL_SOURCE_ARCHIVE_SHA256: afb49dd113af693b61e05fb41f7e287a410fbcb865428416e0f6608b467bd92f
+2026-11-30T23:04:03.5830729Z   KERNEL_SOURCE_SHA256: c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d
+2026-11-30T23:04:03.5831314Z   KERNEL_SOURCE_URL: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz
+2026-11-30T23:04:03.5831735Z   KERNEL_VERSION: 6.18.65
+2026-11-30T23:04:03.5832012Z   LIBKRUN_COMMIT: c4d283c233bc0ae1993c289ec2a1b4da2242f1f8
+2026-11-30T23:04:03.5833896Z   LIBKRUN_DARWIN_SYSROOT_DEBS: pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb 01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4
+pool/main/g/glibc/libc6-dev_2.36-9+deb12u14_arm64.deb 8bc395bf2ee9939f1a6ae395f974cffdcf541d98f99adfe89ce7e4bef36d159e
+pool/main/g/gcc-12/libgcc-12-dev_12.2.0-14+deb12u1_arm64.deb c83d28b7c3397c25f15ae17783fce78716a3d7cd415940940cc2af8dc4db8d6d
+pool/main/l/linux/linux-libc-dev_6.1.176-1_arm64.deb eeca5ec13bed7206f8171fab9a48e84119dcc20cc79557f104628447a524ad10
+
+2026-11-30T23:04:03.5835802Z   LIBKRUN_DARWIN_SYSROOT_SNAPSHOT: 20261115T000000Z
+2026-11-30T23:04:03.5836099Z   LIBKRUN_GLIBC_FLOOR: 2.35
+2026-11-30T23:04:03.5836354Z   LIBKRUN_LINUX_APT_SNAPSHOT: 20261115T000000Z
+2026-11-30T23:04:03.5836951Z   LIBKRUN_LINUX_BUILDER: docker.io/library/ubuntu:jammy-20261110@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde
+2026-11-30T23:04:03.5837832Z   LIBKRUN_MACOS_MIN: 14.0
+2026-11-30T23:04:03.5838059Z   LIBKRUN_REVISION: sbxr.5
+2026-11-30T23:04:03.5838475Z   LIBKRUN_RUSTUP_SHA256_LINUX_AMD64: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+2026-11-30T23:04:03.5839127Z   LIBKRUN_RUSTUP_SHA256_LINUX_ARM64: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+2026-11-30T23:04:03.5839596Z   LIBKRUN_RUSTUP_VERSION: 1.29.3
+2026-11-30T23:04:03.5840105Z   LIBKRUN_RUST_VERSION: 1.100.0
+2026-11-30T23:04:03.5840526Z   LIBKRUN_SHA256_DARWIN_ARM64: b8ecf357c08b03e937e9fde9ec259261e2995e8d6e2f61b2d590392428edfc12
+2026-11-30T23:04:03.5841145Z   LIBKRUN_SHA256_LINUX_AMD64: 0b9248cc3bdc5c15f0ed6c6927a21d3e70464bccbce96d640350f901b5d68a7e
+2026-11-30T23:04:03.5841749Z   LIBKRUN_SHA256_LINUX_ARM64: 9dce9ede2f9243c8f77cf3812bb8a2d7b2c2a7a95aa0136b818111f9595ad189
+2026-11-30T23:04:03.5842191Z   LIBKRUN_VERSION: 1.19.8
+2026-11-30T23:04:03.5842421Z   SBXR_KEYCHAIN_HELPER_PROTOCOL: 1
+2026-11-30T23:04:03.5842897Z   SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64: d998ce723e7dd87389f544ed7f736c5a9d7eac4844cdddeb89b5f73d66ae6b27
+2026-11-30T23:04:03.5843391Z   SBXR_KEYCHAIN_HELPER_VERSION: 2
+2026-11-30T23:04:03.5843840Z   UBUNTU_IMAGE: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+2026-11-30T23:04:03.5844305Z   UBUNTU_SNAPSHOT: 20261128T000000Z
+2026-11-30T23:04:03.5844547Z ##[endgroup]
+2026-11-30T23:04:03.5919354Z ##[start-action display=Run case "$SUITE" in;id=__self.snapshot]
+2026-11-30T23:04:03.5966274Z ##[group]Run case "$SUITE" in
+2026-11-30T23:04:03.5966629Z [36;1mcase "$SUITE" in[0m
+2026-11-30T23:04:03.5966910Z [36;1m  jammy) pin=LIBKRUN_LINUX_APT_SNAPSHOT ;;[0m
+2026-11-30T23:04:03.5967233Z [36;1m  resolute) pin=UBUNTU_SNAPSHOT ;;[0m
+2026-11-30T23:04:03.5967513Z [36;1m  *) exit 1 ;;[0m
+2026-11-30T23:04:03.5967721Z [36;1mesac[0m
+2026-11-30T23:04:03.5967939Z [36;1mstamp="$(mise config get "env.$pin")"[0m
+2026-11-30T23:04:03.5968244Z [36;1m[[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]][0m
+2026-11-30T23:04:03.5968609Z [36;1mprintf 'stamp=%s\n' "$stamp" >>"$GITHUB_OUTPUT"[0m
+2026-11-30T23:04:03.5969197Z [36;1mprintf 'dir=%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/apt-snapshot/$SUITE-snapshot.ubuntu.com/$stamp" >>"$GITHUB_OUTPUT"[0m
+2026-11-30T23:04:03.6007130Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-11-30T23:04:03.6007509Z env:
+2026-11-30T23:04:03.6008154Z   MISE_LOG_LEVEL: info
+2026-11-30T23:04:03.6008458Z   MISE_TRUSTED_CONFIG_PATHS: /home/runner/work/sbxr/sbxr
+2026-11-30T23:04:03.6008763Z   MISE_YES: 1
+2026-11-30T23:04:03.6009200Z   BUILDKIT_IMAGE: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+2026-11-30T23:04:03.6010116Z   CA_BUNDLE_SHA256: 427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285
+2026-11-30T23:04:03.6010593Z   CA_BUNDLE_URL: https://curl.se/ca/cacert-2026-11-05.pem
+2026-11-30T23:04:03.6011092Z   CONTAINERD_IO_SHA256_LINUX_AMD64: 47921d44c78dcaa8c490025b1602655eed448a3ce3f8df104aeb1ec6025db96c
+2026-11-30T23:04:03.6011754Z   CONTAINERD_IO_SHA256_LINUX_ARM64: b32ffb2a9152e8fe38a4035292fe044c117a2328498fee9513133fc449b5351b
+2026-11-30T23:04:03.6012251Z   CONTAINERD_IO_VERSION: 2.4.2-4~ubuntu.26.04~resolute
+2026-11-30T23:04:03.6012792Z   DOCKERFILE_SYNTAX: docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+2026-11-30T23:04:03.6013522Z   DOCKER_BUILDX_PLUGIN_SHA256_LINUX_AMD64: 969bbbb85df032d7a3f79153e009fb42ad1e659fafcc2d15a8f73420bbde78a4
+2026-11-30T23:04:03.6014213Z   DOCKER_BUILDX_PLUGIN_SHA256_LINUX_ARM64: be64ebeab8719c48135002b5d46c97e40a5e182c9b8471f659598473582a972b
+2026-11-30T23:04:03.6014837Z   DOCKER_BUILDX_PLUGIN_VERSION: 0.39.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.6015345Z   DOCKER_CE_CLI_SHA256_LINUX_AMD64: c051d6e212de9ab3b7bbe3d25119303b968f6ba701fe2bc4a74f2b09eef52d6c
+2026-11-30T23:04:03.6015977Z   DOCKER_CE_CLI_SHA256_LINUX_ARM64: d964e76fe14f57f185890628137a722bb41c98d03a49138fc922efde45eccfb3
+2026-11-30T23:04:03.6016822Z   DOCKER_CE_CLI_VERSION: 29.10.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.6017306Z   DOCKER_CE_SHA256_LINUX_AMD64: 0cec06fead1cfeb293609d3cf0989c8498096ff7392e4266d2faf8f2dfe28e3a
+2026-11-30T23:04:03.6017920Z   DOCKER_CE_SHA256_LINUX_ARM64: b2e0ae9a80cc7b65e0849a7703975358ebfd85403eeb2f7c2c0c5cce5e3a6c7e
+2026-11-30T23:04:03.6018388Z   DOCKER_CE_VERSION: 29.10.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.6018902Z   DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_AMD64: c15670304afafe04c69459d8f1be629fbc398607d53fe8db4938af663ebf3210
+2026-11-30T23:04:03.6019592Z   DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_ARM64: b06912fc4a2e1e648944ce2a1605768955412f615ca8a02221158d177a8750d0
+2026-11-30T23:04:03.6020312Z   DOCKER_COMPOSE_PLUGIN_VERSION: 5.8.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.6020657Z   E2FSPROGS_VERSION: 1.47.2-3ubuntu4
+2026-11-30T23:04:03.6020969Z   GOBIN: /home/runner/.local/share/mise/installs/go/1.27.4/bin
+2026-11-30T23:04:03.6021351Z   GOROOT: /home/runner/.local/share/mise/installs/go/1.27.4
+2026-11-30T23:04:03.6021844Z   KERNEL_ARCHIVE_SHA256_AMD64: 081b3bbbed3bd14cc3dcefde079d286e1499a93616409d59099409b13adcd929
+2026-11-30T23:04:03.6022458Z   KERNEL_ARCHIVE_SHA256_ARM64: 49a6b98a7d5faedd9b7167440ee915a3943bf1d34fe5de7f3f6b4c585374be07
+2026-11-30T23:04:03.6023069Z   KERNEL_BUILDER_AMD64: sha256:8576baa9b6bed25b877d4504ea6077b0c452c999b7282c2d9b1da8d6ababba1c
+2026-11-30T23:04:03.6023689Z   KERNEL_BUILDER_ARM64: sha256:cd4e80e9aef55afc7f60c2c11bae48d07afa89047fc48786b35471d650e1b229
+2026-11-30T23:04:03.6024135Z   KERNEL_EPOCH: 1795419529
+2026-11-30T23:04:03.6024402Z   KERNEL_RELEASE_TAG: guest-kernel-v6.18.65-sbxr.2
+2026-11-30T23:04:03.6024696Z   KERNEL_REVISION: sbxr.2
+2026-11-30T23:04:03.6025028Z   KERNEL_SEED_COMMIT: 216959180aca9b7c56125d48a121ae91f0b77d03
+2026-11-30T23:04:03.6025506Z   KERNEL_SEED_SHA256_AMD64: cf45631778a1950f5301e653906f606daea2828f228106733aae9693580e5ed8
+2026-11-30T23:04:03.6026106Z   KERNEL_SEED_SHA256_ARM64: fdc28a7fb373f4f2d62b61e868384f50148af50a18a0e2d0d854f2023eeb7fa0
+2026-11-30T23:04:03.6026601Z   KERNEL_SIGNER: 647F28654894E3BD457199BE38DBBDC86092693E
+2026-11-30T23:04:03.6027133Z   KERNEL_SOURCE_ARCHIVE_SHA256: afb49dd113af693b61e05fb41f7e287a410fbcb865428416e0f6608b467bd92f
+2026-11-30T23:04:03.6027766Z   KERNEL_SOURCE_SHA256: c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d
+2026-11-30T23:04:03.6028681Z   KERNEL_SOURCE_URL: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz
+2026-11-30T23:04:03.6029141Z   KERNEL_VERSION: 6.18.65
+2026-11-30T23:04:03.6029425Z   LIBKRUN_COMMIT: c4d283c233bc0ae1993c289ec2a1b4da2242f1f8
+2026-11-30T23:04:03.6031631Z   LIBKRUN_DARWIN_SYSROOT_DEBS: pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb 01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4
+pool/main/g/glibc/libc6-dev_2.36-9+deb12u14_arm64.deb 8bc395bf2ee9939f1a6ae395f974cffdcf541d98f99adfe89ce7e4bef36d159e
+pool/main/g/gcc-12/libgcc-12-dev_12.2.0-14+deb12u1_arm64.deb c83d28b7c3397c25f15ae17783fce78716a3d7cd415940940cc2af8dc4db8d6d
+pool/main/l/linux/linux-libc-dev_6.1.176-1_arm64.deb eeca5ec13bed7206f8171fab9a48e84119dcc20cc79557f104628447a524ad10
+
+2026-11-30T23:04:03.6033642Z   LIBKRUN_DARWIN_SYSROOT_SNAPSHOT: 20261115T000000Z
+2026-11-30T23:04:03.6034277Z   LIBKRUN_GLIBC_FLOOR: 2.35
+2026-11-30T23:04:03.6034587Z   LIBKRUN_LINUX_APT_SNAPSHOT: 20261115T000000Z
+2026-11-30T23:04:03.6035327Z   LIBKRUN_LINUX_BUILDER: docker.io/library/ubuntu:jammy-20261110@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde
+2026-11-30T23:04:03.6035971Z   LIBKRUN_MACOS_MIN: 14.0
+2026-11-30T23:04:03.6036444Z   LIBKRUN_REVISION: sbxr.5
+2026-11-30T23:04:03.6036951Z   LIBKRUN_RUSTUP_SHA256_LINUX_AMD64: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+2026-11-30T23:04:03.6037733Z   LIBKRUN_RUSTUP_SHA256_LINUX_ARM64: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+2026-11-30T23:04:03.6038454Z   LIBKRUN_RUSTUP_VERSION: 1.29.3
+2026-11-30T23:04:03.6038797Z   LIBKRUN_RUST_VERSION: 1.100.0
+2026-11-30T23:04:03.6039386Z   LIBKRUN_SHA256_DARWIN_ARM64: b8ecf357c08b03e937e9fde9ec259261e2995e8d6e2f61b2d590392428edfc12
+2026-11-30T23:04:03.6040705Z   LIBKRUN_SHA256_LINUX_AMD64: 0b9248cc3bdc5c15f0ed6c6927a21d3e70464bccbce96d640350f901b5d68a7e
+2026-11-30T23:04:03.6041433Z   LIBKRUN_SHA256_LINUX_ARM64: 9dce9ede2f9243c8f77cf3812bb8a2d7b2c2a7a95aa0136b818111f9595ad189
+2026-11-30T23:04:03.6041970Z   LIBKRUN_VERSION: 1.19.8
+2026-11-30T23:04:03.6042296Z   SBXR_KEYCHAIN_HELPER_PROTOCOL: 1
+2026-11-30T23:04:03.6042873Z   SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64: d998ce723e7dd87389f544ed7f736c5a9d7eac4844cdddeb89b5f73d66ae6b27
+2026-11-30T23:04:03.6043445Z   SBXR_KEYCHAIN_HELPER_VERSION: 2
+2026-11-30T23:04:03.6043964Z   UBUNTU_IMAGE: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+2026-11-30T23:04:03.6044556Z   UBUNTU_SNAPSHOT: 20261128T000000Z
+2026-11-30T23:04:03.6044890Z   SUITE: resolute
+2026-11-30T23:04:03.6045155Z ##[endgroup]
+2026-11-30T23:04:03.6249584Z ##[end-action id=__self.snapshot;outcome=success;conclusion=success;duration_ms=32]
+2026-11-30T23:04:03.6257226Z ##[start-action display=Run actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9;id=__self.__actions_cache]
+2026-11-30T23:04:03.6280650Z ##[end-action id=__self.__actions_cache;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-11-30T23:04:03.6346572Z ##[group]Run mise exec -- bash packaging/check-image-repro.sh "arm64"
+2026-11-30T23:04:03.6347427Z [36;1mmise exec -- bash packaging/check-image-repro.sh "arm64"[0m
+2026-11-30T23:04:03.6379862Z shell: /usr/bin/bash -e {0}
+2026-11-30T23:04:03.6380432Z env:
+2026-11-30T23:04:03.6380826Z   MISE_LOG_LEVEL: info
+2026-11-30T23:04:03.6381238Z   MISE_TRUSTED_CONFIG_PATHS: /home/runner/work/sbxr/sbxr
+2026-11-30T23:04:03.6381602Z   MISE_YES: 1
+2026-11-30T23:04:03.6382119Z   BUILDKIT_IMAGE: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+2026-11-30T23:04:03.6382881Z   CA_BUNDLE_SHA256: 427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285
+2026-11-30T23:04:03.6383425Z   CA_BUNDLE_URL: https://curl.se/ca/cacert-2026-11-05.pem
+2026-11-30T23:04:03.6384065Z   CONTAINERD_IO_SHA256_LINUX_AMD64: 47921d44c78dcaa8c490025b1602655eed448a3ce3f8df104aeb1ec6025db96c
+2026-11-30T23:04:03.6384886Z   CONTAINERD_IO_SHA256_LINUX_ARM64: b32ffb2a9152e8fe38a4035292fe044c117a2328498fee9513133fc449b5351b
+2026-11-30T23:04:03.6385479Z   CONTAINERD_IO_VERSION: 2.4.2-4~ubuntu.26.04~resolute
+2026-11-30T23:04:03.6386090Z   DOCKERFILE_SYNTAX: docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+2026-11-30T23:04:03.6386931Z   DOCKER_BUILDX_PLUGIN_SHA256_LINUX_AMD64: 969bbbb85df032d7a3f79153e009fb42ad1e659fafcc2d15a8f73420bbde78a4
+2026-11-30T23:04:03.6387704Z   DOCKER_BUILDX_PLUGIN_SHA256_LINUX_ARM64: be64ebeab8719c48135002b5d46c97e40a5e182c9b8471f659598473582a972b
+2026-11-30T23:04:03.6388407Z   DOCKER_BUILDX_PLUGIN_VERSION: 0.39.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.6389022Z   DOCKER_CE_CLI_SHA256_LINUX_AMD64: c051d6e212de9ab3b7bbe3d25119303b968f6ba701fe2bc4a74f2b09eef52d6c
+2026-11-30T23:04:03.6390148Z   DOCKER_CE_CLI_SHA256_LINUX_ARM64: d964e76fe14f57f185890628137a722bb41c98d03a49138fc922efde45eccfb3
+2026-11-30T23:04:03.6390793Z   DOCKER_CE_CLI_VERSION: 29.10.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.6391322Z   DOCKER_CE_SHA256_LINUX_AMD64: 0cec06fead1cfeb293609d3cf0989c8498096ff7392e4266d2faf8f2dfe28e3a
+2026-11-30T23:04:03.6392098Z   DOCKER_CE_SHA256_LINUX_ARM64: b2e0ae9a80cc7b65e0849a7703975358ebfd85403eeb2f7c2c0c5cce5e3a6c7e
+2026-11-30T23:04:03.6392655Z   DOCKER_CE_VERSION: 29.10.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.6393260Z   DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_AMD64: c15670304afafe04c69459d8f1be629fbc398607d53fe8db4938af663ebf3210
+2026-11-30T23:04:03.6394040Z   DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_ARM64: b06912fc4a2e1e648944ce2a1605768955412f615ca8a02221158d177a8750d0
+2026-11-30T23:04:03.6394811Z   DOCKER_COMPOSE_PLUGIN_VERSION: 5.8.1-1~ubuntu.26.04~resolute
+2026-11-30T23:04:03.6395266Z   E2FSPROGS_VERSION: 1.47.2-3ubuntu4
+2026-11-30T23:04:03.6396015Z   GOBIN: /home/runner/.local/share/mise/installs/go/1.27.4/bin
+2026-11-30T23:04:03.6396533Z   GOROOT: /home/runner/.local/share/mise/installs/go/1.27.4
+2026-11-30T23:04:03.6397080Z   KERNEL_ARCHIVE_SHA256_AMD64: 081b3bbbed3bd14cc3dcefde079d286e1499a93616409d59099409b13adcd929
+2026-11-30T23:04:03.6397823Z   KERNEL_ARCHIVE_SHA256_ARM64: 49a6b98a7d5faedd9b7167440ee915a3943bf1d34fe5de7f3f6b4c585374be07
+2026-11-30T23:04:03.6398513Z   KERNEL_BUILDER_AMD64: sha256:8576baa9b6bed25b877d4504ea6077b0c452c999b7282c2d9b1da8d6ababba1c
+2026-11-30T23:04:03.6399201Z   KERNEL_BUILDER_ARM64: sha256:cd4e80e9aef55afc7f60c2c11bae48d07afa89047fc48786b35471d650e1b229
+2026-11-30T23:04:03.6400006Z   KERNEL_EPOCH: 1795419529
+2026-11-30T23:04:03.6400332Z   KERNEL_RELEASE_TAG: guest-kernel-v6.18.65-sbxr.2
+2026-11-30T23:04:03.6400801Z   KERNEL_REVISION: sbxr.2
+2026-11-30T23:04:03.6401153Z   KERNEL_SEED_COMMIT: 216959180aca9b7c56125d48a121ae91f0b77d03
+2026-11-30T23:04:03.6401717Z   KERNEL_SEED_SHA256_AMD64: cf45631778a1950f5301e653906f606daea2828f228106733aae9693580e5ed8
+2026-11-30T23:04:03.6402373Z   KERNEL_SEED_SHA256_ARM64: fdc28a7fb373f4f2d62b61e868384f50148af50a18a0e2d0d854f2023eeb7fa0
+2026-11-30T23:04:03.6402958Z   KERNEL_SIGNER: 647F28654894E3BD457199BE38DBBDC86092693E
+2026-11-30T23:04:03.6403927Z   KERNEL_SOURCE_ARCHIVE_SHA256: afb49dd113af693b61e05fb41f7e287a410fbcb865428416e0f6608b467bd92f
+2026-11-30T23:04:03.6404614Z   KERNEL_SOURCE_SHA256: c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d
+2026-11-30T23:04:03.6405330Z   KERNEL_SOURCE_URL: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz
+2026-11-30T23:04:03.6406144Z   KERNEL_VERSION: 6.18.65
+2026-11-30T23:04:03.6406508Z   LIBKRUN_COMMIT: c4d283c233bc0ae1993c289ec2a1b4da2242f1f8
+2026-11-30T23:04:03.6408462Z   LIBKRUN_DARWIN_SYSROOT_DEBS: pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb 01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4
+pool/main/g/glibc/libc6-dev_2.36-9+deb12u14_arm64.deb 8bc395bf2ee9939f1a6ae395f974cffdcf541d98f99adfe89ce7e4bef36d159e
+pool/main/g/gcc-12/libgcc-12-dev_12.2.0-14+deb12u1_arm64.deb c83d28b7c3397c25f15ae17783fce78716a3d7cd415940940cc2af8dc4db8d6d
+pool/main/l/linux/linux-libc-dev_6.1.176-1_arm64.deb eeca5ec13bed7206f8171fab9a48e84119dcc20cc79557f104628447a524ad10
+
+2026-11-30T23:04:03.6410703Z   LIBKRUN_DARWIN_SYSROOT_SNAPSHOT: 20261115T000000Z
+2026-11-30T23:04:03.6411063Z   LIBKRUN_GLIBC_FLOOR: 2.35
+2026-11-30T23:04:03.6411467Z   LIBKRUN_LINUX_APT_SNAPSHOT: 20261115T000000Z
+2026-11-30T23:04:03.6412126Z   LIBKRUN_LINUX_BUILDER: docker.io/library/ubuntu:jammy-20261110@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde
+2026-11-30T23:04:03.6412769Z   LIBKRUN_MACOS_MIN: 14.0
+2026-11-30T23:04:03.6413109Z   LIBKRUN_REVISION: sbxr.5
+2026-11-30T23:04:03.6413622Z   LIBKRUN_RUSTUP_SHA256_LINUX_AMD64: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+2026-11-30T23:04:03.6414999Z   LIBKRUN_RUSTUP_SHA256_LINUX_ARM64: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+2026-11-30T23:04:03.6415538Z   LIBKRUN_RUSTUP_VERSION: 1.29.3
+2026-11-30T23:04:03.6415886Z   LIBKRUN_RUST_VERSION: 1.100.0
+2026-11-30T23:04:03.6416384Z   LIBKRUN_SHA256_DARWIN_ARM64: b8ecf357c08b03e937e9fde9ec259261e2995e8d6e2f61b2d590392428edfc12
+2026-11-30T23:04:03.6417105Z   LIBKRUN_SHA256_LINUX_AMD64: 0b9248cc3bdc5c15f0ed6c6927a21d3e70464bccbce96d640350f901b5d68a7e
+2026-11-30T23:04:03.6417840Z   LIBKRUN_SHA256_LINUX_ARM64: 9dce9ede2f9243c8f77cf3812bb8a2d7b2c2a7a95aa0136b818111f9595ad189
+2026-11-30T23:04:03.6418362Z   LIBKRUN_VERSION: 1.19.8
+2026-11-30T23:04:03.6418686Z   SBXR_KEYCHAIN_HELPER_PROTOCOL: 1
+2026-11-30T23:04:03.6419243Z   SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64: d998ce723e7dd87389f544ed7f736c5a9d7eac4844cdddeb89b5f73d66ae6b27
+2026-11-30T23:04:03.6420069Z   SBXR_KEYCHAIN_HELPER_VERSION: 2
+2026-11-30T23:04:03.6420590Z   UBUNTU_IMAGE: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+2026-11-30T23:04:03.6421111Z   UBUNTU_SNAPSHOT: 20261128T000000Z
+2026-11-30T23:04:03.6421830Z ##[endgroup]
+2026-11-30T23:04:03.7305082Z go: downloading golang.org/x/sys v0.50.0
+2026-11-30T23:04:03.7321802Z go: downloading github.com/godbus/dbus/v5 v5.2.4
+2026-11-30T23:04:14.8794028Z   % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+2026-11-30T23:04:14.8794879Z                                  Dload  Upload   Total   Spent    Left  Speed
+2026-11-30T23:04:14.8795180Z 
+2026-11-30T23:04:15.0584444Z   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+2026-11-30T23:04:15.0585487Z   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+2026-11-30T23:04:15.0895903Z 
+2026-11-30T23:04:15.1093288Z   0 7403k    0 42691    0     0   198k      0  0:00:37 --:--:--  0:00:37  198k
+2026-11-30T23:04:15.1094083Z 100 7403k  100 7403k    0     0  31.4M      0 --:--:-- --:--:-- --:--:--  378M
+2026-11-30T23:04:15.7638688Z image: arm64: snapshot indexes
+2026-11-30T23:04:39.3022588Z 
+2026-11-30T23:04:39.3106255Z image: arm64: rootfs tar
+2026-11-30T23:05:25.1752002Z 
+2026-11-30T23:05:25.1835149Z image: arm64: rootfs OCI layout with rewrite-timestamp
+2026-11-30T23:05:59.3151003Z sha256:cbfc571a796ae42fe5b04018f0cc637a30fc0165f601583954cc1f2b39c1e245
+2026-11-30T23:05:59.3529335Z image: arm64: kernel and initramfs
+2026-11-30T23:06:21.1165158Z 
+2026-11-30T23:06:21.1246244Z image: arm64: ext4 root image
+2026-11-30T23:06:37.7445560Z 
+2026-11-30T23:06:38.8181043Z /tmp/tmp.5ROdz87Not/build/linux-arm64
+2026-11-30T23:06:44.0282127Z candidate/sbxr_0.1.0_linux_arm64.tar.gz: OK
+2026-11-30T23:06:50.3360665Z candidate/sbxr_0.1.0_darwin_arm64.tar.gz: OK
+2026-11-30T23:06:57.0428862Z   % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+2026-11-30T23:06:57.0429350Z                                  Dload  Upload   Total   Spent    Left  Speed
+2026-11-30T23:06:57.0429595Z 
+2026-11-30T23:06:57.1100218Z   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+2026-11-30T23:06:57.1114389Z   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+2026-11-30T23:06:57.1114808Z   0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+2026-11-30T23:06:57.1599906Z 
+2026-11-30T23:06:57.1600703Z 100 7403k  100 7403k    0     0  61.6M      0 --:--:-- --:--:-- --:--:-- 61.6M
+2026-11-30T23:06:57.6760068Z image: arm64: snapshot indexes
+2026-11-30T23:07:02.4705408Z 
+2026-11-30T23:07:02.4782778Z image: arm64: rootfs tar
+2026-11-30T23:10:11.7279286Z 
+2026-11-30T23:10:11.7355088Z image: arm64: rootfs OCI layout with rewrite-timestamp
+2026-11-30T23:10:44.5510028Z sha256:cbfc571a796ae42fe5b04018f0cc637a30fc0165f601583954cc1f2b39c1e245
+2026-11-30T23:10:44.5856299Z image: arm64: kernel and initramfs
+2026-11-30T23:11:04.2642486Z 
+2026-11-30T23:11:04.2709436Z image: arm64: ext4 root image
+2026-11-30T23:11:19.4124679Z 
+2026-11-30T23:11:20.4971963Z /tmp/tmp.5ROdz87Not/build/linux-arm64
+2026-11-30T23:11:25.4257668Z candidate/sbxr_0.1.0_linux_arm64.tar.gz: OK
+2026-11-30T23:11:31.7228974Z candidate/sbxr_0.1.0_darwin_arm64.tar.gz: OK
+2026-11-30T23:11:38.0559644Z ##[group]Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+2026-11-30T23:11:38.0560366Z with:
+2026-11-30T23:11:38.0560590Z   name: reproducibility-arm64
+2026-11-30T23:11:38.0560825Z   path: evidence/
+2026-11-30T23:11:38.0561025Z   if-no-files-found: error
+2026-11-30T23:11:38.0561250Z   compression-level: 6
+2026-11-30T23:11:38.0561461Z   overwrite: false
+2026-11-30T23:11:38.0561666Z   include-hidden-files: false
+2026-11-30T23:11:38.0561897Z   archive: true
+2026-11-30T23:11:38.0562077Z env:
+2026-11-30T23:11:38.0562249Z   MISE_LOG_LEVEL: info
+2026-11-30T23:11:38.0562513Z   MISE_TRUSTED_CONFIG_PATHS: /home/runner/work/sbxr/sbxr
+2026-11-30T23:11:38.0562807Z   MISE_YES: 1
+2026-11-30T23:11:38.0563218Z   BUILDKIT_IMAGE: moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+2026-11-30T23:11:38.0563831Z   CA_BUNDLE_SHA256: 427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285
+2026-11-30T23:11:38.0564729Z   CA_BUNDLE_URL: https://curl.se/ca/cacert-2026-11-05.pem
+2026-11-30T23:11:38.0565221Z   CONTAINERD_IO_SHA256_LINUX_AMD64: 47921d44c78dcaa8c490025b1602655eed448a3ce3f8df104aeb1ec6025db96c
+2026-11-30T23:11:38.0565857Z   CONTAINERD_IO_SHA256_LINUX_ARM64: b32ffb2a9152e8fe38a4035292fe044c117a2328498fee9513133fc449b5351b
+2026-11-30T23:11:38.0566342Z   CONTAINERD_IO_VERSION: 2.4.2-4~ubuntu.26.04~resolute
+2026-11-30T23:11:38.0566873Z   DOCKERFILE_SYNTAX: docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+2026-11-30T23:11:38.0567585Z   DOCKER_BUILDX_PLUGIN_SHA256_LINUX_AMD64: 969bbbb85df032d7a3f79153e009fb42ad1e659fafcc2d15a8f73420bbde78a4
+2026-11-30T23:11:38.0568264Z   DOCKER_BUILDX_PLUGIN_SHA256_LINUX_ARM64: be64ebeab8719c48135002b5d46c97e40a5e182c9b8471f659598473582a972b
+2026-11-30T23:11:38.0568799Z   DOCKER_BUILDX_PLUGIN_VERSION: 0.39.1-1~ubuntu.26.04~resolute
+2026-11-30T23:11:38.0569304Z   DOCKER_CE_CLI_SHA256_LINUX_AMD64: c051d6e212de9ab3b7bbe3d25119303b968f6ba701fe2bc4a74f2b09eef52d6c
+2026-11-30T23:11:38.0570453Z   DOCKER_CE_CLI_SHA256_LINUX_ARM64: d964e76fe14f57f185890628137a722bb41c98d03a49138fc922efde45eccfb3
+2026-11-30T23:11:38.0571017Z   DOCKER_CE_CLI_VERSION: 29.10.1-1~ubuntu.26.04~resolute
+2026-11-30T23:11:38.0571609Z   DOCKER_CE_SHA256_LINUX_AMD64: 0cec06fead1cfeb293609d3cf0989c8498096ff7392e4266d2faf8f2dfe28e3a
+2026-11-30T23:11:38.0572338Z   DOCKER_CE_SHA256_LINUX_ARM64: b2e0ae9a80cc7b65e0849a7703975358ebfd85403eeb2f7c2c0c5cce5e3a6c7e
+2026-11-30T23:11:38.0572870Z   DOCKER_CE_VERSION: 29.10.1-1~ubuntu.26.04~resolute
+2026-11-30T23:11:38.0573469Z   DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_AMD64: c15670304afafe04c69459d8f1be629fbc398607d53fe8db4938af663ebf3210
+2026-11-30T23:11:38.0574239Z   DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_ARM64: b06912fc4a2e1e648944ce2a1605768955412f615ca8a02221158d177a8750d0
+2026-11-30T23:11:38.0574856Z   DOCKER_COMPOSE_PLUGIN_VERSION: 5.8.1-1~ubuntu.26.04~resolute
+2026-11-30T23:11:38.0575281Z   E2FSPROGS_VERSION: 1.47.2-3ubuntu4
+2026-11-30T23:11:38.0575703Z   GOBIN: /home/runner/.local/share/mise/installs/go/1.27.4/bin
+2026-11-30T23:11:38.0576138Z   GOROOT: /home/runner/.local/share/mise/installs/go/1.27.4
+2026-11-30T23:11:38.0576688Z   KERNEL_ARCHIVE_SHA256_AMD64: 081b3bbbed3bd14cc3dcefde079d286e1499a93616409d59099409b13adcd929
+2026-11-30T23:11:38.0577445Z   KERNEL_ARCHIVE_SHA256_ARM64: 49a6b98a7d5faedd9b7167440ee915a3943bf1d34fe5de7f3f6b4c585374be07
+2026-11-30T23:11:38.0578141Z   KERNEL_BUILDER_AMD64: sha256:8576baa9b6bed25b877d4504ea6077b0c452c999b7282c2d9b1da8d6ababba1c
+2026-11-30T23:11:38.0578842Z   KERNEL_BUILDER_ARM64: sha256:cd4e80e9aef55afc7f60c2c11bae48d07afa89047fc48786b35471d650e1b229
+2026-11-30T23:11:38.0579368Z   KERNEL_EPOCH: 1795419529
+2026-11-30T23:11:38.0579848Z   KERNEL_RELEASE_TAG: guest-kernel-v6.18.65-sbxr.2
+2026-11-30T23:11:38.0580277Z   KERNEL_REVISION: sbxr.2
+2026-11-30T23:11:38.0580638Z   KERNEL_SEED_COMMIT: 216959180aca9b7c56125d48a121ae91f0b77d03
+2026-11-30T23:11:38.0581588Z   KERNEL_SEED_SHA256_AMD64: cf45631778a1950f5301e653906f606daea2828f228106733aae9693580e5ed8
+2026-11-30T23:11:38.0582291Z   KERNEL_SEED_SHA256_ARM64: fdc28a7fb373f4f2d62b61e868384f50148af50a18a0e2d0d854f2023eeb7fa0
+2026-11-30T23:11:38.0582910Z   KERNEL_SIGNER: 647F28654894E3BD457199BE38DBBDC86092693E
+2026-11-30T23:11:38.0583480Z   KERNEL_SOURCE_ARCHIVE_SHA256: afb49dd113af693b61e05fb41f7e287a410fbcb865428416e0f6608b467bd92f
+2026-11-30T23:11:38.0584151Z   KERNEL_SOURCE_SHA256: c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d
+2026-11-30T23:11:38.0584794Z   KERNEL_SOURCE_URL: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz
+2026-11-30T23:11:38.0585365Z   KERNEL_VERSION: 6.18.65
+2026-11-30T23:11:38.0585780Z   LIBKRUN_COMMIT: c4d283c233bc0ae1993c289ec2a1b4da2242f1f8
+2026-11-30T23:11:38.0587744Z   LIBKRUN_DARWIN_SYSROOT_DEBS: pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb 01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4
+pool/main/g/glibc/libc6-dev_2.36-9+deb12u14_arm64.deb 8bc395bf2ee9939f1a6ae395f974cffdcf541d98f99adfe89ce7e4bef36d159e
+pool/main/g/gcc-12/libgcc-12-dev_12.2.0-14+deb12u1_arm64.deb c83d28b7c3397c25f15ae17783fce78716a3d7cd415940940cc2af8dc4db8d6d
+pool/main/l/linux/linux-libc-dev_6.1.176-1_arm64.deb eeca5ec13bed7206f8171fab9a48e84119dcc20cc79557f104628447a524ad10
+
+2026-11-30T23:11:38.0590345Z   LIBKRUN_DARWIN_SYSROOT_SNAPSHOT: 20261115T000000Z
+2026-11-30T23:11:38.0590702Z   LIBKRUN_GLIBC_FLOOR: 2.35
+2026-11-30T23:11:38.0591071Z   LIBKRUN_LINUX_APT_SNAPSHOT: 20261115T000000Z
+2026-11-30T23:11:38.0591750Z   LIBKRUN_LINUX_BUILDER: docker.io/library/ubuntu:jammy-20261110@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde
+2026-11-30T23:11:38.0592378Z   LIBKRUN_MACOS_MIN: 14.0
+2026-11-30T23:11:38.0592729Z   LIBKRUN_REVISION: sbxr.5
+2026-11-30T23:11:38.0593314Z   LIBKRUN_RUSTUP_SHA256_LINUX_AMD64: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+2026-11-30T23:11:38.0594048Z   LIBKRUN_RUSTUP_SHA256_LINUX_ARM64: 9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+2026-11-30T23:11:38.0594601Z   LIBKRUN_RUSTUP_VERSION: 1.29.3
+2026-11-30T23:11:38.0594929Z   LIBKRUN_RUST_VERSION: 1.100.0
+2026-11-30T23:11:38.0595441Z   LIBKRUN_SHA256_DARWIN_ARM64: b8ecf357c08b03e937e9fde9ec259261e2995e8d6e2f61b2d590392428edfc12
+2026-11-30T23:11:38.0596129Z   LIBKRUN_SHA256_LINUX_AMD64: 0b9248cc3bdc5c15f0ed6c6927a21d3e70464bccbce96d640350f901b5d68a7e
+2026-11-30T23:11:38.0596875Z   LIBKRUN_SHA256_LINUX_ARM64: 9dce9ede2f9243c8f77cf3812bb8a2d7b2c2a7a95aa0136b818111f9595ad189
+2026-11-30T23:11:38.0597365Z   LIBKRUN_VERSION: 1.19.8
+2026-11-30T23:11:38.0597695Z   SBXR_KEYCHAIN_HELPER_PROTOCOL: 1
+2026-11-30T23:11:38.0598448Z   SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64: d998ce723e7dd87389f544ed7f736c5a9d7eac4844cdddeb89b5f73d66ae6b27
+2026-11-30T23:11:38.0599030Z   SBXR_KEYCHAIN_HELPER_VERSION: 2
+2026-11-30T23:11:38.0599554Z   UBUNTU_IMAGE: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+2026-11-30T23:11:38.0600390Z   UBUNTU_SNAPSHOT: 20261128T000000Z
+2026-11-30T23:11:38.0600810Z ##[endgroup]
+2026-11-30T23:11:38.1957169Z With the provided path, there will be 6 files uploaded
+2026-11-30T23:11:38.1957766Z Artifact name is valid!
+2026-11-30T23:11:38.1957993Z Root directory input is valid!
+2026-11-30T23:11:38.4280189Z Uploading artifact: reproducibility-arm64.zip
+2026-11-30T23:11:38.4318718Z Beginning upload of artifact content to blob storage
+2026-11-30T23:11:38.5726381Z Uploaded bytes 3234
+2026-11-30T23:11:38.6052964Z Finished uploading artifact content to blob storage!
+2026-11-30T23:11:38.6053546Z SHA256 digest of uploaded artifact is 98154ae80213e960c362dc6d270285a41c081f3d035f4557a4c07c37e75b69d0
+2026-11-30T23:11:38.6054039Z Finalizing artifact upload
+2026-11-30T23:11:38.9994652Z Artifact reproducibility-arm64 successfully finalized. Artifact ID 15433438358
+2026-11-30T23:11:38.9995348Z Artifact reproducibility-arm64 has been successfully uploaded! Final size is 3234 bytes. Artifact ID is 15433438358
+2026-11-30T23:11:39.0000282Z Artifact download URL: https://github.com/albertsko/sbxr/actions/runs/46528851630/artifacts/15433438358
+2026-11-30T23:11:39.0182199Z Post job cleanup.
+2026-11-30T23:11:39.0269643Z Post job cleanup.
+2026-11-30T23:11:39.2010577Z Post job cleanup.
+2026-11-30T23:11:39.2840636Z [command]/usr/bin/git version
+2026-11-30T23:11:39.2879512Z git version 2.56.1
+2026-11-30T23:11:39.2951100Z Temporarily overriding HOME='/home/runner/work/_temp/9333e9b0-4aab-44fe-9590-ab4af1c6a403' before making global git config changes
+2026-11-30T23:11:39.2955488Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-30T23:11:39.2962258Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/sbxr/sbxr
+2026-11-30T23:11:39.3006864Z Removing SSH command configuration
+2026-11-30T23:11:39.3015403Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T23:11:39.3114612Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-11-30T23:11:39.3372409Z Removing HTTP extra header
+2026-11-30T23:11:39.3379111Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T23:11:39.3428657Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-11-30T23:11:39.3703068Z Removing includeIf entries pointing to credentials config files
+2026-11-30T23:11:39.3710000Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T23:11:39.3754904Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-11-30T23:11:39.4192475Z Cleaning up orphan processes
