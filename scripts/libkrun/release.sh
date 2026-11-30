@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publishes the libkrun artifacts that CI downloaded into dist/libkrun/libkrun-<target>/
-# as a GitHub release for the annotated tag libkrun-v$LIBKRUN_VERSION-$LIBKRUN_REVISION,
+# as a GitHub release for the annotated tag matching the upstream version and build revision,
 # then downloads and verifies the published copy and prints the mise.toml pins.
 set -euo pipefail
 
@@ -10,10 +10,11 @@ source scripts/_lib.sh
 # shellcheck disable=SC1091
 source scripts/libkrun/_lib.sh
 
-require_env LIBKRUN_VERSION LIBKRUN_REVISION GITHUB_REF_NAME GITHUB_REPOSITORY
+require_env LIBKRUN_VERSION GITHUB_REF_NAME GITHUB_REPOSITORY
 tag="$GITHUB_REF_NAME"
-version="v$LIBKRUN_VERSION-$LIBKRUN_REVISION"
-[[ "$tag" == "libkrun-$version" ]] || die "tag $tag does not match mise.toml, which wants libkrun-$version"
+revision="$(<scripts/libkrun/build-revision)"
+version="v$LIBKRUN_VERSION-$revision"
+[[ "$tag" == "libkrun-$version" ]] || die "tag $tag does not match build version libkrun-$version"
 if [[ "$(git cat-file -t "refs/tags/$tag")" != tag ]]; then
 	printf '::error::Create libkrun release tags with git tag -a.\n'
 	exit 1
@@ -23,7 +24,7 @@ dir="dist/libkrun"
 sums="$dir/SHA256SUMS"
 rm -f "$sums"
 assets=()
-pins=()
+pins=("LIBKRUN_REVISION = \"$revision\"")
 for target in darwin-arm64 linux-amd64 linux-arm64; do
 	name="libkrun-$version-$target.tar.gz"
 	file="$dir/libkrun-$target/$name"
