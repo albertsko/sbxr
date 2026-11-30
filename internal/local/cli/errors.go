@@ -76,7 +76,7 @@ func ExitCode(err error) api.ExitCode {
 		return api.ExitCodeConfigInvalid
 	case api.ErrorCodeNotFound:
 		return api.ExitCodeNotFound
-	case api.ErrorCodeDaemonUnreachable:
+	case api.ErrorCodeDaemonUnreachable, api.ErrorCodeWakeFailed, api.ErrorCodeWakeTimeout:
 		return api.ExitCodeDaemonUnreachable
 	case api.ErrorCodeAssertionFailure:
 		return api.ExitCodeAssertionFailure
