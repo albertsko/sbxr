@@ -56,6 +56,7 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 		{name: "docker_workflows", run: testDockerWorkflows},
 		{name: "port_policy", run: testPortPolicy},
 		{name: "stopped_host_wakes", run: testStoppedHostWakes},
+		{name: "stage5_measurements", run: testStage5Measurements},
 		{name: "remove_leaves_nothing", run: testRemoveLeavesNothing},
 	}
 	for _, step := range steps {
