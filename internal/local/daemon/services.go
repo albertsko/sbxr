@@ -12,6 +12,7 @@ import (
 
 	networkstack "github.com/albertsko/sbxr/internal/host/network/stack"
 	"github.com/albertsko/sbxr/internal/local/config"
+	"github.com/albertsko/sbxr/internal/local/dockerapi"
 	"github.com/albertsko/sbxr/internal/logging"
 	"github.com/albertsko/sbxr/internal/proto/api"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
@@ -19,11 +20,10 @@ import (
 
 // DockerEndpointOptions configures the daemon-owned physical Docker endpoint.
 type DockerEndpointOptions struct {
-	AcquireActivity func(string) func()
-	Name            string
-	SocketPath      string
-	Dial            func(ctx context.Context) (net.Conn, error)
-	Logger          *slog.Logger
+	Reserve    func() (dockerapi.Dial, func())
+	Name       string
+	SocketPath string
+	Logger     *slog.Logger
 }
 
 // PublisherOptions configures one host VM's physical port publisher.

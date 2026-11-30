@@ -41,6 +41,25 @@ func TestProxyActivityIPC(t *testing.T) { //nolint:paralleltest // One VM owns t
 		t.Fatalf("unexpected observation sequence: %+v, %+v, %+v", initial, busy, ended)
 	}
 
+	// A populated cgroup with no owning unit prevents an inventory but does not interrupt D-Bus coverage.
+	requireGuestCommand(t, vm, `set -eu
+group=/sys/fs/cgroup/system.slice/sbxr-unowned
+mkdir "$group"
+nohup setsid sleep infinity </dev/null >/dev/null 2>&1 &
+echo "$!" >/tmp/unowned-pid
+echo "$!" >"$group/cgroup.procs"
+timeout 8 sh -c 'until journalctl -b -u sbxr-guest.service --no-pager -o cat | grep -q "no unit owns populated cgroup.*sbxr-unowned"; do sleep .1; done'`)
+	unknown := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool {
+		return !a.Complete && a.Reason == "unit_observer_unavailable"
+	})
+	requireGuestCommand(t, vm, `kill "$(cat /tmp/unowned-pid)"`)
+	recovered := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Complete })
+
+	if unknown.ObserverEpoch != ended.ObserverEpoch || recovered.ObserverEpoch != unknown.ObserverEpoch ||
+		unknown.Sequence <= ended.Sequence || recovered.Sequence <= unknown.Sequence {
+		t.Fatalf("inventory failure interrupted event coverage: %+v, %+v, %+v", ended, unknown, recovered)
+	}
+
 	requireGuestCommand(t, vm, `set -eu
 work=$(mktemp -d)
 cd "$work"

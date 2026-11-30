@@ -64,7 +64,7 @@ func TestDockerEndpointRealVM(t *testing.T) { //nolint:paralleltest // One VM te
 
 	endpoint, err := New(Options{
 		SocketPath: endpointPath,
-		Dial: func(ctx context.Context) (net.Conn, error) {
+		Reserve: reserveDial(func(ctx context.Context) (net.Conn, error) {
 			var dialer net.Dialer
 
 			conn, err := dialer.DialContext(ctx, unixNetwork, targetPath)
@@ -73,7 +73,7 @@ func TestDockerEndpointRealVM(t *testing.T) { //nolint:paralleltest // One VM te
 			}
 
 			return GuestStream(conn), nil
-		},
+		}),
 		Logger: testLogger(t),
 	})
 	if err != nil {

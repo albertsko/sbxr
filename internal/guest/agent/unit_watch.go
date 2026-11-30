@@ -104,9 +104,27 @@ func (s *Server) reconcileUnitSignals(ctx context.Context, conn *dbus.Conn, sign
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 
-	if err := s.refreshUnits(ctx, baseline); err != nil {
-		return err
+	// A failed inventory invalidates evidence, not the D-Bus subscription.
+	var failed bool
+
+	refresh := func() {
+		if err := s.refreshUnits(ctx, baseline); err != nil {
+			s.units.latest.Store(nil)
+
+			if !failed {
+				s.units.sequence.Add(1)
+				s.logger.WarnContext(ctx, "guest unit inventory unavailable", logKeyError, err)
+			}
+
+			failed = true
+
+			return
+		}
+
+		failed = false
 	}
+
+	refresh()
 
 	for {
 		select {
@@ -131,9 +149,7 @@ func (s *Server) reconcileUnitSignals(ctx context.Context, conn *dbus.Conn, sign
 				}
 			}
 		case <-tick.C:
-			if err := s.refreshUnits(ctx, baseline); err != nil {
-				return err
-			}
+			refresh()
 		}
 	}
 }

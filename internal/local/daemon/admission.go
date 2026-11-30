@@ -9,11 +9,11 @@ import (
 // Each network keeps its own tracker. The persistent Docker listener follows
 // the demand tracker, including while the next VM has not started yet.
 type admission struct {
-	mu             sync.Mutex
-	epoch          idle.RuntimeEpoch
-	demand         *idle.Tracker
-	paused         bool
-	recoveringWake bool
+	mu       sync.Mutex
+	epoch    idle.RuntimeEpoch
+	demand   *idle.Tracker
+	paused   bool
+	canQueue bool
 }
 
 func (gate *admission) tracker() *idle.Tracker {
@@ -40,39 +40,38 @@ func (gate *admission) retire() {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 
-	gate.recoveringWake = false
+	gate.canQueue = false
 	if gate.demand != nil {
 		gate.demand.Close(gate.epoch)
 		gate.demand = nil
 	}
 }
 
-func (gate *admission) acquire(name string) func() {
-	return gate.acquireDemand(name, false)
-}
-
-// During verified wake recovery a Docker accept counts waiting demand, not permission to dispatch.
-// The Docker dial still joins the shared readiness attempt. Runtime and RPC hooks stay paused.
-func (gate *admission) acquireDockerDemand(name string) func() {
-	return gate.acquireDemand(name, name == "docker_connections")
-}
-
-func (gate *admission) recoverWake() {
+func (gate *admission) pauseRuntime(allowWaiting bool) {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 
-	gate.recoveringWake = true
+	gate.paused = true
+	gate.canQueue = allowWaiting
 }
 
-func (gate *admission) acquireDemand(name string, queuePaused bool) func() {
+// A waiting demand lease prevents idle stop. Only the shared readiness check permits dispatch.
+func (gate *admission) acquireDemand(name string) func() {
+	_, release := gate.reserveDemand(name)
+	return release
+}
+
+func (gate *admission) reserveDemand(name string) (*idle.Tracker, func()) {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 
-	if gate.paused && (!queuePaused || !gate.recoveringWake) {
-		return nil
+	if gate.paused && !gate.canQueue {
+		return nil, nil
 	}
 
-	return acquireActivity(gate.trackerLocked(), name)
+	tracker := gate.trackerLocked()
+
+	return tracker, acquireActivity(tracker, name)
 }
 
 func (gate *admission) acquireRuntime(tracker *idle.Tracker, name string) func() {
@@ -86,14 +85,12 @@ func (gate *admission) acquireRuntime(tracker *idle.Tracker, name string) func()
 	return acquireActivity(tracker, name)
 }
 
-func (gate *admission) pause(paused bool) {
+func (gate *admission) resume() {
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 
-	gate.paused = paused
-	if !paused {
-		gate.recoveringWake = false
-	}
+	gate.paused = false
+	gate.canQueue = false
 }
 
 func acquireActivity(tracker *idle.Tracker, name string) func() {

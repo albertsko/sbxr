@@ -84,6 +84,14 @@ def wait_launchd(service, binary, timeout=10):
         time.sleep(0.1)
 
 
+def link_systemd_socket(private_runtime, manager_runtime):
+    # systemctl 259 uses this socket even when DBUS_SESSION_BUS_ADDRESS is set.
+    link = private_runtime / "systemd/private"
+    link.parent.mkdir(mode=0o700)
+    link.symlink_to(manager_runtime / "systemd/private")
+    return link
+
+
 def run(mirror, dns):
     steps = parse(Path("../docs/quickstart.md").read_text())
     prefix = Path(os.environ["QUICKSTART_PREFIX"])
@@ -136,11 +144,14 @@ def run(mirror, dns):
             return command(["launchctl", "print", f"gui/{os.getuid()}/dev.sbxr.daemon"], False)
         return command(["systemctl", "--user", "show", "-p", "LoadState", "sbxr.service"], False)
 
-    def absent():
+    def require_absent(message):
         result = service()
         if sys.platform == "darwin":
-            return result.returncode != 0 and "Could not find service" in result.stderr
-        return result.stdout.strip() == "LoadState=not-found"
+            require(result.returncode != 0 and "Could not find service" in result.stderr, message)
+        else:
+            require(result.stdout.strip() == "LoadState=not-found",
+                    f"{message}: systemctl exit={result.returncode} "
+                    f"LoadState output={result.stdout.strip()!r} stderr={result.stderr[-2048:].strip()!r}")
 
     def rules():
         data = json.loads(command(["sbxr", "egress", "list", "--host", "dev", "--json"]).stdout)
@@ -157,7 +168,8 @@ def run(mirror, dns):
     if sys.platform == "linux":
         runtime = Path(os.environ["XDG_RUNTIME_DIR"])
         env["DBUS_SESSION_BUS_ADDRESS"] = os.environ.get("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime}/bus")
-    require(absent(), "need an unused, reachable real user service manager")
+        manager_socket = link_systemd_socket(Path(env["XDG_RUNTIME_DIR"]), runtime)
+    require_absent("need an unused, reachable real user service manager")
     baseline = command(["docker", "context", "show"]).stdout
     owned = created = initialized = False
     nginx = None
@@ -209,6 +221,10 @@ def run(mirror, dns):
                                      "sbxr.service"])
                     require(str(prefix / "bin/sbxr") in state.stdout and "ActiveState=active" in state.stdout,
                             "release systemd service not running")
+            elif name == "create" and sys.platform == "linux":
+                command(["sbxr", "host", "stop", "dev"])
+                info = command(["docker", "--context", "sbxr-dev", "info", "--format", "{{.ServerVersion}}"])
+                require(info.stdout.strip(), "cold docker info did not return a server version")
             elif name in ("environment", "context"):
                 require("Hello from Docker!" in result.stdout, "hello-world did not run")
                 if name == "environment":
@@ -264,10 +280,12 @@ def run(mirror, dns):
             cleanup(lambda: command(["sbxr", "host", "remove", "dev", "--yes"]))
         if initialized:
             cleanup(lambda: command(["sbxr", "daemon", "uninstall", "--yes"]))
-            cleanup(lambda: require(absent(), "user service survived uninstall"))
+            cleanup(lambda: require_absent("user service survived uninstall"))
         if owned:
             cleanup(unit.unlink)
             cleanup(lambda: command(["systemctl", "--user", "daemon-reload"]))
+        if sys.platform == "linux":
+            cleanup(manager_socket.unlink)
         def check_cleanup():
             ps = command(["ps", "-axo", "command="]).stdout.splitlines()
             require(not any(str(prefix / "bin/sbxr") in line for line in ps), "release process survived cleanup")
