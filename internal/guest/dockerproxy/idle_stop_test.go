@@ -1,9 +1,6 @@
 package dockerproxy
 
 import (
-	"errors"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -119,11 +116,8 @@ func TestIdleFence(t *testing.T) {
 				case "expired":
 					time.Sleep(3 * time.Second)
 				case "arrival":
-					client, peer := net.Pipe()
-					o.connection(client, http.StateNew)
-					o.connection(client, http.StateClosed)
-					_ = client.Close()
-					_ = peer.Close()
+					release, _ := o.beginRequest(requestBound)
+					release()
 				case "event":
 					o.event()
 				case "abort":
@@ -146,7 +140,7 @@ func TestIdleFence(t *testing.T) {
 	}
 }
 
-func TestArrivalRacesIdleCommit(t *testing.T) {
+func TestRequestAdmissionRacesIdleCommit(t *testing.T) {
 	t.Parallel()
 
 	o := newObserver()
@@ -164,40 +158,21 @@ func TestArrivalRacesIdleCommit(t *testing.T) {
 		t.Fatal("failed to prepare")
 	}
 
-	client, peer := net.Pipe()
-	defer func() { _ = peer.Close() }()
-	defer func() { _ = client.Close() }()
+	arrived := make(chan bool, 1)
 
-	arrived := make(chan struct{})
 	go func() {
-		defer close(arrived)
+		release, admitted := o.beginRequest(requestBound)
+		if admitted {
+			release()
+		}
 
-		o.connection(client, http.StateNew)
+		arrived <- admitted
 	}()
 
 	r.Method = guestapi.MethodCommitIdleStop
 	committed := o.transition(r, a)
 
-	<-arrived
-
-	if !committed {
-		if o.snapshot().Counts.Connections != 1 {
-			t.Fatal("lost admitted client")
-		}
-
-		return
-	}
-
-	if o.snapshot().Counts.Connections != 0 {
-		t.Fatal("committed generation admitted a client")
-	}
-
-	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil && !errors.Is(err, io.ErrClosedPipe) {
-		t.Fatal(err)
-	}
-
-	var data [1]byte
-	if _, err := peer.Read(data[:]); !errors.Is(err, io.EOF) {
-		t.Fatalf("committed generation did not close arrival: %v", err)
+	if admitted := <-arrived; committed == admitted {
+		t.Fatalf("commit=%t, request admitted=%t; exactly one must succeed", committed, admitted)
 	}
 }

@@ -239,6 +239,12 @@ func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 	}
 	defer release()
 
+	if class == requestMetadata {
+		// Exact metadata routes are ordinary HTTP even if a resource name ends in "/events".
+		proxy.forwardHTTP(writer, request)
+		return
+	}
+
 	if end := proxy.activity.trackStream(request); end != nil {
 		defer end()
 	}
@@ -270,6 +276,10 @@ func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 		return
 	}
 
+	proxy.forwardHTTP(writer, request)
+}
+
+func (proxy *Proxy) forwardHTTP(writer http.ResponseWriter, request *http.Request) {
 	request, finish := forwardRequest(request)
 	defer finish()
 

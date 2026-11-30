@@ -69,7 +69,14 @@ func TestUpgradeWithBodyAndBufferedProtocolBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	server := httptest.NewServer(proxy)
+	finished := make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+
+		proxy.ServeHTTP(w, r)
+	}))
+	server.Config.ConnState = proxy.activity.connection
+	server.Start()
 	t.Cleanup(server.Close)
 
 	client, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
@@ -83,7 +90,7 @@ func TestUpgradeWithBodyAndBufferedProtocolBytes(t *testing.T) {
 	}
 
 	request := fmt.Sprintf(
-		"POST /exec/start HTTP/1.1\r\n"+
+		"POST /exec/example/start HTTP/1.1\r\n"+
 			"Host: docker\r\n"+
 			"Connection: Upgrade\r\n"+
 			"Upgrade: tcp\r\n"+
@@ -118,8 +125,26 @@ func TestUpgradeWithBodyAndBufferedProtocolBytes(t *testing.T) {
 		t.Fatalf("server protocol bytes = %q, want %q", gotProtocol, serverProtocol)
 	}
 
+	if proxy.activity.snapshot().Counts.Connections != 1 || proxy.activity.acceptedConnections() != 1 {
+		t.Fatal("hijacked relay disappeared while the client direction was still open")
+	}
+
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := <-upstreamDone; err != nil {
 		t.Fatal(err)
+	}
+
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("hijacked relay did not finish after client close")
+	}
+
+	if proxy.activity.snapshot().Counts.Connections != 0 || proxy.activity.acceptedConnections() != 0 {
+		t.Fatal("closed hijack remained in activity or diagnostics")
 	}
 }
 
@@ -234,6 +259,16 @@ func serveUpgradeTestConnection(
 		responseProtocol,
 	); err != nil {
 		return fmt.Errorf("write upstream response: %w", err)
+	}
+
+	if err := connection.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		return fmt.Errorf("set deadline for tunnel close: %w", err)
+	}
+
+	if _, err := reader.ReadByte(); err == nil {
+		return errors.New("unexpected client byte after tunnel response")
+	} else if !errors.Is(err, io.EOF) {
+		return fmt.Errorf("read client EOF: %w", err)
 	}
 
 	return nil

@@ -115,18 +115,21 @@ func (o *activityObserver) connection(conn net.Conn, state http.ConnState) {
 			_ = conn.Close()
 			return
 		}
-		// A public arrival invalidates preparation before admitting the client.
-		o.gate = proxyGate{}
+
 		o.clients[conn] = struct{}{}
-		o.sequence++
 	case http.StateClosed:
-		if _, found := o.clients[conn]; found {
-			delete(o.clients, conn)
-			o.sequence++
-		}
+		delete(o.clients, conn)
 	case http.StateActive, http.StateIdle, http.StateHijacked:
 		// Hijacked connections remain counted until their tunnel closes.
 	}
+}
+
+// acceptedConnections is a diagnostics gauge, not an input to the idle fence.
+func (o *activityObserver) acceptedConnections() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return len(o.clients)
 }
 
 func (o *activityObserver) snapshot() guestapi.GuestActivity {
@@ -148,7 +151,7 @@ func (o *activityObserver) snapshot() guestapi.GuestActivity {
 		result.Reason = reasonEventFeedUnavailable
 	}
 
-	result.Counts.Connections = uint32(min(max(uint64(len(o.clients)), o.requests), math.MaxUint32))
+	result.Counts.Connections = uint32(min(o.requests, math.MaxUint32))
 	result.Counts.Attach = o.attach
 	result.Counts.BuildKitSessions = o.sessions
 

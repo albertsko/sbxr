@@ -229,6 +229,10 @@ func (o *activityObserver) beginRequest(class requestClass) (release func(), adm
 		return nil, false
 	}
 
+	if class == requestMetadata {
+		return func() {}, true
+	}
+
 	o.gate = proxyGate{}
 	o.requests++
 	o.sequence++
