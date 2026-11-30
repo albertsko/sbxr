@@ -14,6 +14,10 @@ export BUILDX_CONFIG="${BUILDX_CONFIG:-${DOCKER_CONFIG:-$HOME/.docker}/buildx}"
 export DOCKER_CONFIG="$tmp/docker"
 mkdir -m 700 "$DOCKER_CONFIG"
 printf '{"auths":{"unused.invalid":{}}}\n' >"$DOCKER_CONFIG/config.json"
+if command -v docker-buildx >/dev/null; then
+	mkdir "$DOCKER_CONFIG/cli-plugins"
+	ln -s "$(command -v docker-buildx)" "$DOCKER_CONFIG/cli-plugins/docker-buildx"
+fi
 mkdir -p "$tmp/relay/index"
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/apt-snapshot/resolute-snapshot.ubuntu.com/20261128T000000Z
 [[ ! -d $cache ]] || cp -R "$cache/." "$tmp/relay/index/"
