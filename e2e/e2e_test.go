@@ -73,6 +73,12 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 		if !t.Run(step.name, step.run) {
 			t.FailNow()
 		}
+		// The remaining idle, RPC and crash tests do not contact the HTTPS fixture.
+		if step.name == "stage5_resume" && os.Getenv("SBXR_E2E_HTTPS_LOCK") == "1" {
+			if err := e2eSuite.testNetwork.ReleaseHTTPS(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 

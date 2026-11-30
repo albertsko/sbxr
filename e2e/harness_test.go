@@ -629,10 +629,7 @@ func (s *suite) startRegistry() error {
 }
 
 func (s *suite) startTestNetwork() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	network, err := testnet.Start(ctx, s.hostIP)
+	network, err := testnet.StartSuite(context.Background(), s.hostIP)
 	if err != nil {
 		return fmt.Errorf("start test network: %w", err)
 	}
