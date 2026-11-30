@@ -156,6 +156,7 @@ vm_pattern="$(
 	echo "^(${vm_tests[*]})$"
 )"
 
+# Each package runs its VM tests serially. Keep the five packages to two active runners.
 SBXR_VM_BINARY="$work/sbxr" \
 	SBXR_IMAGE_DIR="$image_dir" \
 	SBXR_LIB_DIR="$work/lib" \
@@ -163,5 +164,5 @@ SBXR_VM_BINARY="$work/sbxr" \
 	SBXR_VM_ARTIFACT_DIR="$artifact_dir" \
 	CGO_ENABLED=0 \
 	env -u BUILDX_BUILDER timeout "$test_shell_timeout" go test -timeout "$test_timeout" -tags=vm \
-	-p=1 -count=1 -run "${SBXR_VM_TEST_RUN:-$vm_pattern}" -v "${vm_packages[@]}" \
+	-p=2 -count=1 -run "${SBXR_VM_TEST_RUN:-$vm_pattern}" -v "${vm_packages[@]}" \
 	2>&1 | tee "$artifact_dir/test.log"
