@@ -84,6 +84,11 @@ func dockerSocketPath(t *testing.T) string {
 
 func shortenIdleTimeout(t *testing.T) {
 	t.Helper()
+	setSuiteIdleTimeout(t, shortIdle)
+}
+
+func setSuiteIdleTimeout(t *testing.T, timeout time.Duration) {
+	t.Helper()
 
 	path := filepath.Join(environmentValue(e2eSuite.env, "XDG_CONFIG_HOME"), "sbxr", "hosts", e2eSuite.primaryHost+".yaml")
 
@@ -102,12 +107,17 @@ func shortenIdleTimeout(t *testing.T) {
 		}
 	})
 
-	if err := writeAtomicTestFile(path, bytes.Replace(original, []byte("idle_timeout: 1h"), []byte("idle_timeout: 3s"), 1)); err != nil {
+	if err := writeAtomicTestFile(path, bytes.Replace(original, []byte("idle_timeout: 1h"), []byte("idle_timeout: "+timeout.String()), 1)); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func stage5WaitOff(t *testing.T, released time.Time) {
+	t.Helper()
+	waitOffAfter(t, released, shortIdle)
+}
+
+func waitOffAfter(t *testing.T, released time.Time, timeout time.Duration) {
 	t.Helper()
 
 	// UDP peers can remain live for their production two-minute inactivity timeout.
@@ -116,7 +126,7 @@ func stage5WaitOff(t *testing.T, released time.Time) {
 	for {
 		status := idleStatus(t)
 		if status.Host.State == "stopped" {
-			if time.Since(released) < shortIdle || len(status.Host.Processes) != 0 {
+			if time.Since(released) < timeout || len(status.Host.Processes) != 0 {
 				t.Fatalf("premature or incomplete idle stop: %+v", status.Host)
 			}
 
@@ -132,6 +142,11 @@ func stage5WaitOff(t *testing.T, released time.Time) {
 }
 
 func requireHeldActivity(t *testing.T, kinds ...string) {
+	t.Helper()
+	requireHeldFor(t, shortIdle, kinds...)
+}
+
+func requireHeldFor(t *testing.T, timeout time.Duration, kinds ...string) {
 	t.Helper()
 
 	var (
@@ -164,7 +179,7 @@ func requireHeldActivity(t *testing.T, kinds ...string) {
 			since, boot = time.Now(), current
 		}
 
-		if !since.IsZero() && time.Since(since) > 2*shortIdle {
+		if !since.IsZero() && time.Since(since) > 2*timeout {
 			return
 		}
 
