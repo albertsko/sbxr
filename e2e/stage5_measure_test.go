@@ -19,6 +19,9 @@ import (
 const (
 	offSample    = "off"
 	kernelStream = "kernel-stream"
+	reclaimProbe = "reclaim"
+	traceProbe   = "trace"
+	order8Probe  = "order-8"
 )
 
 type memoryPair struct {
@@ -39,7 +42,7 @@ func testStage5Measurements(t *testing.T) {
 	t.Helper()
 
 	recipe := os.Getenv("SBXR_MEASURE_RECIPE")
-	if recipe == "reclaim" || recipe == kernelStream || needsReclaimCounters(recipe) {
+	if recipe == reclaimProbe || recipe == kernelStream || needsReclaimCounters(recipe) {
 		runReclaimProbe(t, recipe)
 		return
 	}
@@ -205,13 +208,13 @@ func testStage5Measurements(t *testing.T) {
 }
 
 func needsReclaimCounters(recipe string) bool {
-	return recipe == "trace" || recipe == "drop-cache" || recipe == "order-8"
+	return recipe == traceProbe || recipe == "drop-cache" || recipe == order8Probe
 }
 
 func TestMeasurementCounterRecipes(t *testing.T) {
 	t.Parallel()
 
-	for recipe, want := range map[string]bool{"trace": true, "drop-cache": true, "order-8": true, kernelStream: false, "reclaim": false, "": false} {
+	for recipe, want := range map[string]bool{traceProbe: true, "drop-cache": true, order8Probe: true, kernelStream: false, reclaimProbe: false, "": false} {
 		if got := needsReclaimCounters(recipe); got != want {
 			t.Errorf("needsReclaimCounters(%q) = %t, want %t", recipe, got, want)
 		}
@@ -226,7 +229,7 @@ func runReclaimProbe(t *testing.T, recipe string) {
 
 	var ledger *os.File
 
-	if recipe != "reclaim" {
+	if recipe != reclaimProbe {
 		e2eSuite.cli(t, "host", "stop", host, "--json")
 		ledger = armSpawnRecord(t, host)
 	}
@@ -311,11 +314,11 @@ func runReclaimProbe(t *testing.T, recipe string) {
 		sample("ready")
 
 		intervention := "true"
-		if recipe != "trace" {
+		if recipe != traceProbe {
 			intervention = "echo 1 >/proc/sys/vm/drop_caches"
 		}
 
-		if recipe == "order-8" {
+		if recipe == order8Probe {
 			guest("echo 8 >/sys/module/page_reporting/parameters/page_reporting_order\ntest \"$(cat /sys/module/page_reporting/parameters/page_reporting_order)\" = 8")
 		}
 		// Match the guest shell and observations in both arms of the comparison.
