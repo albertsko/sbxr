@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/local/idle"
 	"github.com/albertsko/sbxr/internal/local/jsonrpc"
 	"github.com/albertsko/sbxr/internal/proto/api"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
@@ -55,6 +57,19 @@ func acceptShellConn(t *testing.T, listener *net.UnixListener) *net.UnixConn {
 	return conn
 }
 
+func shellRPCPair(t *testing.T, listener *net.UnixListener) (*net.UnixConn, *net.UnixConn) {
+	t.Helper()
+
+	client, err := net.DialUnix("unix", nil, &net.UnixAddr{Net: "unix", Name: listener.Addr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = client.Close() })
+
+	return client, acceptShellConn(t, listener)
+}
+
 func openTestShell(t *testing.T) (*shellSession, *net.UnixListener, guestapi.Hello) {
 	t.Helper()
 	service := newUnservedTestDaemon(t)
@@ -65,7 +80,9 @@ func openTestShell(t *testing.T) (*shellSession, *net.UnixListener, guestapi.Hel
 	listener := shellListener(t, actor.agentSocket())
 	peer := shellPeer{uid: service.ownerUID, pid: os.Getpid()}
 
-	session, err := actor.openShell(t.Context(), actor.adminEpoch.Load(), actor.admission.tracker(), peer, guestapi.ShellResize{Rows: 24, Columns: 80})
+	_, stream := shellRPCPair(t, shellListener(t, filepath.Join(service.dirs.Runtime, "rpc.sock")))
+
+	session, err := actor.openShell(t.Context(), actor.adminEpoch.Load(), actor.admission.tracker(), peer, guestapi.ShellResize{Rows: 24, Columns: 80}, stream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +99,101 @@ func openTestShell(t *testing.T) (*shellSession, *net.UnixListener, guestapi.Hel
 	}
 
 	return session, listener, hello
+}
+
+func TestShellDisconnectDuringResume(t *testing.T) {
+	t.Parallel()
+	service := newUnservedTestDaemon(t)
+	actor := newReadinessHost(t)
+	actor.daemon, actor.name = service, testHostName
+	service.hosts[testHostName] = actor
+	actor.ready.Store(true)
+	actor.power.blocked = true
+
+	listener := shellListener(t, filepath.Join(service.dirs.Runtime, "rpc.sock"))
+	lost, lostServer := shellRPCPair(t, listener)
+	survivor, survivorServer := shellRPCPair(t, listener)
+	guest := shellListener(t, actor.agentSocket())
+
+	for _, client := range []*net.UnixConn{lost, survivor} {
+		if err := jsonrpc.NewWriter(client).WriteRequest(1, api.MethodHostShell, api.HostShellRequest{Name: testHostName, Rows: 24, Columns: 80}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		leader, _, err := actor.wakes.Join(time.Now(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		lostDone := make(chan struct{})
+
+		go func() {
+			service.handleConnection(t.Context(), lostServer)
+			close(lostDone)
+		}()
+		go service.handleConnection(t.Context(), survivorServer)
+
+		synctest.Wait()
+
+		tracker := actor.admission.tracker()
+		if count := tracker.Snapshot().Counts.HostShell; count != 2 {
+			t.Fatalf("blocked shells: %d, want 2", count)
+		}
+
+		// Pending input must not hide a disconnect or be consumed by a peer probe.
+		if _, err := lost.Write([]byte("abandoned")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := lost.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := survivor.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := survivor.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case <-lostDone:
+		case <-time.After(time.Second):
+			t.Fatal("disconnected shell stayed in admission")
+		}
+
+		if count := tracker.Snapshot().Counts.HostShell; count != 1 {
+			t.Fatalf("shell leases after one disconnect: %d, want 1", count)
+		}
+
+		actor.mu.Lock()
+		actor.power.blocked = false
+		actor.mu.Unlock()
+
+		if !actor.wakes.Complete(leader.TransitionID(), idle.AttemptOutcomeReady, idle.ReasonNone, time.Now()) {
+			t.Fatal("disconnect terminated the shared wake")
+		}
+
+		var opened api.HostShellResult
+		if err := jsonrpc.NewReader(survivor).ReadResponse(1, &opened); err != nil || opened.Capability == "" {
+			t.Fatalf("surviving shell did not open: %v", err)
+		}
+
+		conn := acceptShellConn(t, guest)
+
+		var hello guestapi.Hello
+		if err := guestapi.ReadFrame(conn, &hello); err != nil || hello.Stream != guestapi.StreamShell {
+			t.Fatalf("guest shell hello: %v", err)
+		}
+
+		var input [1]byte
+		if _, err := io.ReadFull(conn, input[:]); err != nil || input[0] != 'x' {
+			t.Fatalf("surviving shell input: %q, %v", input, err)
+		}
+	})
 }
 
 func TestShellResizeTeardown(t *testing.T) {

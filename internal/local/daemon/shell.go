@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"net"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/host/audit"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/local/idle"
+	"github.com/albertsko/sbxr/internal/local/unixpeer"
 	"github.com/albertsko/sbxr/internal/proto/api"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
@@ -63,7 +66,36 @@ func (actor *host) shellAdmissionLocked(authority uint64, tracker *idle.Tracker,
 	return shellRuntime{}, false
 }
 
-func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idle.Tracker, peer shellPeer, size guestapi.ShellResize) (*shellSession, error) {
+func watchShellPeer(ctx context.Context, conn *net.UnixConn, cancel context.CancelFunc) func() {
+	watching, stop := context.WithCancel(ctx)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-watching.Done():
+				return
+			case <-ticker.C:
+				if closed, err := unixpeer.ReaderClosed(conn); closed || err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	return func() {
+		stop()
+		<-done
+	}
+}
+
+func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idle.Tracker, peer shellPeer, size guestapi.ShellResize, conn *net.UnixConn) (*shellSession, error) {
 	waitCtx, stopWaiting := context.WithTimeout(ctx, actor.daemon.stopTimeout+bootToReadyTimeout)
 	defer stopWaiting()
 
@@ -92,6 +124,12 @@ func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idl
 		if runtime == (shellRuntime{}) {
 			return nil, errWakeFailed
 		}
+	}
+
+	// The barrier can open between peer probes. Recheck before sending the guest hello.
+	if closed, err := unixpeer.ReaderClosed(conn); closed || err != nil {
+		actor.mu.Unlock()
+		return nil, context.Canceled
 	}
 
 	lifetime, cancel := context.WithCancel(ctx)
