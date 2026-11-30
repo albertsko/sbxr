@@ -188,7 +188,7 @@ func TestEventFeedRequiresSubscriptionWitness(t *testing.T) {
 		synctest.Wait()
 
 		before := o.snapshot()
-		if before.Reason != "event_feed_unavailable" || o.finishInventory(before).Complete {
+		if before.Reason != reasonEventFeedUnavailable || o.finishInventory(before).Complete {
 			t.Fatal("headers alone authorized an inventory")
 		}
 
@@ -206,7 +206,7 @@ func TestEventFeedRequiresSubscriptionWitness(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if err := <-done; !errors.Is(err, io.EOF) || o.snapshot().Reason != "event_feed_unavailable" {
+		if err := <-done; !errors.Is(err, io.EOF) || o.snapshot().Reason != reasonEventFeedUnavailable {
 			t.Fatalf("feed loss did not invalidate subscription: %v, %+v", err, o.snapshot())
 		}
 	})
@@ -233,10 +233,10 @@ func TestBuildHistoryPreservesOtherCoverage(t *testing.T) {
 	}
 
 	observation := o.snapshot()
-	observation.Reason = "event_feed_unavailable"
+	observation.Reason = reasonEventFeedUnavailable
 	recordBuildHistory(&observation, 2, nil)
 
-	if got := o.finishInventory(observation); got.Complete || got.Counts.Builds != 2 || got.Reason != "event_feed_unavailable" {
+	if got := o.finishInventory(observation); got.Complete || got.Counts.Builds != 2 || got.Reason != reasonEventFeedUnavailable {
 		t.Fatalf("successful history erased missing coverage: %+v", got)
 	}
 
