@@ -6,6 +6,7 @@ on:
     paths: &paths
       - mise.toml
       - scripts/guest-kernel/**
+      - e2e/testdata/kernel/**
       - scripts/apt-mirror/**
       - .github/actions/apt-index-cache/**
       - .github/workflows/guest-kernel.yml
@@ -82,6 +83,9 @@ jobs:
       - name: Compare both native OCI archives and the reviewed pin, then reproduce the kernel
         if: env.BUILDER_ONLY != 'true'
         run: mise run guest-kernel:build "${{ matrix.arch }}" candidate
+      - name: Check the resolved release config with pinned Moby
+        if: env.BUILDER_ONLY != 'true'
+        run: bash e2e/testdata/kernel/check.sh candidate/review/kernel.config
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.BUILDER_ONLY != 'true'
         with:
