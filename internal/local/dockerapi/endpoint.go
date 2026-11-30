@@ -336,6 +336,7 @@ func (endpoint *Endpoint) relay(ctx context.Context, active *connection) error {
 type relayResult struct {
 	err        error
 	peerClosed bool
+	clientEOF  bool
 }
 
 func relayConnections(client, backend net.Conn) error {
@@ -346,6 +347,21 @@ func relayConnections(client, backend net.Conn) error {
 	go copyStream(results, "backend to client", client, backend, true, false)
 
 	first := <-results
+	if first.clientEOF && !first.peerClosed && first.err == nil {
+		// Client SHUT_WR does not abandon the response. A later reader close produces no second EOF.
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+
+		for !first.peerClosed && first.err == nil {
+			select {
+			case second := <-results:
+				return second.err
+			case <-ticker.C:
+				first.peerClosed, first.err = peerReadClosed(client)
+			}
+		}
+	}
+
 	if first.err != nil || first.peerClosed {
 		_ = client.Close()
 		_ = backend.Close()
@@ -386,7 +402,7 @@ func copyStream(
 		peerClosed, err = peerReadClosed(source)
 	}
 
-	results <- relayResult{err: err, peerClosed: peerClosed}
+	results <- relayResult{err: err, peerClosed: peerClosed, clientEOF: detectPeerClose}
 }
 
 func peerReadClosed(conn net.Conn) (bool, error) {

@@ -158,6 +158,7 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 	for _, listener := range listeners {
 		server := new(http.Server)
 		server.Handler = proxy
+		server.ConnContext = withClientConnection
 		server.ConnState = proxy.activity.connection
 		server.ReadHeaderTimeout = readHeaderTimeout
 		server.IdleTimeout = idleTimeout
@@ -268,6 +269,9 @@ func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request)
 
 		return
 	}
+
+	request, finish := forwardRequest(request)
+	defer finish()
 
 	proxy.reverse.ServeHTTP(writer, request)
 }

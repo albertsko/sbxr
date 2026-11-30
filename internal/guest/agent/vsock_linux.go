@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -165,6 +166,16 @@ func (c *vsockConn) Write(payload []byte) (int, error) {
 func (c *vsockConn) Close() error {
 	//nolint:wrapcheck // Preserve os.File errors required by the net.Conn contract.
 	return c.file.Close()
+}
+
+// SyscallConn borrows the accepted socket. The os.File retains ownership through Close.
+func (c *vsockConn) SyscallConn() (syscall.RawConn, error) {
+	raw, err := c.file.SyscallConn()
+	if err != nil {
+		return nil, fmt.Errorf("access vsock connection: %w", err)
+	}
+
+	return raw, nil
 }
 
 func (c *vsockConn) CloseRead() error {
