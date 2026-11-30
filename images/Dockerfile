@@ -165,6 +165,17 @@ rm -f /var/lib/dbus/machine-id
 : >/etc/machine-id
 EOF
 
+# Drop generated Python bytecode only when a regular, non-symlink source file remains.
+RUN python3 -IB - <<'PY'
+from importlib.util import source_from_cache
+from pathlib import Path
+
+for cache in Path("/usr/lib").glob("python*/**/__pycache__/*.pyc"):
+    source = Path(source_from_cache(str(cache)))
+    if source.is_file() and not source.is_symlink():
+        cache.unlink()
+PY
+
 RUN --mount=type=bind,from=guest-kernel,target=/run/sbxr-kernel <<EOF
 set -eux
 modules="/usr/lib/modules/$KERNEL_RELEASE"
