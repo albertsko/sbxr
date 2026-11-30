@@ -55,6 +55,19 @@ class AssertConfigTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CONFIG_ARM64_4K_PAGES:", result.stderr)
 
+    def test_pid_limit_and_kernel_diagnostics(self):
+        for arch in ("amd64", "arm64"):
+            config = self.config(arch).replace("# CONFIG_BASE_SMALL is not set\n", "")
+            result = self.run_check(arch, config)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            config += "CONFIG_BASE_SMALL=y\n"
+            for name in ("KALLSYMS", "SLUB_DEBUG", "DEBUG_BUGVERBOSE", "DEBUG_MEMORY_INIT"):
+                config = config.replace(f"CONFIG_{name}=y\n", "")
+            result = self.run_check(arch, config.replace("CONFIG_LOG_BUF_SHIFT=16", "CONFIG_LOG_BUF_SHIFT=14"))
+            self.assertNotEqual(result.returncode, 0)
+            for name in ("BASE_SMALL", "KALLSYMS", "SLUB_DEBUG", "DEBUG_BUGVERBOSE", "DEBUG_MEMORY_INIT", "LOG_BUF_SHIFT"):
+                self.assertIn(f"CONFIG_{name}:", result.stderr)
+
     def test_engine_inventory_requires_unix_diag(self):
         for arch in ("arm64", "amd64"):
             config = self.config(arch).replace("CONFIG_UNIX_DIAG=y", "# CONFIG_UNIX_DIAG is not set")
