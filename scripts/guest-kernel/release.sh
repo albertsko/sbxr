@@ -20,6 +20,10 @@ repo=$(git rev-parse --show-toplevel)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 inputs=$scratch/inputs
+export DOCKER_CONFIG="$scratch/docker"
+mkdir -m 700 "$DOCKER_CONFIG"
+# A nonempty auth map prevents Docker from auto-selecting a platform credential store.
+printf '{"auths":{"unused.invalid":{}}}\n' >"$DOCKER_CONFIG/config.json"
 
 "$repo/scripts/guest-kernel/stage.sh" "$inputs"
 docker pull --platform linux/amd64 "$KERNEL_BUILDER"

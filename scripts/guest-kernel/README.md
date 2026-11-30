@@ -16,6 +16,8 @@ mise exec -- scripts/guest-kernel/source.sh "$PWD/verified-inputs" builds assets
 
 Use new output directories. `release.sh` stages the verified source and seeds, then starts two fresh containers per target without a network. It rejects different archives or resolved configs. The `review/` directory next to each binary archive contains review evidence. Compare the resolved configs and normalization reports before admitting a revision. `source.sh` packages the producer tree at `HEAD`, so do not use a dirty tree to create release artifacts.
 
+For fast local previews on arm64, use the arm64 build of the pinned toolchain, not an emulated amd64 container. Keep its actual builder identity in the manifest. Compare the kernel, resolved config, map and builtin metadata against a canonical build before claiming cross-host reproducibility. Binary archives can differ even when these members match because the manifest records the builder identity. Never promote a preview digest as a canonical release pin.
+
 ## Corresponding source
 
 `sbxr-kernel-v<version>-<revision>-source.tar.gz` accompanies both binary archives at [the matching sbxr release](https://github.com/albertsko/sbxr/releases). Linux is distributed under GPL-2.0-only with the Linux syscall note where applicable. See `COPYING`, `LICENSES/` and individual source files for terms.
