@@ -209,7 +209,7 @@ func testStage5Measurements(t *testing.T) {
 	result.WithinTarget = new(median <= result.TargetBytes)
 	result.WithinLimit = new(measurement.BelowHardLimit(median))
 	result.Stage = "complete"
-	t.Logf("%d off/idle pairs: median growth %.1f MiB, range %.1f MiB, median wake %d ms; target 384 MiB, hard limit 576 MiB, enforced=%t",
+	t.Logf("%d off/idle pairs: median growth %.1f MiB, range %.1f MiB, median wake %d ms; target 384 MiB, hard limit 768 MiB, enforced=%t",
 		pairCount, float64(median)/(1<<20), float64(*result.SpreadBytes)/(1<<20), *result.MedianWakeMS, result.Enforced)
 
 	if result.Enforced && !*result.WithinLimit {

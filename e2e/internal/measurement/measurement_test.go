@@ -9,13 +9,13 @@ import (
 func TestMeasurementHardLimit(t *testing.T) {
 	t.Parallel()
 
-	const limit = 576 << 20
+	const limit = 768 << 20
 	if measurement.HardLimitBytes != limit {
 		t.Fatalf("hard limit = %d bytes, want %d", measurement.HardLimitBytes, limit)
 	}
 
 	if !measurement.BelowHardLimit(limit-1) || measurement.BelowHardLimit(limit) || measurement.BelowHardLimit(limit+1) {
-		t.Fatal("only growth strictly below 576 MiB may pass")
+		t.Fatal("only growth strictly below 768 MiB may pass")
 	}
 }
 

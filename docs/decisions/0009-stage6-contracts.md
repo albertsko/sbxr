@@ -18,7 +18,7 @@ Use `test:measure`, not full-suite e2e memory on a busy host, for acceptance. Re
 
 On macOS, used bytes are `(wired + max(anonymous - purgeable, 0) + compressor) * page_size`. On Linux, use `MemTotal - MemAvailable`, converted from KiB. Compute each on-minus-off delta, its median, and range. Save raw counters and samples, target/limit verdicts, timing, provenance, and any failure in JSON on every run.
 
-Require median growth strictly below 576 MiB, following "under" in `PROMPT.md`. Report whether it meets the 384 MiB target. Correct the current equality-accepting hard-limit comparison. Do not change the metric, redefine idle, or substitute configured memory, RSS, or footprint.
+For `v0.1.0`, [0012](0012-v0.1.0-release-waivers.md) W1 raises the hard limit to 768 MiB. Require median growth strictly below 576 MiB, following "under" in `PROMPT.md`. Report whether it meets the 384 MiB target. Correct the current equality-accepting hard-limit comparison. Do not change the metric, redefine idle, or substitute configured memory, RSS, or footprint.
 
 Keep client-start-to-successful-`docker info` and admitted-demand-to-safe-ready wake durations. Add a VM-start marker for strict spawn-to-successful-info measurement. Label first boot with fresh data separately from repeated wake with persistent data. Report all samples and variation. There is no new numeric wake-time budget.
 

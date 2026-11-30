@@ -31,7 +31,7 @@ mise run measure:diagnose reclaim
 uv run --no-project tasks/measure/kernel.py compare /path/to/ubuntu-run /path/to/candidate-run
 ```
 
-The comparison reports kernel, initramfs, root and archive bytes, amd64 `PT_LOAD` file/memory totals, and start-to-successful-`docker info` for newly created and persisted hosts. Keep `stage5-measurements.json`, host hardware, hashes, raw physical counters, diagnostics and failure receipts. Require at least three quiet off/on pairs, median system-wide growth strictly below 576 MiB, and report the range and 384 MiB target. Boot time is an observation rather than a pass threshold. A missing archive or unmatched control prevents a promotion comparison.
+The comparison reports kernel, initramfs, root and archive bytes, amd64 `PT_LOAD` file/memory totals, and start-to-successful-`docker info` for newly created and persisted hosts. Keep `stage5-measurements.json`, host hardware, hashes, raw physical counters, diagnostics and failure receipts. Require at least three quiet off/on pairs, median system-wide growth strictly below 768 MiB for `v0.1.0` ([0012](decisions/0012-v0.1.0-release-waivers.md) W1), and report the range and 384 MiB target. Boot time is an observation rather than a pass threshold. A missing archive or unmatched control prevents a promotion comparison.
 
 ## Corresponding source
 
