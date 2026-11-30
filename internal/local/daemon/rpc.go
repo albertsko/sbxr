@@ -413,6 +413,12 @@ func (daemon *Daemon) serveShell(
 		return writeShellError(writer, request.ID, fmt.Errorf("%w: host VM %q", errNotFound, params.Name))
 	}
 
+	release := actor.admission.acquire("host_shell")
+	if release == nil {
+		return writeShellError(writer, request.ID, errors.New("host VM admission is closed"))
+	}
+	defer release()
+
 	if err := actor.start(ctx); err != nil {
 		return writeShellError(writer, request.ID, err)
 	}

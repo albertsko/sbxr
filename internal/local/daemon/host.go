@@ -55,6 +55,7 @@ type host struct {
 	cancel context.CancelFunc
 
 	trustMu               sync.Mutex
+	admission             admission
 	mu                    sync.Mutex
 	lifecycle             api.HostState
 	configStatus          api.ConfigStatus
@@ -208,10 +209,11 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	dockerPath := filepath.Join(dockerDir, guestapi.DockerSocketName)
 
 	docker, err := daemon.hooks.StartDockerEndpoint(hostCtx, DockerEndpointOptions{
-		Name:       name,
-		SocketPath: dockerPath,
-		Dial:       actor.dialDocker,
-		Logger:     actor.logger,
+		Name:            name,
+		SocketPath:      dockerPath,
+		Dial:            actor.dialDocker,
+		AcquireActivity: actor.admission.acquire,
+		Logger:          actor.logger,
 	})
 	if err != nil {
 		cancel()
@@ -907,7 +909,10 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 		return nil, fmt.Errorf("create host VM egress flow handler: %w", err)
 	}
 
+	runtimeTracker := actor.admission.tracker()
+	acquire := func(kind string) func() { return acquireActivity(runtimeTracker, kind) }
 	hostStack, err := networkstack.New(ctx, networkstack.Options{
+		AcquireActivity: acquire,
 		Link:            endpoint,
 		Dialer:          nil,
 		FlowHandler:     flowHandler,
@@ -924,9 +929,10 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 	}
 
 	publisher, err := actor.daemon.hooks.StartPublisher(ctx, PublisherOptions{
-		Name:   actor.name,
-		Stack:  hostStack,
-		Logger: actor.logger,
+		AcquireActivity: acquire,
+		Name:            actor.name,
+		Stack:           hostStack,
+		Logger:          actor.logger,
 	})
 	if err != nil {
 		hostStack.Close()
@@ -1109,6 +1115,7 @@ func (actor *host) stop(ctx context.Context) error {
 		return fmt.Errorf("persist desired stopped state: %w", err)
 	}
 
+	actor.admission.retire()
 	networkErr := actor.closeNetworkLocked()
 	processErr := actor.terminateProcessesLocked(ctx)
 
@@ -1297,6 +1304,7 @@ func (actor *host) checkProcesses() {
 	}
 
 	actor.lifecycle = api.HostStateStarting
+	actor.admission.retire()
 	_ = actor.closeNetworkLocked()
 	_ = actor.terminateProcessesLocked(actor.ctx)
 	actor.vm.Generation++
