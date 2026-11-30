@@ -56,7 +56,7 @@ jobs:
           [[ "$RECORD_SHA" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  record.json\n' "$RECORD_SHA" | sha256sum --check -
           jq -e --arg sha "$(git rev-parse HEAD)" --arg tag "$GITHUB_REF_NAME" --arg run "$RUN_ID" \
-            '.commit == $sha and .tag == $tag and .run == $run and .signer == "linux-rcodesign"' record.json
+            '.commit == $sha and .tag == $tag and ("v" + .version) == $tag and .run == $run and .signer == "linux-rcodesign"' record.json
           jq -r '.archives | to_entries[] | "\(.value)  \(.key)"' record.json | LC_ALL=C sort >expected
           LC_ALL=C sort checksums.txt | diff - expected
           sha256sum --check expected

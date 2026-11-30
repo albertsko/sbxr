@@ -38,7 +38,8 @@ For an annotated release tag, run `Verify release promotion (no publication)` at
     "physical-boot": {
       "archive_sha256": "<64 hex characters>",
       "result": "pass",
-      "evidence": "https://example.invalid/replace-with-immutable-evidence"
+      "evidence": "https://example.invalid/replace-with-immutable-evidence",
+      "evidence_sha256": "<SHA-256 of the reviewed evidence>"
     }
   }
 }
