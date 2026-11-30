@@ -88,19 +88,48 @@ func (proxy *Proxy) watchEventEpochs(ctx context.Context, guard *replayGuard) {
 }
 
 func (proxy *Proxy) reconcilePorts(ctx context.Context) error {
+	var portsErr error
+
+	snapshot := func(ctx context.Context) (map[string][]string, error) {
+		containerIDs, mounts, err := proxy.containerMountInventory(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		reconcileCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+		defer cancel()
+
+		if err := proxy.hostClient.Reconcile(reconcileCtx, guestapi.PortsReconcileRequest{ContainerIDs: containerIDs}); err != nil {
+			portsErr = fmt.Errorf("reconcile published ports: %w", err)
+		}
+
+		return mounts, nil
+	}
+
+	if proxy.trust != nil {
+		err := proxy.trust.Reconcile(ctx, snapshot)
+		return errors.Join(portsErr, err)
+	}
+
+	_, err := snapshot(ctx)
+
+	return errors.Join(portsErr, err)
+}
+
+func (proxy *Proxy) containerMountInventory(ctx context.Context) ([]string, map[string][]string, error) {
 	response, err := proxy.internalGet(ctx, "/containers/json", url.Values{"all": {"1"}})
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
 
 	body, err := readBoundedResponse(response, maxMetadataBody)
 	if err != nil {
-		return fmt.Errorf("read Docker container list: %w", err)
+		return nil, nil, fmt.Errorf("read Docker container list: %w", err)
 	}
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return dockerResponseError(response.StatusCode, body)
+		return nil, nil, dockerResponseError(response.StatusCode, body)
 	}
 
 	var containers []struct {
@@ -110,7 +139,7 @@ func (proxy *Proxy) reconcilePorts(ctx context.Context) error {
 		} `json:"Mounts"`
 	}
 	if err := json.Unmarshal(body, &containers); err != nil {
-		return fmt.Errorf("decode Docker container list: %w", err)
+		return nil, nil, fmt.Errorf("decode Docker container list: %w", err)
 	}
 
 	containerIDs := make([]string, 0, len(containers))
@@ -129,21 +158,7 @@ func (proxy *Proxy) reconcilePorts(ctx context.Context) error {
 		}
 	}
 
-	reconcileCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
-	defer cancel()
-
-	err = proxy.hostClient.Reconcile(reconcileCtx, guestapi.PortsReconcileRequest{
-		ContainerIDs: containerIDs,
-	})
-	if err != nil {
-		err = fmt.Errorf("reconcile published ports: %w", err)
-	}
-
-	if proxy.trust != nil {
-		err = errors.Join(err, proxy.trust.Reconcile(reconcileCtx, containerMounts))
-	}
-
-	return err
+	return containerIDs, containerMounts, nil
 }
 
 func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, error) {
@@ -287,6 +302,14 @@ func (proxy *Proxy) handleContainerEvent(ctx context.Context, event dockerEvent)
 
 	if containerID == "" {
 		return errors.New("destroy event missing container ID")
+	}
+
+	if proxy.trust != nil {
+		unlock, err := proxy.trust.LockContainerLifecycle(ctx)
+		if err != nil {
+			return fmt.Errorf("serialize destroyed container cleanup: %w", err)
+		}
+		defer unlock()
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, cleanupTimeout)

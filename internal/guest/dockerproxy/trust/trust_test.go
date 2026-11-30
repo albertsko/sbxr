@@ -1,6 +1,7 @@
 package trust
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -110,7 +111,7 @@ func TestReconcileCommitsAmbiguousCreateAndCleansStaleBundles(t *testing.T) {
 		"created-container": {manager.bundlePath(pendingToken)},
 		"unrelated":         {"/var/lib/docker/volumes/other"},
 	}
-	if err := manager.Reconcile(t.Context(), mounts); err != nil {
+	if err := manager.Reconcile(t.Context(), func(context.Context) (map[string][]string, error) { return mounts, nil }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -255,7 +256,7 @@ func TestAutoRemoveAndPruneCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := manager.Reconcile(t.Context(), map[string][]string{}); err != nil {
+	if err := manager.Reconcile(t.Context(), func(context.Context) (map[string][]string, error) { return map[string][]string{}, nil }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -268,6 +269,7 @@ func TestAutoRemoveAndPruneCleanup(t *testing.T) {
 
 func newStateTestManager(stateDir string, ca []byte) *Manager {
 	return &Manager{
+		lifecycle:   make(chan struct{}, 1),
 		stateDir:    stateDir,
 		mozillaPEM:  ca,
 		generation:  1,

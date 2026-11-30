@@ -71,7 +71,8 @@ type Report struct {
 
 // Manager serializes ContainerCreate preparation with public CA updates.
 type Manager struct {
-	mu sync.Mutex
+	lifecycle chan struct{}
+	mu        sync.Mutex
 
 	stateDir   string
 	mozillaPEM []byte
@@ -130,6 +131,7 @@ func New(options Options) (*Manager, error) {
 
 	manager := &Manager{
 		mu:          sync.Mutex{},
+		lifecycle:   make(chan struct{}, 1),
 		stateDir:    stateDir,
 		mozillaPEM:  slices.Clone(options.MozillaPEM),
 		inspect:     options.Inspect,
@@ -400,8 +402,34 @@ func (manager *Manager) Remove(_ context.Context, containerID string) error {
 	return removeBundle(manager.bundlePath(record.Token))
 }
 
-// Reconcile matches ambiguous prepared bundles to actual mounts and removes stale bundles.
-func (manager *Manager) Reconcile(_ context.Context, mounts map[string][]string) error {
+// LockContainerLifecycle excludes mount reconciliation and other container mutations through commit or abort.
+// Keep it separate from mu: Prepare, Commit, and CA rotation take the state lock themselves.
+func (manager *Manager) LockContainerLifecycle(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("start container lifecycle: %w", err)
+	}
+
+	select {
+	case manager.lifecycle <- struct{}{}:
+		return func() { <-manager.lifecycle }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for container lifecycle: %w", ctx.Err())
+	}
+}
+
+// Reconcile locks before obtaining the engine inventory, not just before applying it.
+func (manager *Manager) Reconcile(ctx context.Context, inventory func(context.Context) (map[string][]string, error)) error {
+	unlock, err := manager.LockContainerLifecycle(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	mounts, err := inventory(ctx)
+	if err != nil {
+		return err
+	}
+
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 

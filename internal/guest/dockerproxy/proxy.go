@@ -285,6 +285,17 @@ func (proxy *Proxy) serveCreate(
 		return
 	}
 
+	unlock, err := proxy.lockTrustLifecycle(request.Context())
+	if err != nil {
+		writeDockerError(writer, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	defer unlock()
+
+	proxy.createContainer(writer, request, version, body, unlock)
+}
+
+func (proxy *Proxy) createContainer(writer http.ResponseWriter, request *http.Request, version string, body []byte, unlock func()) {
 	body, trustToken, err := proxy.prepareTrust(request.Context(), body)
 	if err != nil {
 		writeTrustPrepareError(writer, err)
@@ -293,11 +304,15 @@ func (proxy *Proxy) serveCreate(
 	}
 
 	trustAbort := trustToken != ""
-	defer func() {
+
+	abortTrust := func() {
 		if trustAbort {
 			proxy.abortTrust(request.Context(), trustToken)
+
+			trustAbort = false
 		}
-	}()
+	}
+	defer abortTrust()
 
 	create, err := decodeCreateRequest(body)
 	if err != nil {
@@ -362,6 +377,8 @@ func (proxy *Proxy) serveCreate(
 			admissionOpen = false
 		}
 
+		abortTrust()
+		unlock()
 		proxy.copyResponse(writer, request, response)
 
 		return
@@ -371,6 +388,7 @@ func (proxy *Proxy) serveCreate(
 	trustAbort = false
 
 	if !admissionOpen && trustToken == "" && len(create.warnings) == 0 {
+		unlock()
 		proxy.copyResponse(writer, request, response)
 
 		return
@@ -414,6 +432,7 @@ func (proxy *Proxy) serveCreate(
 		return
 	}
 
+	unlock()
 	writeBufferedResponse(writer, response, responseBody)
 }
 
@@ -423,6 +442,13 @@ func (proxy *Proxy) serveDelete(
 	version string,
 	container string,
 ) {
+	unlock, err := proxy.lockTrustLifecycle(request.Context())
+	if err != nil {
+		writeDockerError(writer, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	defer unlock()
+
 	containerID, err := proxy.inspectContainerID(request.Context(), version, container)
 	if err != nil {
 		writeDockerCallError(writer, err)
@@ -438,6 +464,7 @@ func (proxy *Proxy) serveDelete(
 	}
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		unlock()
 		proxy.copyResponse(writer, request, response)
 
 		return
@@ -471,7 +498,22 @@ func (proxy *Proxy) serveDelete(
 		}
 	}
 
+	unlock()
 	proxy.copyResponse(writer, request, response)
+}
+
+// Unlock before streaming a response to the public client; the deferred call covers early failures.
+func (proxy *Proxy) lockTrustLifecycle(ctx context.Context) (func(), error) {
+	if proxy.trust == nil {
+		return func() {}, nil
+	}
+
+	unlock, err := proxy.trust.LockContainerLifecycle(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("serialize container trust: %w", err)
+	}
+
+	return sync.OnceFunc(unlock), nil
 }
 
 func (proxy *Proxy) newTransport() *http.Transport {
