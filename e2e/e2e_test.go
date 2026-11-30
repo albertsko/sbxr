@@ -378,6 +378,7 @@ func testDockerWorkflows(t *testing.T) {
 		run  func(*testing.T)
 	}{
 		{name: "run_exec_logs", run: testRunExecLogs},
+		{name: "stdin_eof", run: testDockerStdinEOF},
 		{name: "scratch_build", run: testScratchBuild},
 		{name: "buildkit_ca_secret", run: testBuildKitCASecret},
 		{name: "compose", run: testCompose},
