@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 stage = runpy.run_path(str(Path(__file__).with_name("stage.py")))
 
@@ -21,10 +22,14 @@ class KernelArchive(unittest.TestCase):
         self.root = Path(temp.name)
         self.archive = self.root / "archive.tar.gz"
         self.dest = self.root / "stage"
+        self.builders = {"arm64": "sha256:" + "1" * 64, "amd64": "sha256:" + "2" * 64}
+        self.ref = self.root / "builder.ref"
+        self.ref.write_text("".join(f"{arch} {digest}\n" for arch, digest in self.builders.items()))
+        self.enterContext(patch.dict(stage["verify"].__globals__, BUILDER_REF=self.ref))
         self.env = {
             "KERNEL_VERSION": "6.18.65", "KERNEL_REVISION": "sbxr.1",
             "KERNEL_RELEASE_TAG": "guest-kernel-v6.18.65-sbxr.1", "KERNEL_EPOCH": "1",
-            "KERNEL_SOURCE_SHA256": "a" * 64, "KERNEL_BUILDER": "fixture",
+            "KERNEL_SOURCE_SHA256": "a" * 64,
             "KERNEL_SEED_COMMIT": "b" * 40, "KERNEL_SEED_SHA256_ARM64": "c" * 64,
             "KERNEL_SOURCE_ARCHIVE_SHA256": "d" * 64,
         }
@@ -40,7 +45,8 @@ class KernelArchive(unittest.TestCase):
         manifest = {
             "schema": 1, "arch": "arm64", "format": "raw", "release": "6.18.65-sbxr.1",
             "version": "6.18.65", "revision": "sbxr.1", "source_sha256": "a" * 64,
-            "builder": "fixture", "seed_commit": "b" * 40, "seed_sha256": "c" * 64, "epoch": 1,
+            "builder": "sbxr-kernel-builder@" + self.builders["arm64"],
+            "seed_commit": "b" * 40, "seed_sha256": "c" * 64, "epoch": 1,
             "files": {n: hashlib.sha256(b).hexdigest() for n, b in self.files.items()},
             **changes,
         }
@@ -70,11 +76,20 @@ class KernelArchive(unittest.TestCase):
             self.consume()
 
     def test_wrong_manifest(self):
-        for changes in ({"files": {}}, {"arch": "amd64"}, {"release": "../bad"}):
+        for changes in ({"files": {}}, {"arch": "amd64"}, {"release": "../bad"},
+                        {"builder": "sbxr-kernel-builder@" + self.builders["amd64"]}):
             self.pack(**changes)
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "manifest"):
                 self.consume()
             self.assertFalse(self.dest.exists())
+
+    def test_native_builder_pairing(self):
+        for arch, other in (("arm64", "amd64"), ("amd64", "arm64")):
+            manifest = {"builder": "sbxr-kernel-builder@" + self.builders[arch]}
+            with self.subTest(arch=arch):
+                stage["verify_builder"](manifest, arch, self.ref)
+                with self.assertRaisesRegex(ValueError, "manifest builder"):
+                    stage["verify_builder"](manifest, other, self.ref)
 
     def test_bad_members(self):
         for name, kind in (("../outside", tarfile.REGTYPE), ("kernel", tarfile.REGTYPE),
