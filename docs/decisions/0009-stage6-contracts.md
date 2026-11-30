@@ -241,3 +241,284 @@ Sources: `PROMPT.md:19-23,250-267`; decision 0001 Q7; decision 0008 G15; decisio
 
 - **Q1, Homebrew tap:** local tap only. CI and local tests render the formula into a temporary local tap and run install and upgrade from it, including the helper-bytes upgrade check. Stage 6 creates no GitHub repository and publishes nothing. The formula is written for a future `albertsko/homebrew-tap` with formula `sbxr`. Publishing needs separate owner approval at the first release.
 - **Q2, signing fallback:** if the exact Linux `rcodesign` candidate fails the Apple Silicon boot gate, and the failure is attributed and a focused Linux-signing repair is not viable, release assembly may move to a macOS ad hoc signing job (`PROMPT.md:177`). Build a new candidate, keep helper and dylib bytes, and rerun every exact-artifact gate. No paid signing.
+
+## Guest kernel (user decision, 2026-11-30)
+
+### K1. Scope and specification
+
+Use a vanilla kernel.org Linux 6.18.65 guest kernel with libkrunfw-style config seeds plus sbxr requirements. Keep libkrun 1.19.8, `krun_set_kernel`, patch `0002`, the external sbxr initramfs, ext4 root/data disks, systemd, Docker packages, Ubuntu userspace, and the current firewall backend. Do not ship a libkrunfw dylib or import fork patches. TSI remains off. Keep implicit vsock disabled and only explicit sbxr vsock bindings.
+
+Replace `PROMPT.md:227` with:
+
+> - Use a pinned kernel.org longterm guest kernel, initially Linux 6.18.65, configured from pinned libkrunfw config seeds plus sbxr's boot, Docker, and security requirements. Build it in a separate reproducible workflow and publish pinned kernel and corresponding-source release assets in this repository. Boot it through libkrun's external kernel support (`krun_set_kernel`), using a raw arm64 `Image` or amd64 ELF `vmlinux`, sbxr's external initramfs, and the existing ext4 disks. Do not ship libkrunfw or enable TSI. Keep Docker and Ubuntu userspace unchanged. Record the source, config, release pins, and platform acceptance evidence in a decision record.
+
+Record this as an approved superseding choice for `docs/decisions/0001-stage1-plan.md` and H6. Do not rewrite historical spike evidence as if it used this kernel. Do not change `PROMPT.md:232,242-249`, host library lookup, signing policy, or the guest/host trust boundary.
+
+### K2. Source and seed verification
+
+Pin these inputs, without resolving "latest" during builds:
+
+- Linux version `6.18.65`, source `https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz`, compressed SHA-256 `c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d`.
+- Detached signature `https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.sign`. Verify it over the decompressed tar with `gpgv`, a dedicated checked-in keyring, and an independently authenticated allowed maintainer fingerprint. Use pipeline failure propagation. Verify the compressed hash separately before extraction. A matching downloaded checksum list is not a signature check.
+- Config seed repository `https://github.com/smol-machines/libkrunfw`, commit `216959180aca9b7c56125d48a121ae91f0b77d03`.
+- `config-libkrunfw_aarch64`, SHA-256 `fdc28a7fb373f4f2d62b61e868384f50148af50a18a0e2d0d854f2023eeb7fa0`.
+- `config-libkrunfw_x86_64`, SHA-256 `cf45631778a1950f5301e653906f606daea2828f228106733aae9693580e5ed8`.
+
+The two reports independently hashed the source download but did not verify its OpenPGP signature. Signature verification is a pin-admission gate, not a completed fact. The fork's Makefile selects 6.18.60, but its config headers still name arm64 6.12.87 and x86 6.6.59. Use the exact seeds as inputs, not as resolved 6.18 configs.
+
+Check stable updates weekly, review a pin update at least monthly, and expedite relevant security fixes. Each update requires reviewed config changes, reproducible artifacts, and the supported runtime gates. Never replace published bytes at an existing release revision.
+
+Sources: [signature procedure](https://www.kernel.org/signature.html), [release feed](https://www.kernel.org/releases.json), [longterm table](https://www.kernel.org/category/releases.html), and the pinned seed repository.
+
+### K3. Common config requirements
+
+Apply a shared fragment and per-arch fragments to the pinned seeds. In the lists below every word is a `CONFIG_` symbol required to resolve to `y`, unless K4 or K5 gives another value. These are final assertions, not just text appended before Kconfig. Hidden selected symbols need their dependencies enabled. Preserve other seed values unless a reviewed normalization diff or K5 overrides them. Do not perform a separate broad feature prune.
+
+**Boot and services:** Support the external uncompressed `newc` initramfs, early mounts, systemd, normal executable formats, and kernel inspection.
+
+```text
+BLK_DEV_INITRD BINFMT_ELF BINFMT_SCRIPT DEVTMPFS DEVTMPFS_MOUNT
+PROC_FS SYSFS TMPFS TMPFS_XATTR TMPFS_POSIX_ACL UNIX98_PTYS
+FILE_LOCKING INOTIFY_USER FANOTIFY FHANDLE EPOLL SIGNALFD TIMERFD EVENTFD
+SMP FUTEX MEMBARRIER MULTIUSER PRINTK TTY POSIX_TIMERS
+CONFIGFS_FS IKCONFIG IKCONFIG_PROC
+```
+
+**Storage:** Preserve ext4 ACLs, xattrs, file capabilities, overlay whiteouts, and Docker/containerd's ext4-backed storage. Keep loop and FUSE compatibility. Retaining virtio-fs capability does not change sbxr's root or store transport.
+
+```text
+BLOCK EXT4_FS EXT4_FS_POSIX_ACL EXT4_FS_SECURITY JBD2 FS_POSIX_ACL
+OVERLAY_FS BLK_DEV_LOOP FUSE_FS VIRTIO_FS
+```
+
+**Devices:** Require MMIO block/network/console, entropy, stream vsock, and balloon free-page reporting. Do not confuse compiling reporting with negotiating it.
+
+```text
+VIRTIO VIRTIO_MMIO VIRTIO_MMIO_CMDLINE_DEVICES
+VIRTIO_BLK VIRTIO_NET VIRTIO_CONSOLE HW_RANDOM HW_RANDOM_VIRTIO
+VSOCKETS VIRTIO_VSOCKETS VIRTIO_VSOCKETS_COMMON VIRTIO_BALLOON PAGE_REPORTING
+```
+
+**Namespaces and resource controls:** Preserve privileged and nested Docker workflows, user namespaces, seccomp, foreign-architecture binfmt registration, unified cgroup controllers, and BPF device enforcement. Legacy-named controller symbols do not authorize mounting cgroup v1.
+
+```text
+NAMESPACES UTS_NS IPC_NS USER_NS PID_NS NET_NS TIME_NS
+POSIX_MQUEUE SYSVIPC KEYS SECCOMP SECCOMP_FILTER BINFMT_MISC
+CGROUPS CGROUP_SCHED FAIR_GROUP_SCHED CFS_BANDWIDTH CPUSETS MEMCG
+CGROUP_PIDS BLK_CGROUP BLK_DEV_THROTTLING CGROUP_BPF BPF BPF_SYSCALL
+BPF_JIT BPF_UNPRIV_DEFAULT_OFF CGROUP_CPUACCT CGROUP_DEVICE CGROUP_FREEZER
+CGROUP_PERF PERF_EVENTS CGROUP_HUGETLB HUGETLBFS PSI
+```
+
+**Confinement and hardening:** Keep actual AppArmor enforcement, policy introspection, audit, and available architecture mitigations. BPF device controls do not require adding BPF as an LSM.
+
+```text
+SECURITY SECURITYFS SECURITY_NETWORK SECURITY_PATH
+SECURITY_APPARMOR SECURITY_APPARMOR_HASH SECURITY_APPARMOR_INTROSPECT_POLICY
+DEFAULT_SECURITY_APPARMOR SECURITY_LANDLOCK SECURITY_YAMA AUDIT AUDITSYSCALL
+HARDENED_USERCOPY FORTIFY_SOURCE STACKPROTECTOR STACKPROTECTOR_STRONG
+STRICT_KERNEL_RWX CPU_MITIGATIONS RANDOMIZE_BASE
+```
+
+Set `LSM="landlock,yama,apparmor"`. Capability hooks remain present. Do not use `apparmor=0`, `mitigations=off`, an alternate primary LSM, unconfined ordinary containers, or a global policy relaxation to repair compatibility. Confirm effective KASLR with the existing direct loader rather than promising entropy from `RANDOMIZE_BASE=y`.
+
+**Network foundations:** Preserve Docker bridge networking, per-bridge conntrack zones, IPv4/IPv6, and ordinary privileged network compatibility. XFRM availability is compatibility only, not certification of encrypted Swarm.
+
+```text
+NET UNIX PACKET INET IPV6 NETDEVICES VETH BRIDGE BRIDGE_NETFILTER
+BRIDGE_VLAN_FILTERING VLAN_8021Q VXLAN TUN DUMMY
+IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES INET_DIAG XFRM XFRM_USER
+NETFILTER NETFILTER_ADVANCED NETFILTER_NETLINK NETFILTER_INGRESS NETFILTER_EGRESS
+NF_CONNTRACK NF_CONNTRACK_MARK NF_CONNTRACK_ZONES
+NF_NAT NF_NAT_MASQUERADE NF_NAT_REDIRECT
+```
+
+**nftables and iptables-nft:** Keep the installed alternatives and Docker firewall backend. `NFT_COMPAT` bridges the xtables extensions. Counter expressions are part of nft core, not a nonexistent `NFT_COUNTER` option.
+
+```text
+NF_TABLES NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NF_TABLES_NETDEV NF_TABLES_BRIDGE
+NFT_COMPAT NFT_CT NFT_MASQ NFT_NAT NFT_REDIR
+NFT_REJECT NFT_REJECT_INET NFT_REJECT_IPV4 NFT_REJECT_IPV6
+NFT_FIB NFT_FIB_INET NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_FWD_NETDEV NFT_NUMGEN
+NFT_LOG NFT_LIMIT
+```
+
+**xtables and legacy compatibility:** Include Docker's conntrack, MASQUERADE, addrtype, NAT, and zone assignment extensions. Both the shared and per-family legacy guards are required on 6.18.
+
+```text
+NETFILTER_XTABLES NETFILTER_XTABLES_LEGACY
+NETFILTER_XT_MARK NETFILTER_XT_CONNMARK NETFILTER_XT_NAT
+NETFILTER_XT_TARGET_CT NETFILTER_XT_TARGET_MASQUERADE NETFILTER_XT_TARGET_REDIRECT
+NETFILTER_XT_TARGET_CHECKSUM NETFILTER_XT_TARGET_LOG NETFILTER_XT_TARGET_NFLOG
+NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_MATCH_CONNTRACK NETFILTER_XT_MATCH_COMMENT
+NETFILTER_XT_MATCH_LIMIT NETFILTER_XT_MATCH_MULTIPORT NETFILTER_XT_MATCH_PHYSDEV
+NETFILTER_XT_MATCH_STATE NETFILTER_XT_MATCH_STATISTIC NETFILTER_XT_MATCH_IPVS
+NETFILTER_XT_SET
+IP_NF_IPTABLES IP_NF_IPTABLES_LEGACY IP_NF_FILTER IP_NF_MANGLE IP_NF_RAW IP_NF_NAT
+IP_NF_TARGET_MASQUERADE IP_NF_TARGET_REDIRECT IP_NF_TARGET_REJECT
+IP6_NF_IPTABLES IP6_NF_IPTABLES_LEGACY IP6_NF_FILTER IP6_NF_MANGLE IP6_NF_RAW IP6_NF_NAT
+IP6_NF_TARGET_MASQUERADE IP6_NF_TARGET_REJECT
+```
+
+**IP sets and basic service compatibility:** Keep the full small IP set family and basic IPVS TCP/UDP round-robin support, including IPv6 and conntrack. This covers the Moby IPVS match check without claiming tested Swarm routing.
+
+```text
+IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT
+IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP
+IP_SET_HASH_IPPORTNET IP_SET_HASH_IPMAC IP_SET_HASH_MAC IP_SET_HASH_NETPORTNET
+IP_SET_HASH_NET IP_SET_HASH_NETNET IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET
+IP_VS IP_VS_IPV6 IP_VS_NFCT IP_VS_PROTO_TCP IP_VS_PROTO_UDP IP_VS_RR
+```
+
+Sources: `images/Dockerfile:94-114,181-204`, `images/initramfs/init`, `images/README.md:55-96`, `tasks/test-vm:146-155`, `e2e/e2e_test.go:498-808`, `e2e/egress_test.go:473-515`, and Linux `net/netfilter/Kconfig`, `net/{ipv4,ipv6}/netfilter/Kconfig`, `security/Kconfig`, `drivers/virtio/Kconfig`.
+
+### K4. Architecture requirements
+
+**arm64:** Seed `config-libkrunfw_aarch64`, Kbuild `ARCH=arm64`, target `Image`, output `arch/arm64/boot/Image`. Require the following built in:
+
+```text
+ARM64 ARM64_4K_PAGES ARM64_VA_BITS_48 OF ARM_PSCI_FW ARM_ARCH_TIMER
+ARM_GIC ARM_GIC_V3 SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE
+```
+
+Keep 4 KiB pages. Do not depend on EFI boot, change to a 16 KiB guest, add PCI as a boot dependency, or import Apple-specific fork patches. Preserve supported seed timer/RTC/PTP settings and current hvc0 behavior.
+
+**amd64:** Seed `config-libkrunfw_x86_64`, Kbuild `ARCH=x86`, target/output `vmlinux`. Require:
+
+```text
+X86_64 HYPERVISOR_GUEST KVM_GUEST PARAVIRT RELOCATABLE PVH ACPI
+PCI VIRTIO_PCI SERIO SERIO_I8042 SERIAL_8250 SERIAL_8250_CONSOLE
+MITIGATION_PAGE_TABLE_ISOLATION MITIGATION_RETPOLINE MITIGATION_RETHUNK
+LEGACY_VSYSCALL_XONLY
+```
+
+Set `PHYSICAL_START=0x1000000` and `PHYSICAL_ALIGN=0x1000000`. Retain MMIO enumeration and the existing i8042 reset fixture. Keep other supported default CPU mitigations. Do not enable legacy native vsyscall emulation to satisfy an advisory.
+
+Validate the emitted arm64 header, magic, endianness, `text_offset`, `image_size`, file bounds, and fit in guest RAM. Validate x86 little-endian `ET_EXEC`, `EM_X86_64`, every `PT_LOAD` bound/address/size, physical entry mapping into executable loaded bytes, and non-overlap with boot/initrd ranges. Do not simply compare the entry with virtual addresses. Boot with the unchanged loader after static checks.
+
+Sources: [libkrun 1.19.8 loader](https://github.com/containers/libkrun/blob/v1.19.8/src/vmm/src/builder.rs#L1174), `patches/libkrun/0002-stream-arm64-raw-kernel.patch`, Linux `arch/arm64/kernel/head.S`, `arch/x86/kernel/vmlinux.lds.S`, and `arch/x86/Kconfig`.
+
+### K5. Exclusions, normalization, and modules
+
+Set these values explicitly on both arches, where the symbol exists for that architecture:
+
+```text
+CONFIG_MODULES=n
+CONFIG_INITRAMFS_SOURCE=""
+CONFIG_LOCALVERSION="-sbxr.1"
+CONFIG_LOCALVERSION_AUTO=n
+CONFIG_DEBUG_INFO_NONE=y
+CONFIG_DEBUG_INFO_BTF=n
+CONFIG_DEVMEM=n
+CONFIG_KEXEC=n
+CONFIG_KEXEC_FILE=n
+CONFIG_PREEMPT_RT=n
+CONFIG_EROFS_FS=n
+CONFIG_MEMCG_V1=n
+CONFIG_CGROUP_DMEM=n
+CONFIG_CGROUP_MISC=n
+CONFIG_DEFAULT_SECURITY_DAC=n
+CONFIG_SECURITY_SELINUX=n
+CONFIG_SECURITY_APPARMOR_DEBUG=n
+CONFIG_OVERLAY_FS_INDEX=n
+CONFIG_OVERLAY_FS_REDIRECT_DIR=n
+CONFIG_OVERLAY_FS_REDIRECT_ALWAYS_FOLLOW=n
+CONFIG_OVERLAY_FS_METACOPY=n
+CONFIG_OVERLAY_FS_XINO_AUTO=n
+CONFIG_OVERLAY_FS_NFS_EXPORT=n
+```
+
+Reasons: no module ABI/tree; no embedded root archive; deterministic release identity; no boot-payload debug data; no devmem or alternate-kernel execution facility; no RT requirement; no EROFS store change; unified cgroups; one intended primary LSM without debugging; and explicit conservative overlay defaults matching the existing initramfs flags. Disable built-in command-line overrides. Uncompressed cpio needs no added `RD_*` decoder.
+
+Remove fork-only seed entries `TSI`, `ARM64_ACTLR_STATE`, `ARM64_MEMORY_MODEL_CONTROL`, and `CAN_VIRTIO_CAN`. Do not add their patches. Require no TSI symbol in the final vanilla config. Treat disappeared `MEMCG_KMEM`, `BLK_MQ_VIRTIO`, and old x86 mitigation names as migrations to reviewed current behavior, not missing drivers. Do not assert nonexistent `NFT_COUNTER`, `NETFILTER_XT_MATCH_SET`, or `DEVPTS_MULTIPLE_INSTANCES`.
+
+Archive original seeds, `listnewconfig` before normalization, untouched-seed resolutions, candidate resolutions, and `scripts/diffconfig` comparisons. Fail on any unresolved mandatory value or any final `=m`. Review newly selected dependencies and compiler-derived features. The requested fragment is not the final config.
+
+Keep Kbuild-generated `modules.builtin` and `modules.builtin.modinfo`. Install them under `/usr/lib/modules/<kernelrelease>/` and retain the outer `kernel.modules.builtin` inventory. Generate any required builtin kmod indexes with the existing userspace tools, with tested lookups. Do not ship `.ko` files. Keep `kmod` and other Ubuntu userspace packages unchanged except the removed Ubuntu kernel packages. A supported workload must not need arbitrary guest module loading. A newly discovered requirement blocks promotion until its builtin implementation is reviewed.
+
+Sources: Linux `fs/overlayfs/Kconfig`, `init/Kconfig`, `security/Kconfig`, `scripts/Makefile.vmlinux:99-124`, and `scripts/Makefile.modinst:33-39`.
+
+### K6. Build and reproducibility
+
+Add `.github/workflows/guest-kernel.yml` and `scripts/guest-kernel/`, following the separation of `.github/workflows/libkrun.yml` and `scripts/libkrun/`. Use a Linux amd64 LLVM/Clang/LLD builder for native amd64 and cross arm64. Pin the complete built builder OCI digest, exact tool versions, base digest, and package snapshot in a checked-in recipe. A pinned base with floating package installs is insufficient.
+
+Verify and stage inputs before network-disabled builds. Use fixed source/output paths `/src` and `/build`, out-of-tree builds, and:
+
+```text
+LLVM=1
+LC_ALL=C
+TZ=UTC
+SOURCE_DATE_EPOCH=<committed numeric kernel release epoch>
+KBUILD_BUILD_TIMESTAMP=<fixed UTC rendering of that epoch>
+KBUILD_BUILD_USER=sbxr
+KBUILD_BUILD_HOST=builder
+KBUILD_BUILD_VERSION=1
+KCONFIG_NOTIMESTAMP=1
+```
+
+Use `umask 022`, fixed prefix maps where needed, and the same exported architecture/toolchain on every Kbuild invocation. Keep the Ubuntu image epoch separate. Do not admit a release until the numeric epoch and builder digest are populated and reviewed.
+
+Merge fragments, resolve `olddefconfig`, assert K3-K5, then build `Image` or `vmlinux`. Obtain the release from `make -s ... kernelrelease`, not string slicing. Keep linked amd64 ELF without post-link transformation in revision 1. Export `kernel`, `kernel.config`, `System.map`, builtin metadata, and a manifest with format, arch, release, source/seed/config/builder identities and file hashes.
+
+Build twice in separate clean containers. Compare every shipped member and the deterministic archive byte-for-byte. Normalize archive member ordering, ownership, permissions, mtime, and gzip headers (`gzip -n`). Record compiler/linker versions. Do not disable mitigations to fix reproducibility.
+
+Source: [Linux reproducible-build guidance](https://docs.kernel.org/kbuild/reproducible-builds.html).
+
+### K7. Release, pins, and corresponding source
+
+Use annotated tag `guest-kernel-v6.18.65-sbxr.1` and assets:
+
+```text
+sbxr-kernel-v6.18.65-sbxr.1-linux-arm64.tar.gz
+sbxr-kernel-v6.18.65-sbxr.1-linux-amd64.tar.gz
+sbxr-kernel-v6.18.65-sbxr.1-source.tar.gz
+SHA256SUMS
+```
+
+Each binary archive contains K6's outputs plus license/notices. Publish provenance attestations for binary and source digests. Use read-only build jobs and a separately guarded attester/publisher. Verify workflow/repository/ref identity and download bytes before pinning. Never overwrite a revision.
+
+Pin version, revision, upstream URL/hash, seed commit/hashes, builder digest, kernel epoch, release tag, source archive digest, and both architecture archive digests in `mise.toml`. The consumer selects by guest target architecture, verifies the committed archive hash before extraction, rejects unsafe paths/types and unexpected members, and validates member hashes/config identity/format. Same-origin `SHA256SUMS` alone is not the trust root.
+
+The source companion must contain the exact complete Linux source, license/notices, all applied patches (none initially), seeds, fragments, resolved configs, and scripts/instructions controlling compilation and installation, with lock metadata. Provide equivalent source access beside each kernel release and downstream sbxr binary distribution. Include a durable source URL/tag/hash and GPL notice in installed/release notices and Homebrew distribution metadata. Preserve matching source wherever historical binaries remain available. Do not substitute a link to today's upstream tree or an expiring CI artifact. Check Homebrew/bottle redistribution arrangements against this requirement before release.
+
+Sources: `scripts/libkrun/release.sh`, `.github/workflows/libkrun.yml`, and [GPLv2 section 3](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html#section3).
+
+### K8. Image integration
+
+Remove `UBUNTU_KERNEL_*` inputs and Ubuntu `linux-image`/`linux-modules` fetching/install stages from `images/Dockerfile`. Keep Ubuntu snapshot, Docker, systemd, AppArmor, firewall tools, qemu static emulators and `F` registrations unchanged. Do not remove `kmod`, add firmware/headers, or prune other userspace in this experiment.
+
+Have `tasks/image/build` fetch and verify the selected release, then pass a read-only named BuildKit context containing validated inputs. Key the cache on target arch, archive digest, and all existing image inputs. Stage atomically. Remove release-name slicing. Copy the kernel and builtin metadata from that context.
+
+Remove module resolver/decompressor arguments, `load.list`, and the `insmod` loop from `images/initramfs/`. Preserve deterministic cpio, static BusyBox, `/dev/console`, mount order, serial/disk identity checks, ext4 fsck/blank-data safeguards, overlay flags, and `switch_root`. Remove `images/kernel/extract.py` after moving useful raw/ELF validation into the producer scripts and updating tests.
+
+Keep runtime names `kernel`, `initramfs.cpio`, and `root.ext4`, and existing `raw`/`elf` mapping. Keep `packages.tsv` as genuine sorted `dpkg-query` output, without a fictitious kernel package. Keep the six existing image hash members, including `kernel.modules.builtin`; checksum any new sidecars too. Add explicit manifest fields for kernel release, source version/hash, revision, archive digest, payload digest, and resolved config digest. Document the schema before producer/consumer work diverges.
+
+Make guest diagnostics read `/proc/config.gz` first. Update archive checks, image reproducibility checks, source notices, and installation documentation. Audit occurrences of `UBUNTU_KERNEL_*`, `linux-image`, `linux-modules`, `KERNEL_RELEASE`, `.uname`, `vmlinuz`, `/boot/config-`, and `kernel.modules.builtin`. A generic metadata-derived `kernel_release` is valid. Leave VMM ABI, loader patch, signing implementation, store paths, and disk format unchanged.
+
+Sources: `images/Dockerfile:66-114,165-211`, `images/initramfs/build.py:21-70,132-170`, `tasks/image/build:18-67,210-270`, `tasks/measure/guest-probe.sh`, and `packaging/check-archives.py`.
+
+### K9. Functional and security acceptance
+
+Pin/vendor Moby's `contrib/check-config.sh` by commit and hash, preferably matched to the installed Docker release. Run against the final config statically and inside the booted guest. Parse required and selected optional results. Its exit status alone is not acceptance.
+
+Require the generally necessary checks, including namespaces, keys, bridge/veth, v4/v6 filtering/NAT, xtables/IPVS match, POSIX queues, and cgroup BPF. Require optional userns, seccomp/filter, quotas/throttling, ext4 ACL/security, AppArmor, overlayfs, nft expressions, and live cgroup v2 `cpu`, `cpuset`, `io`, `memory`, `pids`. Document non-required advisory checks for v1 network controllers, SELinux, old vsyscall emulation, SCTP, untested encrypted Swarm, macvlan/ipvlan, FTP/TFTP helpers, and alternate storage backends. Do not weaken hardening to make advisory output green.
+
+Prove fresh and existing data boot, matching `uname -r`, hvc0 logs, ext4/overlay mounts, clean shutdown/reboot, time correction, entropy, explicit stream vsock, and negotiated free-page reporting. Check actual AppArmor profile loading and denial for ordinary containers, seccomp enforcement, cgroup limits, builtin kmod lookups, and unexpected systemd failures. Compare Ubuntu policy/parser feature expectations. Missing confinement is a blocker, not permission to run ordinary containers unconfined.
+
+Run real Docker bridge DNS/NAT, published ports, ingress isolation, allowed and denied egress, Docker/BuildKit builds, Compose, Testcontainers cleanup, and privileged workflows. Add explicit privileged Docker-in-Docker build/network/publish coverage and an opposite-architecture executable/container with checked binfmt `F` registration. Use pinned local-mirror inputs. Existing privileged egress tests are not a DinD test.
+
+Keep host-side denials effective against guest-root route changes, host-network listeners, and vsock probes. No test may enable TSI, implicit vsock, direct host networking, or bypass host admission to repair the kernel.
+
+Sources: [Moby checker](https://github.com/moby/moby/blob/master/contrib/check-config.sh), `internal/host/guestproxytest/vm_test.go`, `e2e/e2e_test.go`, `e2e/egress_test.go`, and `PROMPT.md:232,244-258`.
+
+### K10. Measurement and promotion
+
+Before changing the kernel pin, capture the existing Ubuntu baseline. Compare the candidate using the same physical host, libkrun/helper digest, VM capacity, Ubuntu userspace, Docker versions, and data-state procedure. Do not combine kernel replacement with capacity tuning or rootfs slimming.
+
+Record raw kernel size, amd64 `PT_LOAD` file/memory totals, archive size, initramfs/rootfs size, cold fresh-data and persisted-data start-to-successful-`docker info`, plus guest/slab/cache and reporting diagnostics. Use `mise run test:measure` for acceptance and `mise run measure:diagnose reclaim` separately for attribution. Do not use the experimental `kernel-stream` dylib for this comparison.
+
+Apply H2 unchanged: at least three quiet paired off/on samples, physical system-wide growth, median strictly below 512 MiB, the 384 MiB target reported, range and raw counters retained, and failure receipts preserved. Boot-time improvement is an observation, not a promised threshold. A smaller kernel alone is not evidence of lower idle growth.
+
+Verification order is local macOS arm64, then hosted Linux amd64 after the coordinator's commit/push. Linux arm64 code/artifacts must compile, lint, and pass static checks, but runtime verification is deferred until after Stage 6. Run `mise run ci` before considering implementation complete. Final Stage 6 exact-archive gates still apply to the resulting product release.
+
+User decision: replace the Ubuntu guest kernel with a libkrunfw-style kernel: vanilla kernel.org longterm 6.18.65 (newest longterm on kernel.org on 2026-11-30), config seeded from libkrunfw plus reviewed sbxr overrides, built in a separate workflow, published as a pinned release asset, and booted through `krun_set_kernel` with sbxr's initramfs and ext4 disks as before. Docker and the Ubuntu userspace are unchanged. This supersedes the Ubuntu kernel rule in `PROMPT.md:227`.
