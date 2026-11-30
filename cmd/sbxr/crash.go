@@ -9,23 +9,17 @@ import (
 	"strconv"
 
 	"github.com/albertsko/sbxr/internal/assert"
+	"github.com/albertsko/sbxr/internal/local/paths"
 )
-
-const envStateHome = "XDG_STATE_HOME"
 
 // crashDir returns $XDG_STATE_HOME/sbxr/crash, with the XDG default.
 func crashDir() (string, error) {
-	// The XDG spec says to ignore a relative path.
-	if dir := os.Getenv(envStateHome); filepath.IsAbs(dir) {
-		return filepath.Join(dir, "sbxr", "crash"), nil
-	}
-
-	home, err := os.UserHomeDir()
+	dir, err := paths.StateDir()
 	if err != nil {
 		return "", fmt.Errorf("find crash directory: %w", err)
 	}
 
-	return filepath.Join(home, ".local", "state", "sbxr", "crash"), nil
+	return filepath.Join(dir, "crash"), nil
 }
 
 // openCrashFile creates a private crash file for this process in dir. Runtime
