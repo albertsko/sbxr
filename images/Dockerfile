@@ -108,7 +108,6 @@ EOF
 FROM base AS rootfs
 ARG UBUNTU_SNAPSHOT
 ARG KERNEL_RELEASE
-ARG UBUNTU_KERNEL_VERSION
 ARG DOCKER_CE_VERSION
 ARG DOCKER_CE_CLI_VERSION
 ARG CONTAINERD_IO_VERSION
@@ -137,7 +136,6 @@ sh /run/sbxr-bootstrap/apt.sh install -y --no-install-recommends \
     systemd systemd-sysv kmod nftables iptables ca-certificates e2fsprogs \
     udev dbus apparmor procps \
     qemu-user qemu-user-binfmt \
-    "linux-modules-$KERNEL_RELEASE=$UBUNTU_KERNEL_VERSION" \
     /run/sbxr-debs/docker-ce.deb \
     /run/sbxr-debs/docker-ce-cli.deb \
     /run/sbxr-debs/containerd.io.deb \
@@ -165,6 +163,20 @@ rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*-old /var/lib/d
     /tmp/* /var/tmp/*
 rm -f /var/lib/dbus/machine-id
 : >/etc/machine-id
+EOF
+
+RUN --mount=type=bind,from=guest-kernel,target=/run/sbxr-kernel <<EOF
+set -eux
+modules="/usr/lib/modules/$KERNEL_RELEASE"
+mkdir -p "$modules" /boot /usr/share/doc/sbxr-kernel
+install -m 0644 /run/sbxr-kernel/modules.builtin* "$modules/"
+install -m 0644 /run/sbxr-kernel/System.map "/boot/System.map-$KERNEL_RELEASE"
+install -m 0644 /run/sbxr-kernel/kernel.config "/boot/config-$KERNEL_RELEASE"
+install -m 0644 /run/sbxr-kernel/kernel-NOTICE.txt /run/sbxr-kernel/COPYING /usr/share/doc/sbxr-kernel/
+# There are no loadable modules to order. depmod still needs the empty input.
+: >"$modules/modules.order"
+depmod "$KERNEL_RELEASE"
+modprobe --set-version "$KERNEL_RELEASE" --show-depends overlay | grep -q '^builtin overlay$'
 EOF
 
 RUN <<EOF
@@ -203,23 +215,6 @@ for unit in $GUEST_UNITS; do
 done
 EOF
 
-FROM tools AS kernel
-ARG UBUNTU_SNAPSHOT
-ARG KERNEL_RELEASE
-ARG UBUNTU_KERNEL_VERSION
-ARG TARGETARCH
-RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap \
-    --mount=type=bind,from=relay,target=/run/sbxr-relay \
-    --mount=type=bind,from=apt-indexes,source=/var/lib/apt/lists,target=/var/lib/apt/lists,rw \
-    --mount=type=bind,source=kernel,target=/run/sbxr-src <<EOF
-set -eux
-mkdir -p /work /out
-cd /work
-sh /run/sbxr-bootstrap/apt.sh download "linux-image-$KERNEL_RELEASE=$UBUNTU_KERNEL_VERSION"
-dpkg-deb -x linux-image-*.deb pkg
-python3 -I /run/sbxr-src/extract.py "$TARGETARCH" "pkg/boot/vmlinuz-$KERNEL_RELEASE" /out/kernel
-EOF
-
 FROM tools AS initramfs
 ARG SOURCE_DATE_EPOCH
 RUN --mount=type=bind,source=initramfs,target=/run/sbxr-src <<EOF
@@ -244,7 +239,8 @@ EOF
 
 # Exported with the local exporter: kernel, initramfs, and the package list.
 FROM scratch AS boot
-COPY --from=kernel /out/ /
+COPY --from=guest-kernel /kernel /kernel
+COPY --from=guest-kernel /kernel-NOTICE.txt /kernel-NOTICE.txt
 COPY --from=initramfs /out/ /
 COPY --from=manifest /out/ /
 

@@ -15,7 +15,8 @@ ROOT_UUID=b656cc13-6b73-4080-ae13-5d40c3557bed
 ROOT_HASH_SEED=b7f7c968-3cd6-41b3-8e39-3cc0dca34e82
 
 PINS=(
-	UBUNTU_IMAGE UBUNTU_SNAPSHOT UBUNTU_KERNEL_VERSION UBUNTU_KERNEL_FLAVOUR E2FSPROGS_VERSION
+	UBUNTU_IMAGE UBUNTU_SNAPSHOT KERNEL_VERSION KERNEL_REVISION KERNEL_EPOCH KERNEL_SOURCE_SHA256
+	KERNEL_SEED_COMMIT KERNEL_BUILDER KERNEL_RELEASE_TAG KERNEL_SOURCE_ARCHIVE_SHA256 E2FSPROGS_VERSION
 	BUILDKIT_IMAGE DOCKERFILE_SYNTAX CA_BUNDLE_URL CA_BUNDLE_SHA256
 	DOCKER_CE_VERSION DOCKER_CE_CLI_VERSION CONTAINERD_IO_VERSION
 	DOCKER_BUILDX_PLUGIN_VERSION DOCKER_COMPOSE_PLUGIN_VERSION
@@ -55,8 +56,6 @@ guest_units="${SBXR_GUEST_UNITS:-}"
 if [[ -z "$guest_root" && -z "$guest_units" ]]; then
 	guest_units="sbxr-guest.service sbxr-docker-proxy.service"
 fi
-
-kernel_release="${UBUNTU_KERNEL_VERSION%.*}-$UBUNTU_KERNEL_FLAVOUR"
 
 snapshot_epoch() {
 	local s="$UBUNTU_SNAPSHOT"
@@ -108,11 +107,18 @@ input_key() {
 		for pin in "${PINS[@]}"; do
 			printf 'pin %s=%s\n' "$pin" "${!pin}"
 		done
+		for prefix in KERNEL_ARCHIVE_SHA256 KERNEL_SEED_SHA256; do
+			pin="${prefix}_${target_arch^^}"
+			printf 'pin %s=%s\n' "$pin" "${!pin:?$pin is not set}"
+		done
 		for deb in "${DEBS[@]}"; do
 			pin="${deb}_SHA256_LINUX_${target_arch^^}"
 			printf 'pin %s=%s\n' "$pin" "${!pin:?$pin is not set}"
 		done
 		printf 'units %s\n' "$guest_units"
+		printf 'kernel notice %s\n' "$(sha256_of packaging/kernel-NOTICE.txt)"
+		tree_digest scripts/guest-kernel/config
+		sha256sum scripts/guest-kernel/{assert-config,validate-kernel}.py
 		tree_digest images | sed 's/^/images /'
 		tree_digest scripts/apt-mirror | sed 's/^/relay /'
 		printf 'relay module %s %s\n' "$(sha256_of go.mod)" "$(sha256_of go.sum)"
@@ -207,6 +213,19 @@ build_arch() {
 	local build=() deb pin
 	local index="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/apt-snapshot/resolute-snapshot.ubuntu.com/$UBUNTU_SNAPSHOT"
 
+	local release="$KERNEL_VERSION-$KERNEL_REVISION" kernel_release archive_sha source_url
+	local base_url="https://github.com/albertsko/sbxr/releases/download/$KERNEL_RELEASE_TAG"
+	local asset="sbxr-kernel-v$release-linux-$target_arch.tar.gz"
+	source_url="$base_url/sbxr-kernel-v$release-source.tar.gz"
+	pin="KERNEL_ARCHIVE_SHA256_${target_arch^^}"
+	archive_sha="${!pin:?$pin is not set}"
+	if [[ -n "${SBXR_KERNEL_ARCHIVES:-}" ]]; then
+		cp "$SBXR_KERNEL_ARCHIVES/$asset" "$work/kernel.tar.gz"
+	else
+		curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 "$base_url/$asset" -o "$work/kernel.tar.gz"
+	fi
+	kernel_release="$(uv run --no-project --python '>=3.11' python -I images/kernel/stage.py "$work/kernel.tar.gz" "$work/kernel" "$target_arch")"
+
 	mkdir -p "$work/relay/index" "$index"
 	cp -R "$index/." "$work/relay/index/"
 	CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" go build -trimpath -buildvcs=false -o "$work/relay/apt-mirror" ./scripts/apt-mirror
@@ -223,6 +242,7 @@ build_arch() {
 		--progress "${BUILDKIT_PROGRESS:-quiet}"
 		--provenance false
 		--build-context "guest=$guest"
+		--build-context "guest-kernel=$work/kernel"
 		--build-context "relay=$work/relay"
 		--build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX"
 		--build-arg "SOURCE_DATE_EPOCH=$epoch"
@@ -269,13 +289,21 @@ build_arch() {
 	[[ "$target_arch" == arm64 ]] || kernel_format=elf
 
 	mv "$work/boot/kernel" "$work/boot/initramfs.cpio" "$work/boot/packages.tsv" "$dest/"
-	mv "$work/boot/kernel.modules.builtin" "$dest/kernel.modules.builtin"
+	mv "$work/boot/kernel.modules.builtin" "$work/boot/kernel-NOTICE.txt" "$dest/"
 	mv "$work/ext4/root.ext4" "$dest/"
 	cat >"$dest/manifest.json" <<-EOF
 		{
 		  "arch": "$target_arch",
 		  "kernel_release": "$kernel_release",
 		  "kernel_format": "$kernel_format",
+		  "kernel_version": "$KERNEL_VERSION",
+		  "kernel_revision": "$KERNEL_REVISION",
+		  "kernel_source_sha256": "$KERNEL_SOURCE_SHA256",
+		  "kernel_archive_sha256": "$archive_sha",
+		  "kernel_payload_sha256": "$(sha256_of "$dest/kernel")",
+		  "kernel_config_sha256": "$(sha256_of "$work/kernel/kernel.config")",
+		  "kernel_source_archive_url": "$source_url",
+		  "kernel_source_archive_sha256": "$KERNEL_SOURCE_ARCHIVE_SHA256",
 		  "root_uuid": "$ROOT_UUID",
 		  "source_date_epoch": $epoch,
 		  "ubuntu_image": "$UBUNTU_IMAGE",
@@ -287,7 +315,7 @@ build_arch() {
 	if [[ -n "$out" ]]; then
 		mv "$work/rootfs/rootfs.tar" "$dest/"
 	fi
-	(cd "$dest" && sha256sum kernel initramfs.cpio root.ext4 packages.tsv kernel.modules.builtin manifest.json >SHA256SUMS)
+	(cd "$dest" && sha256sum kernel initramfs.cpio root.ext4 packages.tsv kernel.modules.builtin manifest.json kernel-NOTICE.txt >SHA256SUMS)
 }
 
 for target_arch in "${arches[@]}"; do
