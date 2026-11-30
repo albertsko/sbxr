@@ -1,4 +1,4 @@
-name: Verify release promotion (no publication)
+name: Publish approved release
 on:
   workflow_dispatch:
     inputs:
@@ -21,12 +21,15 @@ defaults:
   run:
     shell: bash
 concurrency:
-  group: release-promotion-${{ github.ref }}
+  group: release-promotion
   cancel-in-progress: false
 jobs:
   promote:
     timeout-minutes: 30
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    permissions:
+      contents: write
+      actions: read
     environment: release-promotion
     runs-on: ubuntu-latest
     steps:
@@ -41,6 +44,7 @@ jobs:
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" == tag ]]
+          [[ "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" == "$(git rev-parse HEAD)" ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
             jq -e --arg sha "$(git rev-parse HEAD)" --arg tag "$GITHUB_REF_NAME" \
               '.path == ".github/workflows/release-artifacts.yml" and .event == "push" and .head_branch == $tag and .head_sha == $sha and .conclusion == "success"'
@@ -62,4 +66,15 @@ jobs:
           sha256sum --check expected
           printf '%s  sbxr.rb\n' "$(jq -er .formula_sha256 record.json)" | sha256sum --check -
           uv run --no-project ../packaging/check-receipts.py record.json
-          echo "Verified for promotion. Nothing was published." >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish verified release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project packaging/promote.py publish candidate
+      - name: Publish the verified formula to the tap
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: bash packaging/homebrew/publish-tap.sh
+      - name: Verify public release downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project packaging/promote.py verify candidate
