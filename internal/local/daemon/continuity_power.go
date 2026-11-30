@@ -82,12 +82,21 @@ func (d *effectiveDNS) processPower(ctx context.Context, daemon *Daemon, events 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
+	resumeSignals, stopSignals := continuityResumeSignals()
+	defer stopSignals()
+
 	var previous *continuity.ClockSample
+	resume := func() {
+		previous = nil
+		d.handleContinuity(ctx, daemon, idle.ContinuityResume, apply)
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-resumeSignals:
+			resume()
 		case event := <-events:
 			switch event {
 			case nativeSuspend:
@@ -97,9 +106,7 @@ func (d *effectiveDNS) processPower(ctx context.Context, daemon *Daemon, events 
 
 				d.handleContinuity(ctx, daemon, idle.ContinuitySuspend, apply)
 			case nativeResume, nativeRefresh:
-				previous = nil
-
-				d.handleContinuity(ctx, daemon, idle.ContinuityResume, apply)
+				resume()
 			case nativeCoverageLost:
 				daemon.logger.WarnContext(ctx, "native power coverage degraded")
 				d.handleContinuity(ctx, daemon, idle.ContinuityCoverageLost, apply)
