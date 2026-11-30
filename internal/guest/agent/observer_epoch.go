@@ -49,6 +49,7 @@ func (e *observerEpochs) assign(sources observerSources) (uint64, error) {
 	if sources.proxy == 0 {
 		return 0, errors.New("missing proxy observer")
 	}
+
 	return e.allocate(sources)
 }
 
@@ -59,34 +60,45 @@ func (e *observerEpochs) allocate(sources observerSources) (uint64, error) {
 	if createErr != nil && !errors.Is(createErr, os.ErrExist) {
 		return 0, fmt.Errorf("create guest observer directory: %w", createErr)
 	}
+
 	dir, err := os.Open(e.dir)
 	if err != nil {
 		return 0, fmt.Errorf("open guest observer directory: %w", err)
 	}
+
 	defer func() { _ = dir.Close() }()
+
 	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return 0, fmt.Errorf("lock guest observer directory: %w", err)
 	}
+
 	path := filepath.Join(e.dir, observerEpochFile)
+
 	high, err := readObserverEpoch(path)
-	if err != nil && !(createErr == nil && errors.Is(err, os.ErrNotExist)) {
+	if err != nil && (createErr != nil || !errors.Is(err, os.ErrNotExist)) {
 		return 0, err
 	}
+
 	if e.current != 0 && high != e.current {
 		return 0, errors.New("guest observer superseded or high-water mark lost")
 	}
+
 	if high != 0 && e.current == high && (sources == e.sources || e.sources.proxy == 0) {
 		e.sources = sources
 		return high, nil
 	}
+
 	if high == math.MaxUint64 {
 		return 0, errors.New("guest observer epoch exhausted")
 	}
+
 	next := high + 1
 	if err := persistObserverEpoch(dir, path, next); err != nil {
 		return 0, err
 	}
+
 	e.current, e.sources = next, sources
+
 	return next, nil
 }
 
@@ -96,14 +108,18 @@ func readObserverEpoch(path string) (uint64, error) {
 		return 0, fmt.Errorf("read observer epoch: %w", err)
 	}
 	defer func() { _ = file.Close() }()
+
 	var b [9]byte
+
 	n, err := io.ReadFull(file, b[:])
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return 0, fmt.Errorf("read observer epoch bytes: %w", err)
 	}
+
 	if n != 8 || binary.BigEndian.Uint64(b[:]) == 0 {
 		return 0, errors.New("invalid persisted observer epoch")
 	}
+
 	return binary.BigEndian.Uint64(b[:]), nil
 }
 
@@ -113,20 +129,26 @@ func persistObserverEpoch(dir *os.File, path string, value uint64) error {
 		return fmt.Errorf("create observer epoch: %w", err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
+
 	var b [8]byte
 	binary.BigEndian.PutUint64(b[:], value)
+
 	_, err = tmp.Write(b[:])
 	if err == nil {
 		err = tmp.Sync()
 	}
+
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return fmt.Errorf("write observer epoch: %w", err)
 	}
+
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("replace observer epoch: %w", err)
 	}
+
 	if err := dir.Sync(); err != nil {
 		return fmt.Errorf("sync guest observer directory: %w", err)
 	}
+
 	return nil
 }

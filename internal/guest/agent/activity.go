@@ -43,6 +43,7 @@ func (s *Server) collectActivity(ctx context.Context, req guestapi.ProxyGateRequ
 	if err != nil {
 		return empty, empty, fmt.Errorf("guest boot identity unavailable")
 	}
+
 	before := s.localActivityMark()
 
 	raw, err := s.proxyObservation(ctx, req)
@@ -85,10 +86,12 @@ func (s *Server) collectActivity(ctx context.Context, req guestapi.ProxyGateRequ
 	}
 
 	after := s.localActivityMark()
+
 	wireEpoch, err := s.epochs.assign(observerSources{proxy: observation.ObserverEpoch, unitGaps: after.gaps})
 	if err != nil {
 		return empty, empty, fmt.Errorf("guest observer epoch unavailable")
 	}
+
 	if before != after {
 		observation.Reason = "inventory_changed"
 	}
@@ -100,10 +103,12 @@ func (s *Server) collectActivity(ctx context.Context, req guestapi.ProxyGateRequ
 		proxy: observation.Sequence, units: after.unitSequence, shells: after.shellSequence,
 		counts: observation.Counts, complete: observation.Complete,
 	}
+
 	wireSequence, err := s.sequence.publish(wireEpoch, sample)
 	if err != nil {
 		return empty, empty, fmt.Errorf("guest observation sequence unavailable")
 	}
+
 	observation.ObserverEpoch, observation.Sequence = wireEpoch, wireSequence
 
 	return observation, raw, nil

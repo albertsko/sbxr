@@ -166,6 +166,7 @@ func TestIdleFence(t *testing.T) {
 
 				r.Method = guestapi.ProxyInspectCommit
 				_ = o.recordProof(r, o.finishInventory(o.snapshot()))
+
 				r.Method = guestapi.MethodCommitIdleStop
 				if o.transition(r, a) != (change == testCommit) || o.transition(r, a) {
 					t.Fatal("fence consumed after invalidation or consumed twice")

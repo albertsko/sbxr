@@ -51,6 +51,7 @@ func (s *Server) transitionIdle(ctx context.Context, req guestapi.Request, p gue
 
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+
 	g := &s.idleGate
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -124,6 +125,7 @@ func (s *Server) transitionIdle(ctx context.Context, req guestapi.Request, p gue
 	if req.Method == guestapi.MethodPrepareIdleStop && (err != nil || !accepted) {
 		s.abortReservation(ctx, proxy)
 	}
+
 	if err != nil {
 		return errorResponse(req.ID, "idle_unavailable", "proxy transition unavailable")
 	}

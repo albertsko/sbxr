@@ -150,6 +150,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 			// Clock and shell service do not require a usable idle proof.
 			s.logger.WarnContext(ctx, "guest observer startup epoch unavailable", logKeyError, err)
 		}
+
 		watchCtx, cancel := context.WithCancel(ctx)
 
 		var watchers sync.WaitGroup

@@ -25,10 +25,12 @@ func (s *observationSequence) publish(epoch uint64, next observationSample) (uin
 	if epoch == 0 || epoch < s.epoch || next.proxy == 0 {
 		return 0, errors.New("invalid observation identity")
 	}
+
 	if epoch != s.epoch {
 		*s = observationSequence{epoch: epoch, value: 1, last: next, invalid: false}
 		return s.value, nil
 	}
+
 	if s.invalid || next.proxy < s.last.proxy || next.units < s.last.units || next.shells < s.last.shells {
 		s.invalid = true
 		return 0, errors.New("observation source sequence regressed")
@@ -43,8 +45,10 @@ func (s *observationSequence) publish(epoch uint64, next observationSample) (uin
 			s.invalid = true
 			return 0, errors.New("observation sequence exhausted")
 		}
+
 		value = sum
 	}
+
 	if value == s.value && (next.counts != s.last.counts || next.complete != s.last.complete) {
 		value++
 		if value == 0 {
@@ -52,6 +56,8 @@ func (s *observationSequence) publish(epoch uint64, next observationSample) (uin
 			return 0, errors.New("observation sequence exhausted")
 		}
 	}
+
 	s.value, s.last = value, next
+
 	return value, nil
 }
