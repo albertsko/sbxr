@@ -15,7 +15,7 @@ var legacyScanSlot = make(chan struct{}, 1)
 func legacyInventory(ctx context.Context) string {
 	select {
 	case legacyScanSlot <- struct{}{}:
-	default:
+	case <-ctx.Done():
 		return auxUnknown
 	}
 

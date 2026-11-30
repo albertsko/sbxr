@@ -11,14 +11,11 @@ import (
 	"strings"
 )
 
-const (
-	engineInfoPath    = "/info"
-	containerListPath = "/containers/json"
-)
+const containerListPath = "/containers/json"
 
 func (proxy *Proxy) executionInventory(ctx context.Context) (uint32, uint32, error) {
-	if err := proxy.requireInactiveSwarm(ctx); err != nil {
-		return 0, 0, err
+	if blocked, reason := proxy.auxiliaryInventory(ctx); blocked {
+		return 0, 0, errors.New(reason)
 	}
 
 	var containers []struct {
@@ -68,27 +65,6 @@ func (proxy *Proxy) executionInventory(ctx context.Context) (uint32, uint32, err
 	}
 
 	return live, execs, nil
-}
-
-func (proxy *Proxy) requireInactiveSwarm(ctx context.Context) error {
-	var info struct {
-		Swarm struct {
-			LocalNodeState   string `json:"LocalNodeState"`
-			ControlAvailable *bool  `json:"ControlAvailable"`
-			Error            string `json:"Error"`
-		} `json:"Swarm"`
-	}
-	if err := proxy.inspectJSON(ctx, engineInfoPath, nil, &info); err != nil {
-		return err
-	}
-
-	// A worker can receive tasks and a manager can schedule them even with no current containers.
-	swarm := info.Swarm
-	if swarm.LocalNodeState != "inactive" || swarm.ControlAvailable == nil || *swarm.ControlAvailable || swarm.Error != "" {
-		return errors.New("engine swarm scheduler is not known inactive")
-	}
-
-	return nil
 }
 
 // Moby marks a pending restart as restarting throughout backoff. A policy alone is not pending work.

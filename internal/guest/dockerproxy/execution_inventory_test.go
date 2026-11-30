@@ -13,8 +13,6 @@ import (
 	"testing/synctest"
 )
 
-const inactiveSwarmInfo = `{"Swarm":{"LocalNodeState":"inactive","ControlAvailable":false}}`
-
 func observationTestProxy(t *testing.T, responses map[string]string) *Proxy {
 	t.Helper()
 
@@ -65,7 +63,8 @@ func TestExecutionInventoryRejectsMissingEvidence(t *testing.T) {
 			t.Parallel()
 
 			proxy := observationTestProxy(t, map[string]string{
-				engineInfoPath:                         inactiveSwarmInfo,
+				auxInfoPath:                            pinnedAuxInfo,
+				auxPluginsPath:                         `[]`,
 				containerListPath:                      tc.list,
 				"/containers/" + containerID + "/json": tc.container,
 				"/exec/" + execID + "/json":            tc.exec,
@@ -94,7 +93,7 @@ func TestExecutionInventoryRequiresInactiveSwarm(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			proxy := observationTestProxy(t, map[string]string{engineInfoPath: tc.info, containerListPath: `[]`})
+			proxy := observationTestProxy(t, map[string]string{auxInfoPath: tc.info, auxPluginsPath: `[]`, containerListPath: `[]`})
 			if _, _, err := proxy.executionInventory(t.Context()); err == nil {
 				t.Fatal("swarm scheduler allowed empty inventory")
 			}
@@ -129,7 +128,8 @@ func TestExecutionInventoryBlocksDelayedContainerRestarts(t *testing.T) {
 			t.Parallel()
 
 			proxy := observationTestProxy(t, map[string]string{
-				engineInfoPath:    inactiveSwarmInfo,
+				auxInfoPath:       pinnedAuxInfo,
+				auxPluginsPath:    `[]`,
 				containerListPath: fmt.Sprintf(`[{"Id":%q,"State":%q}]`, id, tc.state),
 				"/containers/" + id + "/json": fmt.Sprintf(`{"Id":%q,"ExecIDs":null,
 "State":{"Status":%q,"Running":%t,"Restarting":%t},"HostConfig":{"RestartPolicy":{"Name":%s}}}`,
