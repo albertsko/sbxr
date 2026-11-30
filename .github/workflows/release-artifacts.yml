@@ -36,6 +36,14 @@ jobs:
           cache: false
           install_args: go github:goreleaser/goreleaser github:indygreg/apple-platform-rs
       - run: pipx install uv==0.8.22
+      - uses: ./.github/actions/apt-index-cache
+        with:
+          suite: resolute
+          arch: amd64
+      - uses: ./.github/actions/apt-index-cache
+        with:
+          suite: resolute
+          arch: arm64
       - name: Compute image content key
         id: image
         run: |

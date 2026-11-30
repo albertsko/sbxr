@@ -114,6 +114,8 @@ input_key() {
 		done
 		printf 'units %s\n' "$guest_units"
 		tree_digest images | sed 's/^/images /'
+		tree_digest scripts/apt-mirror | sed 's/^/relay /'
+		printf 'relay module %s %s\n' "$(sha256_of go.mod)" "$(sha256_of go.sum)"
 		printf 'task %s\n' "$(sha256_of tasks/image/build)"
 		tree_digest "$staged_guest" | sed 's/^/guest /'
 	} | sha256sum | cut -c 1-32
@@ -203,6 +205,15 @@ fi
 build_arch() {
 	local target_arch="$1" dest="$2"
 	local build=() deb pin
+	local index="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/apt-snapshot/resolute-snapshot.ubuntu.com/$UBUNTU_SNAPSHOT"
+
+	mkdir -p "$work/relay/index" "$index"
+	cp -R "$index/." "$work/relay/index/"
+	CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" go build -trimpath -buildvcs=false -o "$work/relay/apt-mirror" ./scripts/apt-mirror
+	if [[ "${SBXR_APT_BLOCK_SNAPSHOT_POOL:-0}" == 1 ]]; then
+		# The unique marker forces each apt RUN once, even in a warm shared builder.
+		printf '%s\n' "$work" >"$work/relay/block-snapshot-pool"
+	fi
 
 	build=(
 		docker buildx build "${builder_args[@]}"
@@ -212,6 +223,7 @@ build_arch() {
 		--progress "${BUILDKIT_PROGRESS:-quiet}"
 		--provenance false
 		--build-context "guest=$guest"
+		--build-context "relay=$work/relay"
 		--build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX"
 		--build-arg "SOURCE_DATE_EPOCH=$epoch"
 		--build-arg "KERNEL_RELEASE=$kernel_release"
@@ -228,6 +240,14 @@ build_arch() {
 	done
 
 	mkdir -p "$work/rootfs" "$work/boot" "$work/ext4" "$dest"
+
+	# The local exporter merges new verified index files into the cache before any pool downloads.
+	printf 'image: %s: snapshot indexes\n' "$target_arch" >&2
+	"${build[@]}" --target index-cache --output "type=local,dest=$index" images >&2
+	if [[ -n "${BUILDX_BUILDER:-}" && "$no_cache" == true ]]; then
+		# A caller-provided builder with --no-cache repeats the index RUN for each export.
+		cp -R "$index/." "$work/relay/index/"
+	fi
 
 	printf 'image: %s: rootfs tar\n' "$target_arch" >&2
 	"${build[@]}" --target rootfs --output "type=tar,dest=$work/rootfs/rootfs.tar" images >&2
@@ -274,7 +294,7 @@ for target_arch in "${arches[@]}"; do
 	guest="$(cd "$(guest_root_for_arch "$target_arch")" && pwd)"
 	dest="$(output_dir "$target_arch")"
 
-	if [[ "$no_cache" == false && -z "$out" && -f "$dest/SHA256SUMS" ]]; then
+	if [[ "$no_cache" == false && "${SBXR_APT_BLOCK_SNAPSHOT_POOL:-0}" != 1 && -z "$out" && -f "$dest/SHA256SUMS" ]]; then
 		if (cd "$dest" && sha256sum --check --quiet SHA256SUMS); then
 			touch "$(dirname "$dest")"
 			printf 'image: %s: cached\n' "$target_arch" >&2
