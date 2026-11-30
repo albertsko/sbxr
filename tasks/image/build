@@ -50,6 +50,16 @@ for pin in "${PINS[@]}"; do
 	[[ -n "${!pin:-}" ]] || die "$pin is not set. Run this task with: mise run image:build"
 done
 
+for target_arch in "${arches[@]}"; do
+	for prefix in KERNEL_ARCHIVE_SHA256 KERNEL_SEED_SHA256; do
+		pin="${prefix}_${target_arch^^}"
+		[[ "${!pin:-}" =~ ^[0-9a-f]{64}$ ]] || die "missing or invalid $pin"
+	done
+done
+for validator in scripts/guest-kernel/{assert-config,validate-kernel}.py; do
+	[[ -f "$validator" ]] || die "missing kernel validator: $validator"
+done
+
 guest_root="${SBXR_GUEST_ROOT:-}"
 [[ -z "$guest_root" || -d "$guest_root" ]] || die "SBXR_GUEST_ROOT is not a directory: $guest_root"
 guest_units="${SBXR_GUEST_UNITS:-}"
