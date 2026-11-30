@@ -100,7 +100,7 @@ RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap \
     --mount=type=bind,from=apt-indexes,source=/var/lib/apt/lists,target=/var/lib/apt/lists,rw <<EOF
 set -eux
 sh /run/sbxr-bootstrap/apt.sh install -y --no-install-recommends \
-    "e2fsprogs=$E2FSPROGS_VERSION" libarchive13t64 busybox-static python3 zstd
+    "e2fsprogs=$E2FSPROGS_VERSION" libarchive13t64 busybox-static python3
 # mke2fs loads libarchive with dlopen, so a missing library only shows up as a failed tar import.
 test -e "/usr/lib/$(uname -m)-linux-gnu/libarchive.so.13"
 EOF
@@ -221,17 +221,13 @@ python3 -I /run/sbxr-src/extract.py "$TARGETARCH" "pkg/boot/vmlinuz-$KERNEL_RELE
 EOF
 
 FROM tools AS initramfs
-ARG KERNEL_RELEASE
 ARG SOURCE_DATE_EPOCH
-RUN --mount=type=bind,from=rootfs,source=/usr/lib/modules,target=/run/sbxr-modules \
-    --mount=type=bind,source=initramfs,target=/run/sbxr-src <<EOF
+RUN --mount=type=bind,source=initramfs,target=/run/sbxr-src <<EOF
 set -eux
 mkdir -p /out
 python3 -I /run/sbxr-src/build.py \
-    --modules "/run/sbxr-modules/$KERNEL_RELEASE" \
     --busybox /usr/bin/busybox \
     --init /run/sbxr-src/init \
-    --load overlay \
     --epoch "$SOURCE_DATE_EPOCH" \
     --out /out/initramfs.cpio
 EOF
