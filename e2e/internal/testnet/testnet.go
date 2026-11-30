@@ -486,6 +486,11 @@ func (network *Network) startDoT(
 	return listener.Addr().String(), nil
 }
 
+// AddResolver starts another authoritative TCP/UDP server for the suite zone.
+func (network *Network) AddResolver(ctx context.Context, address string) (string, error) {
+	return network.startDNS(ctx, network.HostIP, dns.HandlerFunc(answer(address)))
+}
+
 func (network *Network) startDNS(ctx context.Context, hostIP string, handler dns.Handler) (string, error) {
 	listener, err := listenTCP(ctx, hostIP)
 	if err != nil {
