@@ -18,7 +18,7 @@ Use `test:measure`, not full-suite e2e memory on a busy host, for acceptance. Re
 
 On macOS, used bytes are `(wired + max(anonymous - purgeable, 0) + compressor) * page_size`. On Linux, use `MemTotal - MemAvailable`, converted from KiB. Compute each on-minus-off delta, its median, and range. Save raw counters and samples, target/limit verdicts, timing, provenance, and any failure in JSON on every run.
 
-Require median growth strictly below 512 MiB, following "under" in `PROMPT.md`. Report whether it meets the 384 MiB target. Correct the current equality-accepting hard-limit comparison. Do not change the metric, redefine idle, or substitute configured memory, RSS, or footprint.
+Require median growth strictly below 576 MiB, following "under" in `PROMPT.md`. Report whether it meets the 384 MiB target. Correct the current equality-accepting hard-limit comparison. Do not change the metric, redefine idle, or substitute configured memory, RSS, or footprint.
 
 Keep client-start-to-successful-`docker info` and admitted-demand-to-safe-ready wake durations. Add a VM-start marker for strict spawn-to-successful-info measurement. Label first boot with fresh data separately from repeated wake with persistent data. Report all samples and variation. There is no new numeric wake-time budget.
 
@@ -523,7 +523,7 @@ Before changing the kernel pin, capture the existing Ubuntu baseline. Compare th
 
 Record raw kernel size, amd64 `PT_LOAD` file/memory totals, archive size, initramfs/rootfs size, cold fresh-data and persisted-data start-to-successful-`docker info`, plus guest/slab/cache and reporting diagnostics. Use `mise run test:measure` for acceptance and `mise run measure:diagnose reclaim` separately for attribution. Do not use the experimental `kernel-stream` dylib for this comparison.
 
-Apply H2 unchanged: at least three quiet paired off/on samples, physical system-wide growth, median strictly below 512 MiB, the 384 MiB target reported, range and raw counters retained, and failure receipts preserved. Boot-time improvement is an observation, not a promised threshold. A smaller kernel alone is not evidence of lower idle growth.
+Apply H2 unchanged: at least three quiet paired off/on samples, physical system-wide growth, median strictly below 576 MiB, the 384 MiB target reported, range and raw counters retained, and failure receipts preserved. Boot-time improvement is an observation, not a promised threshold. A smaller kernel alone is not evidence of lower idle growth.
 
 Verification order is local macOS arm64, then hosted Linux amd64 after the coordinator's commit/push. Linux arm64 code/artifacts must compile, lint, and pass static checks, but runtime verification is deferred until after Stage 6. Run `mise run ci` before considering implementation complete. Final Stage 6 exact-archive gates still apply to the resulting product release.
 
@@ -531,7 +531,7 @@ User decision: replace the Ubuntu guest kernel with a libkrunfw-style kernel: va
 
 ### Quiet macOS arm64 gate at `ef18259` (2026-11-30)
 
-With production libkrun `sbxr.5` and kernel `6.18.65-sbxr.1`, [three off/on pairs](../measurements/stage6/gate-ef18259/g1/stage5-measurements.json) measured 503.9, 437.0 and 483.3 MiB of system-wide growth. The median was 483.3 MiB and the range was 66.9 MiB. The median passed the previous 512 MiB limit but missed the 384 MiB target. Round the median up to the next multiple of 64 MiB and add 64 MiB: `512 + 64 = 576 MiB`, below the approved 1024 MiB ceiling. This supersedes the 512 MiB hard limit above. Growth must be strictly below 576 MiB. Continue reporting the 384 MiB target.
+With production libkrun `sbxr.5` and kernel `6.18.65-sbxr.1`, [three off/on pairs](../measurements/stage6/gate-ef18259/g1/stage5-measurements.json) measured 503.9, 437.0 and 483.3 MiB of system-wide growth. The median was 483.3 MiB and the range was 66.9 MiB. The median passed the previous 512 MiB limit but missed the 384 MiB target. Round the median up to the next multiple of 64 MiB and add 64 MiB: `512 + 64 = 576 MiB`, below the approved 1024 MiB ceiling. This supersedes the original 512 MiB hard limit. Growth must be strictly below 576 MiB. Continue reporting the 384 MiB target.
 
 In a [separate boot](../measurements/stage6/gate-ef18259/latency/test.log.gz) in the same exclusive window, cold/warm wake to ready took 2.502/2.706 s, `docker info` took 2.587/2.746 s, and the first build after idle took 203/176 ms.
 
