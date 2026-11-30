@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -41,7 +40,7 @@ func main() {
 
 	flag.StringVar(&m.snapshot, "snapshot", "", "Ubuntu snapshot timestamp")
 	flag.StringVar(&m.arch, "arch", "", "arm64 or amd64")
-	flag.StringVar(&cache, "cache", "", "directory for immutable snapshot indexes")
+	flag.StringVar(&cache, "cache", "", "directory for this snapshot's dists tree")
 	flag.BoolVar(&m.blockPool, "block-snapshot-pool", false, "skip the snapshot server for pool files")
 	flag.Parse()
 
@@ -136,15 +135,18 @@ func (m *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (m *mirror) file(ctx context.Context, rel string) (*os.File, error) {
 	index := strings.HasPrefix(rel, "dists/")
 
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(m.snapshot+"/"+m.arch+"/"+rel)))
 	if index {
-		f, err := m.cache.Open(key)
+		f, err := m.cache.Open(rel)
 		if err == nil {
 			return f, nil
 		}
 
 		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("open cached index: %w", err)
+		}
+
+		if err := m.cache.MkdirAll(path.Dir(rel), 0o700); err != nil {
+			return nil, fmt.Errorf("create index directory: %w", err)
 		}
 	}
 
@@ -165,11 +167,11 @@ func (m *mirror) file(ctx context.Context, rel string) (*os.File, error) {
 			return nil, fmt.Errorf("close new index: %w", err)
 		}
 
-		if err := m.cache.Link(path.Base(tmp.Name()), key); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := m.cache.Link(path.Base(tmp.Name()), rel); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, fmt.Errorf("publish new index: %w", err)
 		}
 
-		f, err := m.cache.Open(key)
+		f, err := m.cache.Open(rel)
 		if err != nil {
 			return nil, fmt.Errorf("open published index: %w", err)
 		}

@@ -2,14 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -130,8 +133,11 @@ func TestAptRejectsWrongBytes(t *testing.T) {
 
 	const rel = "dists/jammy/InRelease"
 	// Simulate corruption on disk, then ask apt's own downloader to check the expected hash.
-	key := sha256.Sum256([]byte(m.snapshot + "/" + m.arch + "/" + rel))
-	if err := m.cache.WriteFile(fmt.Sprintf("%x", key), []byte("wrong bytes"), 0o600); err != nil {
+	if err := m.cache.MkdirAll(path.Dir(rel), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.cache.WriteFile(rel, []byte("wrong bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,5 +149,59 @@ func TestAptRejectsWrongBytes(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err == nil || !bytes.Contains(out, []byte("Hash Sum mismatch")) {
 		t.Fatalf("apt-helper: %v: %s", err, out)
+	}
+}
+
+func TestIndexCache(t *testing.T) {
+	t.Parallel()
+	m := testMirror(t)
+
+	const (
+		rel     = "dists/jammy/main/binary-arm64/by-hash/SHA256/abcd"
+		content = "sample index\n"
+	)
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ubuntu/"+m.snapshot+"/"+rel {
+			// A truncated response must never appear at the final cache path.
+			w.Header().Set("Content-Length", "100")
+		}
+
+		_, _ = io.WriteString(w, content)
+	}))
+	t.Cleanup(upstream.Close)
+	m.client.Transport = upstream.Client().Transport
+	transport := m.client.Transport.(*http.Transport)
+	transport.TLSClientConfig.ServerName = "example.com"
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+
+		return d.DialContext(ctx, network, upstream.Listener.Addr().String())
+	}
+
+	const partial = "dists/jammy/partial"
+	if _, err := m.file(t.Context(), partial); err == nil {
+		t.Fatal("accepted truncated response")
+	}
+
+	if _, err := m.cache.Stat(partial); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("truncated response left cache entry: %v", err)
+	}
+
+	for range 2 {
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ubuntu/"+m.snapshot+"/"+rel, nil))
+
+		if w.Code != http.StatusOK || w.Body.String() != content {
+			t.Fatalf("mirror returned %d: %q", w.Code, w.Body.Bytes())
+		}
+		// The second request must work without the upstream service.
+		upstream.Close()
+	}
+
+	raw, err := m.cache.ReadFile(rel)
+	if err != nil || string(raw) != content {
+		t.Fatalf("raw cache at %s: %q, %v", rel, raw, err)
 	}
 }
