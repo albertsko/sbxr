@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -19,6 +21,9 @@ import (
 	"github.com/albertsko/sbxr/e2e/internal/testnet"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/crane"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
 )
 
 // TestQuickstart serves the cached images and the real DNS and HTTPS fixtures.
@@ -61,11 +66,6 @@ func TestQuickstart(t *testing.T) {
 		}
 	})
 
-	ca := filepath.Join(prefix, "fixture.pem")
-	if err := os.WriteFile(ca, network.CAPEM, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	lock, err := os.ReadFile("quickstart/images.lock")
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,17 @@ func TestQuickstart(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		destination := fmt.Sprintf("%s/%s:%s", addr, strings.TrimPrefix(fields[0], "docker.io/"), fields[1])
+		tag := fields[1]
+		if fields[0] == "docker.io/curlimages/curl" {
+			image, err = mutate.AppendLayers(image, quickstartCALayer(t, network.CAPEM))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			tag += "-quickstart"
+		}
+
+		destination := fmt.Sprintf("%s/%s:%s", addr, strings.TrimPrefix(fields[0], "docker.io/"), tag)
 		if err := crane.Push(image, destination, crane.Insecure, crane.WithAuth(authn.Anonymous), crane.WithContext(ctx)); err != nil {
 			t.Fatal(err)
 		}
@@ -108,6 +118,36 @@ func TestQuickstart(t *testing.T) {
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func quickstartCALayer(t *testing.T, ca []byte) v1.Layer {
+	t.Helper()
+
+	var archive bytes.Buffer
+
+	writer := tar.NewWriter(&archive)
+
+	// The curl image runs as an unprivileged user.
+	if err := writer.WriteHeader(&tar.Header{Name: "quickstart-ca.pem", Mode: 0o444, Size: int64(len(ca))}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := writer.Write(ca); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(archive.Bytes())), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return layer
 }
 
 func verifyQuickstartImage(t *testing.T, path string) {

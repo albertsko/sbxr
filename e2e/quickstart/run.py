@@ -92,9 +92,9 @@ def run(mirror, dns):
         port = sock.getsockname()[1]
     env.update(HELLO_IMAGE=mirror + "/library/hello-world:latest",
                NGINX_IMAGE=mirror + "/library/nginx:1.28-alpine",
-               CURL_IMAGE=mirror + "/curlimages/curl:8.17.0",
+               CURL_IMAGE=mirror + "/curlimages/curl:8.17.0-quickstart",
                HTTP_PORT=str(port), HTTPS_URL=f"https://{DOMAIN}/",
-               CA_INPUT=str(prefix / "fixture.pem"), CURL_CA="/dev/stdin")
+               CURL_CA="/quickstart-ca.pem")
 
     def command(args, check=True, **kwargs):
         with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

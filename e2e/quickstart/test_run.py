@@ -24,6 +24,12 @@ class FenceTests(unittest.TestCase):
             with self.subTest(), self.assertRaises(ValueError):
                 parse(doc)
 
+    def test_retry_uses_same_verified_request(self):
+        steps = parse(self.doc)
+        self.assertEqual(steps["deny"], steps["retry"])
+        self.assertIn('--cacert "${CURL_CA:-/run/sbxr/ca-bundle.pem}"', steps["retry"])
+        self.assertNotIn("/dev/stdin", self.doc)
+
 
 if __name__ == "__main__":
     unittest.main()

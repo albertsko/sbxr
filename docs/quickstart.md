@@ -91,12 +91,12 @@ Stop nginx with Ctrl-C in the first terminal before continuing.
 
 ## Inspect and allow blocked egress
 
-Choose a verified HTTPS endpoint outside the current allow rules. `HTTPS_URL` defaults to `https://example.com/`. For a private test server only, set `CA_INPUT` to its public CA file and `CURL_CA` to `/dev/stdin`. This preserves certificate and hostname verification.
+Choose a verified HTTPS endpoint outside the current allow rules. `HTTPS_URL` defaults to `https://example.com/`. For a private test server, include its public CA certificate as a regular file in your curl image and set `CURL_CA` to its path inside the image. This preserves certificate and hostname verification.
 
 <!-- quickstart: deny expected-denial -->
 
 ```sh
-docker --context sbxr-dev run --rm -i "${CURL_IMAGE:-curlimages/curl}" --fail --max-time 15 --cacert "${CURL_CA:-/run/sbxr/ca-bundle.pem}" "${HTTPS_URL:-https://example.com/}" <"${CA_INPUT:-/dev/null}"
+docker --context sbxr-dev run --rm "${CURL_IMAGE:-curlimages/curl}" --fail --max-time 15 --cacert "${CURL_CA:-/run/sbxr/ca-bundle.pem}" "${HTTPS_URL:-https://example.com/}"
 ```
 
 <!-- quickstart: denied foreground -->
@@ -122,7 +122,7 @@ sbxr egress allow --last
 <!-- quickstart: retry foreground -->
 
 ```sh
-docker --context sbxr-dev run --rm -i "${CURL_IMAGE:-curlimages/curl}" --fail --max-time 15 --cacert "${CURL_CA:-/run/sbxr/ca-bundle.pem}" "${HTTPS_URL:-https://example.com/}" <"${CA_INPUT:-/dev/null}"
+docker --context sbxr-dev run --rm "${CURL_IMAGE:-curlimages/curl}" --fail --max-time 15 --cacert "${CURL_CA:-/run/sbxr/ca-bundle.pem}" "${HTTPS_URL:-https://example.com/}"
 ```
 
 ## Resolve a file credential
