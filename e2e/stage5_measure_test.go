@@ -29,6 +29,12 @@ type memoryPair struct {
 func testStage5Measurements(t *testing.T) {
 	t.Helper()
 
+	recipe := os.Getenv("SBXR_MEASURE_RECIPE")
+	if recipe == "reclaim" {
+		runReclaimProbe(t)
+		return
+	}
+
 	const pairCount = 3
 
 	result := struct {
@@ -72,6 +78,23 @@ func testStage5Measurements(t *testing.T) {
 	})
 
 	host := e2eSuite.primaryHost
+	switch recipe {
+	case "":
+	case "store":
+		e2eSuite.docker(t, host, "pull", e2eSuite.images[busyboxRepository])
+		testScratchBuild(t)
+	case "1536", "1024":
+		path := filepath.Join(environmentValue(e2eSuite.env, "XDG_CONFIG_HOME"), "sbxr", "hosts", host+".yaml")
+		original, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeAtomicTestFile(path, append(original, []byte("memory: "+recipe+"MiB\n")...)); err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("unknown measurement recipe %q", recipe)
+	}
 	ledger := armSpawnRecord(t, host)
 	path := dockerSocketPath(t)
 	runtimeDir := filepath.Dir(filepath.Dir(filepath.Dir(path)))
@@ -115,7 +138,7 @@ func testStage5Measurements(t *testing.T) {
 		result.Stage = "sample_idle_on"
 		on, onCounters := physicalMemoryUsed(t)
 		dataState := "persistent"
-		if index == 0 && result.Enforced {
+		if index == 0 && result.Enforced && recipe != "store" {
 			dataState = "newly-created-host"
 		}
 		result.Pairs = append(result.Pairs, memoryPair{DataState: dataState, Spawned: marker.ModTime(), SpawnToInfoNS: ready.Sub(marker.ModTime()).Nanoseconds(), OffCounters: offCounters, OnCounters: onCounters, OffBytes: off, OnBytes: on, GrowthBytes: on - off, DockerInfoElapsed: elapsed.Nanoseconds(), AcceptedToReadyMS: *duration, ReadyToIdleSampleMS: time.Since(ready).Milliseconds()})
@@ -128,6 +151,9 @@ func testStage5Measurements(t *testing.T) {
 		}
 		if err := json.Unmarshal(config, &result.Guest); err != nil {
 			t.Fatal(err)
+		}
+		if (recipe == "1536" || recipe == "1024") && strconv.FormatUint(uint64(result.Guest.MemoryMiB), 10) != recipe {
+			t.Fatalf("expected %s MiB override, booted %d MiB", recipe, result.Guest.MemoryMiB)
 		}
 		growth = append(growth, on-off)
 		wakes = append(wakes, *duration)
@@ -149,6 +175,40 @@ func testStage5Measurements(t *testing.T) {
 	if result.Enforced && !*result.WithinLimit {
 		t.Errorf("median physical memory growth %d bytes must be below %d", median, result.LimitBytes)
 	}
+}
+
+func runReclaimProbe(t *testing.T) {
+	t.Helper()
+
+	host := e2eSuite.primaryHost
+	e2eSuite.docker(t, host, "info", "--format", "{{.ServerVersion}}")
+	waitForMeasurementIdle(t)
+
+	sample := func(label string) {
+		used, counters := physicalMemoryUsed(t)
+		t.Logf("diagnostic %s %s physical_used_bytes=%d\n%s", label, time.Now().UTC(), used, counters)
+	}
+	guest := func(script string) {
+		result, err := e2eSuite.execute(t.Context(), e2eSuite.commandTimeout, strings.NewReader(script+"\nexit\n"), e2eSuite.binary, "host", "shell", host)
+		if err != nil || !strings.Contains(result.stdout, "probe-complete") {
+			t.Fatalf("guest probe: %v: %s %s", err, result.stdout, result.stderr)
+		}
+		t.Logf("guest probe: %s %s", result.stdout, result.stderr)
+	}
+	probe, err := os.ReadFile(filepath.Join(e2eSuite.repoRoot, "tasks", "measure", "guest-probe.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample("before-touch")
+	guest("set -e\ndd if=/dev/zero of=/dev/shm/sbxr-measure bs=1M count=64\nstat -c %s /dev/shm/sbxr-measure\necho probe-complete")
+	sample("after-touch")
+	guest("rm /dev/shm/sbxr-measure && echo probe-complete")
+	sample("freed")
+	time.Sleep(10 * time.Second)
+	sample("freed+10s")
+	time.Sleep(50 * time.Second)
+	sample("freed+60s")
+	guest("bash <<'SBXR_PROBE'\n" + string(probe) + "\necho probe-complete\nSBXR_PROBE")
 }
 
 func waitForMeasurementIdle(t *testing.T) stage5Status {
