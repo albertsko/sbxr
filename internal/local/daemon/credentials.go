@@ -371,7 +371,7 @@ func (actor *host) beginForward(
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
-	if actor.network == nil ||
+	if actor.network == nil || actor.power.blocked ||
 		actor.egressGen != flow.PolicyGeneration ||
 		actor.credentialGeneration != flow.RuleGeneration ||
 		actor.vm.CAPublishedGeneration != flow.CAGeneration {

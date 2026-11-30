@@ -25,7 +25,9 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 	}, binding.Token)
 	if err != nil {
 		actor.mu.Lock()
-		actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventFencePrepared, TransitionID: candidate.TransitionID, Reason: idle.ReasonFenceRejected})
+		input := transitionEvent(idle.EventFencePrepared, candidate.TransitionID, false)
+		input.Reason = idle.ReasonFenceRejected
+		actor.idleEventLocked(input)
 		actor.mu.Unlock()
 		actor.auditTransition(audit.IdleStopFailed, candidate.TransitionID, candidate.RuntimeEpoch, audit.IdleTimeout, audit.Failed, time.Since(started))
 		return
@@ -46,8 +48,9 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 			sealed = tracker.TryCommitStop(snapshot, candidate.TransitionID)
 		}
 	}
-	next := actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventFencePrepared, TransitionID: candidate.TransitionID,
-		Fence: fence, Host: tracker.Snapshot(), Succeeded: sealed})
+	input := transitionEvent(idle.EventFencePrepared, candidate.TransitionID, sealed)
+	input.Fence, input.Host = fence, tracker.Snapshot()
+	next := actor.idleEventLocked(input)
 	persist := next.Effect == idle.EffectPersistIdleStop
 	if persist {
 		actor.ready.Store(false)
@@ -68,7 +71,7 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 			actor.idleStopStarted = started
 			actor.idleCommitting = true
 		}
-		next = actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventStopIntentPersisted, TransitionID: candidate.TransitionID, Succeeded: err == nil})
+		next = actor.idleEventLocked(transitionEvent(idle.EventStopIntentPersisted, candidate.TransitionID, err == nil))
 	}
 	actor.mu.Unlock()
 	if next.Effect != idle.EffectCommitIdleStop {
@@ -77,8 +80,9 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 		if !persist && sealed && abortErr == nil {
 			tracker.Reopen(candidate.RuntimeEpoch, candidate.TransitionID)
 		}
-		actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventStopAbortFinished, TransitionID: candidate.TransitionID,
-			Succeeded: !persist && abortErr == nil, Host: tracker.Snapshot()})
+		input = transitionEvent(idle.EventStopAbortFinished, candidate.TransitionID, !persist && abortErr == nil)
+		input.Host = tracker.Snapshot()
+		actor.idleEventLocked(input)
 		actor.mu.Unlock()
 		actor.auditTransition(audit.IdleStopFailed, candidate.TransitionID, candidate.RuntimeEpoch, audit.IdleTimeout, audit.Failed, time.Since(started))
 		return
@@ -150,7 +154,7 @@ func (actor *host) reconcileLiveIdleStop(ctx context.Context, binding bootContro
 		actor.auditTransition(audit.IdleStopFailed, idle.TransitionID(id), actor.idleState.RuntimeEpoch, audit.IdleTimeout, audit.Failed, time.Since(actor.idleStopStarted))
 		actor.idleStopStarted = time.Time{}
 	}
-	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventStopFinished, TransitionID: idle.TransitionID(id), Succeeded: true})
+	actor.idleEventLocked(transitionEvent(idle.EventStopFinished, idle.TransitionID(id), true))
 	// A verified reattachment uses a fresh local tracker, not the sealed
 	// outgoing generation. Preserve history, timeout and transition high-water.
 	actor.idleState.WakeIntentPersisted = true
@@ -195,7 +199,7 @@ func (actor *host) completeIdleExitLocked(ctx context.Context) bool {
 	actor.ready.Store(false)
 	epoch := actor.idleState.RuntimeEpoch
 	id := idle.TransitionID(next.TransitionID)
-	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventStopFinished, TransitionID: id, Succeeded: true})
+	actor.idleEventLocked(transitionEvent(idle.EventStopFinished, id, true))
 	if !actor.idleStopStarted.IsZero() {
 		actor.auditTransition(audit.IdleStopCompleted, id, epoch, audit.IdleTimeout, audit.Completed, time.Since(actor.idleStopStarted))
 		actor.idleStopStarted = time.Time{}

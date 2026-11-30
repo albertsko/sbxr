@@ -64,7 +64,7 @@ type Daemon struct {
 	loopback       []netip.Addr
 	localAddresses []netip.Addr
 	audit          *audit.Log
-	dns            *dnsUpstreams
+	dns            *effectiveDNS
 	upstreamRoots  *x509.CertPool
 
 	hostInitMu sync.Mutex
@@ -150,7 +150,7 @@ func New(opts Options) (*Daemon, error) {
 		loopback:       loopbackAddresses,
 		localAddresses: localAddresses,
 		audit:          nil,
-		dns:            newDNSUpstreams(),
+		dns:            newEffectiveDNS(),
 		upstreamRoots:  upstreamRoots,
 		hostInitMu:     sync.Mutex{},
 		mu:             sync.Mutex{},
@@ -228,6 +228,9 @@ func (daemon *Daemon) Serve(ctx context.Context) error {
 	}
 
 	var workers sync.WaitGroup
+	workers.Go(func() {
+		daemon.dns.runContinuity(serveCtx, daemon, applyPowerEvent)
+	})
 	workers.Go(func() {
 		daemon.reloadLoop(serveCtx)
 	})

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
@@ -16,8 +17,9 @@ func (actor *host) idleEventLocked(input idle.LifecycleInput) idle.LifecycleResu
 	}
 	next, err := idle.Transition(actor.idleState, input)
 	if err != nil {
-		actor.logger.ErrorContext(actor.ctx, "invalid idle transition", "event", input.Event.String())
-		return idle.LifecycleResult{State: actor.idleState}
+		const logKeyEvent = "event"
+		actor.logger.ErrorContext(actor.ctx, "invalid idle transition", slog.String(logKeyEvent, input.Event.String()))
+		return idle.LifecycleResult{State: actor.idleState, Effect: idle.EffectNone, Prepare: idle.PrepareRequest{}, Fence: idle.Fence{}}
 	}
 	actor.idleState = next.State
 	actor.transition.Store(uint64(next.State.TransitionID))
@@ -31,15 +33,16 @@ func (actor *host) idleStatusLocked() api.IdleStatus {
 	model := actor.idleState
 	if model.Lifecycle == idle.LifecycleRunning {
 		// Read current host lifetimes but never probe the guest for status.
-		next, err := idle.Transition(model, idle.LifecycleInput{
-			At: time.Now(), Event: idle.EventHostSnapshot, Host: actor.admission.tracker().Snapshot(),
-		})
+		input := newIdleEvent(idle.EventHostSnapshot)
+		input.At, input.Host = time.Now(), actor.admission.tracker().Snapshot()
+		next, err := idle.Transition(model, input)
 		if err == nil {
 			model = next.State
 		}
 	}
 	snapshot := model.Status()
-	status := api.IdleStatus{Phase: snapshot.Phase.String(), Reason: snapshot.Reason.String()}
+	var status api.IdleStatus
+	status.Phase, status.Reason = snapshot.Phase.String(), snapshot.Reason.String()
 	if actor.lifecycle == api.HostStateRunning && snapshot.Phase == idle.PhaseOff {
 		status.Phase, status.Reason = "unknown", "not_ready"
 	}
@@ -68,6 +71,7 @@ func (actor *host) observeGuest() {
 		case <-actor.ctx.Done():
 			return
 		case <-ticker.C:
+			actor.checkGuestClock(actor.ctx)
 			actor.pollGuest()
 		}
 	}
@@ -75,7 +79,7 @@ func (actor *host) observeGuest() {
 
 func (actor *host) pollGuest() {
 	actor.mu.Lock()
-	if actor.closed || actor.lifecycle != api.HostStateRunning || actor.control.BootID == "" {
+	if actor.closed || actor.lifecycle != api.HostStateRunning || actor.control.BootID == "" || actor.power.blocked {
 		actor.mu.Unlock()
 		return
 	}
@@ -91,25 +95,34 @@ func (actor *host) pollGuest() {
 
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
-	if actor.closed || actor.lifecycle != api.HostStateRunning || binding != actor.control || tracker != actor.admission.tracker() {
+	if actor.closed || actor.lifecycle != api.HostStateRunning || binding != actor.control || tracker != actor.admission.tracker() || actor.power.blocked {
 		return
 	}
-	snapshot := idle.ActivitySnapshot{ReceivedAt: at, RuntimeEpoch: epoch, BootID: binding.BootID, Reason: idle.ReasonGuestUnavailable}
+	var snapshot idle.ActivitySnapshot
+	snapshot.ReceivedAt, snapshot.RuntimeEpoch, snapshot.BootID, snapshot.Reason = at, epoch, binding.BootID, idle.ReasonGuestUnavailable
 	if err == nil {
 		snapshot = guestObservation(observation, binding.BootID, epoch, at)
 	}
-	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventHostSnapshot, Host: tracker.Snapshot()})
-	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventGuestSnapshot, Guest: snapshot})
-	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventTimerFired, TimerEpoch: actor.idleState.TimerEpoch})
+	hostInput := newIdleEvent(idle.EventHostSnapshot)
+	hostInput.Host = tracker.Snapshot()
+	actor.idleEventLocked(hostInput)
+	guestInput := newIdleEvent(idle.EventGuestSnapshot)
+	guestInput.Guest = snapshot
+	actor.idleEventLocked(guestInput)
+	timer := newIdleEvent(idle.EventTimerFired)
+	timer.TimerEpoch = actor.idleState.TimerEpoch
+	actor.idleEventLocked(timer)
 }
 
 func guestObservation(value guestapi.GuestActivity, bootID string, epoch idle.RuntimeEpoch, at time.Time) idle.ActivitySnapshot {
 	snapshot := idle.ActivitySnapshot{
 		ReceivedAt: at, RuntimeEpoch: epoch, BootID: value.BootID,
 		ObserverEpoch: idle.ObserverEpoch(value.ObserverEpoch), Sequence: idle.MutationSequence(value.Sequence),
+		Reason: idle.ReasonNone, Complete: false,
 		Counts: idle.ActivityCounts{
 			GuestDockerConnections: value.Counts.Connections, Builds: value.Counts.Builds, Containers: value.Counts.Containers,
 			Exec: value.Counts.Exec, Attach: value.Counts.Attach, BuildKitSessions: value.Counts.BuildKitSessions, HostShell: value.Counts.HostShell,
+			DockerConnections: 0, PublishedTCP: 0, PublishedUDP: 0, EgressTCP: 0, EgressUDP: 0, DNSQueries: 0, HostRPC: 0,
 		},
 	}
 	switch {

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/audit"
@@ -34,16 +35,17 @@ func (actor *host) wake(ctx context.Context, reason audit.LifecycleReason) error
 	}
 	outcome, err := waiter.Wait(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("wait for host VM wake: %w", err)
 	}
 	switch outcome.Outcome {
 	case idle.AttemptOutcomeReady:
 		return nil
 	case idle.AttemptOutcomeTimedOut:
 		return errWakeTimeout
-	default:
+	case idle.AttemptOutcomeFailed, idle.AttemptOutcomeNone:
 		return errWakeFailed
 	}
+	return errWakeFailed
 }
 
 func (actor *host) runWake(id idle.TransitionID, started time.Time, authority uint64, reason audit.LifecycleReason) {
@@ -71,12 +73,14 @@ func (actor *host) runWake(id idle.TransitionID, started time.Time, authority ui
 	end := time.Now()
 	tracker := actor.admission.tracker()
 	attempt := idle.AttemptResult{TransitionID: id, StartedAt: started, FinishedAt: end, Outcome: outcome, Reason: why}
-	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventWakeFinished, Attempt: attempt, At: end,
-		RuntimeEpoch: epoch, Host: tracker.Snapshot(), ConfigRevision: actor.idleState.ConfigRevision})
+	input := newIdleEvent(idle.EventWakeFinished)
+	input.Attempt, input.At, input.RuntimeEpoch = attempt, end, epoch
+	input.Host, input.ConfigRevision = tracker.Snapshot(), actor.idleState.ConfigRevision
+	actor.idleEventLocked(input)
 	if err != nil && len(actor.vm.Processes) == 0 && actor.vm.Intent == state.IntentWake && actor.vm.TransitionID == uint64(id) {
 		actor.vm.DesiredRunning = false
 		actor.vm.Intent = ""
-		actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventRuntimeOff, TransitionID: id})
+		actor.idleEventLocked(transitionEvent(idle.EventRuntimeOff, id, true))
 		if writeErr := actor.daemon.vms.Write(actor.ctx, actor.name, actor.vm); writeErr != nil {
 			actor.logger.ErrorContext(actor.ctx, "could not persist wake failure")
 		}
@@ -105,7 +109,7 @@ func (actor *host) waitDrain(authority uint64) error {
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("wait for VM drain: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -117,7 +121,9 @@ func (actor *host) bootToReady(ctx context.Context, id idle.TransitionID, starte
 		actor.mu.Unlock()
 		return errWakeFailed
 	}
-	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventWakeStarted, Attempt: idle.AttemptResult{TransitionID: id, StartedAt: started}})
+	input := newIdleEvent(idle.EventWakeStarted)
+	input.Attempt.TransitionID, input.Attempt.StartedAt = id, started
+	actor.idleEventLocked(input)
 	err := actor.spawnForWakeLocked(ctx, id)
 	generation := actor.vm.Generation
 	actor.mu.Unlock()
@@ -139,7 +145,7 @@ func (actor *host) bootToReady(ctx context.Context, id idle.TransitionID, starte
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("wait for VM readiness: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
