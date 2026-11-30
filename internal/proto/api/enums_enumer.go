@@ -8,11 +8,11 @@ import (
 	"strings"
 )
 
-const _HostStateName = "stoppedstartingrunningstoppingfailed"
+const _HostStateName = "stoppedstartingrunningstoppingfailedwaking"
 
-var _HostStateIndex = [...]uint8{0, 7, 15, 22, 30, 36}
+var _HostStateIndex = [...]uint8{0, 7, 15, 22, 30, 36, 42}
 
-const _HostStateLowerName = "stoppedstartingrunningstoppingfailed"
+const _HostStateLowerName = "stoppedstartingrunningstoppingfailedwaking"
 
 func (i HostState) String() string {
 	if i >= HostState(len(_HostStateIndex)-1) {
@@ -30,9 +30,10 @@ func _HostStateNoOp() {
 	_ = x[HostStateRunning-(2)]
 	_ = x[HostStateStopping-(3)]
 	_ = x[HostStateFailed-(4)]
+	_ = x[HostStateWaking-(5)]
 }
 
-var _HostStateValues = []HostState{HostStateStopped, HostStateStarting, HostStateRunning, HostStateStopping, HostStateFailed}
+var _HostStateValues = []HostState{HostStateStopped, HostStateStarting, HostStateRunning, HostStateStopping, HostStateFailed, HostStateWaking}
 
 var _HostStateNameToValueMap = map[string]HostState{
 	_HostStateName[0:7]:   HostStateStopped,
@@ -40,6 +41,7 @@ var _HostStateNameToValueMap = map[string]HostState{
 	_HostStateName[15:22]: HostStateRunning,
 	_HostStateName[22:30]: HostStateStopping,
 	_HostStateName[30:36]: HostStateFailed,
+	_HostStateName[36:42]: HostStateWaking,
 }
 
 var _HostStateLowerNameToValueMap = map[string]HostState{
@@ -48,6 +50,7 @@ var _HostStateLowerNameToValueMap = map[string]HostState{
 	_HostStateLowerName[15:22]: HostStateRunning,
 	_HostStateLowerName[22:30]: HostStateStopping,
 	_HostStateLowerName[30:36]: HostStateFailed,
+	_HostStateLowerName[36:42]: HostStateWaking,
 }
 
 var _HostStateNames = []string{
@@ -56,6 +59,7 @@ var _HostStateNames = []string{
 	_HostStateName[15:22],
 	_HostStateName[22:30],
 	_HostStateName[30:36],
+	_HostStateName[36:42],
 }
 
 // HostStateString retrieves an enum value from the enum constants string name.

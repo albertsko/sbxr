@@ -272,10 +272,15 @@ func (actor *host) status() api.Host {
 		return stringsCompare(left.Name, right.Name)
 	})
 
+	lifecycle := actor.lifecycle
+	if actor.idleState.Lifecycle == idle.LifecycleWaking && lifecycle != api.HostStateStopping {
+		lifecycle = api.HostStateWaking
+	}
+
 	return api.Host{
 		Idle:           actor.idleStatusLocked(),
 		Name:           actor.name,
-		State:          actor.lifecycle,
+		State:          lifecycle,
 		ConfigStatus:   actor.configStatus,
 		ConfigError:    actor.configError,
 		Failure:        actor.failure,
