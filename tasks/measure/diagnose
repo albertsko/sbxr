@@ -4,6 +4,10 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 case "${1:-}" in
+full-ledger)
+	[[ "$(uname -s)" == Darwin && -z "${SBXR_MEASURE_DYLIB:-}" ]]
+	export SBXR_MEASURE_RECIPE="$1"
+	;;
 store | reclaim | 1536 | 1024) export SBXR_MEASURE_RECIPE="$1" ;;
 trace | drop-cache | order-8)
 	: "${SBXR_MEASURE_DYLIB:?expected an isolated diagnostic libkrun}"

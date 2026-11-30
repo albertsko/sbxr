@@ -36,6 +36,11 @@ func testStage5Measurements(t *testing.T) {
 	t.Helper()
 
 	recipe := os.Getenv("SBXR_MEASURE_RECIPE")
+	if recipe == "full-ledger" {
+		runOwnedLedger(t)
+		return
+	}
+
 	if recipe == "reclaim" || recipe == "trace" || recipe == "drop-cache" || recipe == "order-8" {
 		runReclaimProbe(t, recipe)
 		return
