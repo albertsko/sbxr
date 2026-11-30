@@ -13,12 +13,17 @@ import (
 )
 
 type memoryPair struct {
-	OffBytes            int64 `json:"off_bytes"`
-	OnBytes             int64 `json:"on_bytes"`
-	GrowthBytes         int64 `json:"growth_bytes"`
-	DockerInfoElapsed   int64 `json:"docker_info_elapsed_ns"`
-	AcceptedToReadyMS   int64 `json:"accepted_to_ready_ms"`
-	ReadyToIdleSampleMS int64 `json:"docker_info_to_idle_sample_ms"`
+	DataState           string    `json:"data_state"`
+	Spawned             time.Time `json:"spawn_marker_at"`
+	SpawnToInfoNS       int64     `json:"spawn_to_docker_info_ns"`
+	OffCounters         string    `json:"off_counters"`
+	OnCounters          string    `json:"on_counters"`
+	OffBytes            int64     `json:"off_bytes"`
+	OnBytes             int64     `json:"on_bytes"`
+	GrowthBytes         int64     `json:"growth_bytes"`
+	DockerInfoElapsed   int64     `json:"docker_info_elapsed_ns"`
+	AcceptedToReadyMS   int64     `json:"accepted_to_ready_ms"`
+	ReadyToIdleSampleMS int64     `json:"docker_info_to_idle_sample_ms"`
 }
 
 func testStage5Measurements(t *testing.T) {
@@ -27,6 +32,10 @@ func testStage5Measurements(t *testing.T) {
 	const pairCount = 3
 
 	result := struct {
+		Guest struct {
+			CPUs      uint8  `json:"cpus"`
+			MemoryMiB uint32 `json:"memory_mib"`
+		} `json:"guest"`
 		Platform         string       `json:"platform"`
 		Enforced         bool         `json:"limit_enforced"`
 		PairCount        int          `json:"pair_count"`
@@ -63,13 +72,14 @@ func testStage5Measurements(t *testing.T) {
 	})
 
 	host := e2eSuite.primaryHost
+	ledger := armSpawnRecord(t, host)
 	path := dockerSocketPath(t)
 	runtimeDir := filepath.Dir(filepath.Dir(filepath.Dir(path)))
 	workerCommand := e2eSuite.binary + " __vm " + filepath.Join(runtimeDir, "vms", host, "vm-config.json")
 	growth := make([]int64, 0, pairCount)
 
 	wakes := make([]int64, 0, pairCount)
-	for range pairCount {
+	for index := range pairCount {
 		result.Stage = "verify_off"
 
 		e2eSuite.cli(t, "host", "stop", host, "--json")
@@ -80,7 +90,7 @@ func testStage5Measurements(t *testing.T) {
 		}
 
 		result.Stage = "sample_off"
-		off := physicalMemoryUsed(t)
+		off, offCounters := physicalMemoryUsed(t)
 		result.Stage = "wake"
 		start := time.Now()
 
@@ -88,6 +98,13 @@ func testStage5Measurements(t *testing.T) {
 
 		ready := time.Now()
 		elapsed := ready.Sub(start)
+		marker, err := ledger.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if marker.ModTime().Before(start) || marker.ModTime().After(ready) {
+			t.Fatalf("spawn ledger timestamp outside wake interval: %v", marker.ModTime())
+		}
 		result.Stage = "verify_idle_on"
 
 		duration := waitForMeasurementIdle(t).Host.Idle.LastWakeDurationMS
@@ -96,8 +113,22 @@ func testStage5Measurements(t *testing.T) {
 		}
 
 		result.Stage = "sample_idle_on"
-		on := physicalMemoryUsed(t)
-		result.Pairs = append(result.Pairs, memoryPair{OffBytes: off, OnBytes: on, GrowthBytes: on - off, DockerInfoElapsed: elapsed.Nanoseconds(), AcceptedToReadyMS: *duration, ReadyToIdleSampleMS: time.Since(ready).Milliseconds()})
+		on, onCounters := physicalMemoryUsed(t)
+		dataState := "persistent"
+		if index == 0 && result.Enforced {
+			dataState = "newly-created-host"
+		}
+		result.Pairs = append(result.Pairs, memoryPair{DataState: dataState, Spawned: marker.ModTime(), SpawnToInfoNS: ready.Sub(marker.ModTime()).Nanoseconds(), OffCounters: offCounters, OnCounters: onCounters, OffBytes: off, OnBytes: on, GrowthBytes: on - off, DockerInfoElapsed: elapsed.Nanoseconds(), AcceptedToReadyMS: *duration, ReadyToIdleSampleMS: time.Since(ready).Milliseconds()})
+		if len(stage5WorkerPIDs(t, workerCommand)) != 1 {
+			t.Fatal("VM worker no longer running at idle sample")
+		}
+		config, err := os.ReadFile(filepath.Join(runtimeDir, "vms", host, "vm-config.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(config, &result.Guest); err != nil {
+			t.Fatal(err)
+		}
 		growth = append(growth, on-off)
 		wakes = append(wakes, *duration)
 	}
@@ -110,13 +141,13 @@ func testStage5Measurements(t *testing.T) {
 	result.MedianWakeMS = &wakes[len(wakes)/2]
 	result.SpreadBytes = new(growth[len(growth)-1] - growth[0])
 	result.WithinTarget = new(median <= result.TargetBytes)
-	result.WithinLimit = new(median <= result.LimitBytes)
+	result.WithinLimit = new(belowHardLimit(median, result.LimitBytes))
 	result.Stage = "complete"
 	t.Logf("%d off/idle pairs: median growth %.1f MiB, range %.1f MiB, median wake %d ms; target 384 MiB, hard limit 512 MiB, enforced=%t",
 		pairCount, float64(median)/(1<<20), float64(*result.SpreadBytes)/(1<<20), *result.MedianWakeMS, result.Enforced)
 
 	if result.Enforced && !*result.WithinLimit {
-		t.Errorf("median physical memory growth %d bytes exceeds %d", median, result.LimitBytes)
+		t.Errorf("median physical memory growth %d bytes must be below %d", median, result.LimitBytes)
 	}
 }
 
@@ -124,14 +155,31 @@ func waitForMeasurementIdle(t *testing.T) stage5Status {
 	t.Helper()
 
 	var since time.Time
+	var previousDeadline time.Time
 
 	deadline := time.Now().Add(90 * time.Second)
 
 	for {
-		status := idleStatus(t)
-		if status.Host.State == "running" && status.Host.Idle.Phase == "countdown" && len(status.Host.Idle.Activity) == 0 {
-			if since.IsZero() {
+		data := []byte(e2eSuite.cli(t, "host", "status", e2eSuite.primaryHost, "--json").stdout)
+		var status stage5Status
+		var timing struct {
+			Host struct {
+				Idle struct {
+					Deadline time.Time `json:"deadline"`
+				} `json:"idle"`
+			} `json:"host"`
+		}
+		if err := json.Unmarshal(data, &status); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &timing); err != nil {
+			t.Fatal(err)
+		}
+		current := timing.Host.Idle.Deadline
+		if status.Host.State == "running" && status.Host.Idle.Phase == "countdown" && !current.IsZero() && len(status.Host.Idle.Activity) == 0 {
+			if since.IsZero() || !current.Equal(previousDeadline) {
 				since = time.Now()
+				previousDeadline = current
 			}
 
 			if time.Since(since) >= 5*time.Second {
@@ -149,7 +197,19 @@ func waitForMeasurementIdle(t *testing.T) stage5Status {
 	}
 }
 
-func physicalMemoryUsed(t *testing.T) int64 {
+func belowHardLimit(growth, limit int64) bool { return growth < limit }
+
+func TestMeasurementHardLimit(t *testing.T) {
+	t.Parallel()
+	executedTest.Add(1)
+
+	const limit = 512 << 20
+	if !belowHardLimit(limit-1, limit) || belowHardLimit(limit, limit) || belowHardLimit(limit+1, limit) {
+		t.Fatal("only growth strictly below the limit may pass")
+	}
+}
+
+func physicalMemoryUsed(t *testing.T) (int64, string) {
 	t.Helper()
 
 	if runtime.GOOS == linuxOS {
@@ -159,7 +219,7 @@ func physicalMemoryUsed(t *testing.T) int64 {
 		}
 
 		// MemAvailable discounts reclaimable caches instead of charging them as VM growth.
-		return (memoryField(t, string(data), "MemTotal") - memoryField(t, string(data), "MemAvailable")) * 1024
+		return (memoryField(t, string(data), "MemTotal") - memoryField(t, string(data), "MemAvailable")) * 1024, string(data)
 	}
 
 	stats := e2eSuite.run(t, "/usr/bin/vm_stat").stdout
@@ -178,7 +238,7 @@ func physicalMemoryUsed(t *testing.T) int64 {
 
 	return size * (memoryField(t, stats, "Pages wired down") +
 		max(memoryField(t, stats, "Anonymous pages")-memoryField(t, stats, "Pages purgeable"), 0) +
-		memoryField(t, stats, "Pages occupied by compressor"))
+		memoryField(t, stats, "Pages occupied by compressor")), stats
 }
 
 func memoryField(t *testing.T, input, name string) int64 {

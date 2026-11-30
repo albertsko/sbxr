@@ -5,5 +5,13 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 export SBXR_MEASURE_ENFORCE=1
-export SBXR_E2E_ARTIFACT_DIR="${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/measure}"
-exec mise run test:e2e -- -run '^TestE2E$/^(initialize|stage5_measurements)$'
+mkdir -p "${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/measure}"
+SBXR_E2E_ARTIFACT_DIR="$(mktemp -d "${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/measure}/run.XXXXXX")"
+export SBXR_E2E_ARTIFACT_DIR
+printf 'Measurement evidence: %s\n' "$SBXR_E2E_ARTIFACT_DIR" >&2
+start="$(date -u +%FT%TZ)"
+status=0
+mise run test:e2e -- -run '^TestE2E$/^(initialize|stage5_measurements)$' || status=$?
+end="$(date -u +%FT%TZ)"
+tasks/measure/receipt "$SBXR_E2E_ARTIFACT_DIR" "$start" "$end" "$status"
+exit "$status"
