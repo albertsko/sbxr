@@ -2,9 +2,20 @@
 set -euxo pipefail
 
 cd /tmp/kernel-acceptance
-config="/boot/config-$(uname -r)"
+release=$(uname -r)
+config="/boot/config-$release"
+overlay=$(modprobe --show-depends overlay)
+if [[ $release == *-generic ]]; then
+	# Ubuntu's baseline can ship overlay as a module and omit IKCONFIG_PROC.
+	grep -Eq '^(builtin overlay|insmod .*/overlay\.ko(\.[^ ]+)?( .*)?)$' <<<"$overlay"
+else
+	grep -Fx 'builtin overlay' <<<"$overlay"
+	test -r /proc/config.gz
+fi
 if [[ -r /proc/config.gz ]]; then
 	gzip -dc /proc/config.gz >running.config
+	cmp running.config "$config"
+	grep -Fx 'CONFIG_IKCONFIG_PROC=y' running.config
 	config=running.config
 fi
 bash check.sh "$config"
