@@ -291,7 +291,7 @@ func TestJSONRPCEgressDeniedFollowSwitchesToRawNDJSON(t *testing.T) {
 	request := api.EgressDeniedRequest{
 		Filter: api.EgressDeniedFilter{
 			Host:   testHostName,
-			Kind:   auditKindFlow,
+			Kind:   "",
 			Proto:  "",
 			Reason: "",
 		},
@@ -312,6 +312,13 @@ func TestJSONRPCEgressDeniedFollowSwitchesToRawNDJSON(t *testing.T) {
 
 	if len(initial.Events) != 0 || initial.Cursor != 0 {
 		t.Fatalf("initial Egress.Denied follow result = %+v", initial)
+	}
+
+	if err := service.audit.AppendLifecycle(audit.Lifecycle{
+		Host: testHostName, Kind: audit.WakeFailed, Attempt: 1, RuntimeEpoch: 1,
+		Reason: audit.Demand, Outcome: audit.TimedOut, Duration: 2 * time.Minute,
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	service.appendAudit(testAuditEvent(
