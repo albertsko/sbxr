@@ -32,8 +32,8 @@ export DEBIAN_FRONTEND=noninteractive
 
 # The snapshot service is HTTPS only. Get the CA roots from the image's own archive first.
 # It serves arm64 under ubuntu/ too, not under ubuntu-ports/.
-apt-get update -qq --error-on=any
-apt-get install -qq -y --no-install-recommends ca-certificates >/dev/null
+apt-get -o Acquire::Retries=8 update -qq --error-on=any
+apt-get -o Acquire::Retries=8 install -qq -y --no-install-recommends ca-certificates >/dev/null
 
 snapshot="https://snapshot.ubuntu.com/ubuntu/$LIBKRUN_LINUX_APT_SNAPSHOT"
 cat >/etc/apt/sources.list <<EOF
@@ -41,8 +41,8 @@ deb $snapshot jammy main universe
 deb $snapshot jammy-updates main universe
 deb $snapshot jammy-security main universe
 EOF
-apt-get update -qq --error-on=any
-apt-get install -qq -y --no-install-recommends \
+apt-get -o Acquire::Retries=8 update -qq --error-on=any
+apt-get -o Acquire::Retries=8 install -qq -y --no-install-recommends \
 	binutils ca-certificates curl gcc git libc6-dev libclang-dev make >/dev/null
 
 download "https://static.rust-lang.org/rustup/archive/$LIBKRUN_RUSTUP_VERSION/$triple/rustup-init" /tmp/rustup-init
