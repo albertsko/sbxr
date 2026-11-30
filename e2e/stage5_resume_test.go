@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"debug/buildinfo"
 	"encoding/json/v2"
@@ -13,7 +12,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -118,10 +116,7 @@ func requireResumeBuild(t *testing.T) {
 	t.Fatal("refusing to signal a binary without the e2e-only resume build tag")
 }
 
-var (
-	bootPattern  = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$`)
-	stampPattern = regexp.MustCompile(`SBXR_NS=([0-9]{19})`)
-)
+var bootPattern = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$`)
 
 // The production CLI reads its initial window size from stdin, not from LINES or COLUMNS.
 func stage5ShellCommand(ctx context.Context, host string) *exec.Cmd {
@@ -142,7 +137,7 @@ func stage5ShellCommand(ctx context.Context, host string) *exec.Cmd {
 }
 
 // guestClock opens a real guest shell and checks the boot identity before any wall-clock change.
-func guestClock(t *testing.T, boot string, offset time.Duration) time.Time {
+func guestClock(t *testing.T, boot string, offset time.Duration) clockSample {
 	t.Helper()
 
 	if !bootPattern.MatchString(boot) {
@@ -154,10 +149,10 @@ func guestClock(t *testing.T, boot string, offset time.Duration) time.Time {
 
 	cmd := stage5ShellCommand(ctx, e2eSuite.primaryHost)
 
-	var output bytes.Buffer
+	output := newClockTranscript()
 
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	cmd.Stdout = output
+	cmd.Stderr = output
 
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -169,30 +164,70 @@ func guestClock(t *testing.T, boot string, offset time.Duration) time.Time {
 		t.Fatal(err)
 	}
 
-	script := fmt.Sprintf("test \"$(cat /proc/sys/kernel/random/boot_id)\" = '%s' || exit 1\n", boot)
+	done := make(chan struct{})
+
+	var waitErr error
+	go func() {
+		waitErr = cmd.Wait()
+
+		close(done)
+	}()
+
+	defer func() {
+		cancel()
+		<-done
+
+		if t.Failed() {
+			t.Logf("guest clock shell exit=%v; transcript tail:\n%s", waitErr, output.tail)
+		}
+	}()
+	// The echoed command contains backslash escapes, never the literal RS/US output delimiters.
+	check := fmt.Sprintf("test \"$(cat /proc/sys/kernel/random/boot_id)\" = '%s' && printf '\\036SBXR_READY\\037\\n' || exit 1\n", boot)
+	if _, err := io.WriteString(input, check); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-output.ready:
+	case <-done:
+		t.Fatal("guest clock shell exited before boot confirmation")
+	case <-ctx.Done():
+		t.Fatal("guest clock shell timed out waiting for boot confirmation")
+	}
+
+	script := ""
 	if offset != 0 {
 		script += fmt.Sprintf("date -s @%d >/dev/null || exit 1\n", time.Now().Add(offset).Unix())
 	}
 
-	script += "printf 'SBXR_NS=%s\\n' \"$(date +%s%N)\"\nexit\n"
-	_, writeErr := io.WriteString(input, script)
+	script += "printf '\\036SBXR_NS=%s\\037\\n' \"$(date +%s%N)\"\n"
+	sent := time.Now()
 
-	waitErr := cmd.Wait()
-	if writeErr != nil || waitErr != nil {
-		t.Fatalf("guest clock shell: write=%v exit=%v\n%s", writeErr, waitErr, &output)
-	}
-
-	match := stampPattern.FindStringSubmatch(output.String())
-	if match == nil {
-		t.Fatalf("guest clock shell produced no timestamp:\n%s", &output)
-	}
-
-	nanos, err := strconv.ParseInt(match[1], 10, 64)
-	if err != nil {
+	if _, err := io.WriteString(input, script); err != nil {
 		t.Fatal(err)
 	}
 
-	return time.Unix(0, nanos)
+	var sample clockSample
+	select {
+	case sample = <-output.sample:
+		sample.sent = sent
+	case <-done:
+		t.Fatal("guest clock shell exited before timestamp")
+	case <-ctx.Done():
+		t.Fatal("guest clock shell timed out waiting for timestamp")
+	}
+
+	if _, err := io.WriteString(input, "exit\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	<-done
+
+	if waitErr != nil {
+		t.Fatalf("guest clock shell did not exit cleanly: %v", waitErr)
+	}
+
+	return sample
 }
 
 func testStage5Resume(t *testing.T) {
@@ -217,8 +252,8 @@ func testStage5Resume(t *testing.T) {
 		vm := isolatedVM(t)
 		daemon := isolatedDaemon(t)
 
-		stamp := guestClock(t, boot, offset)
-		if skew := time.Until(stamp); (skew - offset).Abs() > 3*time.Second {
+		sample := guestClock(t, boot, offset)
+		if skew := sample.guest.Sub(sample.received); (skew - offset).Abs() > 3*time.Second {
 			t.Fatalf("guest setup skew %s, want %s", skew, offset)
 		}
 
@@ -241,12 +276,10 @@ func testStage5Resume(t *testing.T) {
 		}
 
 		for {
-			sent := time.Now()
-			stamp = guestClock(t, boot, 0)
-			received := time.Now()
+			sample = guestClock(t, boot, 0)
 
-			errorBound := max(stamp.Sub(sent).Abs(), received.Sub(stamp).Abs())
-			if received.Sub(start) > budget {
+			errorBound := max(sample.guest.Sub(sample.sent).Abs(), sample.received.Sub(sample.guest).Abs())
+			if sample.received.Sub(start) > budget {
 				t.Fatalf("signal=%t: guest clock not verified in %s (error bound %s)", signal, budget, errorBound)
 			}
 
