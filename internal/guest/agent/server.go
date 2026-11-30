@@ -57,15 +57,16 @@ func DefaultConfig() Config {
 
 // Server serves control calls and shell streams.
 type Server struct {
-	idleGate     agentGate
-	epochs       *observerEpochs
-	sequence     observationSequence
-	units        unitWatcher
-	controlKey   atomic.Pointer[[sha256.Size]byte]
-	clock        clockState
-	config       Config
-	logger       *slog.Logger
-	dockerClient *dockerHTTPClient
+	cacheDropActive atomic.Bool
+	idleGate        agentGate
+	epochs          *observerEpochs
+	sequence        observationSequence
+	units           unitWatcher
+	controlKey      atomic.Pointer[[sha256.Size]byte]
+	clock           clockState
+	config          Config
+	logger          *slog.Logger
+	dockerClient    *dockerHTTPClient
 
 	sessionsMu    sync.Mutex
 	shellSequence uint64
@@ -120,19 +121,20 @@ func New(config Config) *Server {
 	}
 
 	return &Server{
-		idleGate:      agentGate{},
-		epochs:        newObserverEpochs(filepath.Dir(config.TrustSocket)),
-		sequence:      observationSequence{},
-		units:         unitWatcher{},
-		controlKey:    atomic.Pointer[[sha256.Size]byte]{},
-		clock:         clockState{},
-		config:        config,
-		logger:        config.Logger,
-		dockerClient:  newDockerHTTPClient(config.DockerSocket, config.InformationWait),
-		sessionsMu:    sync.Mutex{},
-		shellSequence: 0,
-		sessions:      make(map[string]*shellSession),
-		sessionChange: make(chan struct{}),
+		cacheDropActive: atomic.Bool{},
+		idleGate:        agentGate{},
+		epochs:          newObserverEpochs(filepath.Dir(config.TrustSocket)),
+		sequence:        observationSequence{},
+		units:           unitWatcher{},
+		controlKey:      atomic.Pointer[[sha256.Size]byte]{},
+		clock:           clockState{},
+		config:          config,
+		logger:          config.Logger,
+		dockerClient:    newDockerHTTPClient(config.DockerSocket, config.InformationWait),
+		sessionsMu:      sync.Mutex{},
+		shellSequence:   0,
+		sessions:        make(map[string]*shellSession),
+		sessionChange:   make(chan struct{}),
 	}
 }
 
