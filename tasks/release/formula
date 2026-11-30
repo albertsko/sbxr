@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Render a formula with the central helper pin and a verified archive digest"
+set -euo pipefail
+
+version="${1:?expected version}"
+sha="${2:?expected archive SHA-256}"
+[[ "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ && "$sha" =~ ^[0-9a-f]{64}$ ]]
+url="https://github.com/albertsko/sbxr/releases/download/v$version/sbxr_${version}_darwin_arm64.tar.gz"
+if [[ $# == 3 ]]; then
+	# Local qualification never changes the production formula's release URL.
+	[[ "$3" =~ ^file:///[a-zA-Z0-9/_.+-]+$ ]]
+	url="$3"
+fi
+[[ "$SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64" =~ ^[0-9a-f]{64}$ ]]
+sed -e "s|{{ .Version }}|$version|g" -e "s|{{ .ArchiveURL }}|$url|g" \
+	-e "s|{{ .DarwinArm64SHA256 }}|$sha|g" \
+	-e "s|{{ .HelperSHA256 }}|$SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64|g" packaging/homebrew/sbxr.rb.tmpl
