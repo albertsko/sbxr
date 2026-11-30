@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/local/idle"
 )
 
 type bootControl struct {
@@ -90,5 +91,10 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 		return fmt.Errorf("persist ready guest identity: %w", err)
 	}
 	actor.control = binding
+	tracker := actor.admission.tracker()
+	snapshot := tracker.Snapshot()
+	tracker.SetComplete(snapshot.RuntimeEpoch, true, idle.ReasonNone)
+	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventRuntimeReady, RuntimeEpoch: snapshot.RuntimeEpoch,
+		Host: tracker.Snapshot(), ConfigRevision: actor.idleState.ConfigRevision, TransitionID: actor.idleState.TransitionID})
 	return nil
 }

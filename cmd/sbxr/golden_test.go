@@ -13,6 +13,7 @@ func TestHostStatusGolden(t *testing.T) {
 	t.Parallel()
 
 	host := api.Host{
+		Idle:         api.IdleStatus{Phase: "busy", Reason: "none", Activity: []api.Activity{{Kind: "containers", Count: 2}}},
 		Name:         testHostName,
 		State:        api.HostStateRunning,
 		ConfigStatus: api.ConfigStatusPendingRestart,

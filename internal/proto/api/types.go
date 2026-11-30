@@ -1,5 +1,7 @@
 package api
 
+import "time"
+
 // DaemonStatusRequest requests daemon and host VM status.
 type DaemonStatusRequest struct{}
 
@@ -125,6 +127,7 @@ type ConfigStatusResult struct {
 
 // Host is the status summary shared by daemon and host methods.
 type Host struct {
+	Idle           IdleStatus      `json:"idle"`
 	Name           string          `json:"name"`
 	State          HostState       `json:"state"`
 	ConfigStatus   ConfigStatus    `json:"config_status"`
@@ -133,6 +136,23 @@ type Host struct {
 	CA             CAStatus        `json:"ca,omitzero"`
 	PublishedPorts []PublishedPort `json:"published_ports,omitzero"`
 	Processes      []VMProcess     `json:"processes,omitzero"`
+}
+
+// IdleStatus is a cached lifecycle observation, never a probe of the guest.
+type IdleStatus struct {
+	Phase              string     `json:"phase"`
+	Reason             string     `json:"reason"`
+	Activity           []Activity `json:"activity"`
+	RemainingMS        *int64     `json:"remaining_ms"`
+	Deadline           *time.Time `json:"deadline"`
+	LastWakeAt         *time.Time `json:"last_wake_at"`
+	LastWakeDurationMS *int64     `json:"last_wake_duration_ms"`
+	LastAttempt        *string    `json:"last_attempt"`
+}
+
+type Activity struct {
+	Kind  string `json:"kind"`
+	Count uint32 `json:"count"`
 }
 
 // CAStatus describes one host VM's public CA lifecycle without private material.

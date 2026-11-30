@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
@@ -356,6 +357,10 @@ func renderHostResult(
 			return fmt.Errorf("write host status: %w", err)
 		}
 
+		if err := renderIdleStatus(display, host.Idle); err != nil {
+			return err
+		}
+
 		if host.CA.Phase == "" {
 			return nil
 		}
@@ -383,6 +388,34 @@ func renderHostResult(
 			}},
 		)
 	})
+}
+
+func renderIdleStatus(display localcli.Renderer, status api.IdleStatus) error {
+	kinds := make([]string, 0, len(status.Activity))
+	for _, item := range status.Activity {
+		kinds = append(kinds, fmt.Sprintf("%s:%d", item.Kind, item.Count))
+	}
+	formatMS := func(ms *int64) string {
+		if ms == nil {
+			return "-"
+		}
+		return (time.Duration(*ms) * time.Millisecond).String()
+	}
+	formatTime := func(at *time.Time) string {
+		if at == nil {
+			return "-"
+		}
+		return at.UTC().Format(time.RFC3339Nano)
+	}
+	outcome := "-"
+	if status.LastAttempt != nil {
+		outcome = *status.LastAttempt
+	}
+	return display.Table(
+		[]string{"IDLE", "REASON", "ACTIVITY", "REMAINING", "DEADLINE", "LAST WAKE", "DURATION", "ATTEMPT"},
+		[][]string{{status.Phase, status.Reason, strings.Join(kinds, ","), formatMS(status.RemainingMS),
+			formatTime(status.Deadline), formatTime(status.LastWakeAt), formatMS(status.LastWakeDurationMS), outcome}},
+	)
 }
 
 func hostHeaders() []string {

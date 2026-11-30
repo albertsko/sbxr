@@ -32,6 +32,7 @@ import (
 	networkstack "github.com/albertsko/sbxr/internal/host/network/stack"
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/local/config"
+	"github.com/albertsko/sbxr/internal/local/idle"
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/logging"
@@ -57,6 +58,7 @@ type host struct {
 	trustMu               sync.Mutex
 	admission             admission
 	control               bootControl
+	idleState             idle.LifecycleState
 	mu                    sync.Mutex
 	lifecycle             api.HostState
 	configStatus          api.ConfigStatus
@@ -224,6 +226,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	actor.docker = docker
 
 	go actor.monitor()
+	go actor.observeGuest()
 
 	return actor, nil
 }
@@ -255,6 +258,7 @@ func (actor *host) status() api.Host {
 	})
 
 	return api.Host{
+		Idle:           actor.idleStatusLocked(),
 		Name:           actor.name,
 		State:          actor.lifecycle,
 		ConfigStatus:   actor.configStatus,
@@ -393,6 +397,9 @@ func (actor *host) commitConfigLocked(
 	pendingRestart bool,
 ) {
 	effectiveCopy := effective
+	if timeout, err := time.ParseDuration(string(effective.IdleTimeout.Value)); err == nil {
+		actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventTimeoutChanged, Timeout: timeout, ConfigRevision: actor.idleState.ConfigRevision + 1})
+	}
 	actor.effective = &effectiveCopy
 	actor.egressPolicy = nextPolicy
 	actor.egressGen = nextGeneration
