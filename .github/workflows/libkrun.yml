@@ -72,6 +72,8 @@ jobs:
           install: false
           cache: false
       - if: runner.os == 'Linux'
+        run: mise install --locked go
+      - if: runner.os == 'Linux'
         uses: ./.github/actions/apt-index-cache
         with:
           suite: jammy
