@@ -1,9 +1,6 @@
 package dockerproxy
 
 import (
-	"errors"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,14 +16,31 @@ const (
 	testUncovered = "uncovered"
 )
 
+func provePreparation(o *activityObserver, r guestapi.ProxyGateRequest) bool {
+	if !o.reserve(r.Fence) {
+		return false
+	}
+
+	r.Method = guestapi.ProxyInspectPrepare
+
+	a := o.finishInventory(o.snapshot())
+	if !o.recordProof(r, a) {
+		return false
+	}
+
+	r.Method = guestapi.MethodPrepareIdleStop
+
+	return o.transition(r, a)
+}
+
 func TestPublicAdmissionProvenance(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ method, target string }{
-		{http.MethodPost, "/plugins/create"},
+		{http.MethodPost, "/unknown/create"},
 		{http.MethodGet, "/unclassified"},
 		{http.MethodGet, "/v1.50/%69nfo"},
-		{http.MethodGet, "/version?unknown=true"},
+		{http.MethodPatch, "/version"},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			t.Parallel()
@@ -39,24 +53,30 @@ func TestPublicAdmissionProvenance(t *testing.T) {
 			}
 
 			o.feedState(true)
-			o.admitRequest(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1.50/build", nil))
-			o.admitRequest(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/session", nil))
-
-			for _, route := range []string{"/version", "/_ping", "/v1.50/info", "/v1.50/version"} {
-				o.admitRequest(httptest.NewRequestWithContext(t.Context(), http.MethodGet, route, nil))
-			}
 
 			start := o.snapshot()
 			if start.Reason != "" {
 				t.Fatalf("metadata read lost public admission coverage: %s", start.Reason)
 			}
 
-			o.admitRequest(httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil))
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil)
+
+			release, ok := o.beginRequest(classifyRequest(req))
+			if !ok {
+				t.Fatal("request rejected before commit")
+			}
+
 			o.feedState(false)
 			o.feedState(true)
 
 			if after := o.snapshot(); after.Reason != "public_admission_unclassified" || after.Sequence <= start.Sequence {
 				t.Fatalf("lost admission not reflected in snapshot: %+v", after)
+			}
+
+			release()
+
+			if after := o.snapshot(); after.Reason != "" || after.Counts.Connections != 0 {
+				t.Fatalf("completed unknown request remained active: %+v", after)
 			}
 
 			restarted := newObserver()
@@ -65,6 +85,9 @@ func TestPublicAdmissionProvenance(t *testing.T) {
 			}
 
 			restarted.feedState(true)
+
+			release, _ = restarted.beginRequest(requestUnknown)
+			release()
 
 			if restarted.snapshot().Reason != "public_history_unavailable" {
 				t.Fatal("restart recovered unknown public admission history")
@@ -102,6 +125,18 @@ func TestIdleFence(t *testing.T) {
 					return
 				}
 
+				if !o.reserve(r.Fence) {
+					t.Fatal("failed to reserve")
+				}
+
+				time.Sleep(8 * time.Second)
+
+				r.Method = guestapi.ProxyInspectPrepare
+				if !o.recordProof(r, a) {
+					t.Fatal("prepare inventory rejected")
+				}
+
+				r.Method = guestapi.MethodPrepareIdleStop
 				if !o.transition(r, a) {
 					t.Fatal("failed to prepare")
 				}
@@ -110,11 +145,8 @@ func TestIdleFence(t *testing.T) {
 				case "expired":
 					time.Sleep(3 * time.Second)
 				case "arrival":
-					client, peer := net.Pipe()
-					o.connection(client, http.StateNew)
-					o.connection(client, http.StateClosed)
-					_ = client.Close()
-					_ = peer.Close()
+					release, _ := o.beginRequest(requestBound)
+					release()
 				case "event":
 					o.event()
 				case "abort":
@@ -124,6 +156,17 @@ func TestIdleFence(t *testing.T) {
 					}
 				}
 
+				r.Method = guestapi.MethodAbortIdleStop
+				wrong := r
+
+				wrong.Fence = strings.Repeat("c", 64)
+				if o.transition(wrong, a) {
+					t.Fatal("wrong nonce released fence")
+				}
+
+				r.Method = guestapi.ProxyInspectCommit
+				_ = o.recordProof(r, o.finishInventory(o.snapshot()))
+
 				r.Method = guestapi.MethodCommitIdleStop
 				if o.transition(r, a) != (change == testCommit) || o.transition(r, a) {
 					t.Fatal("fence consumed after invalidation or consumed twice")
@@ -132,12 +175,69 @@ func TestIdleFence(t *testing.T) {
 				if change == testCommit && newObserver().beginAdmission(dir) == nil {
 					t.Fatal("observer restart reopened committed generation")
 				}
+
+				if change == testCommit {
+					r.Method = guestapi.MethodAbortIdleStop
+					if o.transition(r, a) {
+						t.Fatal("abort reopened committed gate")
+					}
+				}
 			})
 		})
 	}
 }
 
-func TestArrivalRacesIdleCommit(t *testing.T) {
+func TestProvisionalReservationRecovery(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		o := newObserver()
+		if err := o.beginAdmission(dir); err != nil {
+			t.Fatal(err)
+		}
+
+		o.feedState(true)
+
+		old, next := strings.Repeat("1", 64), strings.Repeat("2", 64)
+
+		abort := guestapi.ProxyGateRequest{Method: guestapi.MethodAbortIdleStop, Fence: old}
+		if !o.reserve(old) || o.reserve(next) {
+			t.Fatal("exclusive provisional reservation missing")
+		}
+
+		time.Sleep(guestapi.IdlePrepareTimeout)
+
+		if !o.reserve(next) || o.transition(abort, guestapi.GuestActivity{}) {
+			t.Fatal("lost prepare did not expire or stale abort cleared replacement")
+		}
+
+		abort.Fence = next
+		if !o.transition(abort, guestapi.GuestActivity{}) || !o.reserve(old) {
+			t.Fatal("exact abort did not release provisional reservation")
+		}
+
+		release, ok := o.beginRequest(requestBound)
+		if !ok {
+			t.Fatal("arrival failed to invalidate provisional reservation")
+		}
+
+		release()
+
+		if o.recordProof(guestapi.ProxyGateRequest{Method: guestapi.ProxyInspectPrepare, Fence: old}, o.finishInventory(o.snapshot())) {
+			t.Fatal("invalidated inventory accepted")
+		}
+	})
+}
+
+func TestObservationBudgets(t *testing.T) {
+	t.Parallel()
+
+	if observationBudget("") != time.Second || observationBudget(guestapi.ProxyInspectPrepare) != 10*time.Second || observationBudget(guestapi.ProxyInspectCommit) != 3*time.Second {
+		t.Fatal("private IPC deadline truncated or extended")
+	}
+}
+
+func TestRequestAdmissionRacesIdleCommit(t *testing.T) {
 	t.Parallel()
 
 	o := newObserver()
@@ -151,44 +251,40 @@ func TestArrivalRacesIdleCommit(t *testing.T) {
 		Method: guestapi.MethodPrepareIdleStop, Fence: strings.Repeat("b", 64), ObserverEpoch: a.ObserverEpoch, Sequence: a.Sequence,
 	}
 
+	if !o.reserve(r.Fence) {
+		t.Fatal("failed to reserve")
+	}
+
+	r.Method = guestapi.ProxyInspectPrepare
+	if !o.recordProof(r, a) {
+		t.Fatal("failed to prove prepare")
+	}
+
+	r.Method = guestapi.MethodPrepareIdleStop
 	if !o.transition(r, a) {
 		t.Fatal("failed to prepare")
 	}
 
-	client, peer := net.Pipe()
-	defer func() { _ = peer.Close() }()
-	defer func() { _ = client.Close() }()
+	arrived := make(chan bool, 1)
 
-	arrived := make(chan struct{})
+	r.Method = guestapi.ProxyInspectCommit
+	if !o.recordProof(r, o.finishInventory(o.snapshot())) {
+		t.Fatal("failed to prove commit")
+	}
+
 	go func() {
-		defer close(arrived)
+		release, admitted := o.beginRequest(requestBound)
+		if admitted {
+			release()
+		}
 
-		o.connection(client, http.StateNew)
+		arrived <- admitted
 	}()
 
 	r.Method = guestapi.MethodCommitIdleStop
 	committed := o.transition(r, a)
 
-	<-arrived
-
-	if !committed {
-		if o.snapshot().Counts.Connections != 1 {
-			t.Fatal("lost admitted client")
-		}
-
-		return
-	}
-
-	if o.snapshot().Counts.Connections != 0 {
-		t.Fatal("committed generation admitted a client")
-	}
-
-	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil && !errors.Is(err, io.ErrClosedPipe) {
-		t.Fatal(err)
-	}
-
-	var data [1]byte
-	if _, err := peer.Read(data[:]); !errors.Is(err, io.EOF) {
-		t.Fatalf("committed generation did not close arrival: %v", err)
+	if admitted := <-arrived; committed == admitted {
+		t.Fatalf("commit=%t, request admitted=%t; exactly one must succeed", committed, admitted)
 	}
 }

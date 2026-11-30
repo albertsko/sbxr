@@ -10,9 +10,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
-
-const inactiveSwarmInfo = `{"Swarm":{"LocalNodeState":"inactive","ControlAvailable":false}}`
 
 func observationTestProxy(t *testing.T, responses map[string]string) *Proxy {
 	t.Helper()
@@ -64,7 +63,8 @@ func TestExecutionInventoryRejectsMissingEvidence(t *testing.T) {
 			t.Parallel()
 
 			proxy := observationTestProxy(t, map[string]string{
-				engineInfoPath:                         inactiveSwarmInfo,
+				auxInfoPath:                            pinnedAuxInfo,
+				auxPluginsPath:                         `[]`,
 				containerListPath:                      tc.list,
 				"/containers/" + containerID + "/json": tc.container,
 				"/exec/" + execID + "/json":            tc.exec,
@@ -93,7 +93,7 @@ func TestExecutionInventoryRequiresInactiveSwarm(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			proxy := observationTestProxy(t, map[string]string{engineInfoPath: tc.info, containerListPath: `[]`})
+			proxy := observationTestProxy(t, map[string]string{auxInfoPath: tc.info, auxPluginsPath: `[]`, containerListPath: `[]`})
 			if _, _, err := proxy.executionInventory(t.Context()); err == nil {
 				t.Fatal("swarm scheduler allowed empty inventory")
 			}
@@ -128,7 +128,8 @@ func TestExecutionInventoryBlocksDelayedContainerRestarts(t *testing.T) {
 			t.Parallel()
 
 			proxy := observationTestProxy(t, map[string]string{
-				engineInfoPath:    inactiveSwarmInfo,
+				auxInfoPath:       pinnedAuxInfo,
+				auxPluginsPath:    `[]`,
 				containerListPath: fmt.Sprintf(`[{"Id":%q,"State":%q}]`, id, tc.state),
 				"/containers/" + id + "/json": fmt.Sprintf(`{"Id":%q,"ExecIDs":null,
 "State":{"Status":%q,"Running":%t,"Restarting":%t},"HostConfig":{"RestartPolicy":{"Name":%s}}}`,
@@ -161,5 +162,87 @@ func TestTransientContainerEventsInvalidateQuietTime(t *testing.T) {
 	after := proxy.activity.snapshot()
 	if after.Sequence < before.Sequence+3 || before.ObserverEpoch == after.ObserverEpoch {
 		t.Fatal("short workload and feed loss must invalidate quiet time")
+	}
+}
+
+func TestEventFeedRequiresSubscriptionWitness(t *testing.T) {
+	t.Parallel()
+
+	o := newObserver()
+	if err := o.beginAdmission(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		proxy := &Proxy{activity: o}
+		reader, writer := io.Pipe()
+		done := make(chan error, 1)
+
+		go func() {
+			since := ""
+
+			_, err := proxy.readEvents(t.Context(), &since, reader)
+			done <- err
+		}()
+
+		synctest.Wait()
+
+		before := o.snapshot()
+		if before.Reason != reasonEventFeedUnavailable || o.finishInventory(before).Complete {
+			t.Fatal("headers alone authorized an inventory")
+		}
+
+		if _, err := io.WriteString(writer, "{\"Type\":\"container\",\"Action\":\"start\"}\n"); err != nil {
+			t.Fatal(err)
+		}
+
+		synctest.Wait()
+
+		if o.finishInventory(before).Complete || !o.finishInventory(o.snapshot()).Complete {
+			t.Fatal("only an inventory started after the witness can be complete")
+		}
+
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := <-done; !errors.Is(err, io.EOF) || o.snapshot().Reason != reasonEventFeedUnavailable {
+			t.Fatalf("feed loss did not invalidate subscription: %v, %+v", err, o.snapshot())
+		}
+	})
+}
+
+func TestBuildHistoryPreservesOtherCoverage(t *testing.T) {
+	t.Parallel()
+
+	o := newObserver()
+	if err := o.beginAdmission(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+
+	o.event()
+
+	for _, active := range []uint32{0, 2} {
+		observation := o.snapshot()
+		recordBuildHistory(&observation, active, nil)
+
+		got := o.finishInventory(observation)
+		if !got.Complete || got.Counts.Builds != active || got.Reason != "" {
+			t.Fatalf("history count %d: %+v", active, got)
+		}
+	}
+
+	observation := o.snapshot()
+	observation.Reason = reasonEventFeedUnavailable
+	recordBuildHistory(&observation, 2, nil)
+
+	if got := o.finishInventory(observation); got.Complete || got.Counts.Builds != 2 || got.Reason != reasonEventFeedUnavailable {
+		t.Fatalf("successful history erased missing coverage: %+v", got)
+	}
+
+	recordBuildHistory(&observation, 0, io.ErrUnexpectedEOF)
+
+	if got := o.finishInventory(observation); got.Complete || got.Reason != "build_history_unavailable" {
+		t.Fatalf("failed history appeared complete: %+v", got)
 	}
 }

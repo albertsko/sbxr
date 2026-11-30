@@ -56,6 +56,16 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 		{name: "docker_workflows", run: testDockerWorkflows},
 		{name: "port_policy", run: testPortPolicy},
 		{name: "stopped_host_wakes", run: testStoppedHostWakes},
+		{name: "stage5_measurements", run: testStage5Measurements},
+		{name: "stage5_dns_refresh", run: testStage5DNSRefresh},
+		{name: "stage5_resume", run: testStage5Resume},
+		{name: "stage5_live_rpc", run: testStage5LiveRPC},
+		{name: "stage5_pull_idle", run: testStage5PullIdle},
+		{name: "stage5_idle_activity", run: testStage5IdleActivity},
+		{name: "stage5_shared_wake", run: testStage5SharedWake},
+		{name: "stage5_failed_wake", run: testStage5FailedWake},
+		{name: "stage5_crash_after_idle", run: testStage5CrashAfterIdle},
+		{name: "stage5_crash_boundaries", run: testStage5CrashBoundaries},
 		{name: "remove_leaves_nothing", run: testRemoveLeavesNothing},
 	}
 	for _, step := range steps {

@@ -1,0 +1,162 @@
+package daemon
+
+import (
+	"testing"
+
+	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/network/link"
+	"github.com/albertsko/sbxr/internal/local/config"
+	"github.com/albertsko/sbxr/internal/local/state"
+	"github.com/albertsko/sbxr/internal/proto/api"
+)
+
+// Exercise the same comparison made after bootToReady releases the host lock
+// and again before publishing the shared wake result.
+func TestWakeRejectsChangedReadiness(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		change func(*host)
+	}{
+		{"config", func(actor *host) { actor.idleState.ConfigRevision++ }},
+		{"policy", func(actor *host) { actor.egressGen++ }},
+		{"credentials", func(actor *host) { actor.credentialGeneration++ }},
+		{"unpublished trust", func(actor *host) { actor.vm.CAPublishedGeneration = 0 }},
+		{"unavailable CA", func(actor *host) { actor.certificateAuthority = nil }},
+		{"suspend", func(actor *host) { actor.power.suspended = true }},
+		{"missed resume", func(actor *host) { actor.power.revision++ }},
+		{"clock failure", func(actor *host) { actor.power.blocked = true }},
+		{"runtime", func(actor *host) { actor.vm.Generation++ }},
+		{"admission epoch", func(actor *host) { actor.admission.retire() }},
+		{"boot identity", func(actor *host) { actor.vm.GuestBootID = "other" }},
+		{"binding", func(actor *host) { actor.vm.ControlToken = guestclient.NewControlToken() }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			actor := newReadinessHost(t)
+			stamp := actor.readiness
+			tt.change(actor)
+
+			if actor.readyForReleaseLocked(stamp) {
+				t.Fatal("stale readiness released a waiter")
+			}
+		})
+	}
+}
+
+func TestWakeRejectsUnacknowledgedCARotation(t *testing.T) {
+	t.Parallel()
+	actor := newReadinessHost(t)
+	old := actor.readiness
+
+	public, err := actor.certificateAuthority.Rotate(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if actor.readyForReleaseLocked(old) {
+		t.Fatal("pending CA rotation admitted the old readiness result")
+	}
+
+	if err := actor.certificateAuthority.MarkPublished(t.Context(), public.Generation); err != nil {
+		t.Fatal(err)
+	}
+
+	actor.vm.CAPublishedGeneration = public.Generation
+
+	stamp, ok := actor.securityStampLocked()
+	if !ok || stamp == old {
+		t.Fatal("published CA did not advance the required readiness generation")
+	}
+
+	actor.readiness = stamp
+	if actor.readyForReleaseLocked(old) || !actor.readyForReleaseLocked(stamp) {
+		t.Fatal("an old wake publication crossed a new CA generation")
+	}
+}
+
+func TestReadinessIgnoresUnchangedReload(t *testing.T) {
+	t.Parallel()
+	actor := newReadinessHost(t)
+	old := actor.readiness
+	reload := *actor.effective
+	actor.commitConfigLocked(reload, actor.egressPolicy, actor.egressGen, false, false, nil, false)
+
+	if !actor.readyForReleaseLocked(old) {
+		t.Fatal("unchanged periodic reload invalidated a readiness proof")
+	}
+
+	reload.IdleTimeout.Value = "1m"
+	actor.commitConfigLocked(reload, actor.egressPolicy, actor.egressGen, false, false, nil, false)
+
+	if actor.readyForReleaseLocked(old) {
+		t.Fatal("a committed config change accepted the old readiness proof")
+	}
+}
+
+func newReadinessHost(t *testing.T) *host {
+	t.Helper()
+	repo := state.NewVMs(t.TempDir())
+
+	paths, err := repo.EnsureHost(t.Context(), "ready")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manager, err := newCAManager(paths, "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = manager.Close() })
+
+	public, err := manager.Provision(t.Context(), "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	endpoint, err := link.New(link.Options{LinkAddress: link.GatewayMAC})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(endpoint.Close)
+
+	network, peer, err := socketPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = network.Close(); _ = peer.Close() })
+
+	if err := endpoint.AttachDescriptor(network); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := endpoint.SetState(link.StateActive); err != nil {
+		t.Fatal(err)
+	}
+
+	control := bootControl{BootID: "boot", Token: guestclient.NewControlToken()}
+	actor := &host{
+		effective: &config.EffectiveHost{}, certificateAuthority: manager, network: &networkRuntime{endpoint: endpoint},
+		lifecycle: api.HostStateRunning, control: control, vm: state.VM{
+			GuestBootID: control.BootID, ControlToken: control.Token,
+			DesiredRunning: true, Generation: 1, CAPublishedGeneration: public.Generation,
+		},
+	}
+
+	stamp, ok := actor.securityStampLocked()
+	if !ok {
+		t.Fatal("valid ready runtime rejected")
+	}
+
+	actor.readiness = stamp
+	if !actor.readyForReleaseLocked(stamp) {
+		t.Fatal("valid readiness publication rejected")
+	}
+
+	return actor
+}

@@ -191,7 +191,7 @@ func TestCrashDir(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(envStateHome, tt.state)
+			t.Setenv("XDG_STATE_HOME", tt.state)
 
 			got, err := crashDir()
 			if err != nil {
@@ -202,5 +202,21 @@ func TestCrashDir(t *testing.T) {
 				t.Errorf("crashDir() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCrashDirWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("XDG_STATE_HOME", "/state")
+
+	if got, err := crashDir(); err != nil || got != "/state/sbxr/crash" {
+		t.Fatalf("crashDir = %q, %v", got, err)
+	}
+
+	t.Setenv("XDG_STATE_HOME", "relative")
+
+	if _, err := crashDir(); err == nil {
+		t.Fatal("expected missing home error")
 	}
 }

@@ -296,7 +296,7 @@ func (actor *host) serveIntercepted(
 	if proxy == nil ||
 		caStatus.Generation == 0 ||
 		caStatus.PublishedGeneration != caStatus.Generation ||
-		caStatus.Phase != "active" && caStatus.Phase != "cleanup" {
+		caStatus.Phase != caPhaseActive && caStatus.Phase != caPhaseCleanup {
 		actor.auditIntercept(intercept.Event{
 			HostID:           hostID,
 			Domain:           flow.SNI,
@@ -371,7 +371,7 @@ func (actor *host) beginForward(
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
-	if actor.network == nil ||
+	if actor.network == nil || actor.power.blocked ||
 		actor.egressGen != flow.PolicyGeneration ||
 		actor.credentialGeneration != flow.RuleGeneration ||
 		actor.vm.CAPublishedGeneration != flow.CAGeneration {

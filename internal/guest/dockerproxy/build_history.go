@@ -7,7 +7,19 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
+
+func recordBuildHistory(observation *guestapi.GuestActivity, active uint32, err error) {
+	if err != nil {
+		observation.Reason = "build_history_unavailable"
+		return
+	}
+
+	// Internal solves have no history. The guest independently observes live executors and consumers.
+	observation.Counts.Builds = active
+}
 
 // activeSolves counts positive running records. An empty list alone is not a fence.
 func (proxy *Proxy) activeSolves(ctx context.Context) (uint32, error) {

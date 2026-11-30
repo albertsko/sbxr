@@ -9,7 +9,7 @@ Each admitted operation receives a lifetime token before asynchronous dispatch. 
 Use fixed activity kinds. Counts describe overlapping reasons, not a total number of unique users.
 
 - `docker_connections`: physical Unix accept through final close, including silent peers, keep-alive, events, logs, queued wake, and hijacked streams.
-- `guest_docker_connections`: every public guest Unix/vsock client through close, including hijacked ownership after HTTP hands off the connection.
+- `guest_docker_connections`: count in-flight guest Docker requests through response completion and hijacked or upgraded streams through final cleanup. An idle public guest Unix/vsock connection between requests is diagnostic data, not activity. This does not change the external physical Unix admission rule or private-engine peer accounting.
 - `containers`: running, paused, restarting, and live-restore tasks.
 - `builds`, `buildkit_sessions`, `exec`, `attach`: actual guest work and session lifetimes. Exec creation alone is not execution. Detached work remains active until positively complete.
 - `published_tcp`, `published_udp`: accepted relays, including pending backend connect, and UDP peer sessions until their existing expiry. A bound listening socket is not activity.
@@ -30,6 +30,22 @@ Poll healthy running guests once per second with a one-second request deadline. 
 
 Do not equate client EOF with build completion. Prove completion against the pinned Docker/BuildKit implementation. Public proxy fencing alone is insufficient if private engine ingress can start work during the proof. Instrument or fence supported private ingress, or retain unknown. Do not replace a guest image silently to obtain this protocol.
 
+### Coordinator clarification, 2026-11-30
+
+Idle accounting protects work that someone can still consume. Keep the VM running while any of these conditions holds:
+
+1. A build client is connected through the proxy or private engine socket. Count that connection through final close.
+2. A history-recorded solve is not terminal. Count it even after the client disconnects or dies, until engine history reports a terminal result.
+3. A BuildKit executor process is alive. Count it as `builds` activity regardless of the client or history state.
+
+For an `Internal=true` solve, closing the client connection cancels the Solve RPC context and leaves no consumer for the result. Engine-only cleanup without a live executor needs no separate idle hold. This is not a claim that cancellation completes all work synchronously. For example, buildx uses internal solves for [`--call`](https://github.com/docker/buildx/blob/v0.39.1/build/opt.go#L676-L679) and [HTTP-source fetches](https://github.com/docker/buildx/blob/v0.39.1/build/url.go#L27-L45). The [pinned solver](https://github.com/moby/buildkit/blob/v0.35.1/solver/llbsolver/solver.go#L303-L319) uses the RPC context. After a full uninterrupted G4 quiet interval (15 minutes by default), stopping may lose cache warmth from a cancelled operation, not a result a client could still receive.
+
+A healthy, replayed and reconciled event feed plus successful history and executor inventories establishes build coverage. All other G2 observations and G3 fence checks still apply. An unobservable internal history record is not an inventory failure. Report unknown on a real feed gap or failed inventory; do not treat a failed read as zero.
+
+Apply the same consumer rule to forwarded Docker API requests. Distinguish metadata, request-bound operations, and operations that create independently observed engine work. Count request-bound operations from admission until their response stream ends or the client disconnects. Forward cancellation to the engine. For example, the pinned image router passes the request context into [pull](https://github.com/moby/moby/blob/docker-v29.10.1/daemon/server/router/image/image_routes.go#L65-L117) and [push](https://github.com/moby/moby/blob/docker-v29.10.1/daemon/server/router/image/image_routes.go#L226-L240). HTTP response headers do not mean a transfer is finished. Retain independent container, exec, history and executor counts after the client leaves.
+
+An unknown method or path makes the observation incomplete while that request is open, not for the rest of the boot. Advance the mutation sequence on admission and final release, even when both occur between observations. After the last unknown request closes, require complete observations and a new full G4 quiet interval before preparing to stop. Do not clear unrelated inventory or provenance failures.
+
 ## G3. Conditional idle shutdown
 
 Track admission and engine work separately. Count a public Docker client, shell scope, delegated work unit, or non-proxy private-socket peer while it is live. After that principal goes away, use engine state: running, paused, or restarting containers, running execs, and embedded BuildKit solves until terminal history. A `docker-container` builder also has a running container. These checks do not depend on which socket submitted a build. A successful idle transition requires both sets of counts to be zero, complete observations, and an unchanged identity and sequence. An exhausted restart policy is not pending work.
@@ -47,6 +63,12 @@ Persist stop intent before issuing conditional shutdown. `CommitIdleStop(fence)`
 Never call unconditional guest shutdown or force-kill merely because idle preparation once succeeded. Failed or uncertain commit stays stopping/unknown until reconciled. Preserve process identity, never create a second VM while the first may live, and restore usable admission only after reconciliation. Explicit administrative stop retains its existing authority.
 
 Arrivals after host commit queue for the next usable generation and cannot reach the outgoing VM. Guest arrivals during preparation either invalidate it or wait behind admission. Published-port and egress arrivals cannot enter a committed draining generation.
+
+### Coordinator clarification, 2026-11-30: prepare deadline
+
+The one-second G2 deadline applies to `Activity` polling. `PrepareIdleStop` has a separate **10-second deadline**, measured from dispatch on the host's monotonic clock. Close guest admission before taking one inventory of each source: engine replay and reconciliation, build history, executors, units and cgroups, and private engine peers. If prepare times out or fails, abort the reservation and reopen admission. It cannot authorize shutdown.
+
+Start the returned fence's validity period at successful prepare completion, not at dispatch. `CommitIdleStop` still checks the live fence and performs its own final recheck. Record elapsed prepare time in the lifecycle audit for successful and failed prepares.
 
 ## G4. Idle timeout
 
@@ -163,5 +185,11 @@ Pure logic uses unit/race/fuzz tests with explicit input values. Product behavio
 Run `mise run ci`, `mise run test:vm`, and the repository's e2e task under the integration owner. Complete the stage on local macOS arm64 and hosted Linux amd64. Linux arm64 must compile/lint now; its full runtime pass follows Stage 6. Do not run Lima verification for Stage 5.
 
 Keep Stage 3/4 security gates unchanged. Any future macOS keychain test must use both same-process `SecKeychainSetUserInteractionAllowed(false)` and per-query `kSecUseAuthenticationUIFail`. Never touch the login keychain or run a step that may prompt. Use explicitly selected non-keychain fixtures for new idle tests.
+
+### Coordinator clarification, 2026-11-30: memory measurement
+
+`mise run test:e2e` measures paired VM-off and idle VM-on physical memory and wake time. It prints and saves the JSON, including sample count, median growth, spread, and wake times. Measurement errors fail the test. A busy development host is not suitable for deciding whether the 512 MiB hard limit was met, so exceeding that limit does not stop the remaining e2e scenarios.
+
+Before root image stripping, Stage 6 runs `mise run test:measure` on a quiet physical host. This task runs the same paired measurement, reports against the 384 MiB target, and enforces the 512 MiB hard limit. Use system-wide memory growth, not configured guest memory or worker RSS. The dedicated task writes `artifacts/measure/stage5-measurements.json` by default. See `PROMPT.md` (Memory and Tests) and decision 0001 (Stage 6).
 
 Sources: `PROMPT.md:250-267`; decision 0001 Stage 5; user platform and no-keychain-UI decisions dated 2026-11-29.

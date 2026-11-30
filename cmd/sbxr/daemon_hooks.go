@@ -48,9 +48,10 @@ func daemonHooks() daemon.Hooks {
 
 func startDockerEndpoint(ctx context.Context, opts daemon.DockerEndpointOptions) (io.Closer, error) {
 	endpoint, err := dockerapi.New(dockerapi.Options{
-		SocketPath: opts.SocketPath,
-		Dial:       opts.Dial,
-		Logger:     opts.Logger,
+		AcquireActivity: opts.AcquireActivity,
+		SocketPath:      opts.SocketPath,
+		Dial:            opts.Dial,
+		Logger:          opts.Logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create Docker endpoint: %w", err)
@@ -64,6 +65,7 @@ func startPublisher(
 	opts daemon.PublisherOptions,
 ) (daemon.Publisher, error) {
 	return &daemonPublisher{Publisher: publish.New(publish.Options{
+		AcquireActivity:  opts.AcquireActivity,
 		Allow:            nil,
 		Deny:             nil,
 		DialGuest:        opts.Stack.DialGuest,

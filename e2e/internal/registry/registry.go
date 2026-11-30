@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	gcrregistry "github.com/google/go-containerregistry/pkg/registry"
@@ -21,16 +22,18 @@ const (
 
 // Server is an OCI registry serving an in-memory image store.
 type Server struct {
-	server  *http.Server
-	stopped chan error
+	server   *http.Server
+	stopped  chan error
+	transfer atomic.Pointer[BlobTransfer]
 }
 
 // Start serves an in-memory OCI registry on listener.
 func Start(listener net.Listener) *Server {
 	handler := gcrregistry.New(gcrregistry.Logger(log.New(io.Discard, "", 0)))
+	server := &Server{server: nil, stopped: make(chan error, 1), transfer: atomic.Pointer[BlobTransfer]{}}
 	httpServer := &http.Server{
 		Addr:                         "",
-		Handler:                      handler,
+		Handler:                      server.gateBlob(handler),
 		DisableGeneralOptionsHandler: false,
 		TLSConfig:                    nil,
 		ReadTimeout:                  transferTimeout,
@@ -49,10 +52,7 @@ func Start(listener net.Listener) *Server {
 		DisableClientPriority:        false,
 	}
 
-	server := &Server{
-		server:  httpServer,
-		stopped: make(chan error, 1),
-	}
+	server.server = httpServer
 	go func() {
 		server.stopped <- httpServer.Serve(listener)
 	}()

@@ -11,6 +11,7 @@ const (
 	HostStateRunning                   // running
 	HostStateStopping                  // stopping
 	HostStateFailed                    // failed
+	HostStateWaking                    // waking
 )
 
 // ConfigStatus is the state of a host VM's effective configuration.

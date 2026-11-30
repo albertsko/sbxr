@@ -52,6 +52,8 @@ const (
 	ModeTCP = "tcp"
 	// ModeVsock connects to a VM socket endpoint.
 	ModeVsock = "vsock"
+	// ModeIdleFlows holds guest TCP, UDP, and DNS work plus two published listeners.
+	ModeIdleFlows = "idle-flows"
 
 	defaultQueryName = "answer.e2e.sbxr.test."
 	quicALPN         = "sbxr-e2e"
@@ -111,6 +113,8 @@ func Run(ctx context.Context, options Options) (Result, error) {
 		return connectTCP(ctx, options)
 	case ModeVsock:
 		return Result{}, connectVsock(ctx, options.CID, options.Port)
+	case ModeIdleFlows:
+		return Result{}, holdIdleFlows(ctx, options)
 	default:
 		return Result{}, fmt.Errorf("unsupported client mode %q", options.Mode)
 	}

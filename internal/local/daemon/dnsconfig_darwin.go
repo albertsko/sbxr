@@ -10,8 +10,17 @@ import (
 	"github.com/albertsko/sbxr/internal/platform/darwin/dnsconfig"
 )
 
-func systemDNSServers(ctx context.Context, name string) ([]netip.AddrPort, error) {
+func readPhysicalDNS(ctx context.Context) (dnsconfig.Config, error) {
 	config, err := dnsconfig.Read(ctx)
+	if err != nil {
+		return dnsconfig.Config{}, fmt.Errorf("read macOS DNS configuration: %w", err)
+	}
+
+	return config, nil
+}
+
+func systemDNSServers(ctx context.Context, name string) ([]netip.AddrPort, error) {
+	config, err := readPhysicalDNS(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read macOS DNS configuration: %w", err)
 	}

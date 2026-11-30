@@ -13,10 +13,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -32,6 +34,7 @@ import (
 	networkstack "github.com/albertsko/sbxr/internal/host/network/stack"
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/local/config"
+	"github.com/albertsko/sbxr/internal/local/idle"
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/logging"
@@ -55,6 +58,19 @@ type host struct {
 	cancel context.CancelFunc
 
 	trustMu               sync.Mutex
+	admission             admission
+	control               bootControl
+	readiness             readinessStamp
+	power                 hostPower
+	idleState             idle.LifecycleState
+	idleStopStarted       time.Time
+	idleCommitting        bool
+	reconcileAfter        time.Time
+	unknownSpawn          bool
+	wakes                 idle.WakeGroup
+	ready                 atomic.Bool
+	adminEpoch            atomic.Uint64
+	transition            atomic.Uint64
 	mu                    sync.Mutex
 	lifecycle             api.HostState
 	configStatus          api.ConfigStatus
@@ -123,13 +139,15 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	}
 
 	actor := &host{
-		daemon:       daemon,
-		name:         name,
-		logger:       logging.ForHost(daemon.logger, name),
-		paths:        hostPaths,
-		ctx:          hostCtx,
-		cancel:       cancel,
-		trustMu:      sync.Mutex{},
+		daemon:    daemon,
+		name:      name,
+		logger:    logging.ForHost(daemon.logger, name),
+		paths:     hostPaths,
+		ctx:       hostCtx,
+		cancel:    cancel,
+		trustMu:   sync.Mutex{},
+		admission: admission{}, control: bootControl{}, readiness: readinessStamp{}, idleState: idle.LifecycleState{}, idleStopStarted: time.Time{}, idleCommitting: false,
+		reconcileAfter: time.Time{}, unknownSpawn: false, wakes: idle.WakeGroup{}, ready: atomic.Bool{}, adminEpoch: atomic.Uint64{}, transition: atomic.Uint64{}, power: hostPower{},
 		mu:           sync.Mutex{},
 		lifecycle:    api.HostStateStopped,
 		configStatus: api.ConfigStatusRejected,
@@ -165,6 +183,9 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	switch {
 	case err == nil:
 		actor.vm = persisted
+		actor.transition.Store(persisted.TransitionID)
+		actor.idleState.TransitionID = idle.TransitionID(persisted.TransitionID)
+		actor.idleState.WakeIntentPersisted = persisted.DesiredRunning
 
 		if actor.vm.HostID == "" {
 			actor.vm.HostID, err = newHostID()
@@ -208,10 +229,11 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	dockerPath := filepath.Join(dockerDir, guestapi.DockerSocketName)
 
 	docker, err := daemon.hooks.StartDockerEndpoint(hostCtx, DockerEndpointOptions{
-		Name:       name,
-		SocketPath: dockerPath,
-		Dial:       actor.dialDocker,
-		Logger:     actor.logger,
+		Name:            name,
+		SocketPath:      dockerPath,
+		Dial:            actor.dialDocker,
+		AcquireActivity: actor.admission.acquireDockerDemand,
+		Logger:          actor.logger,
 	})
 	if err != nil {
 		cancel()
@@ -221,6 +243,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	actor.docker = docker
 
 	go actor.monitor()
+	go actor.observeGuest()
 
 	return actor, nil
 }
@@ -251,9 +274,15 @@ func (actor *host) status() api.Host {
 		return stringsCompare(left.Name, right.Name)
 	})
 
+	lifecycle := actor.lifecycle
+	if actor.idleState.Lifecycle == idle.LifecycleWaking && lifecycle != api.HostStateStopping {
+		lifecycle = api.HostStateWaking
+	}
+
 	return api.Host{
+		Idle:           actor.idleStatusLocked(),
 		Name:           actor.name,
-		State:          actor.lifecycle,
+		State:          lifecycle,
 		ConfigStatus:   actor.configStatus,
 		ConfigError:    actor.configError,
 		Failure:        actor.failure,
@@ -389,8 +418,17 @@ func (actor *host) commitConfigLocked(
 	revokedNames []string,
 	pendingRestart bool,
 ) {
-	effectiveCopy := effective
-	actor.effective = &effectiveCopy
+	if actor.effective == nil || !reflect.DeepEqual(*actor.effective, effective) {
+		effectiveCopy := effective
+
+		actor.effective = &effectiveCopy
+		if timeout, err := time.ParseDuration(string(effective.IdleTimeout.Value)); err == nil {
+			input := newIdleEvent(idle.EventTimeoutChanged)
+			input.Timeout, input.ConfigRevision = timeout, actor.idleState.ConfigRevision+1
+			actor.idleEventLocked(input)
+		}
+	}
+
 	actor.egressPolicy = nextPolicy
 	actor.egressGen = nextGeneration
 
@@ -479,16 +517,22 @@ func restartFingerprint(effective config.EffectiveHost) string {
 	)
 }
 
-func (actor *host) start(ctx context.Context) error {
-	actor.mu.Lock()
-	defer actor.mu.Unlock()
+func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID) error {
+	if actor.unknownSpawn {
+		return errors.New("interrupted VM spawn requires process reconciliation")
+	}
 
 	if actor.closed {
 		return errors.New("host VM supervisor is closed")
 	}
 
 	if actor.lifecycle == api.HostStateRunning || actor.lifecycle == api.HostStateStarting {
+		actor.idleEventLocked(transitionEvent(idle.EventWakeIntentPersisted, id, true))
 		return nil
+	}
+
+	if len(actor.vm.Processes) != 0 {
+		return errors.New("previous VM runtime requires reconciliation")
 	}
 
 	if actor.effective == nil {
@@ -496,18 +540,29 @@ func (actor *host) start(ctx context.Context) error {
 	}
 
 	actor.vm.DesiredRunning = true
-	if actor.vm.Generation == 0 {
-		actor.vm.Generation = 1
+	actor.vm.Intent = state.IntentWake
+
+	actor.vm.TransitionID = uint64(id)
+	if actor.vm.Generation == math.MaxUint64 {
+		return errors.New("host VM generation exhausted")
 	}
 
+	actor.vm.Generation++
+
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
+		actor.idleEventLocked(transitionEvent(idle.EventWakeIntentPersisted, id, false))
 		return fmt.Errorf("persist desired running state: %w", err)
 	}
+
+	actor.idleEventLocked(transitionEvent(idle.EventWakeIntentPersisted, id, true))
 
 	return actor.startLocked(ctx)
 }
 
 func (actor *host) startLocked(ctx context.Context) error {
+	actor.control = bootControl{}
+	actor.vm.ControlToken = [32]byte{}
+	actor.vm.GuestBootID = ""
 	actor.lifecycle = api.HostStateStarting
 	actor.failure = ""
 
@@ -591,6 +646,10 @@ func (actor *host) startLocked(ctx context.Context) error {
 		return actor.failStartLocked(err)
 	}
 
+	if actor.vm.Intent == state.IntentWake {
+		stage5TestBoundary(actor.paths.Dir, "wake_spawned")
+	}
+
 	if err := actor.network.endpoint.SetState(link.StateActive); err != nil {
 		_ = actor.closeNetworkLocked()
 		_ = actor.terminateProcessesLocked(ctx)
@@ -599,6 +658,8 @@ func (actor *host) startLocked(ctx context.Context) error {
 	}
 
 	actor.lifecycle = api.HostStateRunning
+	actor.daemon.dns.setRunning(actor, true)
+
 	if actor.configStatus != api.ConfigStatusPendingRestart {
 		actor.configStatus = api.ConfigStatusApplied
 	}
@@ -706,6 +767,8 @@ func (actor *host) spawnVM(networkFile *os.File) (state.ProcessIdentity, error) 
 	if err := command.Start(); err != nil {
 		return state.ProcessIdentity{}, fmt.Errorf("start libkrun VM: %w", err)
 	}
+
+	stage5TestSpawn(actor.paths.Dir, command.Process.Pid)
 
 	identity, err := state.CaptureProcess(command.Process.Pid, state.ProcessVM, actor.vm.Generation)
 	if err != nil {
@@ -871,17 +934,17 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 
 	policyState := newPolicyState(actor.egressPolicy)
 
-	hostResolver, err := resolver.New(resolver.Options{
+	hostResolver, err := resolver.NewWithSelector(resolver.Options{
 		Host:       actor.name,
 		DecideName: policyState.DecideName,
 		DecideAddr: policyState.DecideAddr,
-		Upstreams:  actor.daemon.dns.Servers,
+		Upstreams:  nil,
 		OnRefused: func(name string, qtype uint16, reason, rule string) {
 			actor.auditDNS(policyState, name, qtype, reason, rule)
 		},
 		Clock:  nil,
 		Logger: actor.logger,
-	})
+	}, actor.daemon.dns.selectUpstreams)
 	if err != nil {
 		endpoint.Close()
 
@@ -907,7 +970,11 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 		return nil, fmt.Errorf("create host VM egress flow handler: %w", err)
 	}
 
+	runtimeTracker := actor.admission.tracker()
+	acquire := func(kind string) func() { return actor.admission.acquireRuntime(runtimeTracker, kind) }
+
 	hostStack, err := networkstack.New(ctx, networkstack.Options{
+		AcquireActivity: acquire,
 		Link:            endpoint,
 		Dialer:          nil,
 		FlowHandler:     flowHandler,
@@ -924,9 +991,10 @@ func (actor *host) startNetwork(ctx context.Context, lease *fdkeeper.Lease) (*ne
 	}
 
 	publisher, err := actor.daemon.hooks.StartPublisher(ctx, PublisherOptions{
-		Name:   actor.name,
-		Stack:  hostStack,
-		Logger: actor.logger,
+		AcquireActivity: acquire,
+		Name:            actor.name,
+		Stack:           hostStack,
+		Logger:          actor.logger,
 	})
 	if err != nil {
 		hostStack.Close()
@@ -1002,6 +1070,23 @@ func (actor *host) adopt(ctx context.Context) error {
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
+	if actor.vm.Intent == state.IntentIdleStop {
+		actor.lifecycle = api.HostStateStopping
+		actor.completeIdleExitLocked(ctx)
+
+		return nil
+	}
+
+	if actor.vm.Intent == state.IntentWake && len(actor.vm.Processes) != 2 {
+		// Without a child launch handshake the daemon may have died between
+		// exec and identity persistence. Never unlink a possibly live socket.
+		actor.unknownSpawn = true
+		actor.lifecycle = api.HostStateFailed
+		actor.failure = "interrupted VM spawn requires process reconciliation"
+
+		return nil
+	}
+
 	if len(actor.vm.Processes) == 0 {
 		if actor.vm.DesiredRunning {
 			return actor.startLocked(ctx)
@@ -1023,6 +1108,10 @@ func (actor *host) adopt(ctx context.Context) error {
 		return actor.terminateProcessesLocked(ctx)
 	}
 
+	return actor.adoptNetworkLocked(ctx)
+}
+
+func (actor *host) adoptNetworkLocked(ctx context.Context) error {
 	lease, err := fdkeeper.Acquire(ctx, actor.keeperSocket())
 	if err != nil {
 		actor.lifecycle = api.HostStateFailed
@@ -1051,8 +1140,13 @@ func (actor *host) adopt(ctx context.Context) error {
 	}
 
 	actor.lifecycle = api.HostStateRunning
+	actor.daemon.dns.setRunning(actor, true)
 	actor.failure = ""
 	actor.logger.InfoContext(ctx, "adopted running host VM")
+
+	if actor.vm.Intent == state.IntentWake {
+		actor.admission.recoverWake()
+	}
 
 	go actor.captureGuestBootID(actor.vm.Generation)
 
@@ -1060,7 +1154,7 @@ func (actor *host) adopt(ctx context.Context) error {
 }
 
 func (actor *host) captureGuestBootID(generation uint64) {
-	ctx, cancel := context.WithTimeout(actor.ctx, 8*time.Minute)
+	ctx, cancel := context.WithTimeout(actor.ctx, 120*time.Second)
 	defer cancel()
 
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -1069,19 +1163,8 @@ func (actor *host) captureGuestBootID(generation uint64) {
 	client := guestclient.New(actor.agentSocket())
 	for {
 		info, err := client.Info(ctx)
-		if err == nil && info.BootID != "" {
-			if _, publishErr := actor.publishTrust(ctx, client); publishErr != nil {
-				actor.logger.WarnContext(ctx, "guest trust publication failed", logging.Err(publishErr))
-			} else {
-				actor.mu.Lock()
-				if actor.vm.Generation == generation && actor.vm.DesiredRunning {
-					actor.vm.GuestBootID = info.BootID
-					if writeErr := actor.daemon.vms.Write(ctx, actor.name, actor.vm); writeErr != nil {
-						actor.logger.WarnContext(ctx, "guest boot ID persistence failed", logging.Err(writeErr))
-					}
-				}
-				actor.mu.Unlock()
-
+		if err == nil && info.BootID != "" && info.DockerReady {
+			if err := actor.establishReadiness(ctx, generation, client, info.BootID); err == nil {
 				return
 			}
 		}
@@ -1095,6 +1178,8 @@ func (actor *host) captureGuestBootID(generation uint64) {
 }
 
 func (actor *host) stop(ctx context.Context) error {
+	actor.adminEpoch.Add(1)
+	actor.ready.Store(false)
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
@@ -1102,13 +1187,22 @@ func (actor *host) stop(ctx context.Context) error {
 		return nil
 	}
 
+	if actor.unknownSpawn {
+		return errors.New("interrupted VM spawn requires process reconciliation")
+	}
+
 	actor.lifecycle = api.HostStateStopping
+	actor.control = bootControl{}
 
 	actor.vm.DesiredRunning = false
+	actor.vm.Intent = ""
+	actor.runtimeOffLocked()
+
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
 		return fmt.Errorf("persist desired stopped state: %w", err)
 	}
 
+	actor.admission.retire()
 	networkErr := actor.closeNetworkLocked()
 	processErr := actor.terminateProcessesLocked(ctx)
 
@@ -1116,6 +1210,7 @@ func (actor *host) stop(ctx context.Context) error {
 	actor.failure = ""
 	actor.vm.Processes = []state.ProcessIdentity{}
 	actor.vm.GuestBootID = ""
+	actor.vm.ControlToken = [32]byte{}
 
 	writeErr := actor.daemon.vms.Write(ctx, actor.name, actor.vm)
 
@@ -1229,6 +1324,8 @@ func waitProcessExit(ctx context.Context, identity state.ProcessIdentity, limit 
 }
 
 func (actor *host) closeNetworkLocked() error {
+	actor.clearPowerLocked()
+
 	if actor.network == nil {
 		return nil
 	}
@@ -1256,7 +1353,28 @@ func (actor *host) monitor() {
 
 func (actor *host) checkProcesses() {
 	actor.mu.Lock()
-	if actor.closed || !actor.vm.DesiredRunning {
+	if !actor.closed && actor.vm.Intent == state.IntentIdleStop {
+		if actor.idleCommitting {
+			actor.mu.Unlock()
+			return
+		}
+
+		complete := actor.completeIdleExitLocked(actor.ctx)
+		if !complete && !actor.idleCommitting && !time.Now().Before(actor.reconcileAfter) {
+			binding := bootControl{BootID: actor.vm.GuestBootID, Token: actor.vm.ControlToken}
+			id := actor.vm.TransitionID
+			actor.reconcileAfter = time.Now().Add(3 * time.Second)
+			actor.mu.Unlock()
+			actor.reconcileLiveIdleStop(actor.ctx, binding, id)
+
+			return
+		}
+		actor.mu.Unlock()
+
+		return
+	}
+
+	if actor.closed || actor.unknownSpawn || actor.lifecycle == api.HostStateStopping || !actor.vm.DesiredRunning {
 		actor.mu.Unlock()
 		return
 	}
@@ -1297,6 +1415,9 @@ func (actor *host) checkProcesses() {
 	}
 
 	actor.lifecycle = api.HostStateStarting
+	actor.admission.retire()
+	actor.ready.Store(false)
+	actor.runtimeOffLocked()
 	_ = actor.closeNetworkLocked()
 	_ = actor.terminateProcessesLocked(actor.ctx)
 	actor.vm.Generation++
@@ -1313,35 +1434,42 @@ func (actor *host) checkProcesses() {
 }
 
 func (actor *host) dialDocker(ctx context.Context) (net.Conn, error) {
+	authority := actor.adminEpoch.Load()
 	if err := actor.start(ctx); err != nil {
 		return nil, err
 	}
 
-	socketPath := actor.guestDockerSocket()
-	client := guestclient.New(actor.agentSocket())
+	actor.mu.Lock()
+	stamp := actor.readiness
+	valid := actor.adminEpoch.Load() == authority && actor.readyForReleaseLocked(stamp)
+	actor.mu.Unlock()
 
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		info, err := client.Info(ctx)
-		if err == nil && info.DockerReady {
-			conn, dialErr := (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-			if dialErr == nil {
-				return conn, nil
-			}
-		}
-
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for guest Docker readiness: %w", ctx.Err())
-		case <-ticker.C:
-		}
+	if !valid {
+		return nil, errWakeFailed
 	}
+
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", actor.guestDockerSocket())
+	if err != nil {
+		return nil, fmt.Errorf("dial ready guest Docker endpoint: %w", err)
+	}
+
+	// A stop or continuity event may have invalidated the shared wake result during the dial.
+	actor.mu.Lock()
+	valid = actor.adminEpoch.Load() == authority && actor.readyForReleaseLocked(stamp)
+	actor.mu.Unlock()
+
+	if !valid || ctx.Err() != nil {
+		_ = conn.Close()
+		return nil, errWakeFailed
+	}
+
+	return conn, nil
 }
 
 func (actor *host) close() error {
 	actor.mu.Lock()
+	actor.clearPowerLocked()
+
 	if actor.closed {
 		actor.mu.Unlock()
 		return nil
@@ -1382,6 +1510,8 @@ func (actor *host) close() error {
 
 func (actor *host) detach() {
 	actor.mu.Lock()
+	actor.clearPowerLocked()
+
 	if actor.closed {
 		actor.mu.Unlock()
 		return

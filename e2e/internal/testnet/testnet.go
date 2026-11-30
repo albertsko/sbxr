@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -60,6 +61,7 @@ type Network struct {
 	CAPEM     []byte
 
 	services []service
+	dnsHold  atomic.Pointer[dnsReplyHold]
 
 	httpsMu       sync.Mutex
 	httpsHeader   string
@@ -125,6 +127,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		Addresses:     Addresses{},
 		CAPEM:         caPEM,
 		services:      nil,
+		dnsHold:       atomic.Pointer[dnsReplyHold]{},
 		httpsMu:       sync.Mutex{},
 		httpsHeader:   "",
 		httpsValue:    "",
@@ -186,7 +189,7 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		return nil, err
 	}
 
-	network.Addresses.DNS, err = network.startDNS(ctx, hostIP, handler)
+	network.Addresses.DNS, err = network.startDNS(ctx, hostIP, network.delayDNSReply(handler))
 	if err != nil {
 		return nil, err
 	}
@@ -484,6 +487,11 @@ func (network *Network) startDoT(
 	network.services = append(network.services, &dnsService{server: server, done: done})
 
 	return listener.Addr().String(), nil
+}
+
+// AddResolver starts another authoritative TCP/UDP server for the suite zone.
+func (network *Network) AddResolver(ctx context.Context, address string) (string, error) {
+	return network.startDNS(ctx, network.HostIP, dns.HandlerFunc(answer(address)))
 }
 
 func (network *Network) startDNS(ctx context.Context, hostIP string, handler dns.Handler) (string, error) {

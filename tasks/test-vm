@@ -16,6 +16,16 @@ esac
 os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 target="$os-$arch"
 
+vm_packages=(
+	./internal/host/vmtest
+	./internal/host/vmm
+	./internal/local/dockerapi
+	./internal/host/guestproxytest
+	./internal/local/daemon
+)
+timeout 5m go vet -tags=vm "${vm_packages[@]}"
+timeout 5m golangci-lint run --allow-serial-runners --build-tags=vm "${vm_packages[@]/%//...}"
+
 work="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-test-vm.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 artifact_dir="${SBXR_VM_ARTIFACT_DIR:-$PWD/artifacts/vm}"
@@ -131,23 +141,21 @@ EOF
 	codesign --force --sign - --entitlements "$work/hypervisor.plist" "$work/sbxr"
 fi
 
-vm_packages=(
-	./internal/host/vmtest
-	./internal/local/dockerapi
-	./internal/host/guestproxytest
-	./internal/local/daemon
+vm_tests=(
+	TestDockerOnBoot TestGuestPoweroffExitsVM TestNetworkRecovery TestPublishedPortReachesGuest
+	TestDockerEndpointRealVM TestImageSourceRealVM TestVMDockerPublishedPortLifecycle TestInstalledUnitRecovery
+	TestRealVMBootAndPersistentData TestVMInfo
+	TestBuildHistoryAfterClientExit TestIdleAfterHealthyBuildInventories TestInternalFrontendExecutorAfterClientExit
+	TestPrivateBuildAfterShellExit TestGuestClockCorrection TestHostControlBinding
+	TestEngineEventLifetimes TestInventoryAfterEventSubscription TestPinnedReplayCatchesTransientGapWork
+	TestPrivateEnginePermissions TestProxyActivityIPC TestConditionalShutdownFailsClosed
+	TestConditionalShutdownFromCompleteIdle TestPrivateEnginePeerInventory TestSettledGuestAccounting
+	TestGuestRestartBackoff TestGuestShellScopeAfterDisconnect TestGuestUnitActivity TestGuestUnitBaseline TestGuestServiceInventory
 )
-vm_lint_packages=(
-	./internal/host/vmtest/...
-	./internal/local/dockerapi/...
-	./internal/host/guestproxytest/...
-	./internal/local/daemon/...
-)
-vm_tests='^(TestDockerOnBoot|TestGuestPoweroffExitsVM|TestNetworkRecovery|TestPublishedPortReachesGuest|TestDockerEndpointRealVM|TestImageSourceRealVM|TestVMDockerPublishedPortLifecycle|TestInstalledUnitRecovery)$'
-vm_tests="${SBXR_VM_TEST_RUN:-$vm_tests}"
-
-timeout 5m go vet -tags=vm "${vm_packages[@]}"
-timeout 5m golangci-lint run --build-tags=vm "${vm_lint_packages[@]}"
+vm_pattern="$(
+	IFS='|'
+	echo "^(${vm_tests[*]})$"
+)"
 
 SBXR_VM_BINARY="$work/sbxr" \
 	SBXR_IMAGE_DIR="$image_dir" \
@@ -156,5 +164,5 @@ SBXR_VM_BINARY="$work/sbxr" \
 	SBXR_VM_ARTIFACT_DIR="$artifact_dir" \
 	CGO_ENABLED=0 \
 	timeout "$test_shell_timeout" go test -timeout "$test_timeout" -tags=vm \
-	-p=1 -run "$vm_tests" -v "${vm_packages[@]}" \
+	-p=1 -count=1 -run "${SBXR_VM_TEST_RUN:-$vm_pattern}" -v "${vm_packages[@]}" \
 	2>&1 | tee "$artifact_dir/test.log"

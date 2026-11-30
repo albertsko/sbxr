@@ -29,6 +29,9 @@ func TestVMsWriteLoadAndRemove(t *testing.T) {
 		DesiredRunning:        true,
 		GuestBootID:           "guest-boot",
 		Processes:             []ProcessIdentity{identity},
+		Intent:                IntentWake,
+		TransitionID:          5,
+		ControlToken:          [32]byte{1, 2, 3},
 	}
 
 	if err := repository.Write(t.Context(), "dev-1", want); err != nil {
@@ -52,6 +55,25 @@ func TestVMsWriteLoadAndRemove(t *testing.T) {
 
 	if string(gotJSON) != string(wantJSON) {
 		t.Fatalf("Load() = %s, want %s", gotJSON, wantJSON)
+	}
+
+	want.DesiredRunning = false
+	want.Intent = IntentIdleStop
+	want.TransitionID++
+
+	if err := repository.Write(t.Context(), "dev-1", want); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err = repository.Load(t.Context(), "dev-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Intent != IntentIdleStop || got.TransitionID != want.TransitionID || got.DesiredRunning ||
+		got.GuestBootID != want.GuestBootID || got.ControlToken != want.ControlToken ||
+		len(got.Processes) != 1 || got.Processes[0] != identity {
+		t.Fatal("idle stop intent lost its target or outgoing boot identity")
 	}
 
 	paths, err := repository.Paths("dev-1")
@@ -128,6 +150,13 @@ func TestLoadRejectsCorruptState(t *testing.T) {
 		"{",
 		`{"generation":1,"desired_running":true,"processes":[],"unknown":1}`,
 		`{"generation":0,"desired_running":true,"processes":[]}`,
+		`{"generation":1,"intent":"idle_stop","transition_id":1}`,
+		`{"generation":1,"intent":"idle_stop","guest_boot_id":"boot"}`,
+		`{"generation":1,"intent":"idle_stop","transition_id":1,"guest_boot_id":"boot"}`,
+		`{"generation":1,"intent":"idle_stop","transition_id":1,"guest_boot_id":"boot","desired_running":true}`,
+		`{"generation":1,"intent":"wake","transition_id":1,"desired_running":false}`,
+		`{"generation":1,"intent":"other","transition_id":1}`,
+		`{"generation":1,"control_token":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`,
 		`{"generation":1,"desired_running":true,"processes":[{"kind":"vm","pid":1,"start_time":1,"executable":"relative","generation":1,"boot_session":"boot"}]}`,
 	}
 

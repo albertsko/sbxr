@@ -11,6 +11,8 @@ const (
 	ErrorCodePolicyDenied      ErrorCode = "policy_denied"
 	ErrorCodeConfigInvalid     ErrorCode = "config_invalid"
 	ErrorCodeAssertionFailure  ErrorCode = "assertion_failure"
+	ErrorCodeWakeFailed        ErrorCode = "wake_failed"
+	ErrorCodeWakeTimeout       ErrorCode = "wake_timeout"
 )
 
 // String returns the wire value of c.

@@ -11,14 +11,22 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const unixNetwork = "unix"
+
 func tunnelClientFullyClosed(conn net.Conn) (bool, error) {
 	address := conn.LocalAddr()
-	if address == nil || address.Network() != "unix" {
+	if address == nil || address.Network() != unixNetwork {
 		// The production non-Unix listener is vsock. The physical-host endpoint
 		// suppresses client SHUT_WR, so EOF on the guest side is a full close.
 		return true, nil
 	}
 
+	return peerReaderClosed(conn)
+}
+
+// AF_VSOCK checks peer receive shutdown before enqueueing bytes, including for an empty send.
+// POLLRDHUP or EOF only identifies a closed writer; even a full remote shutdown need not report POLLHUP.
+func peerReaderClosed(conn net.Conn) (bool, error) {
 	syscallConn, ok := conn.(syscall.Conn)
 	if !ok {
 		return false, nil
@@ -37,12 +45,12 @@ func tunnelClientFullyClosed(conn net.Conn) (bool, error) {
 			return
 		}
 
-		_, sendErr = unix.SendmsgN(int(fd), nil, nil, nil, unix.MSG_NOSIGNAL)
+		_, sendErr = unix.SendmsgN(int(fd), nil, nil, nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
 	}); err != nil {
 		return false, fmt.Errorf("inspect upgraded Docker client: %w", err)
 	}
 
-	if errors.Is(sendErr, syscall.EPIPE) || errors.Is(sendErr, syscall.ECONNRESET) {
+	if errors.Is(sendErr, syscall.EPIPE) || errors.Is(sendErr, syscall.ECONNRESET) || errors.Is(sendErr, syscall.ENOTCONN) {
 		return true, nil
 	}
 

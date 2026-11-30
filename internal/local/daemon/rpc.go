@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 
+	"github.com/albertsko/sbxr/internal/host/audit"
+
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/local/config"
 	"github.com/albertsko/sbxr/internal/local/jsonrpc"
@@ -186,7 +188,7 @@ func (daemon *Daemon) dispatch(ctx context.Context, request jsonrpc.Request) (an
 			return nil, fmt.Errorf("%w: host VM %q", errNotFound, params.Name)
 		}
 
-		if err := actor.start(ctx); err != nil {
+		if err := actor.wake(ctx, audit.Manual); err != nil {
 			return nil, err
 		}
 
@@ -378,6 +380,10 @@ func rpcError(err error) *jsonrpc.Error {
 	number := jsonrpc.ErrorInternal
 
 	switch {
+	case errors.Is(err, errWakeFailed):
+		code = api.ErrorCodeWakeFailed
+	case errors.Is(err, errWakeTimeout):
+		code = api.ErrorCodeWakeTimeout
 	case errors.Is(err, errNotFound), errors.Is(err, state.ErrNotFound), errors.Is(err, os.ErrNotExist):
 		code = api.ErrorCodeNotFound
 	case errors.Is(err, errConflict), errors.Is(err, config.ErrConcurrentChange), errors.Is(err, os.ErrExist):
@@ -412,6 +418,12 @@ func (daemon *Daemon) serveShell(
 	if !ok {
 		return writeShellError(writer, request.ID, fmt.Errorf("%w: host VM %q", errNotFound, params.Name))
 	}
+
+	release := actor.admission.acquire("host_shell")
+	if release == nil {
+		return writeShellError(writer, request.ID, errors.New("host VM admission is closed"))
+	}
+	defer release()
 
 	if err := actor.start(ctx); err != nil {
 		return writeShellError(writer, request.ID, err)

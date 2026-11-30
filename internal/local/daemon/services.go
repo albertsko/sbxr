@@ -19,17 +19,19 @@ import (
 
 // DockerEndpointOptions configures the daemon-owned physical Docker endpoint.
 type DockerEndpointOptions struct {
-	Name       string
-	SocketPath string
-	Dial       func(ctx context.Context) (net.Conn, error)
-	Logger     *slog.Logger
+	AcquireActivity func(string) func()
+	Name            string
+	SocketPath      string
+	Dial            func(ctx context.Context) (net.Conn, error)
+	Logger          *slog.Logger
 }
 
 // PublisherOptions configures one host VM's physical port publisher.
 type PublisherOptions struct {
-	Name   string
-	Stack  *networkstack.Stack
-	Logger *slog.Logger
+	AcquireActivity func(string) func()
+	Name            string
+	Stack           *networkstack.Stack
+	Logger          *slog.Logger
 }
 
 // HostServerOptions configures the guest-to-host control socket.

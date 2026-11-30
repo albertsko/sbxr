@@ -96,7 +96,7 @@ func (actor *host) publishTrust(
 	if status.Phase == caPhasePendingPublication {
 		if err := actor.certificateAuthority.MarkPublished(ctx, snapshot.Generation); err != nil {
 			after := actor.certificateAuthority.Status()
-			if after.Phase != "cleanup" {
+			if after.Phase != caPhaseCleanup {
 				return nil, fmt.Errorf("mark CA generation published: %w", err)
 			}
 		}

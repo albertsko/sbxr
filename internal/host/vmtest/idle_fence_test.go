@@ -80,7 +80,9 @@ func TestConditionalShutdownFromCompleteIdle(t *testing.T) { //nolint:parallelte
 	}}
 	defer client.CloseIdleConnections()
 
-	publicArrival := func() { restartRequest(t, client, http.MethodGet, "/version", http.StatusOK, nil) }
+	// A bounded event stream is a real request even if it closes between snapshots.
+	// A metadata probe such as GET /version must not invalidate the fence.
+	publicArrival := func() { restartRequest(t, client, http.MethodGet, "/v1.52/events?since=1&until=2", http.StatusOK, nil) }
 	prepare := func() (guestapi.IdleStopResponse, time.Time) {
 		t.Helper()
 

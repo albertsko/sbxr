@@ -18,6 +18,8 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
+const reasonEventFeedUnavailable = "event_feed_unavailable"
+
 type activityObserver struct {
 	gate       proxyGate
 	bootDir    string
@@ -29,6 +31,8 @@ type activityObserver struct {
 	feed       bool
 	attach     uint32
 	sessions   uint32
+	requests   uint64
+	unknown    uint64
 }
 
 func newObserver() *activityObserver {
@@ -37,7 +41,7 @@ func newObserver() *activityObserver {
 
 	return &activityObserver{
 		gate: proxyGate{}, bootDir: "", provenance: "public_history_unavailable", mu: sync.Mutex{}, epoch: binary.BigEndian.Uint64(id[:]) | 1, sequence: 1,
-		clients: make(map[net.Conn]struct{}), feed: false, attach: 0, sessions: 0,
+		clients: make(map[net.Conn]struct{}), feed: false, attach: 0, sessions: 0, requests: 0, unknown: 0,
 	}
 }
 
@@ -64,72 +68,30 @@ func (o *activityObserver) beginAdmission(dir string) error {
 	return nil
 }
 
-func (o *activityObserver) admitRequest(r *http.Request) {
-	if publicReadOnly(r) || engineObservedRequest(r) {
-		return
-	}
-
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	if o.provenance == "" {
-		o.provenance = "public_admission_unclassified"
-		o.sequence++
-	}
-}
-
-// The engine inventory follows these operations even when the submitting client disconnects.
-func engineObservedRequest(r *http.Request) bool {
-	if r.URL.RawPath != "" || r.URL.Opaque != "" {
-		return false
-	}
-
-	_, route, ok := splitAPIVersion(r.URL.Path)
-	if !ok {
-		return false
-	}
-
-	switch route {
-	case "/build", "/session", "/grpc":
-		return r.Method == http.MethodPost
-	case "/events", "/system/df", "/images/json", "/networks", "/volumes", "/containers/json":
-		return r.Method == http.MethodGet
-	}
-
-	return strings.HasPrefix(route, "/containers/") || strings.HasPrefix(route, "/exec/") ||
-		(r.Method == http.MethodGet && strings.HasPrefix(route, "/images/"))
-}
-
-// Only exact metadata reads cannot transfer work to the engine that outlives their client.
-func publicReadOnly(r *http.Request) bool {
-	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || r.URL.RawPath != "" || r.URL.Opaque != "" ||
-		r.URL.RawQuery != "" || r.Header.Get("Upgrade") != "" {
-		return false
-	}
-
-	path := r.URL.Path
-	if path != "/version" {
-		_, route, ok := splitAPIVersion(path)
-		if !ok {
-			return false
-		}
-
-		path = route
-	}
-
-	switch path {
-	case "/version", "/_ping", engineInfoPath, containerListPath:
-		return true
-	default:
-		return false
-	}
-}
-
 func (o *activityObserver) event() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
+	o.feed = true
 	o.sequence++
+}
+
+func (o *activityObserver) replayMutations(changes uint64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	o.sequence += changes
+}
+
+func (o *activityObserver) replayDisconnected() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if o.feed {
+		o.feed = false
+		o.epoch += 2
+		o.sequence++
+	}
 }
 
 func (o *activityObserver) feedState(up bool) {
@@ -153,18 +115,21 @@ func (o *activityObserver) connection(conn net.Conn, state http.ConnState) {
 			_ = conn.Close()
 			return
 		}
-		// A public arrival invalidates preparation before admitting the client.
-		o.gate = proxyGate{}
+
 		o.clients[conn] = struct{}{}
-		o.sequence++
 	case http.StateClosed:
-		if _, found := o.clients[conn]; found {
-			delete(o.clients, conn)
-			o.sequence++
-		}
+		delete(o.clients, conn)
 	case http.StateActive, http.StateIdle, http.StateHijacked:
 		// Hijacked connections remain counted until their tunnel closes.
 	}
+}
+
+// acceptedConnections is a diagnostics gauge, not an input to the idle fence.
+func (o *activityObserver) acceptedConnections() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	return len(o.clients)
 }
 
 func (o *activityObserver) snapshot() guestapi.GuestActivity {
@@ -178,11 +143,15 @@ func (o *activityObserver) snapshot() guestapi.GuestActivity {
 	result.Sequence = o.sequence
 
 	result.Reason = o.provenance
-	if !o.feed {
-		result.Reason = "event_feed_unavailable"
+	if result.Reason == "" && o.unknown != 0 {
+		result.Reason = "public_admission_unclassified"
 	}
 
-	result.Counts.Connections = uint32(min(uint64(len(o.clients)), math.MaxUint32))
+	if !o.feed {
+		result.Reason = reasonEventFeedUnavailable
+	}
+
+	result.Counts.Connections = uint32(min(o.requests, math.MaxUint32))
 	result.Counts.Attach = o.attach
 	result.Counts.BuildKitSessions = o.sessions
 
@@ -276,7 +245,12 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	budget := observationBudget(request.Method)
+	if err := conn.SetDeadline(time.Now().Add(budget)); err != nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
 	if request.Method == guestapi.MethodAbortIdleStop {
@@ -286,8 +260,27 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	observation := proxy.activity.snapshot()
-	if observation.Reason != "event_feed_unavailable" {
+	if request.Method == guestapi.ProxyReserveIdle {
+		accepted := proxy.activity.reserve(request.Fence)
+		_ = guestapi.WriteFrame(conn, guestapi.ProxyGateResponse{Accepted: accepted})
+
+		return
+	}
+
+	if request.Method == guestapi.MethodPrepareIdleStop || request.Method == guestapi.MethodCommitIdleStop {
+		// The reserved observation already reconciled engine inventory. Drain
+		// its replay cursor once more before the final atomic sequence check.
+		err := proxy.replay.check(ctx, proxy.activity)
+		a := proxy.activity.snapshot()
+		a.Complete = err == nil && a.Reason == ""
+		accepted := proxy.activity.transition(request, a)
+		_ = guestapi.WriteFrame(conn, guestapi.ProxyGateResponse{Accepted: accepted})
+
+		return
+	}
+
+	observation := proxy.replay.beginObservation(ctx, proxy.activity)
+	if observation.Reason != reasonEventFeedUnavailable {
 		containers, execs, err := proxy.executionInventory(ctx)
 		if err == nil {
 			observation.Counts.Containers = containers
@@ -295,23 +288,33 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 		} else {
 			observation.Reason = "engine_inventory_unavailable"
 		}
+	}
 
-		if active, err := proxy.activeSolves(ctx); err == nil {
-			observation.Counts.Builds = active
-		} else {
-			observation.Reason = "build_history_unavailable"
+	active, historyErr := proxy.activeSolves(ctx)
+	recordBuildHistory(&observation, active, historyErr)
+	observation = proxy.replay.finishObservation(ctx, proxy.activity, observation)
+
+	if request.Method != "" {
+		if (request.Method != guestapi.ProxyInspectPrepare && request.Method != guestapi.ProxyInspectCommit) || !proxy.activity.recordProof(request, observation) {
+			if observation.Reason == "" && observation.Counts == (guestapi.GuestCounts{}) {
+				observation.Complete = false
+				observation.Reason = "reservation_changed"
+			}
 		}
 	}
 
-	observation = proxy.activity.finishInventory(observation)
+	_ = guestapi.WriteFrame(conn, observation)
+}
 
-	if request.Method == "" {
-		_ = guestapi.WriteFrame(conn, observation)
-		return
+func observationBudget(method string) time.Duration {
+	switch method {
+	case guestapi.ProxyInspectPrepare, guestapi.MethodPrepareIdleStop:
+		return guestapi.IdlePrepareTimeout
+	case guestapi.ProxyInspectCommit, guestapi.MethodCommitIdleStop:
+		return guestapi.IdleFenceLifetime
+	default:
+		return time.Second
 	}
-
-	accepted := proxy.activity.transition(request, observation)
-	_ = guestapi.WriteFrame(conn, guestapi.ProxyGateResponse{Accepted: accepted})
 }
 
 func (o *activityObserver) finishInventory(observation guestapi.GuestActivity) guestapi.GuestActivity {

@@ -34,6 +34,24 @@ func Resolve() (Dirs, error) {
 	return resolve(home, runtime.GOOS, os.LookupEnv)
 }
 
+// StateDir resolves the state directory alone, ignoring a relative XDG value for crash reporting.
+func StateDir() (string, error) {
+	if base := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(base) {
+		return filepath.Join(base, "sbxr"), nil
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home directory: %w", err)
+	}
+
+	return filepath.Join(defaultStateHome(home), "sbxr"), nil
+}
+
+func defaultStateHome(home string) string {
+	return filepath.Join(home, ".local", "state")
+}
+
 // ExpandHome expands a leading "~" path component and leaves all other text unchanged.
 func ExpandHome(path, home string) (string, error) {
 	switch {
@@ -94,7 +112,7 @@ func resolve(home, goos string, lookup func(string) (string, bool)) (Dirs, error
 		return Dirs{}, err
 	}
 
-	state, err := xdgDir("XDG_STATE_HOME", filepath.Join(home, ".local", "state"), lookup)
+	state, err := xdgDir("XDG_STATE_HOME", defaultStateHome(home), lookup)
 	if err != nil {
 		return Dirs{}, err
 	}

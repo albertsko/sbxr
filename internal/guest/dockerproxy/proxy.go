@@ -51,6 +51,7 @@ type Options struct {
 // Proxy forwards Docker Engine API requests and mediates published ports.
 type Proxy struct {
 	activity      *activityObserver
+	replay        *replayGuard
 	dockerSocket  string
 	hostClient    *hostclient.Client
 	logger        *slog.Logger
@@ -100,6 +101,7 @@ func newProxy(options Options, manager *trust.Manager) (*Proxy, error) {
 
 	proxy := &Proxy{
 		activity:      newObserver(),
+		replay:        nil,
 		dockerSocket:  options.DockerSocket,
 		hostClient:    options.HostClient,
 		logger:        options.Logger,
@@ -112,6 +114,10 @@ func newProxy(options Options, manager *trust.Manager) (*Proxy, error) {
 		tunnels:       make(map[*proxyTunnel]struct{}),
 		tunnelsWG:     sync.WaitGroup{},
 	}
+	if manager != nil {
+		proxy.replay = newReplayGuard()
+	}
+
 	proxy.transport = proxy.newTransport()
 	proxy.reverse = new(httputil.ReverseProxy)
 	proxy.reverse.Rewrite = func(request *httputil.ProxyRequest) {
@@ -152,6 +158,7 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 	for _, listener := range listeners {
 		server := new(http.Server)
 		server.Handler = proxy
+		server.ConnContext = withClientConnection
 		server.ConnState = proxy.activity.connection
 		server.ReadHeaderTimeout = readHeaderTimeout
 		server.IdleTimeout = idleTimeout
@@ -177,7 +184,7 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 			)
 		}
 
-		proxy.watchEvents(serveCtx)
+		proxy.watchEventEpochs(serveCtx, proxy.replay)
 	})
 
 	var firstError error
@@ -223,32 +230,58 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 
 // ServeHTTP forwards one Docker Engine API request.
 func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	proxy.activity.admitRequest(request)
+	class := classifyRequest(request)
+
+	release, admitted := proxy.activity.beginRequest(class)
+	if !admitted {
+		writeDockerError(writer, http.StatusServiceUnavailable, "public admission was committed closed")
+		return
+	}
+	defer release()
+
+	if class == requestMetadata {
+		// Exact metadata routes are ordinary HTTP even if a resource name ends in "/events".
+		proxy.forwardHTTP(writer, request)
+		return
+	}
 
 	if end := proxy.activity.trackStream(request); end != nil {
 		defer end()
 	}
 
-	request, finish := detachRequestCancellation(request)
-	defer finish()
-
 	if isUpgradeRequest(request) || isStreamRequest(request) {
+		request, finish := detachRequestCancellation(request)
+		defer finish()
+
 		proxy.serveTunnel(writer, request)
 
 		return
 	}
 
 	if version, ok := createRoute(request); ok {
+		request, finish := detachRequestCancellation(request)
+		defer finish()
+
 		proxy.serveCreate(writer, request, version)
 
 		return
 	}
 
 	if version, container, ok := deleteRoute(request); ok {
+		request, finish := detachRequestCancellation(request)
+		defer finish()
+
 		proxy.serveDelete(writer, request, version, container)
 
 		return
 	}
+
+	proxy.forwardHTTP(writer, request)
+}
+
+func (proxy *Proxy) forwardHTTP(writer http.ResponseWriter, request *http.Request) {
+	request, finish := forwardRequest(request)
+	defer finish()
 
 	proxy.reverse.ServeHTTP(writer, request)
 }
@@ -279,6 +312,17 @@ func (proxy *Proxy) serveCreate(
 		return
 	}
 
+	unlock, err := proxy.lockTrustLifecycle(request.Context())
+	if err != nil {
+		writeDockerError(writer, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	defer unlock()
+
+	proxy.createContainer(writer, request, version, body, unlock)
+}
+
+func (proxy *Proxy) createContainer(writer http.ResponseWriter, request *http.Request, version string, body []byte, unlock func()) {
 	body, trustToken, err := proxy.prepareTrust(request.Context(), body)
 	if err != nil {
 		writeTrustPrepareError(writer, err)
@@ -287,11 +331,15 @@ func (proxy *Proxy) serveCreate(
 	}
 
 	trustAbort := trustToken != ""
-	defer func() {
+
+	abortTrust := func() {
 		if trustAbort {
 			proxy.abortTrust(request.Context(), trustToken)
+
+			trustAbort = false
 		}
-	}()
+	}
+	defer abortTrust()
 
 	create, err := decodeCreateRequest(body)
 	if err != nil {
@@ -356,6 +404,8 @@ func (proxy *Proxy) serveCreate(
 			admissionOpen = false
 		}
 
+		abortTrust()
+		unlock()
 		proxy.copyResponse(writer, request, response)
 
 		return
@@ -365,6 +415,7 @@ func (proxy *Proxy) serveCreate(
 	trustAbort = false
 
 	if !admissionOpen && trustToken == "" && len(create.warnings) == 0 {
+		unlock()
 		proxy.copyResponse(writer, request, response)
 
 		return
@@ -408,6 +459,7 @@ func (proxy *Proxy) serveCreate(
 		return
 	}
 
+	unlock()
 	writeBufferedResponse(writer, response, responseBody)
 }
 
@@ -417,6 +469,13 @@ func (proxy *Proxy) serveDelete(
 	version string,
 	container string,
 ) {
+	unlock, err := proxy.lockTrustLifecycle(request.Context())
+	if err != nil {
+		writeDockerError(writer, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	defer unlock()
+
 	containerID, err := proxy.inspectContainerID(request.Context(), version, container)
 	if err != nil {
 		writeDockerCallError(writer, err)
@@ -432,6 +491,7 @@ func (proxy *Proxy) serveDelete(
 	}
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		unlock()
 		proxy.copyResponse(writer, request, response)
 
 		return
@@ -465,7 +525,22 @@ func (proxy *Proxy) serveDelete(
 		}
 	}
 
+	unlock()
 	proxy.copyResponse(writer, request, response)
+}
+
+// Unlock before streaming a response to the public client; the deferred call covers early failures.
+func (proxy *Proxy) lockTrustLifecycle(ctx context.Context) (func(), error) {
+	if proxy.trust == nil {
+		return func() {}, nil
+	}
+
+	unlock, err := proxy.trust.LockContainerLifecycle(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("serialize container trust: %w", err)
+	}
+
+	return sync.OnceFunc(unlock), nil
 }
 
 func (proxy *Proxy) newTransport() *http.Transport {
