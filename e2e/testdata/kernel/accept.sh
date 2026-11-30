@@ -19,6 +19,17 @@ if [[ -r /proc/config.gz ]]; then
 	config=running.config
 fi
 bash check.sh "$config"
+grep -Fx 'CONFIG_RANDOMIZE_BASE=y' "$config"
+# Report boot diagnostics without publishing kernel addresses or changing pointer restrictions.
+dmesg >boot-messages
+kaslr=unconfirmed
+if grep -Eiq 'KASLR (is )?disabled|Kernel Offset: disabled' boot-messages; then
+	kaslr=disabled
+elif grep -Eiq 'KASLR (is )?enabled' boot-messages; then
+	kaslr=enabled
+fi
+rm boot-messages
+printf 'KERNEL_KASLR_STATUS=%s\n' "$kaslr"
 for controller in cpu cpuset io memory pids; do
 	grep -w "$controller" /sys/fs/cgroup/cgroup.controllers
 done
