@@ -42,7 +42,8 @@ deb $snapshot jammy main universe
 deb $snapshot jammy-updates main universe
 deb $snapshot jammy-security main universe
 EOF
-apt=(apt-get -o Dir::Etc::sourceparts=- -o Acquire::Retries=8)
+# The relay may finish several bounded upstream attempts before it can send a response.
+apt=(apt-get -o Dir::Etc::sourceparts=- -o Acquire::Retries=8 -o Acquire::http::Timeout=600)
 "${apt[@]}" update -qq --error-on=any
 "${apt[@]}" install -qq -y --no-install-recommends \
 	binutils ca-certificates curl gcc git libc6-dev libclang-dev make >/dev/null
