@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"runtime"
 
@@ -33,6 +34,8 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 		var response guestapi.Response
 
 		switch string(request.Method) {
+		case guestapi.MethodDropCleanCache:
+			response = s.dropCleanCache(ctx, conn, request)
 		case guestapi.MethodBindControl:
 			response = s.bindControl(conn, request)
 		case guestapi.MethodClockSample:
@@ -54,6 +57,26 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 			return s.shutdown(ctx)
 		}
 	}
+}
+
+func (s *Server) dropCleanCache(ctx context.Context, conn net.Conn, req guestapi.Request) guestapi.Response {
+	var params guestapi.BindControlRequest
+	if req.ID == 0 || decodeParams(req.Params, &params) != nil || !s.authorizedControl(conn, params.BootID, params.Token) {
+		return errorResponse(req.ID, "forbidden", "guest control authorization failed")
+	}
+
+	if s.cacheDropActive.CompareAndSwap(false, true) {
+		go func() {
+			defer s.cacheDropActive.Store(false)
+
+			// Never sync or evict dirty pages. No activity or fence lock is held during reclaim.
+			if err := os.WriteFile("/proc/sys/vm/drop_caches", []byte("1"), 0o600); err != nil {
+				s.logger.DebugContext(ctx, "drop clean page cache", logKeyError, err)
+			}
+		}()
+	}
+
+	return resultResponse(req.ID, struct{}{})
 }
 
 func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestapi.Response {
