@@ -51,6 +51,14 @@ type ProcessIdentity struct {
 	BootSession string      `json:"boot_session"`
 }
 
+// IntentKind distinguishes conditional lifecycle recovery from manual stop.
+type IntentKind string
+
+const (
+	IntentIdleStop IntentKind = "idle_stop"
+	IntentWake     IntentKind = "wake"
+)
+
 // VM is the durable lifecycle state for one host VM.
 type VM struct {
 	HostID                string            `json:"host_id,omitempty"`
@@ -61,6 +69,13 @@ type VM struct {
 	DesiredRunning        bool              `json:"desired_running"`
 	GuestBootID           string            `json:"guest_boot_id,omitempty"`
 	Processes             []ProcessIdentity `json:"processes"`
+	//exhaustruct:optional
+	Intent IntentKind `json:"intent,omitzero"`
+	//exhaustruct:optional
+	TransitionID uint64 `json:"transition_id,omitzero"`
+	// ControlToken belongs only to GuestBootID and must not appear in diagnostics.
+	//exhaustruct:optional
+	ControlToken [32]byte `json:"control_token,omitzero"`
 }
 
 // Paths are the private files and directories for one host VM.
@@ -379,6 +394,10 @@ func validateVM(vm VM) error {
 		return errors.New("generation must be positive")
 	}
 
+	if err := validateIntent(vm); err != nil {
+		return err
+	}
+
 	if !vm.CAProvisionPending && vm.CAProvisionStore != "" {
 		return errors.New("CA provision store requires a pending provision transition")
 	}
@@ -404,6 +423,37 @@ func validateVM(vm VM) error {
 		}
 
 		seen[process.Kind] = struct{}{}
+	}
+
+	if _, ok := seen[ProcessVM]; vm.Intent == IntentIdleStop && !ok {
+		return errors.New("idle stop intent requires the outgoing VM process identity")
+	}
+
+	return nil
+}
+
+func validateIntent(vm VM) error {
+	if vm.GuestBootID == "" && vm.ControlToken != [32]byte{} {
+		return errors.New("control token requires a guest boot identity")
+	}
+
+	switch vm.Intent {
+	case "":
+		return nil
+	case IntentIdleStop:
+		if vm.DesiredRunning || vm.GuestBootID == "" {
+			return errors.New("idle stop intent requires a stopped target and a guest boot identity")
+		}
+	case IntentWake:
+		if !vm.DesiredRunning {
+			return errors.New("wake intent requires a running target")
+		}
+	default:
+		return errors.New("unknown lifecycle intent")
+	}
+
+	if vm.TransitionID == 0 {
+		return errors.New("lifecycle intent requires a transition identity")
 	}
 
 	return nil
