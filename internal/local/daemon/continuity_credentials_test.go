@@ -33,6 +33,7 @@ func TestContinuityDropsUnexpiredCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = actor.credentialManager.Close() })
 
 	if err := actor.invalidateContinuityCredentialsLocked(); err != nil {
@@ -55,6 +56,7 @@ func TestContinuityDropsUnexpiredCredentials(t *testing.T) {
 	}
 
 	resolve("Bearer before")
+
 	if err := actor.invalidateContinuityCredentialsLocked(); err != nil {
 		t.Fatal(err)
 	}

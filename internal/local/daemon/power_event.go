@@ -21,6 +21,7 @@ func (actor *host) clearPowerLocked() {
 	if actor.daemon.dns != nil {
 		actor.daemon.dns.setRunning(actor, false)
 	}
+
 	actor.power = hostPower{revision: actor.power.revision + 1, suspended: false, blocked: false, invalidate: false, nextCheck: time.Time{}}
 	actor.admission.pause(false)
 }
@@ -31,11 +32,13 @@ func applyPowerEvent(ctx context.Context, actor *host, kind idle.ContinuityKind)
 		actor.mu.Unlock()
 		return
 	}
+
 	now := time.Now()
 	actor.power.revision++
 	actor.power.blocked = true
 	actor.admission.pause(true)
 	actor.idleEventLocked(continuityInput(kind, now))
+
 	switch kind {
 	case idle.ContinuitySuspend:
 		actor.power.suspended = true
@@ -44,6 +47,7 @@ func applyPowerEvent(ctx context.Context, actor *host, kind idle.ContinuityKind)
 	case idle.ContinuityCoverageLost, idle.ContinuityResolverChanged:
 		// Neither establishes that the host resumed.
 	}
+
 	actor.power.invalidate = true
 	actor.power.nextCheck = time.Time{}
 	actor.mu.Unlock()
@@ -52,43 +56,54 @@ func applyPowerEvent(ctx context.Context, actor *host, kind idle.ContinuityKind)
 
 func (actor *host) checkGuestClock(ctx context.Context) {
 	actor.mu.Lock()
+
 	now := time.Now()
 	if actor.closed || actor.lifecycle != api.HostStateRunning || !actor.vm.DesiredRunning || now.Before(actor.power.nextCheck) {
 		actor.mu.Unlock()
 		return
 	}
+
 	if actor.power.invalidate {
 		if err := actor.invalidateContinuityCredentialsLocked(); err != nil {
 			actor.logger.WarnContext(ctx, "credential invalidation failed after power change")
 			actor.mu.Unlock()
+
 			return
 		}
+
 		actor.power.invalidate = false
 	}
+
 	if actor.power.suspended || actor.control.BootID == "" {
 		actor.mu.Unlock()
 		return
 	}
+
 	binding, generation, revision := actor.control, actor.vm.Generation, actor.power.revision
 	actor.power.nextCheck = now.Add(10 * time.Second)
 	actor.mu.Unlock()
 
 	checkCtx, cancel := context.WithTimeout(ctx, time.Second)
 	err := guestclient.New(actor.agentSocket()).SyncClock(checkCtx, binding.BootID, binding.Token)
+
 	cancel()
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
+
 	if actor.closed || actor.lifecycle != api.HostStateRunning || actor.vm.Generation != generation || actor.control != binding || actor.power.revision != revision {
 		return
 	}
+
 	if err != nil {
 		actor.power.blocked = true
 		actor.admission.pause(true)
 		actor.power.nextCheck = time.Now().Add(time.Second)
 		actor.idleEventLocked(continuityInput(idle.ContinuityGap, time.Now()))
 		actor.logger.WarnContext(ctx, "guest clock unavailable; new admissions paused")
+
 		return
 	}
+
 	actor.power.blocked = false
 	actor.admission.pause(false)
 }

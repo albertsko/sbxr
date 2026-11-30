@@ -395,27 +395,39 @@ func renderIdleStatus(display localcli.Renderer, status api.IdleStatus) error {
 	for _, item := range status.Activity {
 		kinds = append(kinds, fmt.Sprintf("%s:%d", item.Kind, item.Count))
 	}
+
 	formatMS := func(ms *int64) string {
 		if ms == nil {
 			return "-"
 		}
+
 		return (time.Duration(*ms) * time.Millisecond).String()
 	}
 	formatTime := func(at *time.Time) string {
 		if at == nil {
 			return "-"
 		}
+
 		return at.UTC().Format(time.RFC3339Nano)
 	}
+
 	outcome := "-"
 	if status.LastAttempt != nil {
 		outcome = *status.LastAttempt
 	}
-	return display.Table(
+
+	err := display.Table(
 		[]string{"IDLE", "REASON", "ACTIVITY", "REMAINING", "DEADLINE", "LAST WAKE", "DURATION", "ATTEMPT"},
-		[][]string{{status.Phase, status.Reason, strings.Join(kinds, ","), formatMS(status.RemainingMS),
-			formatTime(status.Deadline), formatTime(status.LastWakeAt), formatMS(status.LastWakeDurationMS), outcome}},
+		[][]string{{
+			status.Phase, status.Reason, strings.Join(kinds, ","), formatMS(status.RemainingMS),
+			formatTime(status.Deadline), formatTime(status.LastWakeAt), formatMS(status.LastWakeDurationMS), outcome,
+		}},
 	)
+	if err != nil {
+		return fmt.Errorf("display idle status: %w", err)
+	}
+
+	return nil
 }
 
 func hostHeaders() []string {

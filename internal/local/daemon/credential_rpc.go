@@ -384,6 +384,7 @@ func (daemon *Daemon) rotateCA(
 		}
 		defer release()
 	}
+
 	public, err := actor.certificateAuthority.Rotate(ctx)
 	if err != nil {
 		actor.mu.Unlock()
@@ -476,13 +477,16 @@ func (daemon *Daemon) doctorContainer(
 	}
 
 	actor.mu.Lock()
+
 	running := actor.lifecycle == api.HostStateRunning
 	if !running {
 		actor.mu.Unlock()
 		return api.DoctorContainerResult{}, errors.New("host VM is not running")
 	}
+
 	release := actor.admission.acquire("host_rpc")
 	actor.mu.Unlock()
+
 	if release == nil {
 		return api.DoctorContainerResult{}, errors.New("host VM admission is closed")
 	}

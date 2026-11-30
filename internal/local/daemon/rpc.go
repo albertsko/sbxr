@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/albertsko/sbxr/internal/host/audit"
 	"io"
 	"net"
 	"os"
+
+	"github.com/albertsko/sbxr/internal/host/audit"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/local/config"

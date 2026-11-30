@@ -86,8 +86,10 @@ func (d *effectiveDNS) processPower(ctx context.Context, daemon *Daemon, events 
 	defer stopSignals()
 
 	var previous *continuity.ClockSample
+
 	resume := func() {
 		previous = nil
+
 		d.handleContinuity(ctx, daemon, idle.ContinuityResume, apply)
 	}
 

@@ -17,9 +17,12 @@ import (
 func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootControl, tracker *idle.Tracker) {
 	ctx, cancel := context.WithTimeout(actor.ctx, actor.daemon.stopTimeout)
 	defer cancel()
+
 	started := time.Now()
+
 	actor.auditTransition(audit.IdleStopStarted, candidate.TransitionID, candidate.RuntimeEpoch, audit.IdleTimeout, audit.Started, 0)
 	client := guestclient.New(actor.agentSocket())
+
 	wire, err := client.PrepareIdleStop(ctx, guestapi.IdleIdentity{
 		Version: guestapi.ActivityVersion, BootID: candidate.BootID, ObserverEpoch: uint64(candidate.ObserverEpoch), Sequence: uint64(candidate.GuestSequence),
 	}, binding.Token)
@@ -30,17 +33,21 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 		actor.idleEventLocked(input)
 		actor.mu.Unlock()
 		actor.auditTransition(audit.IdleStopFailed, candidate.TransitionID, candidate.RuntimeEpoch, audit.IdleTimeout, audit.Failed, time.Since(started))
+
 		return
 	}
 
 	// The guest enforces its own expiry. This local deadline also accounts for
 	// time spent sending the request and waiting to reacquire the host lock.
-	fence := idle.Fence{Token: wire.Fence, TransitionID: candidate.TransitionID, RuntimeEpoch: candidate.RuntimeEpoch,
-		BootID: wire.BootID, ObserverEpoch: idle.ObserverEpoch(wire.ObserverEpoch), GuestSequence: idle.MutationSequence(wire.Sequence), Deadline: started.Add(time.Second)}
+	fence := idle.Fence{
+		Token: wire.Fence, TransitionID: candidate.TransitionID, RuntimeEpoch: candidate.RuntimeEpoch,
+		BootID: wire.BootID, ObserverEpoch: idle.ObserverEpoch(wire.ObserverEpoch), GuestSequence: idle.MutationSequence(wire.Sequence), Deadline: started.Add(time.Second),
+	}
 
 	actor.mu.Lock()
 	actor.admission.mu.Lock()
 	sealed := false
+
 	if !actor.closed && actor.lifecycle == api.HostStateRunning && actor.ready.Load() && actor.control == binding &&
 		actor.idleState.Candidate == candidate && actor.admission.demand == tracker {
 		snapshot := tracker.Snapshot()
@@ -48,9 +55,11 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 			sealed = tracker.TryCommitStop(snapshot, candidate.TransitionID)
 		}
 	}
+
 	input := transitionEvent(idle.EventFencePrepared, candidate.TransitionID, sealed)
 	input.Fence, input.Host = fence, tracker.Snapshot()
 	next := actor.idleEventLocked(input)
+
 	persist := next.Effect == idle.EffectPersistIdleStop
 	if persist {
 		actor.ready.Store(false)
@@ -64,38 +73,48 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 		nextVM.Intent = state.IntentIdleStop
 		nextVM.TransitionID = uint64(candidate.TransitionID)
 		nextVM.DesiredRunning = false
+
 		err = actor.daemon.vms.Write(ctx, actor.name, nextVM)
 		if err == nil {
 			actor.vm = nextVM
+
 			tracker.SealStop(candidate.RuntimeEpoch, candidate.TransitionID)
+
 			actor.idleStopStarted = started
 			actor.idleCommitting = true
 		}
+
 		next = actor.idleEventLocked(transitionEvent(idle.EventStopIntentPersisted, candidate.TransitionID, err == nil))
 	}
 	actor.mu.Unlock()
+
 	if next.Effect != idle.EffectCommitIdleStop {
 		abortErr := client.AbortIdleStop(ctx, wire, binding.Token)
+
 		actor.mu.Lock()
 		if !persist && sealed && abortErr == nil {
 			tracker.Reopen(candidate.RuntimeEpoch, candidate.TransitionID)
 		}
+
 		input = transitionEvent(idle.EventStopAbortFinished, candidate.TransitionID, !persist && abortErr == nil)
 		input.Host = tracker.Snapshot()
 		actor.idleEventLocked(input)
 		actor.mu.Unlock()
 		actor.auditTransition(audit.IdleStopFailed, candidate.TransitionID, candidate.RuntimeEpoch, audit.IdleTimeout, audit.Failed, time.Since(started))
+
 		return
 	}
 
 	// Even a lost reply may mean shutdown started. Only verified VM exit or
 	// explicit guest reconciliation permits the next generation to run.
 	stage5TestBoundary(actor.paths.Dir, "stop_persisted")
+
 	if err := client.CommitIdleStop(ctx, wire, binding.Token); err != nil {
 		actor.logger.WarnContext(ctx, "conditional idle shutdown needs reconciliation")
 	} else {
 		stage5TestBoundary(actor.paths.Dir, "stop_requested")
 	}
+
 	actor.mu.Lock()
 	actor.idleCommitting = false
 	actor.reconcileAfter = time.Now().Add(3 * time.Second)
@@ -109,51 +128,68 @@ func (actor *host) reconcileLiveIdleStop(ctx context.Context, binding bootContro
 	if binding.BootID == "" || binding.Token == [32]byte{} {
 		return
 	}
+
 	client := guestclient.New(actor.agentSocket())
+
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+
 	activity, err := client.Activity(ctx)
 	if err != nil || !activity.Complete || activity.BootID != binding.BootID || activity.Counts != (guestapi.GuestCounts{}) {
 		return
 	}
-	proof, err := client.PrepareIdleStop(ctx, guestapi.IdleIdentity{Version: activity.Version, BootID: activity.BootID,
-		ObserverEpoch: activity.ObserverEpoch, Sequence: activity.Sequence}, binding.Token)
+
+	proof, err := client.PrepareIdleStop(ctx, guestapi.IdleIdentity{
+		Version: activity.Version, BootID: activity.BootID,
+		ObserverEpoch: activity.ObserverEpoch, Sequence: activity.Sequence,
+	}, binding.Token)
 	if err != nil {
 		return
 	}
+
 	if err := client.AbortIdleStop(ctx, proof, binding.Token); err != nil {
 		return
 	}
+
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
+
 	if actor.closed || actor.vm.Intent != state.IntentIdleStop || actor.vm.TransitionID != id || actor.vm.GuestBootID != binding.BootID {
 		return
 	}
+
 	for _, identity := range actor.vm.Processes {
 		if state.VerifyProcess(identity) != nil {
 			return
 		}
 	}
+
 	if err := actor.closeNetworkLocked(); err != nil {
 		return
 	}
+
 	if err := actor.adoptNetworkLocked(ctx); err != nil {
 		actor.lifecycle = api.HostStateStopping
 		return
 	}
+
 	next := actor.vm
 	next.Intent = ""
+
 	next.DesiredRunning = true
 	if err := actor.daemon.vms.Write(ctx, actor.name, next); err != nil {
 		actor.lifecycle = api.HostStateStopping
 		return
 	}
+
 	actor.vm = next
+
 	actor.control = bootControl{}
 	if !actor.idleStopStarted.IsZero() {
 		actor.auditTransition(audit.IdleStopFailed, idle.TransitionID(id), actor.idleState.RuntimeEpoch, audit.IdleTimeout, audit.Failed, time.Since(actor.idleStopStarted))
 		actor.idleStopStarted = time.Time{}
 	}
+
 	actor.idleEventLocked(transitionEvent(idle.EventStopFinished, idle.TransitionID(id), true))
 	// A verified reattachment uses a fresh local tracker, not the sealed
 	// outgoing generation. Preserve history, timeout and transition high-water.
@@ -166,7 +202,9 @@ func confirmedExit(identity state.ProcessIdentity) bool {
 	if errors.Is(syscall.Kill(identity.PID, 0), syscall.ESRCH) {
 		return true
 	}
+
 	current, err := state.CaptureProcess(identity.PID, identity.Kind, identity.Generation)
+
 	return err == nil && (current.StartTime != identity.StartTime || current.BootSession != identity.BootSession)
 }
 
@@ -175,24 +213,30 @@ func (actor *host) completeIdleExitLocked(ctx context.Context) bool {
 	if !ok || !confirmedExit(vm) {
 		return false
 	}
+
 	if err := actor.closeNetworkLocked(); err != nil {
 		return false
 	}
+
 	if keeper, ok := actor.process(state.ProcessNetkeep); ok && !confirmedExit(keeper) {
 		if err := signalVerified(keeper, syscall.SIGTERM); err != nil {
 			return false
 		}
+
 		return false
 	}
+
 	next := actor.vm
 	next.Intent = ""
 	next.DesiredRunning = false
 	next.GuestBootID = ""
 	next.ControlToken = [32]byte{}
+
 	next.Processes = nil
 	if err := actor.daemon.vms.Write(ctx, actor.name, next); err != nil {
 		return false
 	}
+
 	actor.vm = next
 	actor.lifecycle = api.HostStateStopped
 	actor.control = bootControl{}
@@ -200,9 +244,11 @@ func (actor *host) completeIdleExitLocked(ctx context.Context) bool {
 	epoch := actor.idleState.RuntimeEpoch
 	id := idle.TransitionID(next.TransitionID)
 	actor.idleEventLocked(transitionEvent(idle.EventStopFinished, id, true))
+
 	if !actor.idleStopStarted.IsZero() {
 		actor.auditTransition(audit.IdleStopCompleted, id, epoch, audit.IdleTimeout, audit.Completed, time.Since(actor.idleStopStarted))
 		actor.idleStopStarted = time.Time{}
 	}
+
 	return true
 }

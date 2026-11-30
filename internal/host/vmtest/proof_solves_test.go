@@ -14,6 +14,7 @@ func TestEmptyBuildHistoryCannotAuthorizeIdle(t *testing.T) { //nolint:parallelt
 	vm := startVM(t, loadEnvironment(t), vmOptions{
 		name: "proof-solves", cmdline: dataInitCmdline, dataPath: createDataDisk(t, dir, "data.ext4"),
 	})
+
 	info := waitForGuest(t, vm)
 	defer shutdownVM(t, vm)
 

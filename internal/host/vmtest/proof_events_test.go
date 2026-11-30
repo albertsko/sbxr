@@ -17,6 +17,7 @@ func TestInventoryAfterEventSubscription(t *testing.T) { //nolint:paralleltest /
 	vm := startVM(t, loadEnvironment(t), vmOptions{
 		name: "proof-events", cmdline: dataInitCmdline, dataPath: createDataDisk(t, dir, "data.ext4"), hostSocket: host,
 	})
+
 	waitForGuest(t, vm)
 	defer shutdownVM(t, vm)
 

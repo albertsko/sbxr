@@ -15,17 +15,22 @@ func (actor *host) idleEventLocked(input idle.LifecycleInput) idle.LifecycleResu
 	if input.At.IsZero() {
 		input.At = time.Now()
 	}
+
 	next, err := idle.Transition(actor.idleState, input)
 	if err != nil {
 		const logKeyEvent = "event"
 		actor.logger.ErrorContext(actor.ctx, "invalid idle transition", slog.String(logKeyEvent, input.Event.String()))
+
 		return idle.LifecycleResult{State: actor.idleState, Effect: idle.EffectNone, Prepare: idle.PrepareRequest{}, Fence: idle.Fence{}}
 	}
+
 	actor.idleState = next.State
 	actor.transition.Store(uint64(next.State.TransitionID))
+
 	if next.Effect == idle.EffectPrepareIdleStop {
 		go actor.prepareStop(next.Prepare, actor.control, actor.admission.tracker())
 	}
+
 	return next
 }
 
@@ -35,37 +40,47 @@ func (actor *host) idleStatusLocked() api.IdleStatus {
 		// Read current host lifetimes but never probe the guest for status.
 		input := newIdleEvent(idle.EventHostSnapshot)
 		input.At, input.Host = time.Now(), actor.admission.tracker().Snapshot()
+
 		next, err := idle.Transition(model, input)
 		if err == nil {
 			model = next.State
 		}
 	}
+
 	snapshot := model.Status()
+
 	var status api.IdleStatus
+
 	status.Phase, status.Reason = snapshot.Phase.String(), snapshot.Reason.String()
 	if actor.lifecycle == api.HostStateRunning && snapshot.Phase == idle.PhaseOff {
 		status.Phase, status.Reason = "unknown", "not_ready"
 	}
+
 	for _, count := range snapshot.Counts.Nonzero() {
 		status.Activity = append(status.Activity, api.Activity{Kind: count.Kind.String(), Count: count.Count})
 	}
+
 	if snapshot.Phase == idle.PhaseCountdown {
 		status.RemainingMS = new(max(0, time.Until(snapshot.Deadline).Milliseconds()))
 		status.Deadline = new(snapshot.Deadline.UTC())
 	}
+
 	if !snapshot.LastWakeAt.IsZero() {
 		status.LastWakeAt = new(snapshot.LastWakeAt.UTC())
 		status.LastWakeDurationMS = new(snapshot.LastWakeDuration.Milliseconds())
 	}
+
 	if snapshot.LastWakeOutcome != idle.AttemptOutcomeNone {
 		status.LastAttempt = new(snapshot.LastWakeOutcome.String())
 	}
+
 	return status
 }
 
 func (actor *host) observeGuest() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+
 	for {
 		select {
 		case <-actor.ctx.Done():
@@ -83,6 +98,7 @@ func (actor *host) pollGuest() {
 		actor.mu.Unlock()
 		return
 	}
+
 	binding := actor.control
 	tracker := actor.admission.tracker()
 	epoch := tracker.Snapshot().RuntimeEpoch
@@ -91,24 +107,31 @@ func (actor *host) pollGuest() {
 	ctx, cancel := context.WithTimeout(actor.ctx, time.Second)
 	observation, err := guestclient.New(actor.agentSocket()).Activity(ctx)
 	at := time.Now()
+
 	cancel()
 
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
+
 	if actor.closed || actor.lifecycle != api.HostStateRunning || binding != actor.control || tracker != actor.admission.tracker() || actor.power.blocked {
 		return
 	}
+
 	var snapshot idle.ActivitySnapshot
+
 	snapshot.ReceivedAt, snapshot.RuntimeEpoch, snapshot.BootID, snapshot.Reason = at, epoch, binding.BootID, idle.ReasonGuestUnavailable
 	if err == nil {
 		snapshot = guestObservation(observation, binding.BootID, epoch, at)
 	}
+
 	hostInput := newIdleEvent(idle.EventHostSnapshot)
 	hostInput.Host = tracker.Snapshot()
 	actor.idleEventLocked(hostInput)
+
 	guestInput := newIdleEvent(idle.EventGuestSnapshot)
 	guestInput.Guest = snapshot
 	actor.idleEventLocked(guestInput)
+
 	timer := newIdleEvent(idle.EventTimerFired)
 	timer.TimerEpoch = actor.idleState.TimerEpoch
 	actor.idleEventLocked(timer)
@@ -135,5 +158,6 @@ func guestObservation(value guestapi.GuestActivity, bootID string, epoch idle.Ru
 	default:
 		snapshot.Complete = true
 	}
+
 	return snapshot
 }
