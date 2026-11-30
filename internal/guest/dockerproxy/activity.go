@@ -245,11 +245,35 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	budget := observationBudget(request.Method)
+	if err := conn.SetDeadline(time.Now().Add(budget)); err != nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
 	if request.Method == guestapi.MethodAbortIdleStop {
 		accepted := proxy.activity.transition(request, guestapi.GuestActivity{})
+		_ = guestapi.WriteFrame(conn, guestapi.ProxyGateResponse{Accepted: accepted})
+
+		return
+	}
+
+	if request.Method == guestapi.ProxyReserveIdle {
+		accepted := proxy.activity.reserve(request.Fence)
+		_ = guestapi.WriteFrame(conn, guestapi.ProxyGateResponse{Accepted: accepted})
+
+		return
+	}
+
+	if request.Method == guestapi.MethodPrepareIdleStop || request.Method == guestapi.MethodCommitIdleStop {
+		// The reserved observation already reconciled engine inventory. Drain
+		// its replay cursor once more before the final atomic sequence check.
+		err := proxy.replay.check(ctx, proxy.activity)
+		a := proxy.activity.snapshot()
+		a.Complete = err == nil && a.Reason == ""
+		accepted := proxy.activity.transition(request, a)
 		_ = guestapi.WriteFrame(conn, guestapi.ProxyGateResponse{Accepted: accepted})
 
 		return
@@ -270,13 +294,27 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 	recordBuildHistory(&observation, active, historyErr)
 	observation = proxy.replay.finishObservation(ctx, proxy.activity, observation)
 
-	if request.Method == "" {
-		_ = guestapi.WriteFrame(conn, observation)
-		return
+	if request.Method != "" {
+		if (request.Method != guestapi.ProxyInspectPrepare && request.Method != guestapi.ProxyInspectCommit) || !proxy.activity.recordProof(request, observation) {
+			if observation.Reason == "" && observation.Counts == (guestapi.GuestCounts{}) {
+				observation.Complete = false
+				observation.Reason = "reservation_changed"
+			}
+		}
 	}
 
-	accepted := proxy.activity.transition(request, observation)
-	_ = guestapi.WriteFrame(conn, guestapi.ProxyGateResponse{Accepted: accepted})
+	_ = guestapi.WriteFrame(conn, observation)
+}
+
+func observationBudget(method string) time.Duration {
+	switch method {
+	case guestapi.ProxyInspectPrepare, guestapi.MethodPrepareIdleStop:
+		return guestapi.IdlePrepareTimeout
+	case guestapi.ProxyInspectCommit, guestapi.MethodCommitIdleStop:
+		return guestapi.IdleFenceLifetime
+	default:
+		return time.Second
+	}
 }
 
 func (o *activityObserver) finishInventory(observation guestapi.GuestActivity) guestapi.GuestActivity {

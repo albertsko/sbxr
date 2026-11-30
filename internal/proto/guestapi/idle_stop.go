@@ -1,6 +1,13 @@
 package guestapi
 
+import "time"
+
 const (
+	IdlePrepareTimeout    = 10 * time.Second
+	IdleFenceLifetime     = 3 * time.Second
+	ProxyReserveIdle      = "ReserveIdle"
+	ProxyInspectPrepare   = "InspectIdlePrepare"
+	ProxyInspectCommit    = "InspectIdleCommit"
 	MethodPrepareIdleStop = "PrepareIdleStop"
 	MethodCommitIdleStop  = "CommitIdleStop"
 	MethodAbortIdleStop   = "AbortIdleStop"

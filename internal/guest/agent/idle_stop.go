@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json/v2"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -41,6 +40,17 @@ func (s *Server) idleStop(ctx context.Context, conn net.Conn, req guestapi.Reque
 }
 
 func (s *Server) transitionIdle(ctx context.Context, req guestapi.Request, p guestapi.IdleStopRequest) guestapi.Response {
+	budget := time.Second
+
+	switch string(req.Method) {
+	case guestapi.MethodPrepareIdleStop:
+		budget = guestapi.IdlePrepareTimeout
+	case guestapi.MethodCommitIdleStop:
+		budget = guestapi.IdleFenceLifetime
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	g := &s.idleGate
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -60,50 +70,49 @@ func (s *Server) transitionIdle(ctx context.Context, req guestapi.Request, p gue
 		return errorResponse(req.ID, "idle_unavailable", "generation is draining")
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-
 	proxy := g.proxy
 
 	proxy.Method = string(req.Method)
 	switch string(req.Method) {
 	case guestapi.MethodPrepareIdleStop:
-		if p.Fence != "" {
-			return denied
-		}
-		// Capture raw proxy identity before the aggregate check so changes
-		// between that check and proxy reservation invalidate the operation.
-		raw, err := s.proxyObservation(ctx)
-		if err != nil || !raw.Complete {
-			return errorResponse(req.ID, "idle_unavailable", "proxy observation unavailable: "+raw.Reason)
+		if reason := s.reserveIdle(ctx, &fence); reason != "" {
+			return errorResponse(req.ID, "idle_unavailable", reason)
 		}
 
-		proxy.ObserverEpoch, proxy.Sequence = raw.ObserverEpoch, raw.Sequence
-
-		var nonce [32]byte
-		rand.Read(nonce[:])
-		fence.Fence = hex.EncodeToString(nonce[:])
+		proxy = g.proxy
+		proxy.Method = guestapi.ProxyInspectPrepare
 	case guestapi.MethodAbortIdleStop:
-		g.fence = guestapi.IdleStopResponse{}
+		// A lost prepare reply can put the abort behind the proof's admission lock.
+		// Once the identity matches, finish cleanup even if the caller has left.
+		cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer done()
+
+		ctx = cleanup
 	case guestapi.MethodCommitIdleStop:
+		proxy.Method = guestapi.ProxyInspectCommit
 	default:
 		return denied
 	}
 
 	if req.Method != guestapi.MethodAbortIdleStop {
-		if reason := s.idleMismatch(ctx, p.IdleIdentity); reason != "" {
-			if req.Method == guestapi.MethodCommitIdleStop {
-				// A local invalidation (for example a completed shell) must release its proxy reservation too.
-				g.fence = guestapi.IdleStopResponse{}
-				proxy.Method = guestapi.MethodAbortIdleStop
-				proxy.Fence = fence.Fence
-				_, _ = s.proxyTransition(ctx, proxy)
-			}
+		if err := s.epochs.begin(ctx); err != nil {
+			s.abortReservation(ctx, proxy)
+			return errorResponse(req.ID, "idle_unavailable", "observer busy")
+		}
+		defer s.epochs.end()
 
+		raw, reason := s.proveIdle(ctx, proxy, p.IdleIdentity)
+		if reason != "" {
+			s.abortReservation(ctx, proxy)
 			return errorResponse(req.ID, "idle_unavailable", reason)
+		}
+
+		if req.Method == guestapi.MethodPrepareIdleStop {
+			proxy.ObserverEpoch, proxy.Sequence = raw.ObserverEpoch, raw.Sequence
 		}
 	}
 
+	proxy.Method = string(req.Method)
 	proxy.Fence = fence.Fence
 
 	if req.Method == guestapi.MethodCommitIdleStop {
@@ -112,8 +121,11 @@ func (s *Server) transitionIdle(ctx context.Context, req guestapi.Request, p gue
 	}
 
 	accepted, err := s.proxyTransition(ctx, proxy)
+	if req.Method == guestapi.MethodPrepareIdleStop && (err != nil || !accepted) {
+		s.abortReservation(ctx, proxy)
+	}
 	if err != nil {
-		return errorResponse(req.ID, "idle_unavailable", "proxy transition failed: "+err.Error())
+		return errorResponse(req.ID, "idle_unavailable", "proxy transition unavailable")
 	}
 
 	if !accepted {
@@ -126,6 +138,8 @@ func (s *Server) transitionIdle(ctx context.Context, req guestapi.Request, p gue
 	}
 
 	switch string(req.Method) {
+	case guestapi.MethodAbortIdleStop:
+		g.fence = guestapi.IdleStopResponse{}
 	case guestapi.MethodPrepareIdleStop:
 		g.proxy, g.fence = proxy, fence
 	case guestapi.MethodCommitIdleStop:
@@ -139,22 +153,62 @@ func (s *Server) transitionIdle(ctx context.Context, req guestapi.Request, p gue
 	return resultResponse(req.ID, fence)
 }
 
-func (s *Server) idleMismatch(ctx context.Context, id guestapi.IdleIdentity) string {
-	if !s.unitsIdleNow(ctx) {
-		return "live unit inventory is busy or unavailable"
+// The caller holds the shell admission lock until the aggregate proof is complete.
+func (s *Server) reserveIdle(ctx context.Context, fence *guestapi.IdleStopResponse) string {
+	if fence.Fence == "" {
+		var nonce [32]byte
+		rand.Read(nonce[:])
+		fence.Fence = hex.EncodeToString(nonce[:])
+	} else if decoded, err := hex.DecodeString(fence.Fence); err != nil || len(decoded) != 32 || fence.Fence == s.idleGate.fence.Fence {
+		return "invalid or reused prepare nonce"
 	}
 
-	resp := s.activity(ctx, guestapi.Request{ID: 1, Method: guestapi.MethodActivity, Params: []byte("{}")})
+	proxy := guestapi.ProxyGateRequest{Method: guestapi.ProxyReserveIdle, Fence: fence.Fence, ObserverEpoch: 0, Sequence: 0}
 
-	var a guestapi.GuestActivity
-
-	if resp.Error != nil || json.Unmarshal(resp.Result, &a) != nil {
-		return "aggregate guest inventory unavailable"
+	ok, err := s.proxyTransition(ctx, proxy)
+	if err != nil {
+		s.abortReservation(ctx, proxy)
+		return "proxy reservation unavailable"
 	}
 
-	if !a.Complete || a.Counts != (guestapi.GuestCounts{}) || id.Version != a.Version || id.BootID != a.BootID ||
+	if !ok {
+		return "proxy reservation busy"
+	}
+
+	s.idleGate.proxy, s.idleGate.fence = proxy, *fence
+
+	return ""
+}
+
+func (s *Server) proveIdle(ctx context.Context, req guestapi.ProxyGateRequest, id guestapi.IdleIdentity) (guestapi.GuestActivity, string) {
+	a, raw, err := s.collectActivity(ctx, req)
+	if err != nil {
+		return raw, err.Error()
+	}
+
+	return raw, idleMismatch(a, id)
+}
+
+func (s *Server) abortReservation(ctx context.Context, proxy guestapi.ProxyGateRequest) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+
+	proxy.Method = guestapi.MethodAbortIdleStop
+	_, _ = s.proxyTransition(cleanup, proxy)
+}
+
+func idleMismatch(a guestapi.GuestActivity, id guestapi.IdleIdentity) string {
+	if !a.Complete {
+		return "incomplete inventory: " + a.Reason
+	}
+
+	if a.Counts != (guestapi.GuestCounts{}) {
+		return "guest activity present"
+	}
+
+	if id.Version != a.Version || id.BootID != a.BootID ||
 		id.ObserverEpoch != a.ObserverEpoch || id.Sequence != a.Sequence {
-		return fmt.Sprintf("aggregate guest observation changed: complete=%t reason=%s sequence=%d counts=%+v", a.Complete, a.Reason, a.Sequence, a.Counts)
+		return "aggregate guest identity changed"
 	}
 
 	return ""

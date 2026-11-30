@@ -16,11 +16,6 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 		return errorResponse(request.ID, errorInvalidRequest, err.Error())
 	}
 
-	boot, err := readBootID(s.config.BootIDPath)
-	if err != nil {
-		return errorResponse(request.ID, errorInternal, "guest boot identity unavailable")
-	}
-
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 
@@ -31,12 +26,31 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	}
 	defer s.epochs.end()
 
+	a, _, err := s.collectActivity(ctx, guestapi.ProxyGateRequest{})
+	if err != nil {
+		return errorResponse(request.ID, errorInternal, err.Error())
+	}
+
+	return resultResponse(request.ID, a)
+}
+
+// Called exactly once per proof with the observation gate held. A fence
+// uses the same aggregate sequence owner as polling, but rereads live units.
+func (s *Server) collectActivity(ctx context.Context, req guestapi.ProxyGateRequest) (guestapi.GuestActivity, guestapi.GuestActivity, error) {
+	var empty guestapi.GuestActivity
+
+	boot, err := readBootID(s.config.BootIDPath)
+	if err != nil {
+		return empty, empty, fmt.Errorf("guest boot identity unavailable")
+	}
 	before := s.localActivityMark()
 
-	observation, err := s.proxyObservation(ctx)
+	raw, err := s.proxyObservation(ctx, req)
 	if err != nil {
-		return errorResponse(request.ID, errorInternal, "guest proxy observation unavailable")
+		return empty, empty, fmt.Errorf("engine inventory unavailable")
 	}
+
+	observation := raw
 
 	observation.BootID = boot
 
@@ -50,7 +64,14 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 		observation.Reason = "shell_scope_unavailable"
 	}
 
-	if units, ok := s.units.observation(); ok {
+	units, ok := s.units.observation()
+	if ok && req.Method != "" {
+		live, available := s.liveUnits(ctx)
+		units.Count = max(units.Count, live.Count)
+		ok = available
+	}
+
+	if ok {
 		observation.Counts.HostShell = max(observation.Counts.HostShell, units.Count)
 	} else {
 		observation.Reason = "unit_observer_unavailable"
@@ -66,7 +87,7 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	after := s.localActivityMark()
 	wireEpoch, err := s.epochs.assign(observerSources{proxy: observation.ObserverEpoch, unitGaps: after.gaps})
 	if err != nil {
-		return errorResponse(request.ID, errorInternal, "guest observer epoch unavailable")
+		return empty, empty, fmt.Errorf("guest observer epoch unavailable")
 	}
 	if before != after {
 		observation.Reason = "inventory_changed"
@@ -81,11 +102,11 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	}
 	wireSequence, err := s.sequence.publish(wireEpoch, sample)
 	if err != nil {
-		return errorResponse(request.ID, errorInternal, "guest observation sequence unavailable")
+		return empty, empty, fmt.Errorf("guest observation sequence unavailable")
 	}
 	observation.ObserverEpoch, observation.Sequence = wireEpoch, wireSequence
 
-	return resultResponse(request.ID, observation)
+	return observation, raw, nil
 }
 
 type localActivityMark struct {
@@ -103,7 +124,7 @@ func (s *Server) localActivityMark() localActivityMark {
 	}
 }
 
-func (s *Server) proxyObservation(ctx context.Context) (guestapi.GuestActivity, error) {
+func (s *Server) proxyObservation(ctx context.Context, req guestapi.ProxyGateRequest) (guestapi.GuestActivity, error) {
 	path := filepath.Join(filepath.Dir(s.config.TrustSocket), "activity.sock")
 
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
@@ -116,7 +137,7 @@ func (s *Server) proxyObservation(ctx context.Context) (guestapi.GuestActivity, 
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
-	if err := guestapi.WriteFrame(conn, struct{}{}); err != nil {
+	if err := guestapi.WriteFrame(conn, req); err != nil {
 		return guestapi.GuestActivity{}, fmt.Errorf("request guest observation: %w", err)
 	}
 

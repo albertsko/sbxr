@@ -91,7 +91,7 @@ func TestGuestKeepAliveActivityFollowsRequests(t *testing.T) {
 		t.Helper()
 
 		fence := guestapi.ProxyGateRequest{Method: guestapi.MethodPrepareIdleStop, Fence: strings.Repeat("a", 64), ObserverEpoch: a.ObserverEpoch, Sequence: a.Sequence}
-		if !o.transition(fence, a) {
+		if !provePreparation(o, fence) {
 			t.Fatalf("idle socket prevented fence preparation: %+v", a)
 		}
 
@@ -122,7 +122,10 @@ func TestGuestKeepAliveActivityFollowsRequests(t *testing.T) {
 
 	request(http.MethodGet, "/version", http.StatusNoContent)
 
-	if !o.transition(fence, after) {
+	inspect := fence
+
+	inspect.Method = guestapi.ProxyInspectCommit
+	if !o.recordProof(inspect, o.finishInventory(o.snapshot())) || !o.transition(fence, after) {
 		t.Fatal("metadata invalidated prepared fence")
 	}
 

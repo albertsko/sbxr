@@ -16,6 +16,23 @@ const (
 	testUncovered = "uncovered"
 )
 
+func provePreparation(o *activityObserver, r guestapi.ProxyGateRequest) bool {
+	if !o.reserve(r.Fence) {
+		return false
+	}
+
+	r.Method = guestapi.ProxyInspectPrepare
+
+	a := o.finishInventory(o.snapshot())
+	if !o.recordProof(r, a) {
+		return false
+	}
+
+	r.Method = guestapi.MethodPrepareIdleStop
+
+	return o.transition(r, a)
+}
+
 func TestPublicAdmissionProvenance(t *testing.T) {
 	t.Parallel()
 
@@ -108,6 +125,18 @@ func TestIdleFence(t *testing.T) {
 					return
 				}
 
+				if !o.reserve(r.Fence) {
+					t.Fatal("failed to reserve")
+				}
+
+				time.Sleep(8 * time.Second)
+
+				r.Method = guestapi.ProxyInspectPrepare
+				if !o.recordProof(r, a) {
+					t.Fatal("prepare inventory rejected")
+				}
+
+				r.Method = guestapi.MethodPrepareIdleStop
 				if !o.transition(r, a) {
 					t.Fatal("failed to prepare")
 				}
@@ -127,6 +156,16 @@ func TestIdleFence(t *testing.T) {
 					}
 				}
 
+				r.Method = guestapi.MethodAbortIdleStop
+				wrong := r
+
+				wrong.Fence = strings.Repeat("c", 64)
+				if o.transition(wrong, a) {
+					t.Fatal("wrong nonce released fence")
+				}
+
+				r.Method = guestapi.ProxyInspectCommit
+				_ = o.recordProof(r, o.finishInventory(o.snapshot()))
 				r.Method = guestapi.MethodCommitIdleStop
 				if o.transition(r, a) != (change == testCommit) || o.transition(r, a) {
 					t.Fatal("fence consumed after invalidation or consumed twice")
@@ -135,8 +174,65 @@ func TestIdleFence(t *testing.T) {
 				if change == testCommit && newObserver().beginAdmission(dir) == nil {
 					t.Fatal("observer restart reopened committed generation")
 				}
+
+				if change == testCommit {
+					r.Method = guestapi.MethodAbortIdleStop
+					if o.transition(r, a) {
+						t.Fatal("abort reopened committed gate")
+					}
+				}
 			})
 		})
+	}
+}
+
+func TestProvisionalReservationRecovery(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		o := newObserver()
+		if err := o.beginAdmission(dir); err != nil {
+			t.Fatal(err)
+		}
+
+		o.feedState(true)
+
+		old, next := strings.Repeat("1", 64), strings.Repeat("2", 64)
+
+		abort := guestapi.ProxyGateRequest{Method: guestapi.MethodAbortIdleStop, Fence: old}
+		if !o.reserve(old) || o.reserve(next) {
+			t.Fatal("exclusive provisional reservation missing")
+		}
+
+		time.Sleep(guestapi.IdlePrepareTimeout)
+
+		if !o.reserve(next) || o.transition(abort, guestapi.GuestActivity{}) {
+			t.Fatal("lost prepare did not expire or stale abort cleared replacement")
+		}
+
+		abort.Fence = next
+		if !o.transition(abort, guestapi.GuestActivity{}) || !o.reserve(old) {
+			t.Fatal("exact abort did not release provisional reservation")
+		}
+
+		release, ok := o.beginRequest(requestBound)
+		if !ok {
+			t.Fatal("arrival failed to invalidate provisional reservation")
+		}
+
+		release()
+
+		if o.recordProof(guestapi.ProxyGateRequest{Method: guestapi.ProxyInspectPrepare, Fence: old}, o.finishInventory(o.snapshot())) {
+			t.Fatal("invalidated inventory accepted")
+		}
+	})
+}
+
+func TestObservationBudgets(t *testing.T) {
+	t.Parallel()
+
+	if observationBudget("") != time.Second || observationBudget(guestapi.ProxyInspectPrepare) != 10*time.Second || observationBudget(guestapi.ProxyInspectCommit) != 3*time.Second {
+		t.Fatal("private IPC deadline truncated or extended")
 	}
 }
 
@@ -154,11 +250,26 @@ func TestRequestAdmissionRacesIdleCommit(t *testing.T) {
 		Method: guestapi.MethodPrepareIdleStop, Fence: strings.Repeat("b", 64), ObserverEpoch: a.ObserverEpoch, Sequence: a.Sequence,
 	}
 
+	if !o.reserve(r.Fence) {
+		t.Fatal("failed to reserve")
+	}
+
+	r.Method = guestapi.ProxyInspectPrepare
+	if !o.recordProof(r, a) {
+		t.Fatal("failed to prove prepare")
+	}
+
+	r.Method = guestapi.MethodPrepareIdleStop
 	if !o.transition(r, a) {
 		t.Fatal("failed to prepare")
 	}
 
 	arrived := make(chan bool, 1)
+
+	r.Method = guestapi.ProxyInspectCommit
+	if !o.recordProof(r, o.finishInventory(o.snapshot())) {
+		t.Fatal("failed to prove commit")
+	}
 
 	go func() {
 		release, admitted := o.beginRequest(requestBound)

@@ -201,21 +201,21 @@ func (s *Server) refreshUnits(ctx context.Context, baseline map[string][sha256.S
 	return nil
 }
 
-// unitsIdleNow rereads live unit identities and populations before an idle fence transition.
-func (s *Server) unitsIdleNow(ctx context.Context) bool {
+// liveUnits rereads live unit identities and populations for a fence proof.
+func (s *Server) liveUnits(ctx context.Context) (guestapi.UnitActivity, bool) {
 	baseline := s.units.baseline.Load()
 	if baseline == nil {
-		return false
+		return guestapi.UnitActivity{}, false
 	}
 
 	records, err := readUnits(ctx, s.config.Systemctl)
 	if err != nil {
-		return false
+		return guestapi.UnitActivity{}, false
 	}
 
 	obs, err := s.classifyUnits(ctx, records, *baseline)
 
-	return err == nil && obs.Count == 0
+	return obs, err == nil
 }
 
 func (s *Server) classifyUnits(ctx context.Context, records []unitRecord, baseline map[string][sha256.Size]byte) (guestapi.UnitActivity, error) {
