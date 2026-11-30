@@ -19,21 +19,50 @@ func TestInternalFrontendExecutorAfterClientExit(t *testing.T) { //nolint:parall
 	waitForGuest(t, vm)
 	defer shutdownVM(t, vm)
 
-	// Buildx v0.39.1 marks --call solves Internal. A local gateway frontend executes /run from its named context.
-	// The shebang launches the offline probe and waits for cancellation, without pulling an image.
+	// Buildx v0.39.1 marks --call solves Internal. The gateway validates image capability labels before executing the entrypoint.
 	requireGuestCommand(t, vm, `set -eu
 export DOCKER_HOST=unix:///run/sbxr/dockerd.sock
 work=$(mktemp -d)
 cd "$work"
-mkdir frontend build
+mkdir -p frontend build layout/blobs/sha256
 cp /usr/libexec/sbxr/vm-probe frontend/executor-proof
-printf '#!/executor-proof await-release\n' >frontend/run
-chmod +x frontend/run
+case "$(uname -m)" in
+    aarch64|arm64) arch=arm64 ;;
+    x86_64|amd64) arch=amd64 ;;
+    *) echo "unsupported guest architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+blob() {
+    local digest
+    digest=$(sha256sum "$1")
+    digest=${digest%% *}
+    cp "$1" "layout/blobs/sha256/$digest"
+    printf 'sha256:%s' "$digest"
+}
+descriptor() {
+    printf '{"mediaType":"%s","digest":"%s","size":%d}' "$1" "$2" "$(wc -c <"$3")"
+}
+# An uncompressed OCI layer has the same digest in the manifest and config rootfs.diff_ids.
+tar -C frontend -cf layer.tar executor-proof
+layer=$(blob layer.tar)
+cat >config.json <<EOF
+{"architecture":"$arch","os":"linux","rootfs":{"type":"layers","diff_ids":["$layer"]},
+"config":{"Entrypoint":["/executor-proof","await-release"],"Labels":{
+"moby.buildkit.frontend.network.none":"true",
+"moby.buildkit.frontend.caps":"moby.buildkit.frontend.contexts,moby.buildkit.frontend.subrequests,moby.buildkit.frontend.inputs"}}}
+EOF
+config=$(blob config.json)
+printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":%s,"layers":[%s]}' \
+    "$(descriptor application/vnd.oci.image.config.v1+json "$config" config.json)" \
+    "$(descriptor application/vnd.oci.image.layer.v1.tar "$layer" layer.tar)" >manifest.json
+manifest=$(blob manifest.json)
+printf '{"imageLayoutVersion":"1.0.0"}' >layout/oci-layout
+printf '{"schemaVersion":2,"manifests":[%s]}' \
+    "$(descriptor application/vnd.oci.image.manifest.v1+json "$manifest" manifest.json)" >layout/index.json
 printf '# syntax=proof-frontend\nFROM scratch\n' >build/Dockerfile
-tar -C frontend -cf - executor-proof | docker import - proof-witness:local >/dev/null
+docker import layer.tar proof-witness:local >/dev/null
 docker create --network=none proof-witness:local /executor-proof payload >/dev/null
 nohup setsid docker buildx build --call=outline --network=none --progress=plain \
-    --build-context proof-frontend=./frontend ./build </dev/null >/tmp/proof-build.log 2>&1 &
+    --build-context "proof-frontend=oci-layout://$work/layout@$manifest" ./build </dev/null >/tmp/proof-build.log 2>&1 &
 echo "$!" >/tmp/proof-build.pid
 for ((i=0; i<120; i++)); do
     for p in /proc/[0-9]*; do
