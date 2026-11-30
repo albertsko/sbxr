@@ -143,6 +143,11 @@ func scriptShellCommand(ctx context.Context, host, launch string) *exec.Cmd {
 // guestClock opens a real guest shell and checks the boot identity before any wall-clock change.
 func guestClock(t *testing.T, boot string, offset time.Duration) clockSample {
 	t.Helper()
+	return guestClockOnStart(t, boot, offset, nil)
+}
+
+func guestClockOnStart(t *testing.T, boot string, offset time.Duration, started func()) clockSample {
+	t.Helper()
 
 	if !bootPattern.MatchString(boot) {
 		t.Fatalf("invalid guest boot identity %q", boot)
@@ -185,6 +190,10 @@ func guestClock(t *testing.T, boot string, offset time.Duration) clockSample {
 			t.Logf("guest clock shell exit=%v; transcript tail:\n%s", waitErr, output.tail)
 		}
 	}()
+
+	if started != nil {
+		started()
+	}
 	// The echoed command contains backslash escapes, never the literal RS/US output delimiters.
 	check := fmt.Sprintf("test \"$(cat /proc/sys/kernel/random/boot_id)\" = '%s' && printf '\\036SBXR_READY\\037\\n' || exit 1\n", boot)
 	if _, err := io.WriteString(input, check); err != nil {
@@ -232,6 +241,65 @@ func guestClock(t *testing.T, boot string, offset time.Duration) clockSample {
 	}
 
 	return sample
+}
+
+// Freeze the real VM so no clock acknowledgement can race the queued shell request.
+func testStage5QueuedResume(t *testing.T) {
+	t.Helper()
+	requireResumeBuild(t)
+
+	host := e2eSuite.primaryHost
+	boot := guestBootID(t, host)
+	vm, daemon := isolatedVM(t), isolatedDaemon(t)
+	hostDir := filepath.Join(environmentValue(e2eSuite.env, "XDG_STATE_HOME"), "sbxr", "hosts", host)
+
+	skewed := guestClock(t, boot, -time.Minute)
+	if skew := skewed.guest.Sub(skewed.received); (skew + time.Minute).Abs() > 3*time.Second {
+		t.Fatalf("guest setup skew %s, want -1m", skew)
+	}
+
+	if err := vm.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := vm.Signal(syscall.SIGCONT); err != nil {
+			t.Errorf("unfreeze isolated VM: %v", err)
+		}
+	}()
+
+	reached := armStage5Boundary(t, hostDir, "resume_check", nil)
+	if err := daemon.Signal(syscall.SIGUSR2); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !boundaryReached(t, reached) {
+		if time.Now().After(deadline) {
+			t.Fatal("daemon did not close admission for resume")
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	after := lastEventID(t)
+
+	sample := guestClockOnStart(t, boot, 0, func() {
+		deadline := time.Now().Add(3 * time.Second)
+		for !slices.ContainsFunc(wakeEvents(t, after), func(e transitionEvent) bool { return e.Kind == "wake_started" }) {
+			if time.Now().After(deadline) {
+				t.Fatal("shell did not join readiness while the VM was frozen")
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		if err := vm.Signal(syscall.SIGCONT); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if bound := max(sample.guest.Sub(sample.sent).Abs(), sample.received.Sub(sample.guest).Abs()); bound > time.Second {
+		t.Fatalf("queued shell observed an unsynchronized clock: error bound %s", bound)
+	}
 }
 
 func testStage5Resume(t *testing.T) {

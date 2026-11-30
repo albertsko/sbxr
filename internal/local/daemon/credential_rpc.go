@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
+	"github.com/albertsko/sbxr/internal/host/audit"
 	"github.com/albertsko/sbxr/internal/host/creds"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/host/roots"
@@ -15,6 +17,8 @@ import (
 )
 
 const credentialReasonUnavailable = "unavailable"
+
+const liveRPCAdmissionTimeout = 5 * time.Second
 
 func (daemon *Daemon) listCredentials(hostName string) (api.CredListResult, error) {
 	actor, ok := daemon.host(hostName)
@@ -377,10 +381,10 @@ func (daemon *Daemon) rotateCA(
 	}
 
 	if actor.lifecycle == api.HostStateRunning {
-		release := actor.admission.acquire("host_rpc")
-		if release == nil {
+		release, err := actor.admitLiveRPCLocked(ctx)
+		if err != nil {
 			actor.mu.Unlock()
-			return api.CARotateResult{}, errors.New("host VM admission is closed")
+			return api.CARotateResult{}, err
 		}
 		defer release()
 	}
@@ -484,12 +488,16 @@ func (daemon *Daemon) doctorContainer(
 		return api.DoctorContainerResult{}, errors.New("host VM is not running")
 	}
 
-	release := actor.admission.acquire("host_rpc")
+	ctx, cancel := context.WithTimeout(ctx, liveRPCAdmissionTimeout)
+	defer cancel()
+
+	release, err := actor.admitLiveRPCLocked(ctx)
 	actor.mu.Unlock()
 
-	if release == nil {
-		return api.DoctorContainerResult{}, errors.New("host VM admission is closed")
+	if err != nil {
+		return api.DoctorContainerResult{}, err
 	}
+
 	defer release()
 
 	report, err := guestclient.New(actor.agentSocket()).TrustReport(ctx, request.ContainerID)
@@ -511,4 +519,43 @@ func (daemon *Daemon) doctorContainer(
 		Injected:   slices.Clone(report.Injected),
 		Skipped:    report.Skipped,
 	}, nil
+}
+
+// The caller holds actor.mu and has selected the running VM, not an offline operation.
+func (actor *host) admitLiveRPCLocked(ctx context.Context) (func(), error) {
+	authority, generation := actor.adminEpoch.Load(), actor.vm.Generation
+
+	release := actor.admission.acquireDemand("host_rpc")
+	if release == nil {
+		return nil, errors.New("host VM admission is closed")
+	}
+
+	if actor.ready.Load() && actor.readyForReleaseLocked(actor.readiness) {
+		return release, nil
+	}
+
+	actor.mu.Unlock()
+
+	waitCtx, cancel := context.WithTimeout(ctx, liveRPCAdmissionTimeout)
+	defer cancel()
+
+	err := actor.wake(waitCtx, audit.Demand, authority)
+
+	actor.mu.Lock()
+	if err != nil {
+		release()
+		return nil, err
+	}
+
+	if err := waitCtx.Err(); err != nil {
+		release()
+		return nil, fmt.Errorf("wait for live host VM admission: %w", err)
+	}
+
+	if actor.adminEpoch.Load() != authority || actor.vm.Generation != generation || !actor.readyForReleaseLocked(actor.readiness) {
+		release()
+		return nil, errWakeFailed
+	}
+
+	return release, nil
 }

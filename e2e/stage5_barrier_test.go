@@ -183,6 +183,14 @@ func armStage5Boundary(t *testing.T, dir, boundary string, daemon *os.Process) s
 		}
 		// Removing the arm first closes the race with rename: exactly one path can win.
 		if _, err := os.Lstat(reached); err == nil {
+			if daemon == nil {
+				if err := os.Remove(reached); err != nil {
+					t.Errorf("remove checkpoint marker: %v", err)
+				}
+
+				return
+			}
+
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 

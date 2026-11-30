@@ -158,7 +158,7 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 	actor.readiness = stamp
 	actor.power.blocked = false
 	actor.power.nextCheck = time.Now().Add(10 * time.Second)
-	actor.admission.pause(false)
+	actor.admission.resume()
 
 	if actor.idleState.Lifecycle != idle.LifecycleWaking {
 		actor.ready.Store(true)

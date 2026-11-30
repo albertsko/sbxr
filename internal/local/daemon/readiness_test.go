@@ -1,7 +1,10 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/host/network/link"
@@ -9,6 +12,56 @@ import (
 	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/proto/api"
 )
+
+func TestLiveRPCWaitsForUnpublishedCARotation(t *testing.T) {
+	t.Parallel()
+	actor := newReadinessHost(t)
+	actor.ready.Store(true)
+
+	if _, err := actor.certificateAuthority.Rotate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Join an outstanding wake so the request tests admission, not VM boot or trust publication.
+	if _, _, err := actor.wakes.Join(time.Now(), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	actor.mu.Lock()
+	release, err := actor.admitLiveRPCLocked(ctx)
+	actor.mu.Unlock()
+
+	if release != nil || !errors.Is(err, context.Canceled) || !actor.admission.tracker().Snapshot().Counts.Empty() {
+		t.Fatalf("unpublished CA admitted a live RPC or leaked demand: %v", err)
+	}
+}
+
+func TestLiveRPCAllowsVerifiedDegradedCA(t *testing.T) {
+	t.Parallel()
+	actor := newReadinessHost(t)
+	actor.caLoadReason = "state_unavailable"
+	actor.ready.Store(true)
+
+	stamp, valid := actor.securityStampLocked()
+	if !valid || actor.interceptor != nil {
+		t.Fatal("degraded CA must keep interception closed")
+	}
+
+	actor.readiness = stamp
+
+	actor.mu.Lock()
+	release, err := actor.admitLiveRPCLocked(t.Context())
+	actor.mu.Unlock()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release()
+}
 
 // Exercise the same comparison made after bootToReady releases the host lock
 // and again before publishing the shared wake result.

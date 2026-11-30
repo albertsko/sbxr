@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/host/audit"
 	"github.com/albertsko/sbxr/internal/host/ca"
 	"github.com/albertsko/sbxr/internal/host/creds"
 	"github.com/albertsko/sbxr/internal/host/egress/intercept"
@@ -230,11 +231,10 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	dockerPath := filepath.Join(dockerDir, guestapi.DockerSocketName)
 
 	docker, err := daemon.hooks.StartDockerEndpoint(hostCtx, DockerEndpointOptions{
-		Name:            name,
-		SocketPath:      dockerPath,
-		Dial:            actor.dialDocker,
-		AcquireActivity: actor.admission.acquireDockerDemand,
-		Logger:          actor.logger,
+		Name:       name,
+		SocketPath: dockerPath,
+		Reserve:    actor.reserveDocker,
+		Logger:     actor.logger,
 	})
 	if err != nil {
 		cancel()
@@ -1150,10 +1150,6 @@ func (actor *host) adoptNetworkLocked(ctx context.Context) error {
 	actor.failure = ""
 	actor.logger.InfoContext(ctx, "adopted running host VM")
 
-	if actor.vm.Intent == state.IntentWake {
-		actor.admission.recoverWake()
-	}
-
 	go actor.captureGuestBootID(actor.vm.Generation)
 
 	return nil
@@ -1184,10 +1180,11 @@ func (actor *host) captureGuestBootID(generation uint64) {
 }
 
 func (actor *host) stop(ctx context.Context) error {
-	actor.adminEpoch.Add(1)
-	actor.ready.Store(false)
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
+
+	actor.adminEpoch.Add(1)
+	actor.ready.Store(false)
 
 	if actor.closed {
 		return nil
@@ -1439,9 +1436,19 @@ func (actor *host) checkProcesses() {
 	}
 }
 
-func (actor *host) dialDocker(ctx context.Context) (net.Conn, error) {
+func (actor *host) reserveDocker() (dockerapi.Dial, func()) {
 	authority := actor.adminEpoch.Load()
-	if err := actor.start(ctx); err != nil {
+
+	release := actor.admission.acquireDemand("docker_connections")
+	if release == nil {
+		return nil, nil
+	}
+
+	return func(ctx context.Context) (net.Conn, error) { return actor.dialDocker(ctx, authority) }, release
+}
+
+func (actor *host) dialDocker(ctx context.Context, authority uint64) (net.Conn, error) {
+	if err := actor.wake(ctx, audit.Demand, authority); err != nil {
 		return nil, err
 	}
 
