@@ -51,6 +51,12 @@ def capture(image):
     }
 
 
+def ubuntu_kernel_package(line):
+    # These are the kernel payload and its dependencies, not general userspace differences.
+    name = line.split("\t", 1)[0]
+    return name.startswith(("linux-image-", "linux-modules-", "linux-main-modules-")) or name in {"linux-base", "wireless-regdb"}
+
+
 def evidence(run):
     def read(name):
         return json.loads((run / name).read_text())
@@ -72,7 +78,7 @@ def evidence(run):
     controls = [kernel["host"], hardware, data["guest"], data["platform"],
                 manifest["ubuntu_image"], manifest["ubuntu_snapshot"], receipt["harness_blob"],
                 [line for line in (run / "packages.tsv").read_text().splitlines()
-                 if not line.startswith(("linux-image-", "linux-modules-"))],
+                 if not ubuntu_kernel_package(line)],
                 [line for line in (run / "payload.sha256").read_text().splitlines()
                  if "libkrun" in line or "sbxr-keychain-helper" in line]]
     return controls, {**kernel, "run": str(run), "passed": receipt["exit_status"] == 0 and data["passed"] and data["within_limit"],

@@ -1,1 +1,72 @@
-not comparable: controls differ or kernels are identical
+{
+  "baseline": {
+    "host": "Alberts-MacBook-Pro.local",
+    "kernel_release": "7.0.0-44-generic",
+    "kernel_sha256": "75e2988c9a5070a95940b34d0be181884886199b69cc43337ecb3ee4a63c07e5",
+    "sizes": {
+      "kernel": 72744960,
+      "initramfs.cpio": 2422952,
+      "root.ext4": 1458569216
+    },
+    "pt_load": null,
+    "archive": {
+      "name": "linux-image-7.0.0-44-generic_7.0.0-44.44_arm64.deb",
+      "bytes": 17704188,
+      "sha256": "550f7d8ec3067d807f56ac5c92c445ca22d1518adecbf13f718fcaa1a6e68f09"
+    },
+    "run": "docs/measurements/stage6/gate-ef18259/k10-old",
+    "passed": false,
+    "median_growth_bytes": 658489344,
+    "growth_range_bytes": 52936704,
+    "within_target": false,
+    "boot_to_info_ns": [
+      [
+        "newly-created-host",
+        7264663910
+      ],
+      [
+        "persistent",
+        2663890981
+      ],
+      [
+        "persistent",
+        2665084557
+      ]
+    ]
+  },
+  "candidate": {
+    "host": "Alberts-MacBook-Pro.local",
+    "kernel_release": "6.18.65-sbxr.1",
+    "kernel_sha256": "ef37cd1f02750a2497409c9e61e5c067c59504466a428f585f4048bf14acbc3a",
+    "sizes": {
+      "kernel": 16050184,
+      "initramfs.cpio": 2022564,
+      "root.ext4": 1060110336
+    },
+    "pt_load": null,
+    "archive": {
+      "name": "sbxr-kernel-v6.18.65-sbxr.1-linux-arm64.tar.gz",
+      "bytes": 7581366,
+      "sha256": "955a2e59ac392be8cabee4c18ba9a30e90ce2cc4f6cd478c067f3316ac3d2051"
+    },
+    "run": "docs/measurements/stage6/gate-ef18259/k10-new",
+    "passed": true,
+    "median_growth_bytes": 518094848,
+    "growth_range_bytes": 181714944,
+    "within_target": false,
+    "boot_to_info_ns": [
+      [
+        "newly-created-host",
+        2462659450
+      ],
+      [
+        "persistent",
+        2662920234
+      ],
+      [
+        "persistent",
+        2662034550
+      ]
+    ]
+  }
+}
