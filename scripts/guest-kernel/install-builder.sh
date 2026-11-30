@@ -4,23 +4,30 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 snapshot=20261128T000000Z
 arch=$(dpkg --print-architecture)
-port=$(cat /relay/port)
-args=(-arch "$arch" -cache /relay/index -snapshot "$snapshot")
+address=$(mktemp)
+args=(-arch "$arch" -cache /relay/index -snapshot "$snapshot" -address-file "$address")
 [[ ! -e /relay/block-snapshot-pool ]] || args+=(-block-snapshot-pool)
 SSL_CERT_FILE=/bootstrap/ca.pem /relay/apt-mirror "${args[@]}" &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
+trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; rm -f "$address"' EXIT
+for _ in {1..100}; do
+	[[ ! -s $address ]] || break
+	kill -0 "$pid"
+	sleep 0.1
+done
+[[ -s $address ]]
+proxy="http://$(cat "$address")"
 
 apt_snapshot() {
-	local host=localhost uri="http://127.0.0.1:$port/ubuntu/@SNAPSHOTID@/"
+	local host=localhost uri="http://127.0.0.1:18765/ubuntu/@SNAPSHOTID@/"
 	[[ $1 != update ]] || host=127.0.0.1
 	# Coalesce ordinary and dated metadata on update, but prefer the dated index on install.
 	sed -E -e 's/^Components: .*/Components: main universe/; s/ resolute-backports//g' \
-		-e "s|^URIs: .*|URIs: http://$host:$port/ubuntu/$snapshot/\nSnapshot: yes|" \
+		-e "s|^URIs: .*|URIs: http://$host:18765/ubuntu/$snapshot/\nSnapshot: yes|" \
 		/etc/apt/sources.list.d/ubuntu.sources >/tmp/kernel-relay.sources
-	apt-get -o Dir::Etc::sourcelist=/tmp/kernel-relay.sources -o Dir::Etc::sourceparts=- \
+	no_proxy='' NO_PROXY='' apt-get -o Dir::Etc::sourcelist=/tmp/kernel-relay.sources -o Dir::Etc::sourceparts=- \
 		-o "Acquire::Snapshots::URI::Host::$host=$uri" -o "Acquire::Snapshots::URI::Override::Origin::Ubuntu=$uri" \
-		-o Acquire::http::Proxy::127.0.0.1=DIRECT -o Acquire::http::Timeout=600 \
+		-o "Acquire::http::Proxy::127.0.0.1=$proxy" -o "Acquire::http::Proxy::localhost=$proxy" -o Acquire::http::Timeout=600 \
 		-o Acquire::Retries=8 -o APT::Update::Error-Mode=any -o APT::Get::Always-Include-Phased-Updates=true \
 		--snapshot "$snapshot" "$@"
 	kill -0 "$pid"

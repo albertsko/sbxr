@@ -4,7 +4,7 @@ The [guest-kernel contract](../../docs/decisions/0009-stage6-contracts.md#guest-
 
 ## Build without publishing
 
-Prepare a local builder with `mise exec -- scripts/guest-kernel/build-builder.sh amd64 sbxr-kernel-builder:review builder-metadata.json`. On an arm64 host, replace `amd64` with `arm64` and choose a distinct preview tag. The recipe requires the shared `scripts/apt-mirror/main.go` from commit `0633b6516a3cf759427a32b63bc47ce3fa4f3f81`. Until integrated, point `KERNEL_APT_MIRROR_SOURCE` at that file in a separate checkout. `SBXR_APT_BLOCK_SNAPSHOT_POOL=1` uses the relay's fallback for package bytes while apt still selects packages from signed snapshot indexes. Inspect the built image and package inventory before admitting its registry digest. A local tag is not a release pin.
+Prepare a local builder with `mise exec -- scripts/guest-kernel/build-builder.sh amd64 sbxr-kernel-builder:review builder-metadata.json`. On an arm64 host, replace `amd64` with `arm64` and choose a distinct preview tag. Each build uses the [shared apt relay](../apt-mirror/main.go) on its own loopback port. `SBXR_APT_BLOCK_SNAPSHOT_POOL=1` uses the relay's fallback for package bytes while apt still selects packages from signed snapshot indexes. Inspect the built image and package inventory before admitting its registry digest. A local tag is not a release pin.
 
 From the root of a clean checkout on Linux amd64 with Docker, `mise`, Git, GNU tar, gzip, xz, GnuPG and the staging tools installed:
 
