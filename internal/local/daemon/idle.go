@@ -47,8 +47,7 @@ func newCountdown(previous, next idle.LifecycleState) bool {
 func (actor *host) dropCleanCache(binding bootControl) {
 	client := guestclient.New(actor.agentSocket())
 	if err := client.DropCleanCache(actor.ctx, binding.BootID, binding.Token); err != nil {
-		const errorKey = "error"
-		actor.logger.DebugContext(actor.ctx, "guest cache advisory unavailable", slog.Any(errorKey, err))
+		actor.logger.DebugContext(actor.ctx, "guest cache advisory unavailable")
 	}
 }
 
