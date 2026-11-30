@@ -134,6 +134,7 @@ func waitOffAfter(t *testing.T, released time.Time, timeout time.Duration) {
 		}
 
 		if time.Now().After(deadline) {
+			logIdleAgentDiagnostics(t, status)
 			t.Fatalf("not stopped after release: %+v", status.Host)
 		}
 
