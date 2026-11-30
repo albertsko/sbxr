@@ -229,28 +229,41 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 
 // ServeHTTP forwards one Docker Engine API request.
 func (proxy *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	proxy.activity.admitRequest(request)
+	class := classifyRequest(request)
+
+	release, admitted := proxy.activity.beginRequest(class)
+	if !admitted {
+		writeDockerError(writer, http.StatusServiceUnavailable, "public admission was committed closed")
+		return
+	}
+	defer release()
 
 	if end := proxy.activity.trackStream(request); end != nil {
 		defer end()
 	}
 
-	request, finish := detachRequestCancellation(request)
-	defer finish()
-
 	if isUpgradeRequest(request) || isStreamRequest(request) {
+		request, finish := detachRequestCancellation(request)
+		defer finish()
+
 		proxy.serveTunnel(writer, request)
 
 		return
 	}
 
 	if version, ok := createRoute(request); ok {
+		request, finish := detachRequestCancellation(request)
+		defer finish()
+
 		proxy.serveCreate(writer, request, version)
 
 		return
 	}
 
 	if version, container, ok := deleteRoute(request); ok {
+		request, finish := detachRequestCancellation(request)
+		defer finish()
+
 		proxy.serveDelete(writer, request, version, container)
 
 		return

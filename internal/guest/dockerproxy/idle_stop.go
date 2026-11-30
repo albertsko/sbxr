@@ -38,7 +38,7 @@ func (o *activityObserver) transition(req guestapi.ProxyGateRequest, observed gu
 
 	if o.provenance != "" || !observed.Complete || !o.feed || observed.Counts != (guestapi.GuestCounts{}) ||
 		req.ObserverEpoch != o.epoch || req.Sequence != o.sequence ||
-		observed.ObserverEpoch != o.epoch || observed.Sequence != o.sequence || len(o.clients) != 0 {
+		observed.ObserverEpoch != o.epoch || observed.Sequence != o.sequence || len(o.clients) != 0 || o.requests != 0 {
 		return false
 	}
 

@@ -23,10 +23,10 @@ func TestPublicAdmissionProvenance(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct{ method, target string }{
-		{http.MethodPost, "/plugins/create"},
+		{http.MethodPost, "/unknown/create"},
 		{http.MethodGet, "/unclassified"},
 		{http.MethodGet, "/v1.50/%69nfo"},
-		{http.MethodGet, "/version?unknown=true"},
+		{http.MethodPatch, "/version"},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			t.Parallel()
@@ -39,24 +39,30 @@ func TestPublicAdmissionProvenance(t *testing.T) {
 			}
 
 			o.feedState(true)
-			o.admitRequest(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1.50/build", nil))
-			o.admitRequest(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/session", nil))
-
-			for _, route := range []string{"/version", "/_ping", "/v1.50/info", "/v1.50/version"} {
-				o.admitRequest(httptest.NewRequestWithContext(t.Context(), http.MethodGet, route, nil))
-			}
 
 			start := o.snapshot()
 			if start.Reason != "" {
 				t.Fatalf("metadata read lost public admission coverage: %s", start.Reason)
 			}
 
-			o.admitRequest(httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil))
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil)
+
+			release, ok := o.beginRequest(classifyRequest(req))
+			if !ok {
+				t.Fatal("request rejected before commit")
+			}
+
 			o.feedState(false)
 			o.feedState(true)
 
 			if after := o.snapshot(); after.Reason != "public_admission_unclassified" || after.Sequence <= start.Sequence {
 				t.Fatalf("lost admission not reflected in snapshot: %+v", after)
+			}
+
+			release()
+
+			if after := o.snapshot(); after.Reason != "" || after.Counts.Connections != 0 {
+				t.Fatalf("completed unknown request remained active: %+v", after)
 			}
 
 			restarted := newObserver()
@@ -65,6 +71,9 @@ func TestPublicAdmissionProvenance(t *testing.T) {
 			}
 
 			restarted.feedState(true)
+
+			release, _ = restarted.beginRequest(requestUnknown)
+			release()
 
 			if restarted.snapshot().Reason != "public_history_unavailable" {
 				t.Fatal("restart recovered unknown public admission history")

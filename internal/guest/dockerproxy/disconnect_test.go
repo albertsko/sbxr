@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,12 +36,28 @@ func TestFullClientDisconnectCancelsStreamedUpstreamRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	canceled := make(chan string, 2)
+	canceled := make(chan string, 5)
+	waiting := make(chan struct{})
 	dockerServer := &http.Server{
 		ReadHeaderTimeout: time.Second,
 		Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if request.URL.Query().Get("fromImage") == "terminal" {
+				_, _ = io.WriteString(writer, request.URL.Query().Get("record"))
+
+				return
+			}
+
+			if request.URL.Query().Get("fromImage") == "waiting" {
+				close(waiting)
+				<-request.Context().Done()
+
+				canceled <- request.URL.RequestURI()
+
+				return
+			}
+
 			writer.WriteHeader(http.StatusOK)
-			_, _ = writer.Write([]byte("stream-ready"))
+			_, _ = writer.Write([]byte("{\"status\":\"transfer in progress\"}\n"))
 
 			if err := http.NewResponseController(writer).Flush(); err != nil {
 				return
@@ -83,32 +100,101 @@ func TestFullClientDisconnectCancelsStreamedUpstreamRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	server := httptest.NewServer(proxy)
+	if err := proxy.activity.beginAdmission(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+
+	proxy.activity.feedState(true)
+
+	finished := make(chan struct{}, 5)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { finished <- struct{}{} }()
+
+		proxy.ServeHTTP(w, r)
+	}))
 	t.Cleanup(server.Close)
 
-	for _, path := range []string{"/containers/example/logs?follow=1", "/events"} {
-		disconnectHTTPStream(t, server.Listener.Addr().String(), path)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	const waitingPull = "/images/create?fromImage=waiting"
+	if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: docker\r\nContent-Length: 0\r\n\r\n", waitingPull); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal("no pull request reached the engine")
+	}
+
+	if a := proxy.activity.finishInventory(proxy.activity.snapshot()); !a.Complete || a.Counts.Connections != 1 {
+		t.Fatalf("pull before engine headers should be active: %+v", a)
+	}
+
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, req := range []struct{ method, target string }{
+		{http.MethodGet, "/containers/example/logs?follow=1"},
+		{http.MethodGet, "/events"},
+		{http.MethodPost, "/images/create?fromImage=example&tag=latest"},
+		{http.MethodPost, "/images/example/push?tag=latest"},
+	} {
+		disconnectHTTPStream(t, server.Listener.Addr().String(), req.method, req.target)
 	}
 
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 
-	got := make(map[string]bool, 2)
-	for len(got) != 2 {
+	got := make(map[string]bool, 5)
+	for len(got) != 5 {
 		select {
 		case path := <-canceled:
 			got[path] = true
 		case <-timer.C:
-			t.Fatalf("upstream cancellations = %v, want logs and events", got)
+			t.Fatalf("upstream cancellations = %v, want logs, events, pull and push", got)
 		}
 	}
 
-	if !got["/containers/example/logs"] || !got["/events"] {
-		t.Fatalf("upstream cancellations = %v, want logs and events", got)
+	if !got["/containers/example/logs"] || !got["/events"] || !got["/images/create"] || !got["/images/example/push"] || !got[waitingPull] {
+		t.Fatalf("unexpected upstream cancellations: %v", got)
+	}
+
+	for range 5 {
+		select {
+		case <-finished:
+		case <-ctx.Done():
+			t.Fatal("proxy did not finish a disconnected request")
+		}
+	}
+
+	if a := proxy.activity.finishInventory(proxy.activity.snapshot()); !a.Complete || a.Counts.Connections != 0 {
+		t.Fatalf("closed transfer remained busy or tainted the boot: %+v", a)
+	}
+
+	for _, record := range []string{`{"status":"up to date"}`, `{"error":"not found","errorDetail":{"message":"not found"}}`} {
+		before := proxy.activity.snapshot()
+		writer := httptest.NewRecorder()
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/images/create?fromImage=terminal&record="+url.QueryEscape(record), nil)
+		proxy.ServeHTTP(writer, request)
+
+		after := proxy.activity.finishInventory(proxy.activity.snapshot())
+		if writer.Code != http.StatusOK || writer.Body.String() != record || !after.Complete ||
+			after.Counts.Connections != 0 || after.Sequence != before.Sequence+2 {
+			t.Fatalf("completed pull record %q: response %d %q; activity %+v", record, writer.Code, writer.Body.String(), after)
+		}
 	}
 }
 
-func disconnectHTTPStream(t *testing.T, address, path string) {
+func disconnectHTTPStream(t *testing.T, address, method, path string) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -127,7 +213,7 @@ func disconnectHTTPStream(t *testing.T, address, path string) {
 		}
 	}
 
-	if _, err := fmt.Fprintf(connection, "GET %s HTTP/1.1\r\nHost: docker\r\n\r\n", path); err != nil {
+	if _, err := fmt.Fprintf(connection, "%s %s HTTP/1.1\r\nHost: docker\r\n\r\n", method, path); err != nil {
 		_ = connection.Close()
 
 		t.Fatal(err)

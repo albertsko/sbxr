@@ -31,6 +31,8 @@ type activityObserver struct {
 	feed       bool
 	attach     uint32
 	sessions   uint32
+	requests   uint64
+	unknown    uint64
 }
 
 func newObserver() *activityObserver {
@@ -39,7 +41,7 @@ func newObserver() *activityObserver {
 
 	return &activityObserver{
 		gate: proxyGate{}, bootDir: "", provenance: "public_history_unavailable", mu: sync.Mutex{}, epoch: binary.BigEndian.Uint64(id[:]) | 1, sequence: 1,
-		clients: make(map[net.Conn]struct{}), feed: false, attach: 0, sessions: 0,
+		clients: make(map[net.Conn]struct{}), feed: false, attach: 0, sessions: 0, requests: 0, unknown: 0,
 	}
 }
 
@@ -64,67 +66,6 @@ func (o *activityObserver) beginAdmission(dir string) error {
 	}
 
 	return nil
-}
-
-func (o *activityObserver) admitRequest(r *http.Request) {
-	if publicReadOnly(r) || engineObservedRequest(r) {
-		return
-	}
-
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	if o.provenance == "" {
-		o.provenance = "public_admission_unclassified"
-		o.sequence++
-	}
-}
-
-// The engine inventory follows these operations even when the submitting client disconnects.
-func engineObservedRequest(r *http.Request) bool {
-	if r.URL.RawPath != "" || r.URL.Opaque != "" {
-		return false
-	}
-
-	_, route, ok := splitAPIVersion(r.URL.Path)
-	if !ok {
-		return false
-	}
-
-	switch route {
-	case "/build", "/session", "/grpc":
-		return r.Method == http.MethodPost
-	case "/events", "/system/df", "/images/json", "/networks", "/volumes", "/containers/json":
-		return r.Method == http.MethodGet
-	}
-
-	return strings.HasPrefix(route, "/containers/") || strings.HasPrefix(route, "/exec/") ||
-		(r.Method == http.MethodGet && strings.HasPrefix(route, "/images/"))
-}
-
-// Only exact metadata reads cannot transfer work to the engine that outlives their client.
-func publicReadOnly(r *http.Request) bool {
-	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || r.URL.RawPath != "" || r.URL.Opaque != "" ||
-		r.URL.RawQuery != "" || r.Header.Get("Upgrade") != "" {
-		return false
-	}
-
-	path := r.URL.Path
-	if path != "/version" {
-		_, route, ok := splitAPIVersion(path)
-		if !ok {
-			return false
-		}
-
-		path = route
-	}
-
-	switch path {
-	case "/version", "/_ping", engineInfoPath, containerListPath:
-		return true
-	default:
-		return false
-	}
 }
 
 func (o *activityObserver) event() {
@@ -199,11 +140,15 @@ func (o *activityObserver) snapshot() guestapi.GuestActivity {
 	result.Sequence = o.sequence
 
 	result.Reason = o.provenance
+	if result.Reason == "" && o.unknown != 0 {
+		result.Reason = "public_admission_unclassified"
+	}
+
 	if !o.feed {
 		result.Reason = reasonEventFeedUnavailable
 	}
 
-	result.Counts.Connections = uint32(min(uint64(len(o.clients)), math.MaxUint32))
+	result.Counts.Connections = uint32(min(max(uint64(len(o.clients)), o.requests), math.MaxUint32))
 	result.Counts.Attach = o.attach
 	result.Counts.BuildKitSessions = o.sessions
 
