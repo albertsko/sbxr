@@ -51,3 +51,28 @@ On Apple Silicon, the following commands passed in order with umask `022`, a pri
 5. `mise run ci`: passed.
 
 Stop here. The next documentation candidate is much smaller (2.55 MB logical across all documentation, including required notices). The apt lists, man pages and translation trees examined contain no regular payload worth a separate trial. Leave the debconf database and all redistribution notices alone. Linux runtime and memory qualification were outside this size-only trial.
+
+### Runtime cost on Apple Silicon
+
+The [initramfs](../../../../images/initramfs/init) mounts the root disk `ro`. It adds persistent overlays only for `/etc` and `/var` and binds the engine stores to the data disk. The [VM config validator](../../../../internal/host/vmm/config.go) rejects a writable root disk. **Python cannot recreate the removed `/usr/lib/python*` caches**, even once. A process that imports these modules must compile their source unless supplied a separate cache. This is a real cost for someone explicitly running guest Python. A Python interpreter inside a Docker image uses that container's filesystem instead.
+
+In the built arm64 guest, the systemd generators are native ELF programs. The Docker and proxy services use the [Go guest agent](../../../../cmd/sbxr-guest/dockerd.go) and native `dockerd`, `containerd` and `runc`. The containerd config disables CRI and does not configure a Python hook. Neither `/etc/containers/oci/hooks.d` nor `/usr/share/containers/oci/hooks.d` exists. The packaged udev rules contain no Python invocation, and `/etc/udev/rules.d` has no overrides.
+
+The enabled timers are `apt-daily`, `apt-daily-upgrade`, `dpkg-db-backup`, `e2scrub_all`, `fstrim` and `motd-news`. Their service entry points are shell scripts or native executables. `unattended-upgrades` is not installed. One **non-boot** Python path is present: the apt configuration `99-ubuntu-virt.conf` registers `/usr/bin/apt_hook_ubuntu_virt` (`#!/usr/bin/env python3`) for package installs. A Docker image pull or build does not install packages into the guest root. Do not infer that guest Python is never used.
+
+#### Real-VM interpreter watch
+
+On the candidate's unchanged `root.ext4`, a diagnostic initramfs armed Linux `inotify` (`IN_OPEN`) on the inode `/usr/bin/python3.14` **before** switching to systemd. `/usr/bin/python3` is a symlink to that inode. The watcher wrote events to the data disk. The primary guest recorded **zero opens** from boot through an actual pull/run, exec/logs, both BuildKit drivers, Compose, Testcontainers and published-port checks. After those checks, the guest shell verified `findmnt -T /usr/lib/python3.14` reported `/dev/vda ext4 ro,relatime`. A positive control then ran `/usr/bin/python3 -B -c pass` and recorded an `IN_OPEN` event. This rules out even short-lived executions of the guest interpreter on the observed paths. It is not a trace of arbitrary user containers or every possible future timer firing.
+
+The selected e2e tests and positive-control assertion passed under `mac-vm-slot.sh`. Raw `watch-e2e-result.log` SHA-256: `7364b7811caf82ba0a50bd5ecf239c8fcc3c72fa4a0c0d373b516fa498ea5421`. No watch binary or diagnostic initramfs is shipped or used for the startup timings.
+
+#### Matched startup measurements
+
+`mise run test:measure` ran on both uninstrumented disks on the same Mac, with the same libkrun, kernel, 2 vCPUs and 2,048 MiB guest RAM. Each arm ran sequentially under `mac-vm-slot.sh`: one newly created host, then two wakes on its persistent data disk. Times below are **VM spawn marker to successful `docker info`**, not CLI elapsed time. The raw [parent](timings-parent.json) and [candidate](timings-candidate.json) records include all three timing definitions.
+
+| Disk                      | New host (ms) | Persistent 1 (ms) | Persistent 2 (ms) | Median (ms) |
+| ------------------------- | ------------: | ----------------: | ----------------: | ----------: |
+| Parent, with caches       |      2464.436 |          2664.969 |          2665.670 |    2664.969 |
+| Candidate, without caches |      2466.102 |          2663.091 |          2665.049 |    2663.091 |
+
+The candidate was 1.666 ms slower on the new host and less than 2 ms faster on both persistent wakes. Three samples do not establish a speedup or a zero effect. Both arms completed all timing pairs. The candidate command then reported failure on its unrelated host-wide memory check (704 MiB median against the 576 MiB hard limit). These shared-slot runs were **not** quiet-host memory qualification.
