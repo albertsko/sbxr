@@ -5,6 +5,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 )
 
@@ -28,4 +29,22 @@ func stage5TestBoundary(dir, name string) {
 	}
 
 	_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+}
+
+// stage5TestSpawn records actual process starts only when a test owns an armed ledger.
+func stage5TestSpawn(dir string, pid int) {
+	path := filepath.Join(dir, ".stage5-spawns")
+
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		return
+	}
+
+	_, _ = file.WriteString(strconv.Itoa(pid) + "\n")
 }
