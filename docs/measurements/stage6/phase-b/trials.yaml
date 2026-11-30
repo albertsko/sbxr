@@ -1,0 +1,57 @@
+# Preflight proposals only. Expand one record per action and architecture after G1.
+# YAML merge keys share only unmeasured fields. null means unknown, never zero.
+- &record
+  id: PB-001
+  arch: arm64
+  status: proposed
+  inventory_and_unit_state: inventory-arm64.json
+  parent: {commit: null, image_sha256: null, manifest_sha256: null}
+  trial: {commit: null, image_sha256: null, manifest_sha256: null}
+  action:
+    kind: file-remove
+    package: apt
+    version: 3.2.1ubuntu0.1
+    files: [/usr/share/doc/apt/changelog.gz]
+  dependencies_removed: []
+  reason_safe: Historical changelog only. Keep apt, example configuration, copyright and diagnostics.
+  affected_checks: [apt-config dump, verify retained apt files, verify root upgrade]
+  compression: {tool: gzip, version: null, flags: "-n -9"}
+  root_logical_bytes: {before: null, after: null}
+  root_compressed_bytes: {before: null, after: null, delta: null}
+  archive_bytes: {before: null, after: null}
+  boot_to_info_ms: {before: [], after: []}
+  cli_info_ms: {before: [], after: []}
+  accepted_to_ready_ms: {before: [], after: []}
+  memory:
+    before_json: null
+    after_json: null
+    before_deltas_bytes: []
+    after_deltas_bytes: []
+    before_median_bytes: null
+    after_median_bytes: null
+    before_range_bytes: null
+    after_range_bytes: null
+    target_met: null
+    hard_limit_met: null
+  provenance: {before_harness_and_config: null, after_harness_and_config: null, platform: null}
+  workflows: []
+  reproducibility: null
+  artifacts: []
+  verdict_and_reason: null
+- <<: *record
+  id: PB-002
+  action:
+    kind: file-group-remove
+    packages: {qemu-user: "1:10.2.1+ds-1ubuntu3.3", qemu-user-binfmt: "1:10.2.1+ds-1ubuntu3.3"}
+    files:
+      - /usr/bin/qemu-alpha
+      - /usr/share/qemu/binfmt.d/qemu-alpha.conf
+      - /usr/lib/binfmt.d/qemu-alpha.conf
+  reason_safe: >
+    Alpha is outside the supported amd64/arm64 pair. The registration link resolves
+    to the config, which names the interpreter. Remove the group together so the
+    guest cannot register a missing interpreter. Keep both packages and dependencies.
+  affected_checks:
+    - Check no Alpha registration survives a fresh boot or explicit populated-data root upgrade.
+    - Verify the retained foreign interpreter is registered with F and runs a real foreign container.
+    - Repeat the foreign container check after sleep and wake.
