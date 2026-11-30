@@ -10,8 +10,9 @@ source scripts/_lib.sh
 # shellcheck disable=SC1091
 source scripts/libkrun/_lib.sh
 
-require_env LIBKRUN_LINUX_BUILDER
+require_env LIBKRUN_LINUX_BUILDER LIBKRUN_LINUX_APT_SNAPSHOT
 command -v docker >/dev/null || die "docker is required"
+command -v go >/dev/null || die "Go is required to build the apt mirror relay"
 out="dist/libkrun"
 mkdir -p "$out"
 
@@ -32,8 +33,29 @@ cp -R docs/decisions "$tmp/sbxr/docs/"
 
 docker create --name "$container" "${env_args[@]}" --workdir /sbxr "$LIBKRUN_LINUX_BUILDER" \
 	bash -c 'scripts/libkrun/linux-deps.sh && PATH="$HOME/.cargo/bin:$PATH" scripts/libkrun/build.sh --out /out' >/dev/null
+image="$(docker inspect --format '{{.Image}}' "$container")"
+arch="$(docker image inspect --format '{{.Architecture}}' "$image")"
+case "$arch" in
+amd64 | arm64) ;;
+*) die "unsupported builder architecture: $arch" ;;
+esac
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$tmp/sbxr/apt-mirror" ./scripts/apt-mirror
+# The minimal Jammy image lacks CA roots. Bootstrap relay TLS without any live apt source.
+ca_bundle="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
+[[ -f "$ca_bundle" ]] || ca_bundle=/etc/ssl/cert.pem
+cp -L "$ca_bundle" "$tmp/sbxr/ca-certificates.crt"
+
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/apt-snapshot/jammy-snapshot.ubuntu.com/$LIBKRUN_LINUX_APT_SNAPSHOT"
+mkdir -p "$cache" "$tmp/sbxr/apt-index"
+cp -R "$cache/." "$tmp/sbxr/apt-index/"
 docker cp "$tmp/sbxr/." "$container:/sbxr"
-docker start --attach "$container" || die "the build failed in the container"
+status=0
+docker start --attach "$container" || status=$?
+mkdir "$tmp/downloaded"
+docker cp "$container:/sbxr/apt-index/." "$tmp/downloaded"
+# Preserve complete indexes even if package downloads or compilation failed later.
+rsync -r --ignore-existing --exclude='.fetch-*' "$tmp/downloaded/" "$cache/"
+[[ "$status" == 0 ]] || die "the build failed in the container"
 
 docker cp "$container:/out/." "$tmp/out"
 for dir in "$tmp"/out/*/; do

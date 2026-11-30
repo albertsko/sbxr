@@ -26,11 +26,23 @@ fi
 
 rm -rf "$dir"
 mkdir -p "$dir/.debs"
+mirrors=(
+	"https://snapshot.debian.org/archive/debian/$LIBKRUN_DARWIN_SYSROOT_SNAPSHOT"
+	"https://deb.debian.org/debian"
+	"https://archive.debian.org/debian"
+)
 while read -r path sum; do
 	[[ -n "$path" ]] || continue
 
 	deb="$dir/.debs/${path##*/}"
-	download "https://snapshot.debian.org/archive/debian/$LIBKRUN_DARWIN_SYSROOT_SNAPSHOT/$path" "$deb"
+	found=false
+	for mirror in "${mirrors[@]}"; do
+		if download "$mirror/$path" "$deb"; then
+			found=true
+			break
+		fi
+	done
+	[[ "$found" == true ]] || die "could not download $path from any Debian mirror"
 	verify_sha256 "$deb" "$sum"
 
 	data="$(ar t "$deb" | grep '^data\.tar\.')" || die "$deb has no data archive"
