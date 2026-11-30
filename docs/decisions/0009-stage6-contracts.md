@@ -75,19 +75,19 @@ Keep one entry per package, unit, or documented inseparable file/package group. 
 id: PB-001
 status: proposed # measured-keep, measured-revert, inconclusive
 arch: arm64
-parent: {commit: ..., image_sha256: ..., manifest_sha256: ...}
-trial: {commit: ..., image_sha256: ..., manifest_sha256: ...}
-action: {kind: package-remove, name: ..., version: ...}
+parent: { commit: ..., image_sha256: ..., manifest_sha256: ... }
+trial: { commit: ..., image_sha256: ..., manifest_sha256: ... }
+action: { kind: package-remove, name: ..., version: ... }
 dependencies_removed: []
 reason_safe: ...
 inventory_and_unit_state: ...
-compression: {tool: gzip, version: ..., flags: "-n -9"}
-root_logical_bytes: {before: ..., after: ...}
-root_compressed_bytes: {before: ..., after: ..., delta: ...}
-archive_bytes: {before: ..., after: ...}
-boot_to_info_ms: {before: [], after: []}
-cli_info_ms: {before: [], after: []}
-accepted_to_ready_ms: {before: [], after: []}
+compression: { tool: gzip, version: ..., flags: "-n -9" }
+root_logical_bytes: { before: ..., after: ... }
+root_compressed_bytes: { before: ..., after: ..., delta: ... }
+archive_bytes: { before: ..., after: ... }
+boot_to_info_ms: { before: [], after: [] }
+cli_info_ms: { before: [], after: [] }
+accepted_to_ready_ms: { before: [], after: [] }
 memory:
   before_json: ...
   after_json: ...
@@ -236,8 +236,6 @@ Hosted checks cover image reproducibility, archive layout/checksums/ABI, helper 
 Complete Stage 6 only when H1-H10 pass on the required current platforms. Report deferred Linux arm64 runtime honestly. A full product claim also requires closure of pre-existing fixed requirements, including opt-in shares, rather than silently ignoring configured functionality.
 
 Sources: `PROMPT.md:19-23,250-267`; decision 0001 Q7; decision 0008 G15; decision 0007 F13.
-
-
 
 ## User decisions
 
