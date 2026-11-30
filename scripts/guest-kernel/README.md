@@ -1,6 +1,6 @@
 # sbxr guest kernels
 
-The [guest-kernel contract](../../docs/decisions/0009-stage6-contracts.md#guest-kernel-user-decision-2026-11-30) defines the inputs, required configs and release gates. The builder runs on Linux amd64 for both targets. `KERNEL_BUILDER` must name the reviewed complete image by digest. A tag, base image digest or missing value is not a substitute.
+The [guest-kernel contract](../../docs/decisions/0009-stage6-contracts.md#guest-kernel-user-decision-2026-11-30) defines the inputs, required configs and release gates. The builder runs on Linux amd64 for both targets. The producer reads the complete builder OCI reference from `builder.ref`, independently of the image consumer's post-release `KERNEL_BUILDER` pin. A tag or base digest is not a substitute. Before the first branch or tag build, the coordinator must make the exact local builder manifest and layers anonymously readable at the registry reference in `builder.ref`. Copy the existing OCI image without rebuilding or changing its media types and verify the registry manifest digest. Do not tag a kernel release until the branch build succeeds.
 
 ## Build without publishing
 

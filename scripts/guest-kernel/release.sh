@@ -2,10 +2,10 @@
 set -euo pipefail
 umask 022
 
-if [[ ! ${KERNEL_BUILDER:-} =~ ^[^[:space:]@]+@sha256:[a-f0-9]{64}$ ]]; then
-	echo 'Set KERNEL_BUILDER to the reviewed complete builder image reference with its sha256 digest.' >&2
-	exit 1
-fi
+repo=$(git rev-parse --show-toplevel)
+KERNEL_BUILDER=$(<"$repo/scripts/guest-kernel/builder.ref")
+[[ $KERNEL_BUILDER =~ ^[^[:space:]@]+@sha256:[a-f0-9]{64}$ ]]
+export KERNEL_BUILDER
 [[ ${KERNEL_EPOCH:?} =~ ^[0-9]+$ ]]
 [[ ${KERNEL_VERSION:?} =~ ^[0-9]+(\.[0-9]+){2}$ ]]
 [[ ${KERNEL_REVISION:?} =~ ^sbxr\.[1-9][0-9]*$ ]]
@@ -16,7 +16,6 @@ esac
 [[ $# == 2 ]]
 mkdir -- "$2"
 output=$(realpath -- "$2")
-repo=$(git rev-parse --show-toplevel)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 inputs=$scratch/inputs
@@ -26,7 +25,14 @@ mkdir -m 700 "$DOCKER_CONFIG"
 printf '{"auths":{"unused.invalid":{}}}\n' >"$DOCKER_CONFIG/config.json"
 
 "$repo/scripts/guest-kernel/stage.sh" "$inputs"
-docker pull --platform linux/amd64 "$KERNEL_BUILDER"
+image=$KERNEL_BUILDER
+if [[ -n ${KERNEL_LOCAL_BUILDER:-} ]]; then
+	image=$KERNEL_LOCAL_BUILDER
+	actual=$(docker image inspect "$image" --format '{{.Descriptor.Digest}}')
+	[[ $actual == "${KERNEL_BUILDER##*@}" ]]
+else
+	docker pull --platform linux/amd64 "$image"
+fi
 asset=sbxr-kernel-v$KERNEL_VERSION-$KERNEL_REVISION-linux-$arch.tar.gz
 for pass in first second; do
 	mkdir -- "$scratch/$pass"
@@ -37,7 +43,7 @@ for pass in first second; do
 		--env KERNEL_SEED_SHA256_AMD64 --env KERNEL_SEED_SHA256_ARM64 \
 		--volume "$inputs/src:/src:ro" --volume "$inputs:/inputs:ro" \
 		--volume "$repo:/work:ro" --volume "$scratch/$pass:/out" \
-		--workdir /work "$KERNEL_BUILDER" /work/scripts/guest-kernel/build.sh "$arch"
+		--workdir /work "$image" /work/scripts/guest-kernel/build.sh "$arch"
 done
 
 # Equality of the complete compressed archives covers every member, its metadata and the gzip header.
