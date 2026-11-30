@@ -60,9 +60,12 @@ cp .config "$review/kernel.config"
 /src/scripts/diffconfig "$review/untouched.config" .config >"$review/untouched-to-candidate.diff"
 python3 "$scripts/assert-config.py" "$arch" .config
 
-release=$("${kmake[@]}" kernelrelease)
-[[ $release == "$KERNEL_VERSION-$KERNEL_REVISION" ]]
 "${kmake[@]}" -j"${KERNEL_JOBS:-$(nproc)}" "$target"
 cmp .config "$review/kernel.config"
+release=$("${kmake[@]}" kernelrelease)
+[[ $release == "$KERNEL_VERSION-$KERNEL_REVISION" ]] || {
+	echo "Unexpected built kernel release: $release" >&2
+	exit 1
+}
 python3 "$scripts/validate-kernel.py" "$arch" "$image"
 bash "$scripts/pack.sh" "$arch" "$release" "$image"
