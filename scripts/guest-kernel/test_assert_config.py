@@ -55,6 +55,13 @@ class AssertConfigTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CONFIG_ARM64_4K_PAGES:", result.stderr)
 
+    def test_engine_inventory_requires_unix_diag(self):
+        for arch in ("arm64", "amd64"):
+            config = self.config(arch).replace("CONFIG_UNIX_DIAG=y", "# CONFIG_UNIX_DIAG is not set")
+            result = self.run_check(arch, config)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("CONFIG_UNIX_DIAG: expected y", result.stderr)
+
     def test_ambiguous_config_rejected(self):
         result = self.run_check("arm64", self.config("arm64") + "CONFIG_MODULES=y\n")
         self.assertNotEqual(result.returncode, 0)
