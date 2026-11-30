@@ -7,6 +7,11 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 # shellcheck disable=SC1091
 source scripts/_lib.sh
 
+archive="${SBXR_LOCAL_ARCHIVE:-}"
+if [[ -n "$archive" && (-e "$archive" || -L "$archive") ]]; then
+	die "local archive destination already exists: $archive"
+fi
+
 name="$(_name_of "$(go list -m)")"
 
 mkdir -p bin
@@ -47,6 +52,7 @@ required=(
 )
 for file in "${required[@]}"; do
 	if [[ ! -f "$file" ]]; then
+		[[ -z "$archive" ]] || die "cannot archive missing payload: $file"
 		printf 'VM payloads are not cached; built bin/%s without VM payloads. Run: mise run deps\n' "$name" >&2
 		exit 0
 	fi
@@ -56,3 +62,8 @@ ln -s "$lib_source/$lib" "libexec/sbxr/$lib"
 for file in kernel initramfs.cpio root.ext4 manifest.json; do
 	ln -s "$image_source/$file" "libexec/sbxr/$file"
 done
+
+if [[ -n "$archive" ]]; then
+	# Make regular archive members from the verified development cache links.
+	COPYFILE_DISABLE=1 tar -chzf "$archive" "bin/$name" libexec/sbxr/*
+fi
