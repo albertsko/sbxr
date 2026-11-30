@@ -176,4 +176,10 @@ Run `mise run ci`, `mise run test:vm`, and the repository's e2e task under the i
 
 Keep Stage 3/4 security gates unchanged. Any future macOS keychain test must use both same-process `SecKeychainSetUserInteractionAllowed(false)` and per-query `kSecUseAuthenticationUIFail`. Never touch the login keychain or run a step that may prompt. Use explicitly selected non-keychain fixtures for new idle tests.
 
+### Coordinator clarification, 2026-11-30: memory measurement
+
+`mise run test:e2e` measures paired VM-off and idle VM-on physical memory and wake time. It prints and saves the JSON, including sample count, median growth, spread, and wake times. Measurement errors fail the test. A busy development host is not suitable for deciding whether the 512 MiB hard limit was met, so exceeding that limit does not stop the remaining e2e scenarios.
+
+Before root image stripping, Stage 6 runs `mise run test:measure` on a quiet physical host. This task runs the same paired measurement, reports against the 384 MiB target, and enforces the 512 MiB hard limit. Use system-wide memory growth, not configured guest memory or worker RSS. The dedicated task writes `artifacts/measure/stage5-measurements.json` by default. See `PROMPT.md` (Memory and Tests) and decision 0001 (Stage 6).
+
 Sources: `PROMPT.md:250-267`; decision 0001 Stage 5; user platform and no-keychain-UI decisions dated 2026-11-29.
