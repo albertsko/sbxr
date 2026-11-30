@@ -67,6 +67,7 @@ pool/main/l/linux/linux-libc-dev_6.1.176-1_arm64.deb eeca5ec13bed7206f8171fab9a4
 # Guest kernel producer inputs. These do not select the production guest kernel.
 KERNEL_VERSION = "6.18.65"
 KERNEL_REVISION = "sbxr.1"
+KERNEL_RELEASE_TAG = "guest-kernel-v6.18.65-sbxr.1"
 KERNEL_EPOCH = "1795419529"
 KERNEL_SOURCE_URL = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz"
 KERNEL_SOURCE_SHA256 = "c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d"
