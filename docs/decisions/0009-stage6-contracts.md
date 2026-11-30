@@ -324,6 +324,8 @@ STRICT_KERNEL_RWX CPU_MITIGATIONS RANDOMIZE_BASE
 
 Set `LSM="landlock,yama,apparmor"`. Capability hooks remain present. Do not use `apparmor=0`, `mitigations=off`, an alternate primary LSM, unconfined ordinary containers, or a global policy relaxation to repair compatibility. Confirm effective KASLR with the existing direct loader rather than promising entropy from `RANDOMIZE_BASE=y`.
 
+**KASLR finding (coordinator, 2026-11-30).** `TestKernelLayoutRandomization` boots three fresh guests and compares salted in-guest digests of the virtual kernel text base (`/proc/kallsyms`) and the physical kernel code base (`/proc/iomem`). No address leaves the guest and `kptr_restrict` is unchanged. On macOS arm64 with `6.18.65-sbxr.1` and libkrun `sbxr.5`, neither base varied (one distinct value each across three boots), and the guest reports KASLR as disabled at boot. The unchanged direct loader supplies no randomization seed on arm64 and skips the x86 decompressor randomization on amd64; the Ubuntu kernel booted through the same loader had the same property, so this is not a regression. Linux amd64: pending the hosted VM run of the same test. `RANDOMIZE_BASE=y` and all mitigation settings stay. Follow-up options, outside Stage 6: arm64, a libkrun patch that writes `/chosen/kaslr-seed` and `rng-seed` into the guest device tree; amd64, loader-side randomization of the ELF load address.
+
 **Network foundations:** Preserve Docker bridge networking, per-bridge conntrack zones, IPv4/IPv6, and ordinary privileged network compatibility. XFRM availability is compatibility only, not certification of encrypted Swarm.
 
 ```text
