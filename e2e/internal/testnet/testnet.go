@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -29,6 +30,7 @@ import (
 	"github.com/albertsko/sbxr/e2e/internal/testclient"
 	"github.com/miekg/dns"
 	quic "github.com/quic-go/quic-go"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -60,14 +62,63 @@ type Network struct {
 	Addresses Addresses
 	CAPEM     []byte
 
-	services []service
-	dnsHold  atomic.Pointer[dnsReplyHold]
+	services     []service
+	dnsHold      atomic.Pointer[dnsReplyHold]
+	httpsService service
+	httpsLease   *os.File
 
 	httpsMu       sync.Mutex
 	httpsHeader   string
 	httpsValue    string
 	httpsRequests chan HTTPSObservation
 	httpsClosed   chan struct{}
+}
+
+// StartSuite waits for the physical HTTPS endpoint before starting the fixture's readiness clock.
+func StartSuite(ctx context.Context, hostIP string) (*Network, error) {
+	var lease *os.File
+
+	if os.Getenv("SBXR_E2E_HTTPS_LOCK") == "1" {
+		dir, err := os.UserCacheDir()
+		if err != nil {
+			return nil, fmt.Errorf("locate fixture lease directory: %w", err)
+		}
+
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return nil, fmt.Errorf("open fixture lease directory: %w", err)
+		}
+		defer func() { _ = root.Close() }()
+
+		file, err := root.OpenFile("sbxr-e2e-https.lock", os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("open HTTPS fixture lease: %w", err)
+		}
+
+		if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
+			_ = file.Close()
+
+			return nil, fmt.Errorf("reserve HTTPS fixture: %w", err)
+		}
+
+		lease = file
+	}
+
+	readyCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	network, err := Start(readyCtx, hostIP)
+	if err != nil {
+		if lease != nil {
+			_ = lease.Close()
+		}
+
+		return nil, err
+	}
+
+	network.httpsLease = lease
+
+	return network, nil
 }
 
 // HTTPSObservation is bounded fixture metadata that never contains a credential value.
@@ -127,6 +178,8 @@ func Start(ctx context.Context, hostIP string) (*Network, error) {
 		Addresses:     Addresses{},
 		CAPEM:         caPEM,
 		services:      nil,
+		httpsService:  nil,
+		httpsLease:    nil,
 		dnsHold:       atomic.Pointer[dnsReplyHold]{},
 		httpsMu:       sync.Mutex{},
 		httpsHeader:   "",
@@ -266,7 +319,7 @@ func (network *Network) WaitForHTTPSObservation(ctx context.Context) (HTTPSObser
 
 // Close stops every test service.
 func (network *Network) Close(ctx context.Context) error {
-	var closeErr error
+	closeErr := network.ReleaseHTTPS(ctx)
 
 	for _, runningService := range slices.Backward(network.services) {
 		if err := runningService.close(ctx); err != nil {
@@ -277,6 +330,23 @@ func (network *Network) Close(ctx context.Context) error {
 	network.services = nil
 
 	return closeErr
+}
+
+// ReleaseHTTPS returns physical port 443 once the serial suite no longer needs it.
+func (network *Network) ReleaseHTTPS(ctx context.Context) error {
+	if network.httpsService == nil {
+		return nil
+	}
+
+	err := network.httpsService.close(ctx)
+	network.httpsService = nil
+
+	if network.httpsLease != nil {
+		err = errors.Join(err, network.httpsLease.Close())
+		network.httpsLease = nil
+	}
+
+	return err
 }
 
 // Probe reaches every service once from the physical host.
@@ -455,7 +525,12 @@ func (network *Network) startHTTP(
 		done <- server.Serve(listener)
 	}()
 
-	network.services = append(network.services, &httpService{server: server, done: done})
+	service := &httpService{server: server, done: done}
+	if port == "443" {
+		network.httpsService = service
+	} else {
+		network.services = append(network.services, service)
+	}
 
 	return listener.Addr().String(), nil
 }
