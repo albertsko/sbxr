@@ -17,6 +17,7 @@ type memoryPair struct {
 	OnBytes           int64 `json:"on_bytes"`
 	GrowthBytes       int64 `json:"growth_bytes"`
 	DockerInfoElapsed int64 `json:"docker_info_elapsed_ns"`
+	AcceptedToReadyMS int64 `json:"accepted_to_ready_ms"`
 }
 
 func testStage5Measurements(t *testing.T) {
@@ -31,8 +32,10 @@ func testStage5Measurements(t *testing.T) {
 		LimitBytes  int64        `json:"limit_bytes"`
 		Passed      bool         `json:"passed"`
 	}{Platform: runtime.GOOS + "/" + runtime.GOARCH, TargetBytes: 384 << 20, LimitBytes: 512 << 20}
+
 	t.Cleanup(func() {
 		result.Passed = !t.Failed()
+
 		data, err := json.Marshal(result)
 		if err != nil {
 			t.Errorf("encode measurements: %v", err)
@@ -45,22 +48,32 @@ func testStage5Measurements(t *testing.T) {
 	})
 
 	host := e2eSuite.primaryHost
-	var growth []int64
+	growth := make([]int64, 0, 3)
+
 	for range 3 {
 		e2eSuite.cli(t, "host", "stop", host, "--json")
 		off := physicalMemoryUsed(t)
 		start := time.Now()
+
 		e2eSuite.docker(t, host, "info", "--format", "{{.ServerVersion}}")
+
 		elapsed := time.Since(start)
+
+		duration := idleStatus(t).Host.Idle.LastWakeDurationMS
+		if duration == nil || *duration <= 0 {
+			t.Fatal("missing admitted-demand to safe-ready wake measurement")
+		}
 		// The long suite timeout keeps the VM up without a workload while boot allocations settle.
 		time.Sleep(5 * time.Second)
+
 		on := physicalMemoryUsed(t)
-		result.Pairs = append(result.Pairs, memoryPair{OffBytes: off, OnBytes: on, GrowthBytes: on - off, DockerInfoElapsed: elapsed.Nanoseconds()})
+		result.Pairs = append(result.Pairs, memoryPair{OffBytes: off, OnBytes: on, GrowthBytes: on - off, DockerInfoElapsed: elapsed.Nanoseconds(), AcceptedToReadyMS: *duration})
 		growth = append(growth, on-off)
 	}
 
 	slices.Sort(growth)
 	result.MedianBytes = growth[len(growth)/2]
+
 	result.SpreadBytes = growth[len(growth)-1] - growth[0]
 	if result.MedianBytes > result.LimitBytes {
 		t.Errorf("median physical memory growth %d bytes exceeds %d", result.MedianBytes, result.LimitBytes)
@@ -81,11 +94,14 @@ func physicalMemoryUsed(t *testing.T) int64 {
 	}
 
 	stats := e2eSuite.run(t, "/usr/bin/vm_stat").stdout
+
 	_, tail, ok := strings.Cut(stats, "page size of ")
 	if !ok {
 		t.Fatal("vm_stat missing page size")
 	}
+
 	pageSize, _, _ := strings.Cut(tail, " bytes")
+
 	size, err := strconv.ParseInt(pageSize, 10, 64)
 	if err != nil || size <= 0 {
 		t.Fatalf("invalid vm_stat page size %q", pageSize)
@@ -104,6 +120,7 @@ func memoryField(t *testing.T, input, name string) int64 {
 		if !ok || key != name {
 			continue
 		}
+
 		fields := strings.Fields(tail)
 		if len(fields) != 0 {
 			value, err := strconv.ParseInt(strings.TrimSuffix(fields[0], "."), 10, 64)
@@ -111,8 +128,11 @@ func memoryField(t *testing.T, input, name string) int64 {
 				return value
 			}
 		}
+
 		t.Fatalf("invalid memory counter: %s", line)
 	}
+
 	t.Fatalf("missing memory counter: %s", name)
+
 	return 0
 }
