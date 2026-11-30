@@ -24,7 +24,8 @@ runs:
         [[ "$stamp" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]
         printf 'stamp=%s\n' "$stamp" >>"$GITHUB_OUTPUT"
         printf 'dir=%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/apt-snapshot/$SUITE-snapshot.ubuntu.com/$stamp" >>"$GITHUB_OUTPUT"
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.snapshot.outputs.dir }}
         key: apt-index-v2-${{ inputs.suite }}-${{ inputs.arch }}-${{ steps.snapshot.outputs.stamp }}
