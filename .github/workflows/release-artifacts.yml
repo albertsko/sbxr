@@ -48,8 +48,13 @@ jobs:
       - name: Enable foreign architecture image builds
         run: |
           sudo apt-get update
-          sudo apt-get install --yes qemu-user-static binfmt-support
-          sudo update-binfmts --enable qemu-aarch64
+          sudo apt-get install --yes qemu-user-binfmt
+          sudo systemctl restart systemd-binfmt
+          entry=/proc/sys/fs/binfmt_misc/qemu-aarch64
+          grep -qx enabled "$entry"
+          grep -Eq '^flags: [A-Z]*F[A-Z]*$' "$entry"
+          emulator="$(sed -n 's/^interpreter //p' "$entry")"
+          file -Lb "$emulator" | grep -Eq 'statically linked|static-pie linked'
       - run: scripts/release.sh
         env:
           GITHUB_TOKEN: ${{ github.token }}
