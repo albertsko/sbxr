@@ -1,10 +1,12 @@
 """Check Markdown classification without booting a VM or substituting commands."""
 
 from pathlib import Path
+import socket
+from tempfile import TemporaryDirectory
 import unittest
 
 from subprocess import CompletedProcess
-from run import parse, REQUIRED, wait_launchd
+from run import link_systemd_socket, parse, REQUIRED, wait_launchd
 
 
 class FenceTests(unittest.TestCase):
@@ -41,6 +43,23 @@ class FenceTests(unittest.TestCase):
             wait_launchd(lambda: result("running", "/other/sbxr"), "/fixture/sbxr")
         with self.assertRaisesRegex(ValueError, "deadline"):
             wait_launchd(lambda: result("waiting", "/fixture/sbxr"), "/fixture/sbxr", timeout=0)
+
+
+class SystemdSocketTests(unittest.TestCase):
+    def test_only_manager_socket_is_shared(self):
+        with TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as server:
+            native, private = Path(tmp) / "n", Path(tmp) / "r"
+            (native / "systemd").mkdir(parents=True)
+            private.mkdir()
+            server.bind(str(native / "systemd/private"))
+            server.listen()
+            link = link_systemd_socket(private, native)
+            with socket.socket(socket.AF_UNIX) as client:
+                client.connect(str(private / "systemd/private"))
+            (private / "sbxr").mkdir()
+            self.assertFalse((native / "sbxr").exists())
+            link.unlink()
+            self.assertTrue((native / "systemd/private").is_socket())
 
 
 if __name__ == "__main__":
