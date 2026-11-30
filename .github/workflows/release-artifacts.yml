@@ -1,6 +1,13 @@
 name: Release candidate
 on:
   workflow_dispatch:
+    inputs:
+      previous_run:
+        description: Previous Darwin candidate run ID for cross-release upgrade qualification
+        type: string
+      previous_sha:
+        description: Trusted SHA-256 of the previous Darwin archive
+        type: string
   push:
     branches: [stage1/sbxr]
     tags: ["v[0-9]*"]
@@ -70,13 +77,14 @@ jobs:
       - name: Qualify local tap install and cold upgrade
         env:
           GH_TOKEN: ${{ github.token }}
-          PREVIOUS_RUN: ${{ vars.SBXR_PREVIOUS_CANDIDATE_RUN }}
-          PREVIOUS_SHA: ${{ vars.SBXR_PREVIOUS_DARWIN_SHA256 }}
+          PREVIOUS_RUN: ${{ inputs.previous_run || vars.SBXR_PREVIOUS_CANDIDATE_RUN }}
+          PREVIOUS_SHA: ${{ inputs.previous_sha || vars.SBXR_PREVIOUS_DARWIN_SHA256 }}
           SBXR_DISPOSABLE_BREW: "1"
         run: |
           archive=$(basename candidate/*_darwin_arm64.tar.gz)
           sha=$(jq -er --arg name "$archive" '.archives[$name]' candidate/record.json)
           if [[ -z "$PREVIOUS_RUN" && -z "$PREVIOUS_SHA" ]]; then
+            [[ "$GITHUB_REF_TYPE" != tag ]] || { echo 'Release qualification requires an actual previous candidate.' >&2; exit 1; }
             echo 'Bootstrap rehearsal: previous keg uses this archive, not an earlier release.' >>"$GITHUB_STEP_SUMMARY"
             previous=(0.0.0 "candidate/$archive" "$sha")
           else
@@ -116,6 +124,8 @@ jobs:
           test -S "/run/user/$uid/bus"
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >>"$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >>"$GITHUB_ENV"
+      - run: pipx install uv==0.8.22
+      - run: uv run --no-project -m unittest discover -s e2e/quickstart
       - run: mise run test:quickstart prepare
       - name: Boot the exact archive and execute the quickstart
         run: |
