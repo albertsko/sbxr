@@ -3,7 +3,11 @@
 set -euo pipefail
 
 uname -sr
-grep '^CONFIG_PAGE_REPORTING=' "/boot/config-$(uname -r)" || true
+if [[ -r /proc/config.gz ]]; then
+	zgrep '^CONFIG_PAGE_REPORTING=' /proc/config.gz
+else
+	grep '^CONFIG_PAGE_REPORTING=' "/boot/config-$(uname -r)"
+fi
 for device in /sys/bus/virtio/devices/*; do
 	[[ -f "$device/device" ]] || continue
 	printf 'virtio %s id=%s driver=%s features=%s\n' "$device" "$(cat "$device/device")" "$(readlink "$device/driver" || true)" "$(cat "$device/features" || true)"

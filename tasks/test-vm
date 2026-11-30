@@ -53,6 +53,8 @@ mkdir -p "$trust_image_dir"
 while read -r image _ amd64_digest arm64_digest; do
 	[[ -n "$image" && "${image:0:1}" != "#" ]] || continue
 	case "$image" in
+	docker.io/library/busybox) name=busybox ;;
+	docker.io/library/docker) name=dind ;;
 	docker.io/library/debian) name=debian ;;
 	docker.io/library/alpine) name=alpine ;;
 	docker.io/library/fedora) name=fedora ;;
@@ -66,6 +68,10 @@ while read -r image _ amd64_digest arm64_digest; do
 	esac
 	cp "$image_cache/${digest#sha256:}.tar" "$trust_image_dir/$name.tar"
 done <e2e/images.lock
+foreign=amd64
+if [[ "$arch" == amd64 ]]; then foreign=arm64; fi
+CGO_ENABLED=0 GOOS=linux GOARCH="$foreign" go build -trimpath -o "$trust_image_dir/foreign" e2e/testdata/kernel/probe.go
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$trust_image_dir/seccomp" e2e/testdata/kernel/probe.go
 
 # Add the test service to a staged copy of the production guest tree.
 cat >"$guest_root/usr/libexec/sbxr/vm-test" <<'EOF'
@@ -145,7 +151,7 @@ fi
 
 vm_tests=(
 	TestDockerOnBoot TestGuestPoweroffExitsVM TestNetworkRecovery TestPublishedPortReachesGuest
-	TestDockerEndpointRealVM TestDockerRelayResponseClose TestImageSourceRealVM TestVMDockerPublishedPortLifecycle TestInstalledUnitRecovery
+	TestDockerEndpointRealVM TestDockerRelayResponseClose TestImageSourceRealVM TestVMDockerPublishedPortLifecycle TestKernelAcceptance TestInstalledUnitRecovery
 	TestRealVMBootAndPersistentData TestVMInfo
 	TestBuildHistoryAfterClientExit TestIdleAfterHealthyBuildInventories TestInternalFrontendExecutorAfterClientExit
 	TestPrivateBuildAfterShellExit TestGuestClockCorrection TestHostControlBinding

@@ -2,6 +2,8 @@
 
 Status: accepted. The user approved all recommendations on 2026-11-28 (see Decisions).
 
+The kernel choice below records the Stage 1 spike. [Decision 0009, K1-K10](0009-stage6-contracts.md#guest-kernel-user-decision-2026-11-30) supersedes that choice for Stage 6. It retains the same external kernel loader, initramfs and disks. The spike evidence is for the Ubuntu kernel, not the replacement.
+
 `PROMPT.md` is the specification. This record fixes the technical choices that the specification leaves open, the order of work, and the gates that must pass before dependent work starts.
 
 ## Choices

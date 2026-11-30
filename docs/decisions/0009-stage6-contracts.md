@@ -124,7 +124,7 @@ libexec/sbxr/sbxr-keychain-helper # Darwin only
 libexec/sbxr/libkrun.so.1          # Linux only
 ```
 
-Darwin and Linux arm64 use the arm64 guest image. Linux amd64 uses the amd64 image. Keep the external Ubuntu kernel path and no libkrunfw. All payload files are regular staged files, not links into a development cache.
+Darwin and Linux arm64 use the arm64 guest image. Linux amd64 uses the amd64 image. Keep the external kernel path and no libkrunfw. K1 supersedes the original Ubuntu kernel choice. All payload files are regular staged files, not links into a development cache.
 
 Retain this `.goreleaser.yaml` build/archive/signing configuration. Keep the existing changelog, annotated-tag release header, prerelease handling, and dependency-tag exclusion outside this excerpt:
 
@@ -173,7 +173,7 @@ Sources: `PROMPT.md:39-45,227-231`; `.goreleaser.yaml`; `tasks/deps/prepare-rele
 
 ## H7. Signing and exact-artifact promotion
 
-On Linux release CI, sign only the final Darwin main executable through `packaging/sign-darwin`, using `rcodesign sign --entitlements-xml-file packaging/entitlements.plist` with ad hoc identity and `com.apple.security.hypervisor=true`. Sign before archive/checksum creation. Keep the pinned, already signed dylib and helper unchanged. Verify the dylib's `@loader_path` install name and dependency closure.
+On Linux release CI, sign only the final Darwin main executable through `packaging/sign-darwin`, using `rcodesign sign --entitlements-xml-file packaging/entitlements.plist` with ad hoc identity and `com.apple.security.hypervisor=true`. Sign before archive/checksum creation. Keep the pinned, already signed libkrun bundle and helper unchanged. Verify libkrun is `MH_BUNDLE` with no `LC_ID_DYLIB` or `LC_RPATH` and only approved absolute system dependencies. See [decision 0011](0011-libkrun-macos-bundle.md).
 
 Split candidate assembly from publication. Build and hash a candidate once, retain its provenance and artifacts, collect H8-H11 evidence keyed by archive digest, then promote those same bytes. Do not rebuild or re-sign after approval. Formula URLs and hashes refer to the promoted archive. Reject lightweight tags. Keep write credentials only in the approved promotion job, never in pull-request execution.
 
