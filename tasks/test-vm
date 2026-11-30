@@ -33,6 +33,8 @@ test_timeout="${SBXR_VM_TEST_TIMEOUT:-60m}"
 test_shell_timeout="${SBXR_VM_TEST_SHELL_TIMEOUT:-65m}"
 mkdir -p "$artifact_dir"
 
+# shellcheck disable=SC1091
+source e2e/lock-setup.bash
 timeout 5m mise run deps:libkrun:download --target "$target" >/dev/null
 mkdir -p "$work/lib"
 lib_cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps/libkrun/current/$target"
@@ -129,6 +131,7 @@ export SBXR_GUEST_ROOT="$guest_root"
 export SBXR_GUEST_UNITS="sbxr-vm-test.service"
 timeout 45m mise run image:build --arch "$arch"
 image_dir="$(mise run image:build --arch "$arch" --print-dir)"
+exec 7>&-
 
 CGO_ENABLED=0 go build -o "$work/sbxr" ./cmd/sbxr
 if [[ "$os" == "darwin" ]]; then

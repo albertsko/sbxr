@@ -23,6 +23,8 @@ run_id="${SBXR_VM_SLOT:-local}-$$"
 artifact_dir="${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/e2e/$run_id}"
 mkdir -p "$artifact_dir"
 
+# shellcheck disable=SC1091
+source e2e/lock-setup.bash
 timeout 60m mise run build
 test_root="$(mktemp -d "$PWD/bin/sbxr-e2e.XXXXXX")"
 trap 'rm -rf -- "$test_root"' EXIT
@@ -48,6 +50,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
 fi
 
 image_cache="$(timeout 20m tasks/test-e2e-images)"
+exec 7>&-
 # The image builder is not a Docker builder in the disposable guest.
 unset BUILDX_BUILDER
 # The main suite and the testnet package both exercise the host's real HTTPS port.
