@@ -45,6 +45,10 @@ jobs:
       - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
         with:
           minimum_release_age: 7d
+      - uses: ./.github/actions/apt-index-cache
+        with:
+          suite: resolute
+          arch: amd64
       - name: Compute image content key
         id: image
         run: |
