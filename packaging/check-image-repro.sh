@@ -17,7 +17,7 @@ jq -e --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
 	'.commit == $commit and .run == $run' candidate/record.json >/dev/null
 key_dir="$(tasks/image/build --arch "$arch" --print-dir)"
 key="$(basename "$(dirname "$key_dir")")"
-members=(kernel initramfs.cpio root.ext4 manifest.json)
+members=(kernel initramfs.cpio root.ext4 manifest.json kernel-NOTICE.txt)
 for n in 1 2; do
 	tasks/image/build --arch "$arch" --no-cache --out "$work/build" 2>&1 | tee "evidence/build-$n.log"
 	build="$work/build/linux-$arch"

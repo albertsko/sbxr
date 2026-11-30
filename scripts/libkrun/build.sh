@@ -33,7 +33,7 @@ while (($# > 0)); do
 	esac
 done
 
-require_env LIBKRUN_VERSION LIBKRUN_COMMIT LIBKRUN_RUST_VERSION LIBKRUN_MACOS_MIN LIBKRUN_GLIBC_FLOOR
+require_env LIBKRUN_VERSION LIBKRUN_REVISION LIBKRUN_COMMIT LIBKRUN_RUST_VERSION LIBKRUN_MACOS_MIN LIBKRUN_GLIBC_FLOOR
 repo="$(pwd)"
 target="$(host_target)"
 work="${LIBKRUN_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/libkrun-build}/$target"
@@ -52,7 +52,7 @@ else
 	commit="$(git -C "$src" rev-parse 'FETCH_HEAD^{commit}')"
 	[[ "$commit" == "$LIBKRUN_COMMIT" ]] || die "tag v$LIBKRUN_VERSION points to $commit, but LIBKRUN_COMMIT is $LIBKRUN_COMMIT"
 	git -C "$src" checkout --quiet --detach "$commit"
-	version="v$LIBKRUN_VERSION-$(<scripts/libkrun/build-revision)"
+	version="v$LIBKRUN_VERSION-$LIBKRUN_REVISION"
 fi
 
 printf '==> Applying patches\n'

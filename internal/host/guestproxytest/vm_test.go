@@ -49,14 +49,18 @@ func TestVMDockerPublishedPortLifecycle(t *testing.T) { //nolint:paralleltest //
 		t.Fatalf("guest reports Docker is not ready: %#v", info)
 	}
 
-	relaySocket := filepath.Join(workDir, "endpoint.sock")
-	startTestDockerRelay(t, relaySocket, vm.dockerSocket)
-	assertDockerHalfClose(t, relaySocket)
+	relaySocket := func(label string) string {
+		socket := filepath.Join(workDir, label+".sock")
+		startTestDockerRelay(t, socket, vm.dockerSocket)
+
+		return socket
+	}
+	assertDockerHalfClose(t, relaySocket("ping"))
 
 	docker := testDockerCommand{
 		t:      t,
 		path:   requiredExecutable(t, "docker"),
-		socket: relaySocket,
+		socket: relaySocket("import"),
 	}
 	artifacts := buildPortTestArtifacts(t, environment.repository, workDir)
 	importPortTestImage(docker, artifacts.rootFS)
@@ -80,6 +84,7 @@ printf 'SBXR_RELEASED=%s\n' "$id"
 		"SBXR_RELEASED=",
 	)
 
+	docker.socket = relaySocket("attach")
 	testStreamedDockerWorkflows(t, docker, artifacts.buildDir, vm.dockerSocket)
 
 	shutdownProxyVM(t, vm)
@@ -156,7 +161,8 @@ type testDockerRelay struct {
 }
 
 type testRelayResult struct {
-	err error
+	err              error
+	requestReadReset bool
 }
 
 func loadVMEnvironment(t *testing.T) vmEnvironment {
@@ -578,7 +584,7 @@ func startTestDockerRelay(t *testing.T, socketPath, target string) {
 		_ = relay.listener.Close()
 
 		if err := <-relay.done; err != nil {
-			t.Errorf("Docker test relay: %v", err)
+			t.Errorf("Docker test relay %s: %v", filepath.Base(socketPath), err)
 		}
 	})
 }
@@ -696,12 +702,25 @@ func relayTestDockerConnections(client, backend net.Conn) error {
 	go copyTestDockerStream(results, "mapped socket to client", client, backend, true)
 
 	first := <-results
+	if first.requestReadReset {
+		// The response may already be delivered. Do not close the backend before observing its EOF.
+		select {
+		case response := <-results:
+			return response.err
+		case <-time.After(5 * time.Second):
+			first.err = fmt.Errorf("response did not finish after request reset: %w", first.err)
+		}
+	}
+
 	if first.err != nil {
 		_ = client.Close()
 		_ = backend.Close()
 	}
 
 	second := <-results
+	if first.err == nil && second.requestReadReset {
+		return nil
+	}
 
 	return errors.Join(first.err, second.err)
 }
@@ -713,7 +732,12 @@ func copyTestDockerStream(
 	source net.Conn,
 	closeDestinationWrite bool,
 ) {
-	_, copyErr := io.Copy(destination, source)
+	var reader io.Reader = source
+	if !closeDestinationWrite {
+		reader = testRelayRequestReader{source}
+	}
+
+	_, copyErr := io.Copy(destination, reader)
 
 	var err error
 	// A peer close is harmless at final CloseWrite, never while copying response bytes.
@@ -732,7 +756,20 @@ func copyTestDockerStream(
 		}
 	}
 
-	results <- testRelayResult{err: err}
+	results <- testRelayResult{err: err, requestReadReset: errors.Is(copyErr, errTestRelayRequestReset)}
+}
+
+var errTestRelayRequestReset = errors.New("client reset while reading request")
+
+type testRelayRequestReader struct{ io.Reader }
+
+func (r testRelayRequestReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if errors.Is(err, syscall.ECONNRESET) {
+		return n, errors.Join(errTestRelayRequestReset, err)
+	}
+
+	return n, err //nolint:wrapcheck // Preserve the copy source's read result, including io.EOF.
 }
 
 func closeTestDockerWrite(conn net.Conn) error {

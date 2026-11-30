@@ -5,9 +5,12 @@ on:
     tags: ["guest-kernel-v*"]
     paths: &paths
       - mise.toml
+      - go.mod
+      - go.sum
       - scripts/guest-kernel/**
       - e2e/testdata/kernel/**
       - scripts/apt-mirror/**
+      - internal/logging/**
       - .github/actions/apt-index-cache/**
       - .github/workflows/guest-kernel.yml
   pull_request:

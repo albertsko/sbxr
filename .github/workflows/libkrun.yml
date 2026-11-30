@@ -5,9 +5,13 @@ on:
     tags: ["libkrun-v*"]
     paths: &paths
       - mise.toml
+      - go.mod
+      - go.sum
+      - .github/actions/apt-index-cache/**
       - patches/libkrun/**
       - scripts/_lib.sh
       - scripts/apt-mirror/**
+      - internal/logging/**
       - scripts/libkrun/**
       - tasks/libkrun/**
       - .github/workflows/libkrun.yml
