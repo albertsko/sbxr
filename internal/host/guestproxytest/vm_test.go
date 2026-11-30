@@ -80,7 +80,7 @@ printf 'SBXR_RELEASED=%s\n' "$id"
 		"SBXR_RELEASED=",
 	)
 
-	testStreamedDockerWorkflows(t, docker, artifacts.buildDir)
+	testStreamedDockerWorkflows(t, docker, artifacts.buildDir, vm.dockerSocket)
 
 	shutdownProxyVM(t, vm)
 	hostAPI.stop()
@@ -420,6 +420,7 @@ func testStreamedDockerWorkflows(
 	t *testing.T,
 	docker testDockerCommand,
 	buildDir string,
+	mappedSocket string,
 ) {
 	t.Helper()
 
@@ -427,6 +428,10 @@ func testStreamedDockerWorkflows(
 		imageName     = "sbxr-port-stream:vm"
 		containerName = "sbxr-port-stream-vm"
 	)
+
+	// BuildKit cancels auxiliary streams when the build completes. Only attach needs the half-close relay.
+	attach := docker
+	docker.socket = mappedSocket
 
 	docker.run(nil, "build", "--network=none", "--tag", imageName, buildDir)
 	defer func() { _ = docker.tryRun("image", "rm", "--force", imageName) }()
@@ -447,7 +452,7 @@ func testStreamedDockerWorkflows(
 	docker.run(nil, "exec", containerName, "/server", "mark")
 	docker.run(nil, "exec", containerName, "/server", "check")
 
-	output := docker.run(
+	output := attach.run(
 		strings.NewReader("payload\n"),
 		"attach",
 		"--sig-proxy=false",
@@ -705,18 +710,17 @@ func copyTestDockerStream(
 	_, copyErr := io.Copy(destination, source)
 
 	var err error
-	if copyErr != nil &&
-		!errors.Is(copyErr, net.ErrClosed) &&
-		!errors.Is(copyErr, syscall.EPIPE) &&
-		!errors.Is(copyErr, syscall.ECONNRESET) {
+	// A peer close is harmless at final CloseWrite, never while copying response bytes.
+	if copyErr != nil {
 		err = fmt.Errorf("relay %s: %w", direction, copyErr)
 	}
 
-	if closeDestinationWrite {
+	if closeDestinationWrite && copyErr == nil {
 		closeErr := closeTestDockerWrite(destination)
 		if closeErr != nil &&
 			!errors.Is(closeErr, net.ErrClosed) &&
 			!errors.Is(closeErr, syscall.ENOTCONN) &&
+			!errors.Is(closeErr, syscall.ECONNRESET) &&
 			!errors.Is(closeErr, syscall.EPIPE) {
 			err = errors.Join(err, fmt.Errorf("half-close %s: %w", direction, closeErr))
 		}
