@@ -29,3 +29,4 @@ else
 	{ uname -srmo && lscpu; } >"$dir/hardware.txt"
 fi
 tasks/measure/root-size "$image" "$dir"
+uv run --no-project tasks/measure/kernel.py capture "$image" "$dir"
