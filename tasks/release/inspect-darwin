@@ -13,6 +13,23 @@ for file in bin/sbxr libexec/sbxr/{libkrun.1.dylib,sbxr-keychain-helper}; do
 	chmod 0755 "$tmp/$file"
 	codesign --verify --strict "$tmp/$file"
 	codesign -dvv "$tmp/$file" 2>&1 | grep -Fx 'Signature=adhoc'
+	otool -l "$tmp/$file" >"$tmp/load-commands"
+	if grep -q 'cmd LC_RPATH' "$tmp/load-commands"; then
+		echo "unexpected runpath in $file" >&2
+		exit 1
+	fi
+	if [[ "$file" != libexec/sbxr/libkrun.1.dylib ]]; then
+		otool -L "$tmp/$file" | awk 'NR > 1 {print $1}' >"$tmp/main-deps"
+		while read -r dep; do
+			case "$dep" in
+			/usr/lib/libSystem.B.dylib | /usr/lib/libresolv.9.dylib | /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation | /System/Library/Frameworks/Security.framework/Versions/A/Security) ;;
+			*)
+				echo "unexpected executable dependency: $dep" >&2
+				exit 1
+				;;
+			esac
+		done <"$tmp/main-deps"
+	fi
 	shasum -a 256 "$tmp/$file"
 done
 helper="$tmp/libexec/sbxr/sbxr-keychain-helper"

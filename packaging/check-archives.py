@@ -37,6 +37,9 @@ def inspect_linux(lib, arch):
 def check(path, target, binary):
     system, arch = target.split("-")
     darwin = system == "darwin"
+    if not darwin:
+        program = subprocess.check_output(["readelf", "-lWd", binary], text=True)
+        require(not re.search(r"\bINTERP\b|\((NEEDED|RPATH|RUNPATH)\)", program), "Linux main is not static")
     library = "libkrun.1.dylib" if darwin else "libkrun.so.1"
     names = ["kernel", "initramfs.cpio", "root.ext4", "manifest.json", library]
     if darwin:
@@ -53,9 +56,8 @@ def check(path, target, binary):
                 continue
             require(member.type in {tarfile.REGTYPE, tarfile.AREGTYPE} and name in remaining, f"unexpected member: {name}")
             remaining.remove(name)
-            require(member.size > 0 and not member.mode & 0o7022 and member.mode & 0o400, f"mode/size: {name}")
-            if name in {"bin/sbxr", "libexec/sbxr/sbxr-keychain-helper"}:
-                require(member.mode & 0o111 == 0o111, f"not executable: {name}")
+            mode = 0o755 if name in {"bin/sbxr", "libexec/sbxr/sbxr-keychain-helper", "libexec/sbxr/" + library} else 0o644
+            require(member.size > 0 and member.mode == mode, f"mode/size: {name}")
             stream = archive.extractfile(member)
             header = stream.read(4096)
             if name == "bin/sbxr" or name.endswith((library, "sbxr-keychain-helper")):
