@@ -71,6 +71,7 @@ type Daemon struct {
 	mu         sync.Mutex
 	hosts      map[string]*host
 	networks   map[*networkRuntime]struct{}
+	shells     map[string]*shellSession
 	serving    bool
 	stopping   bool
 	stop       chan struct{}
@@ -156,6 +157,7 @@ func New(opts Options) (*Daemon, error) {
 		mu:             sync.Mutex{},
 		hosts:          make(map[string]*host),
 		networks:       make(map[*networkRuntime]struct{}),
+		shells:         make(map[string]*shellSession),
 		serving:        false,
 		stopping:       false,
 		stop:           make(chan struct{}),
