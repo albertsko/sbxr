@@ -56,6 +56,7 @@ type host struct {
 
 	trustMu               sync.Mutex
 	admission             admission
+	control               bootControl
 	mu                    sync.Mutex
 	lifecycle             api.HostState
 	configStatus          api.ConfigStatus
@@ -498,9 +499,10 @@ func (actor *host) start(ctx context.Context) error {
 	}
 
 	actor.vm.DesiredRunning = true
-	if actor.vm.Generation == 0 {
-		actor.vm.Generation = 1
+	if actor.vm.Generation == math.MaxUint64 {
+		return errors.New("host VM generation exhausted")
 	}
+	actor.vm.Generation++
 
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
 		return fmt.Errorf("persist desired running state: %w", err)
@@ -510,6 +512,8 @@ func (actor *host) start(ctx context.Context) error {
 }
 
 func (actor *host) startLocked(ctx context.Context) error {
+	actor.control = bootControl{}
+	actor.vm.GuestBootID = ""
 	actor.lifecycle = api.HostStateStarting
 	actor.failure = ""
 
@@ -1066,7 +1070,7 @@ func (actor *host) adopt(ctx context.Context) error {
 }
 
 func (actor *host) captureGuestBootID(generation uint64) {
-	ctx, cancel := context.WithTimeout(actor.ctx, 8*time.Minute)
+	ctx, cancel := context.WithTimeout(actor.ctx, 120*time.Second)
 	defer cancel()
 
 	ticker := time.NewTicker(200 * time.Millisecond)
@@ -1075,19 +1079,8 @@ func (actor *host) captureGuestBootID(generation uint64) {
 	client := guestclient.New(actor.agentSocket())
 	for {
 		info, err := client.Info(ctx)
-		if err == nil && info.BootID != "" {
-			if _, publishErr := actor.publishTrust(ctx, client); publishErr != nil {
-				actor.logger.WarnContext(ctx, "guest trust publication failed", logging.Err(publishErr))
-			} else {
-				actor.mu.Lock()
-				if actor.vm.Generation == generation && actor.vm.DesiredRunning {
-					actor.vm.GuestBootID = info.BootID
-					if writeErr := actor.daemon.vms.Write(ctx, actor.name, actor.vm); writeErr != nil {
-						actor.logger.WarnContext(ctx, "guest boot ID persistence failed", logging.Err(writeErr))
-					}
-				}
-				actor.mu.Unlock()
-
+		if err == nil && info.BootID != "" && info.DockerReady {
+			if err := actor.establishReadiness(ctx, generation, client, info.BootID); err == nil {
 				return
 			}
 		}
@@ -1109,6 +1102,7 @@ func (actor *host) stop(ctx context.Context) error {
 	}
 
 	actor.lifecycle = api.HostStateStopping
+	actor.control = bootControl{}
 
 	actor.vm.DesiredRunning = false
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
