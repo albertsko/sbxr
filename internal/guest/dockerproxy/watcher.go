@@ -35,7 +35,8 @@ type dockerEvent struct {
 }
 
 func (proxy *Proxy) watchEvents(ctx context.Context) {
-	since := ""
+	// A retained event can witness a new subscription without creating an engine object.
+	since := "1"
 	backoff := eventReconnectStart
 	reconnecting := false
 
@@ -163,11 +164,14 @@ func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, e
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	proxy.activity.feedState(true)
+	return proxy.readEvents(ctx, since, response.Body)
+}
+
+func (proxy *Proxy) readEvents(ctx context.Context, since *string, body io.Reader) (bool, error) {
 	defer proxy.activity.feedState(false)
 
 	hadEvent := false
-	scanner := bufio.NewScanner(response.Body)
+	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64<<10), maxEventSize)
 
 	for scanner.Scan() {
@@ -180,12 +184,13 @@ func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, e
 			return hadEvent, fmt.Errorf("decode Docker event: %w", err)
 		}
 
-		proxy.activity.event()
-
 		if err := proxy.handleContainerEvent(ctx, event); err != nil {
 			return hadEvent, err
 		}
 
+		// Moby 29.10.1 subscribes after flushing headers but before encoding even buffered events.
+		// Only a classified record from this stream proves that the next inventory starts after subscription.
+		proxy.activity.event()
 		*since = eventTimestamp(event)
 		hadEvent = true
 	}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 const inactiveSwarmInfo = `{"Swarm":{"LocalNodeState":"inactive","ControlAvailable":false}}`
@@ -162,4 +163,51 @@ func TestTransientContainerEventsInvalidateQuietTime(t *testing.T) {
 	if after.Sequence < before.Sequence+3 || before.ObserverEpoch == after.ObserverEpoch {
 		t.Fatal("short workload and feed loss must invalidate quiet time")
 	}
+}
+
+func TestEventFeedRequiresSubscriptionWitness(t *testing.T) {
+	t.Parallel()
+
+	o := newObserver()
+	if err := o.beginAdmission(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		proxy := &Proxy{activity: o}
+		reader, writer := io.Pipe()
+		done := make(chan error, 1)
+
+		go func() {
+			since := ""
+
+			_, err := proxy.readEvents(t.Context(), &since, reader)
+			done <- err
+		}()
+
+		synctest.Wait()
+
+		before := o.snapshot()
+		if before.Reason != "event_feed_unavailable" || o.finishInventory(before).Complete {
+			t.Fatal("headers alone authorized an inventory")
+		}
+
+		if _, err := io.WriteString(writer, "{\"Type\":\"container\",\"Action\":\"start\"}\n"); err != nil {
+			t.Fatal(err)
+		}
+
+		synctest.Wait()
+
+		if o.finishInventory(before).Complete || !o.finishInventory(o.snapshot()).Complete {
+			t.Fatal("only an inventory started after the witness can be complete")
+		}
+
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := <-done; !errors.Is(err, io.EOF) || o.snapshot().Reason != "event_feed_unavailable" {
+			t.Fatalf("feed loss did not invalidate subscription: %v, %+v", err, o.snapshot())
+		}
+	})
 }

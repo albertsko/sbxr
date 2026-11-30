@@ -129,6 +129,7 @@ func (o *activityObserver) event() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
+	o.feed = true
 	o.sequence++
 }
 
