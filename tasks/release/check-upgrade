@@ -55,7 +55,10 @@ restart_check() {
 		HOME="$tmp" "$binary" __daemon >"$tmp/daemon.log" 2>&1 &
 	pid=$!
 	for ((i = 0; i < 100; i++)); do
-		kill -0 "$pid"
+		kill -0 "$pid" || {
+			cat "$tmp/daemon.log" >&2
+			exit 1
+		}
 		[[ ! -S "$tmp/.sbxr/run/daemon.sock" ]] || break
 		sleep 0.1
 	done
@@ -68,7 +71,8 @@ restart_check() {
 }
 
 install_version install "$1" "$2" "$3"
-mkdir -p "$tmp/.config/sbxr"
+# The daemon requires private configuration directories.
+install -d -m 700 "$tmp/.config" "$tmp/.config/sbxr"
 printf 'version: 1\n' >"$tmp/.config/sbxr/config.yaml"
 restart_check "$(brew --prefix)/bin/sbxr"
 install_version upgrade "$4" "$5" "$6"
