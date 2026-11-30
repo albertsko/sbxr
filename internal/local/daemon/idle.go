@@ -21,6 +21,9 @@ func (actor *host) idleEventLocked(input idle.LifecycleInput) idle.LifecycleResu
 	}
 	actor.idleState = next.State
 	actor.transition.Store(uint64(next.State.TransitionID))
+	if next.Effect == idle.EffectPrepareIdleStop {
+		go actor.prepareStop(next.Prepare, actor.control, actor.admission.tracker())
+	}
 	return next
 }
 
@@ -97,6 +100,7 @@ func (actor *host) pollGuest() {
 	}
 	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventHostSnapshot, Host: tracker.Snapshot()})
 	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventGuestSnapshot, Guest: snapshot})
+	actor.idleEventLocked(idle.LifecycleInput{Event: idle.EventTimerFired, TimerEpoch: actor.idleState.TimerEpoch})
 }
 
 func guestObservation(value guestapi.GuestActivity, bootID string, epoch idle.RuntimeEpoch, at time.Time) idle.ActivitySnapshot {

@@ -60,6 +60,10 @@ type host struct {
 	admission             admission
 	control               bootControl
 	idleState             idle.LifecycleState
+	idleStopStarted       time.Time
+	idleCommitting        bool
+	reconcileAfter        time.Time
+	unknownSpawn          bool
 	wakes                 idle.WakeGroup
 	ready                 atomic.Bool
 	adminEpoch            atomic.Uint64
@@ -498,6 +502,9 @@ func restartFingerprint(effective config.EffectiveHost) string {
 }
 
 func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID) error {
+	if actor.unknownSpawn {
+		return errors.New("interrupted VM spawn requires process reconciliation")
+	}
 	if actor.closed {
 		return errors.New("host VM supervisor is closed")
 	}
@@ -618,6 +625,9 @@ func (actor *host) startLocked(ctx context.Context) error {
 		return actor.failStartLocked(err)
 	}
 
+	if actor.vm.Intent == state.IntentWake {
+		stage5TestBoundary(actor.paths.Dir, "wake_spawned")
+	}
 	if err := actor.network.endpoint.SetState(link.StateActive); err != nil {
 		_ = actor.closeNetworkLocked()
 		_ = actor.terminateProcessesLocked(ctx)
@@ -1033,6 +1043,20 @@ func (actor *host) adopt(ctx context.Context) error {
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
+	if actor.vm.Intent == state.IntentIdleStop {
+		actor.lifecycle = api.HostStateStopping
+		actor.completeIdleExitLocked(ctx)
+		return nil
+	}
+
+	if actor.vm.Intent == state.IntentWake && len(actor.vm.Processes) != 2 {
+		// Without a child launch handshake the daemon may have died between
+		// exec and identity persistence. Never unlink a possibly live socket.
+		actor.unknownSpawn = true
+		actor.lifecycle = api.HostStateFailed
+		actor.failure = "interrupted VM spawn requires process reconciliation"
+		return nil
+	}
 	if len(actor.vm.Processes) == 0 {
 		if actor.vm.DesiredRunning {
 			return actor.startLocked(ctx)
@@ -1054,6 +1078,10 @@ func (actor *host) adopt(ctx context.Context) error {
 		return actor.terminateProcessesLocked(ctx)
 	}
 
+	return actor.adoptNetworkLocked(ctx)
+}
+
+func (actor *host) adoptNetworkLocked(ctx context.Context) error {
 	lease, err := fdkeeper.Acquire(ctx, actor.keeperSocket())
 	if err != nil {
 		actor.lifecycle = api.HostStateFailed
@@ -1122,6 +1150,10 @@ func (actor *host) stop(ctx context.Context) error {
 
 	if actor.closed {
 		return nil
+	}
+
+	if actor.unknownSpawn {
+		return errors.New("interrupted VM spawn requires process reconciliation")
 	}
 
 	actor.lifecycle = api.HostStateStopping
@@ -1283,7 +1315,24 @@ func (actor *host) monitor() {
 
 func (actor *host) checkProcesses() {
 	actor.mu.Lock()
-	if actor.closed || !actor.vm.DesiredRunning {
+	if !actor.closed && actor.vm.Intent == state.IntentIdleStop {
+		if actor.idleCommitting {
+			actor.mu.Unlock()
+			return
+		}
+		complete := actor.completeIdleExitLocked(actor.ctx)
+		if !complete && !actor.idleCommitting && !time.Now().Before(actor.reconcileAfter) {
+			binding := bootControl{BootID: actor.vm.GuestBootID, Token: actor.vm.ControlToken}
+			id := actor.vm.TransitionID
+			actor.reconcileAfter = time.Now().Add(3 * time.Second)
+			actor.mu.Unlock()
+			actor.reconcileLiveIdleStop(actor.ctx, binding, id)
+			return
+		}
+		actor.mu.Unlock()
+		return
+	}
+	if actor.closed || actor.unknownSpawn || actor.lifecycle == api.HostStateStopping || !actor.vm.DesiredRunning {
 		actor.mu.Unlock()
 		return
 	}
