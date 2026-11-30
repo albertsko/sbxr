@@ -18,6 +18,8 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
+const reasonEventFeedUnavailable = "event_feed_unavailable"
+
 type activityObserver struct {
 	gate       proxyGate
 	bootDir    string
@@ -133,6 +135,24 @@ func (o *activityObserver) event() {
 	o.sequence++
 }
 
+func (o *activityObserver) replayMutations(changes uint64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	o.sequence += changes
+}
+
+func (o *activityObserver) replayDisconnected() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if o.feed {
+		o.feed = false
+		o.epoch += 2
+		o.sequence++
+	}
+}
+
 func (o *activityObserver) feedState(up bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -180,7 +200,7 @@ func (o *activityObserver) snapshot() guestapi.GuestActivity {
 
 	result.Reason = o.provenance
 	if !o.feed {
-		result.Reason = "event_feed_unavailable"
+		result.Reason = reasonEventFeedUnavailable
 	}
 
 	result.Counts.Connections = uint32(min(uint64(len(o.clients)), math.MaxUint32))
@@ -287,8 +307,8 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 		return
 	}
 
-	observation := proxy.activity.snapshot()
-	if observation.Reason != "event_feed_unavailable" {
+	observation := proxy.replay.beginObservation(ctx, proxy.activity)
+	if observation.Reason != reasonEventFeedUnavailable {
 		containers, execs, err := proxy.executionInventory(ctx)
 		if err == nil {
 			observation.Counts.Containers = containers
@@ -300,7 +320,7 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 
 	active, historyErr := proxy.activeSolves(ctx)
 	recordBuildHistory(&observation, active, historyErr)
-	observation = proxy.activity.finishInventory(observation)
+	observation = proxy.replay.finishObservation(ctx, proxy.activity, observation)
 
 	if request.Method == "" {
 		_ = guestapi.WriteFrame(conn, observation)

@@ -51,6 +51,7 @@ type Options struct {
 // Proxy forwards Docker Engine API requests and mediates published ports.
 type Proxy struct {
 	activity      *activityObserver
+	replay        *replayGuard
 	dockerSocket  string
 	hostClient    *hostclient.Client
 	logger        *slog.Logger
@@ -100,6 +101,7 @@ func newProxy(options Options, manager *trust.Manager) (*Proxy, error) {
 
 	proxy := &Proxy{
 		activity:      newObserver(),
+		replay:        nil,
 		dockerSocket:  options.DockerSocket,
 		hostClient:    options.HostClient,
 		logger:        options.Logger,
@@ -112,6 +114,10 @@ func newProxy(options Options, manager *trust.Manager) (*Proxy, error) {
 		tunnels:       make(map[*proxyTunnel]struct{}),
 		tunnelsWG:     sync.WaitGroup{},
 	}
+	if manager != nil {
+		proxy.replay = newReplayGuard()
+	}
+
 	proxy.transport = proxy.newTransport()
 	proxy.reverse = new(httputil.ReverseProxy)
 	proxy.reverse.Rewrite = func(request *httputil.ProxyRequest) {
@@ -177,7 +183,7 @@ func (proxy *Proxy) Serve(ctx context.Context, listeners ...net.Listener) error 
 			)
 		}
 
-		proxy.watchEvents(serveCtx)
+		proxy.watchEventEpochs(serveCtx, proxy.replay)
 	})
 
 	var firstError error

@@ -126,36 +126,43 @@ func (s *replaySession) ring(ctx context.Context) ([]replayRecord, error) {
 	return readReplayRing(resp.Body)
 }
 
-func (s *replaySession) advance(ctx context.Context) (bool, error) {
+func (s *replaySession) advance(ctx context.Context) (uint64, error) {
 	now, err := s.engineTime(ctx)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 
 	if now.Before(s.started) {
-		return false, errors.New("engine event replay clock regressed")
+		return 0, errors.New("engine event replay clock regressed")
 	}
 
 	next, err := s.ring(ctx)
 	if err != nil {
-		return false, err
-	}
-
-	added, covered := replayDelta(s.before, next)
-	if !covered {
-		return false, errors.New("engine event replay lost its ordering anchor")
+		return 0, err
 	}
 
 	s.started = now
+
+	return s.consume(next)
+}
+
+func (s *replaySession) consume(next []replayRecord) (uint64, error) {
+	added, covered := replayDelta(s.before, next)
+	if !covered {
+		return 0, errors.New("engine event replay lost its ordering anchor")
+	}
+
 	s.before = next
+
+	var changes uint64
 
 	for _, record := range added {
 		if record.work {
-			return true, nil
+			changes++
 		}
 	}
 
-	return false, nil
+	return changes, nil
 }
 
 func replayTimestamp(t time.Time) string {

@@ -1,10 +1,13 @@
 package dockerproxy
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReplayRingOrdersMutationsByAppendNotClock(t *testing.T) {
@@ -80,15 +83,66 @@ func TestReplayGuardUnavailableBlocksFinalObservation(t *testing.T) {
 
 	observer.event()
 
-	var guard replayGuard
+	guard := newReplayGuard()
 
 	start := guard.beginObservation(t.Context(), observer)
-	if start.Reason != eventFeedUnavailable {
+	if start.Reason != reasonEventFeedUnavailable {
 		t.Fatal("a live event without a replay baseline authorized the inventory")
 	}
 
 	finish := guard.finishObservation(t.Context(), observer, observer.snapshot())
-	if finish.Complete || finish.Reason != eventFeedUnavailable {
+	if finish.Complete || finish.Reason != reasonEventFeedUnavailable {
 		t.Fatal("lost replay baseline authorized the final fence")
+	}
+}
+
+func TestReplayIdleAndDuplicateReadsDoNotAdvanceSequence(t *testing.T) {
+	t.Parallel()
+
+	observer := newObserver()
+	original := observer.snapshot()
+	session := new(replaySession)
+
+	observer.feedState(true)
+
+	consume := func(next []replayRecord, want uint64) {
+		t.Helper()
+
+		changes, err := session.consume(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		observer.replayMutations(changes)
+
+		if got := observer.snapshot().Sequence - original.Sequence; got != want {
+			t.Fatalf("mutation count = %d, want %d", got, want)
+		}
+	}
+	consume(nil, 0)
+
+	ring, err := readReplayRing(strings.NewReader(`{"Type":"container","Action":"start","timeNano":5}
+{"Type":"container","Action":"die","timeNano":5}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	consume(ring, 2)
+	consume(ring, 2)
+}
+
+func TestReplayGuardDeadlineWhileBusy(t *testing.T) {
+	t.Parallel()
+
+	guard := newReplayGuard()
+
+	guard.access <- struct{}{}
+	defer guard.unlock()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	if err := guard.check(ctx, newObserver()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("blocked replay check = %v, want deadline exceeded", err)
 	}
 }

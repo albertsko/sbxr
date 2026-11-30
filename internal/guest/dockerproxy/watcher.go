@@ -35,10 +35,6 @@ type dockerEvent struct {
 	TimeNano int64 `json:"timeNano"`
 }
 
-func (proxy *Proxy) watchEvents(ctx context.Context) {
-	proxy.watchEventEpochs(ctx, nil)
-}
-
 func (proxy *Proxy) watchEventEpochs(ctx context.Context, guard *replayGuard) {
 	since := "1"
 	backoff := eventReconnectStart
@@ -151,10 +147,10 @@ func (proxy *Proxy) reconcilePorts(ctx context.Context) error {
 }
 
 func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, error) {
-	return proxy.watchFrom(ctx, since, nil)
+	return proxy.watchFrom(ctx, since, nil, nil)
 }
 
-func (proxy *Proxy) watchFrom(ctx context.Context, since *string, onHeaders func() error) (bool, error) {
+func (proxy *Proxy) watchFrom(ctx context.Context, since *string, guard *replayGuard, onHeaders func() error) (bool, error) {
 	filters, err := json.Marshal(map[string][]string{
 		"type": {containerEventType},
 	})
@@ -188,6 +184,10 @@ func (proxy *Proxy) watchFrom(ctx context.Context, since *string, onHeaders func
 		}
 	}
 
+	if guard != nil {
+		return proxy.scanEvents(ctx, since, response.Body, guard)
+	}
+
 	return proxy.readEvents(ctx, since, response.Body)
 }
 
@@ -215,7 +215,7 @@ func (proxy *Proxy) watchReplayEpoch(ctx context.Context, guard *replayGuard) (b
 
 	defer guard.deactivate(proxy.activity)
 
-	return proxy.watchFrom(ctx, &since, func() error {
+	return proxy.watchFrom(ctx, &since, guard, func() error {
 		if !stopHeaderTimeout() {
 			return errors.New("engine event replay setup expired")
 		}
@@ -227,6 +227,10 @@ func (proxy *Proxy) watchReplayEpoch(ctx context.Context, guard *replayGuard) (b
 func (proxy *Proxy) readEvents(ctx context.Context, since *string, body io.Reader) (bool, error) {
 	defer proxy.activity.feedState(false)
 
+	return proxy.scanEvents(ctx, since, body, nil)
+}
+
+func (proxy *Proxy) scanEvents(ctx context.Context, since *string, body io.Reader, guard *replayGuard) (bool, error) {
 	hadEvent := false
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64<<10), maxEventSize)
@@ -245,18 +249,17 @@ func (proxy *Proxy) readEvents(ctx context.Context, since *string, body io.Reade
 			return hadEvent, err
 		}
 
-		// Moby 29.10.1 subscribes after flushing headers but before encoding even buffered events.
-		// Only a classified record from this stream proves that the next inventory starts after subscription.
-		proxy.activity.event()
+		if guard == nil {
+			proxy.activity.event()
+		} else if err := guard.liveRecord(ctx, proxy.activity); err != nil {
+			return hadEvent, err
+		}
+
 		*since = eventTimestamp(event)
 		hadEvent = true
 	}
 
 	if err := scanner.Err(); err != nil {
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-			return hadEvent, nil
-		}
-
 		return hadEvent, fmt.Errorf("read Docker event stream: %w", err)
 	}
 
