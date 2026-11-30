@@ -40,6 +40,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap <<EOF
 set -eux
 apt-get \
+    -o Acquire::Retries=8 \
     -o Acquire::https::snapshot.ubuntu.com::CAInfo=/run/sbxr-bootstrap/ca.pem \
     -o APT::Update::Error-Mode=any \
     update --snapshot "$UBUNTU_SNAPSHOT"
@@ -52,6 +53,7 @@ ARG E2FSPROGS_VERSION
 RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap <<EOF
 set -eux
 apt-get \
+    -o Acquire::Retries=8 \
     -o Acquire::https::snapshot.ubuntu.com::CAInfo=/run/sbxr-bootstrap/ca.pem \
     install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends \
     "e2fsprogs=$E2FSPROGS_VERSION" libarchive13t64 busybox-static python3 zstd
@@ -86,6 +88,7 @@ check_deb docker-buildx-plugin "$DOCKER_BUILDX_PLUGIN_VERSION"
 check_deb docker-compose-plugin "$DOCKER_COMPOSE_PLUGIN_VERSION"
 
 apt-get \
+    -o Acquire::Retries=8 \
     -o Acquire::https::snapshot.ubuntu.com::CAInfo=/run/sbxr-bootstrap/ca.pem \
     install --snapshot "$UBUNTU_SNAPSHOT" -y --no-install-recommends \
     systemd systemd-sysv kmod nftables iptables ca-certificates e2fsprogs \
@@ -168,6 +171,7 @@ set -eux
 mkdir -p /work /out
 cd /work
 apt-get \
+    -o Acquire::Retries=8 \
     -o Acquire::https::snapshot.ubuntu.com::CAInfo=/run/sbxr-bootstrap/ca.pem \
     download --snapshot "$UBUNTU_SNAPSHOT" "linux-image-$KERNEL_RELEASE=$UBUNTU_KERNEL_VERSION"
 dpkg-deb -x linux-image-*.deb pkg
