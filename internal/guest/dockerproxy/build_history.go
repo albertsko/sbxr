@@ -17,13 +17,8 @@ func recordBuildHistory(observation *guestapi.GuestActivity, active uint32, err 
 		return
 	}
 
+	// Internal solves have no history. The guest independently observes live executors and consumers.
 	observation.Counts.Builds = active
-	// BuildKit v0.35.1 Control.Solve passes req.Internal directly to llbsolver.Solve.
-	// An independent internal solve has no history record, including after its client disconnects.
-	// The controller's buildCount is private. Positive history counts are only a lower bound.
-	if observation.Reason == "" {
-		observation.Reason = "internal_solve_inventory_unavailable"
-	}
 }
 
 // activeSolves counts positive running records. An empty list alone is not a fence.

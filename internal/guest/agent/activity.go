@@ -34,6 +34,10 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 	observation.ObserverEpoch ^= s.activitySalt
 	observation.BootID = boot
 
+	// Executor presence is positive evidence only. An engine-only solve may never start a process.
+	executing, executorErr := buildExecutors(ctx, executorCgroups, executorBundles)
+	mergeBuildExecutors(&observation, executing, executorErr)
+
 	if count, err := shellScopeCount(); err == nil && !s.config.UnscopedShell {
 		observation.Counts.HostShell = max(count, before.streams)
 	} else {

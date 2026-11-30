@@ -212,7 +212,7 @@ func TestEventFeedRequiresSubscriptionWitness(t *testing.T) {
 	})
 }
 
-func TestHistoryIsOnlyAPositiveBuildCount(t *testing.T) {
+func TestBuildHistoryPreservesOtherCoverage(t *testing.T) {
 	t.Parallel()
 
 	o := newObserver()
@@ -227,8 +227,22 @@ func TestHistoryIsOnlyAPositiveBuildCount(t *testing.T) {
 		recordBuildHistory(&observation, active, nil)
 
 		got := o.finishInventory(observation)
-		if got.Complete || got.Counts.Builds != active || got.Reason != "internal_solve_inventory_unavailable" {
+		if !got.Complete || got.Counts.Builds != active || got.Reason != "" {
 			t.Fatalf("history count %d: %+v", active, got)
 		}
+	}
+
+	observation := o.snapshot()
+	observation.Reason = "event_feed_unavailable"
+	recordBuildHistory(&observation, 2, nil)
+
+	if got := o.finishInventory(observation); got.Complete || got.Counts.Builds != 2 || got.Reason != "event_feed_unavailable" {
+		t.Fatalf("successful history erased missing coverage: %+v", got)
+	}
+
+	recordBuildHistory(&observation, 0, io.ErrUnexpectedEOF)
+
+	if got := o.finishInventory(observation); got.Complete || got.Reason != "build_history_unavailable" {
+		t.Fatalf("failed history appeared complete: %+v", got)
 	}
 }
