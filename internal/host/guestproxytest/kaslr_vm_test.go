@@ -25,9 +25,10 @@ const kaslrProbe = `set -eu
 salt=%s
 # Without KALLSYMS_ALL, _text can be absent. _stext and the first text symbol move with it.
 virt=$(awk '$3 == "_text" { t = $1 } $3 == "_stext" { s = $1 } f == "" && ($2 == "T" || $2 == "t") { f = $1 } END { print (t != "" ? t : (s != "" ? s : f)) }' /proc/kallsyms)
-phys=$(awk -F ' : ' '/Kernel code/ { gsub(/ /, "", $1); print $1; exit }' /proc/iomem)
+# Only the range start is the base. A masked range prints zeros on both sides of the hyphen.
+phys=$(awk -F ' : ' '/Kernel code/ { gsub(/ /, "", $1); split($1, r, "-"); print r[1]; exit }' /proc/iomem)
 digest() { printf '%%s:%%s' "$salt" "$1" | sha256sum | cut -d ' ' -f 1; }
-field() { case "$1" in "") echo missing ;; *[!0]*) echo readable ;; *) echo zero ;; esac; }
+field() { case "$1" in "") echo missing ;; *[!0-9a-fA-F]*) echo invalid ;; *[!0]*) echo readable ;; *) echo zero ;; esac; }
 vstate=$(field "$virt")
 pstate=$(field "$phys")
 capeff=$(awk '/^CapEff:/ { print $2 }' /proc/self/status)
@@ -60,26 +61,10 @@ func TestKernelLayoutRandomization(t *testing.T) { //nolint:paralleltest // Owns
 	bootIDs := map[string]struct{}{}
 
 	for boot := range kaslrBoots {
-		work := shortVMDirectory(t)
-		hostSocket := filepath.Join(work, guestapi.HostSocketName)
-		api := newTestHostAPI(t, hostSocket)
-
-		api.start(t.Context())
-
-		vm := startProxyVM(t, env, work, hostSocket)
-		info := waitForProxyGuest(t, vm)
-		bootIDs[info.BootID] = struct{}{}
-
-		output := runGuestShell(t, vm.agent, fmt.Sprintf(kaslrProbe, salt))
-		if state := kaslrMarker(t, output, "KASLR_STATE="); state != "readable" {
-			t.Fatalf("boot %d: kernel bases are %s for root; do not lower kptr_restrict to read them", boot+1, state)
-		}
-
-		virt[kaslrMarker(t, output, "KASLR_VIRT=")] = struct{}{}
-		phys[kaslrMarker(t, output, "KASLR_PHYS=")] = struct{}{}
-
-		shutdownProxyVM(t, vm)
-		api.stop()
+		bootID, v, ph := kaslrBoot(t, env, boot+1, salt)
+		bootIDs[bootID] = struct{}{}
+		virt[v] = struct{}{}
+		phys[ph] = struct{}{}
 	}
 
 	if len(bootIDs) != kaslrBoots {
@@ -95,6 +80,37 @@ func TestKernelLayoutRandomization(t *testing.T) { //nolint:paralleltest // Owns
 			t.Fatal(err)
 		}
 	}
+}
+
+// kaslrBoot runs the probe in one fresh VM and returns its boot ID and the two salted digests.
+func kaslrBoot(t *testing.T, env vmEnvironment, boot int, salt string) (bootID, virt, phys string) {
+	t.Helper()
+
+	work := shortVMDirectory(t)
+	hostSocket := filepath.Join(work, guestapi.HostSocketName)
+	api := newTestHostAPI(t, hostSocket)
+
+	api.start(t.Context())
+
+	defer func() {
+		api.stop()
+
+		if err := api.wait(); err != nil {
+			t.Errorf("boot %d: host API: %v", boot, err)
+		}
+	}()
+
+	vm := startProxyVM(t, env, work, hostSocket)
+	defer shutdownProxyVM(t, vm)
+
+	info := waitForProxyGuest(t, vm)
+
+	output := runGuestShell(t, vm.agent, fmt.Sprintf(kaslrProbe, salt))
+	if state := kaslrMarker(t, output, "KASLR_STATE="); state != "readable" {
+		t.Fatalf("boot %d: kernel bases are %s for root; do not lower kptr_restrict to read them", boot, state)
+	}
+
+	return info.BootID, kaslrMarker(t, output, "KASLR_VIRT="), kaslrMarker(t, output, "KASLR_PHYS=")
 }
 
 func kaslrMarker(t *testing.T, output, marker string) string {
