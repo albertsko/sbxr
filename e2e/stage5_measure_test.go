@@ -14,14 +14,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/albertsko/sbxr/e2e/internal/measurement"
 )
 
 const (
 	offSample    = "off"
 	kernelStream = "kernel-stream"
 	reclaimProbe = "reclaim"
-	traceProbe   = "trace"
-	order8Probe  = "order-8"
 )
 
 type memoryPair struct {
@@ -52,7 +52,7 @@ func testStage5Measurements(t *testing.T) {
 		return
 	}
 
-	if recipe == reclaimProbe || recipe == kernelStream || needsReclaimCounters(recipe) {
+	if recipe == reclaimProbe || recipe == kernelStream || measurement.NeedsReclaimCounters(recipe) {
 		runReclaimProbe(t, recipe)
 		return
 	}
@@ -79,7 +79,7 @@ func testStage5Measurements(t *testing.T) {
 		MeasurementError bool         `json:"measurement_error"`
 		Stage            string       `json:"stage"`
 		Passed           bool         `json:"passed"`
-	}{Platform: runtime.GOOS + "/" + runtime.GOARCH, Enforced: os.Getenv("SBXR_MEASURE_ENFORCE") == "1", Expected: pairCount, TargetBytes: 384 << 20, LimitBytes: 576 << 20, Stage: "setup"}
+	}{Platform: runtime.GOOS + "/" + runtime.GOARCH, Enforced: os.Getenv("SBXR_MEASURE_ENFORCE") == "1", Expected: pairCount, TargetBytes: 384 << 20, LimitBytes: measurement.HardLimitBytes, Stage: "setup"}
 
 	t.Cleanup(func() {
 		result.PairCount = len(result.Pairs)
@@ -207,7 +207,7 @@ func testStage5Measurements(t *testing.T) {
 	result.MedianWakeMS = &wakes[len(wakes)/2]
 	result.SpreadBytes = new(growth[len(growth)-1] - growth[0])
 	result.WithinTarget = new(median <= result.TargetBytes)
-	result.WithinLimit = new(belowHardLimit(median, result.LimitBytes))
+	result.WithinLimit = new(measurement.BelowHardLimit(median))
 	result.Stage = "complete"
 	t.Logf("%d off/idle pairs: median growth %.1f MiB, range %.1f MiB, median wake %d ms; target 384 MiB, hard limit 576 MiB, enforced=%t",
 		pairCount, float64(median)/(1<<20), float64(*result.SpreadBytes)/(1<<20), *result.MedianWakeMS, result.Enforced)
@@ -245,20 +245,6 @@ func runIdleLatency(t *testing.T) {
 	}
 }
 
-func needsReclaimCounters(recipe string) bool {
-	return recipe == traceProbe || recipe == "drop-cache" || recipe == order8Probe
-}
-
-func TestMeasurementCounterRecipes(t *testing.T) {
-	t.Parallel()
-
-	for recipe, want := range map[string]bool{traceProbe: true, "drop-cache": true, order8Probe: true, kernelStream: false, reclaimProbe: false, "": false} {
-		if got := needsReclaimCounters(recipe); got != want {
-			t.Errorf("needsReclaimCounters(%q) = %t, want %t", recipe, got, want)
-		}
-	}
-}
-
 func runReclaimProbe(t *testing.T, recipe string) {
 	t.Helper()
 
@@ -272,7 +258,7 @@ func runReclaimProbe(t *testing.T, recipe string) {
 		ledger = armSpawnRecord(t, host)
 	}
 
-	if needsReclaimCounters(recipe) {
+	if measurement.NeedsReclaimCounters(recipe) {
 		tracePath = filepath.Join(environmentValue(e2eSuite.env, "XDG_STATE_HOME"), "sbxr", "hosts", host, ".stage6-reclaim")
 		if err := os.WriteFile(tracePath, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -352,11 +338,11 @@ func runReclaimProbe(t *testing.T, recipe string) {
 		sample("ready")
 
 		intervention := "true"
-		if recipe != traceProbe {
+		if recipe != measurement.TraceProbe {
 			intervention = "echo 1 >/proc/sys/vm/drop_caches"
 		}
 
-		if recipe == order8Probe {
+		if recipe == measurement.Order8Probe {
 			guest("echo 8 >/sys/module/page_reporting/parameters/page_reporting_order\ntest \"$(cat /sys/module/page_reporting/parameters/page_reporting_order)\" = 8")
 		}
 		// Match the guest shell and observations in both arms of the comparison.
@@ -483,18 +469,6 @@ func waitForMeasurementIdle(t *testing.T) stage5Status {
 		}
 
 		time.Sleep(500 * time.Millisecond)
-	}
-}
-
-func belowHardLimit(growth, limit int64) bool { return growth < limit }
-
-func TestMeasurementHardLimit(t *testing.T) {
-	t.Parallel()
-	executedTest.Add(1)
-
-	const limit = 576 << 20
-	if !belowHardLimit(limit-1, limit) || belowHardLimit(limit, limit) || belowHardLimit(limit+1, limit) {
-		t.Fatal("only growth strictly below the limit may pass")
 	}
 }
 
