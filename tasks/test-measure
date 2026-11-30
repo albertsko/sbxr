@@ -4,6 +4,5 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-export SBXR_MEASURE_ENFORCE=1
-export SBXR_E2E_ARTIFACT_DIR="${SBXR_E2E_ARTIFACT_DIR:-$PWD/artifacts/measure}"
-exec mise run test:e2e -- -run '^TestE2E$/^(initialize|stage5_measurements)$'
+unset SBXR_MEASURE_RECIPE
+exec tasks/measure/run
