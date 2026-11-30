@@ -80,6 +80,7 @@ func testStage5Measurements(t *testing.T) {
 	})
 
 	host := e2eSuite.primaryHost
+
 	switch recipe {
 	case "":
 	case "store":
@@ -87,18 +88,23 @@ func testStage5Measurements(t *testing.T) {
 		testScratchBuild(t)
 	case "1536", "1024":
 		path := filepath.Join(environmentValue(e2eSuite.env, "XDG_CONFIG_HOME"), "sbxr", "hosts", host+".yaml")
+
 		original, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		e2eSuite.cli(t, "host", "remove", host, "--yes", "--json")
+
 		if err := writeAtomicTestFile(path, append(original, []byte("memory: "+recipe+"MiB\n")...)); err != nil {
 			t.Fatal(err)
 		}
+
 		e2eSuite.cli(t, "host", "create", host, "--yes", "--json")
 	default:
 		t.Fatalf("unknown measurement recipe %q", recipe)
 	}
+
 	ledger := armSpawnRecord(t, host)
 	path := dockerSocketPath(t)
 	runtimeDir := filepath.Dir(filepath.Dir(filepath.Dir(path)))
@@ -125,13 +131,16 @@ func testStage5Measurements(t *testing.T) {
 
 		ready := time.Now()
 		elapsed := ready.Sub(start)
+
 		marker, err := ledger.Stat()
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		if marker.ModTime().Before(start) || marker.ModTime().After(ready) {
 			t.Fatalf("spawn ledger timestamp outside wake interval: %v", marker.ModTime())
 		}
+
 		result.Stage = "verify_idle_on"
 
 		duration := waitForMeasurementIdle(t).Host.Idle.LastWakeDurationMS
@@ -141,24 +150,31 @@ func testStage5Measurements(t *testing.T) {
 
 		result.Stage = "sample_idle_on"
 		on, onCounters := physicalMemoryUsed(t)
+
 		dataState := "persistent"
 		if index == 0 && result.Enforced && recipe != "store" {
 			dataState = "newly-created-host"
 		}
+
 		result.Pairs = append(result.Pairs, memoryPair{DataState: dataState, Spawned: marker.ModTime(), SpawnToInfoNS: ready.Sub(marker.ModTime()).Nanoseconds(), OffCounters: offCounters, OnCounters: onCounters, OffBytes: off, OnBytes: on, GrowthBytes: on - off, DockerInfoElapsed: elapsed.Nanoseconds(), AcceptedToReadyMS: *duration, ReadyToIdleSampleMS: time.Since(ready).Milliseconds()})
+
 		if len(stage5WorkerPIDs(t, workerCommand)) != 1 {
 			t.Fatal("VM worker no longer running at idle sample")
 		}
+
 		config, err := os.ReadFile(filepath.Join(runtimeDir, "vms", host, "vm-config.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		if err := json.Unmarshal(config, &result.Guest); err != nil {
 			t.Fatal(err)
 		}
+
 		if (recipe == "1536" || recipe == "1024") && strconv.FormatUint(uint64(result.Guest.MemoryMiB), 10) != recipe {
 			t.Fatalf("expected %s MiB override, booted %d MiB", recipe, result.Guest.MemoryMiB)
 		}
+
 		growth = append(growth, on-off)
 		wakes = append(wakes, *duration)
 	}
@@ -195,28 +211,38 @@ func runReclaimProbe(t *testing.T) {
 	guest := func(script string) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
+
 		cmd := stage5ShellCommand(ctx, host)
+
 		var output strings.Builder
+
 		cmd.Stdout, cmd.Stderr = &output, &output
+
 		input, err := cmd.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer input.Close()
+
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
+
 		_, writeErr := io.WriteString(input, "bash <<'SBXR_PROBE'\nset -e\n"+script+"\nprintf '\\036DONE\\037\\n'\nSBXR_PROBE\nexit\n")
+
 		err = cmd.Wait()
 		if writeErr != nil || err != nil || !strings.Contains(output.String(), "\x1eDONE\x1f") {
 			t.Fatalf("guest probe: write=%v exit=%v: %s", writeErr, err, &output)
 		}
+
 		t.Logf("guest probe: %s", &output)
 	}
+
 	probe, err := os.ReadFile(filepath.Join(e2eSuite.repoRoot, "tasks", "measure", "guest-probe.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	sample("before-touch")
 	guest("set -e\ndd if=/dev/zero of=/dev/shm/sbxr-measure bs=1M count=64\nstat -c %s /dev/shm/sbxr-measure\necho probe-complete")
 	sample("after-touch")
@@ -232,27 +258,35 @@ func runReclaimProbe(t *testing.T) {
 func waitForMeasurementIdle(t *testing.T) stage5Status {
 	t.Helper()
 
-	var since time.Time
-	var previousDeadline time.Time
+	var (
+		since            time.Time
+		previousDeadline time.Time
+	)
 
 	deadline := time.Now().Add(90 * time.Second)
 
 	for {
 		data := []byte(e2eSuite.cli(t, "host", "status", e2eSuite.primaryHost, "--json").stdout)
-		var status stage5Status
-		var timing struct {
-			Host struct {
-				Idle struct {
-					Deadline time.Time `json:"deadline"`
-				} `json:"idle"`
-			} `json:"host"`
-		}
+
+		var (
+			status stage5Status
+			timing struct {
+				Host struct {
+					Idle struct {
+						Deadline time.Time `json:"deadline"`
+					} `json:"idle"`
+				} `json:"host"`
+			}
+		)
+
 		if err := json.Unmarshal(data, &status); err != nil {
 			t.Fatal(err)
 		}
+
 		if err := json.Unmarshal(data, &timing); err != nil {
 			t.Fatal(err)
 		}
+
 		current := timing.Host.Idle.Deadline
 		if status.Host.State == "running" && status.Host.Idle.Phase == "countdown" && !current.IsZero() && len(status.Host.Idle.Activity) == 0 {
 			if since.IsZero() || !current.Equal(previousDeadline) {

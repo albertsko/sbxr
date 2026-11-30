@@ -4,6 +4,6 @@ set -euo pipefail
 
 image="$1"
 dir="$2"
-gzip --version >"$dir/gzip-version.txt"
+gzip --version >"$dir/gzip-version.txt" 2>&1
 wc -c <"$image/root.ext4" >"$dir/root.ext4.logical.bytes"
 gzip -n -9 -c "$image/root.ext4" | wc -c >"$dir/root.ext4.gzip-9.bytes"
