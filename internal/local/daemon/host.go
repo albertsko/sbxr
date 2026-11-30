@@ -1448,9 +1448,9 @@ func (actor *host) dialDocker(ctx context.Context) (net.Conn, error) {
 		return nil, errWakeFailed
 	}
 
-	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", actor.guestDockerSocket())
+	conn, err := dialGuestDocker(ctx, actor.guestDockerSocket())
 	if err != nil {
-		return nil, fmt.Errorf("dial ready guest Docker endpoint: %w", err)
+		return nil, err
 	}
 
 	// A stop or continuity event may have invalidated the shared wake result during the dial.
@@ -1464,6 +1464,32 @@ func (actor *host) dialDocker(ctx context.Context) (net.Conn, error) {
 	}
 
 	return conn, nil
+}
+
+// The libkrun Unix acceptor has a backlog of five. A shared wake releases up to 128 clients at once.
+// Retry only connect failures, before any stream exists or any request bytes have been forwarded.
+func dialGuestDocker(ctx context.Context, path string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
+	var dialer net.Dialer
+
+	for {
+		conn, err := dialer.DialContext(ctx, "unix", path)
+		if err == nil {
+			return conn, nil
+		}
+
+		if !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, fmt.Errorf("dial ready guest Docker endpoint: %w", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("wait for guest Docker socket capacity: %w", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func (actor *host) close() error {
