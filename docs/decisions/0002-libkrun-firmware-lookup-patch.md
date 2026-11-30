@@ -36,6 +36,8 @@ The user chose not to file an upstream libkrun issue for this patch. The patch h
 
 The branch CI run and the tag run produced different tarball hashes, so libkrun artifacts are not byte-reproducible across runs. Published tags are immutable and attested. `mise.toml` pins the released artifact hashes.
 
+For a new patched build, set `LIBKRUN_REVISION` in `mise.toml` before creating the annotated `libkrun-v<LIBKRUN_VERSION>-<LIBKRUN_REVISION>` tag. After publication, copy the three `LIBKRUN_SHA256_*` values from the release job into `mise.toml`.
+
 ## Rejected options
 
 - Preload libkrunfw by absolute path: sbxr does not ship libkrunfw, and the bare-name lookup still runs when the preload is absent.
