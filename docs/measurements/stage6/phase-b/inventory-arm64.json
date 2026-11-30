@@ -1,0 +1,880 @@
+{
+  "candidate_inodes": {
+    "/usr/bin/qemu-alpha": [
+      "Inode: 1256   Type: regular    Mode:  0755   Flags: 0x80000",
+      "Generation: 0    Version: 0x00000000:00000000",
+      "User:     0   Group:     0   Project:     0   Size: 3955600",
+      "File ACL: 0",
+      "Links: 1   Blockcount: 7664",
+      "Fragment:  Address: 0    Number: 0    Size: 0",
+      " ctime: 0x00000000:00000000 -- Thu Jan  1 00:00:00 1970",
+      " atime: 0x00000000:00000000 -- Thu Jan  1 00:00:00 1970",
+      " mtime: 0x6b0a1980:00000000 -- Sat Nov 28 00:00:00 2026",
+      "crtime: 0x6b0a1980:00000000 -- Sat Nov 28 00:00:00 2026",
+      "Size of extra inode fields: 32",
+      "Inode checksum: 0x7398df0d",
+      "EXTENTS:",
+      "(0-908):82684-83592, (917-965):83593-83641"
+    ],
+    "/usr/lib/binfmt.d/qemu-alpha.conf": [
+      "Inode: 2783   Type: symlink    Mode:  0777   Flags: 0x0",
+      "Generation: 0    Version: 0x00000000:00000000",
+      "User:     0   Group:     0   Project:     0   Size: 41",
+      "File ACL: 0",
+      "Links: 1   Blockcount: 0",
+      "Fragment:  Address: 0    Number: 0    Size: 0",
+      " ctime: 0x00000000:00000000 -- Thu Jan  1 00:00:00 1970",
+      " atime: 0x00000000:00000000 -- Thu Jan  1 00:00:00 1970",
+      " mtime: 0x6b0a1980:00000000 -- Sat Nov 28 00:00:00 2026",
+      "crtime: 0x6b0a1980:00000000 -- Sat Nov 28 00:00:00 2026",
+      "Size of extra inode fields: 32",
+      "Inode checksum: 0xba2912e2",
+      "Fast link dest: \"../../share/qemu/binfmt.d/qemu-alpha.conf\""
+    ],
+    "/usr/share/doc/apt/changelog.gz": [
+      "Inode: 20272   Type: regular    Mode:  0644   Flags: 0x80000",
+      "Generation: 0    Version: 0x00000000:00000000",
+      "User:     0   Group:     0   Project:     0   Size: 20387",
+      "File ACL: 0",
+      "Links: 1   Blockcount: 40",
+      "Fragment:  Address: 0    Number: 0    Size: 0",
+      " ctime: 0x00000000:00000000 -- Thu Jan  1 00:00:00 1970",
+      " atime: 0x00000000:00000000 -- Thu Jan  1 00:00:00 1970",
+      " mtime: 0x6b0a1980:00000000 -- Sat Nov 28 00:00:00 2026",
+      "crtime: 0x6b0a1980:00000000 -- Sat Nov 28 00:00:00 2026",
+      "Size of extra inode fields: 32",
+      "Inode checksum: 0xc9c25cbc",
+      "EXTENTS:",
+      "(0-4):258143-258147"
+    ],
+    "/usr/share/qemu/binfmt.d/qemu-alpha.conf": [
+      "Inode: 21434   Type: regular    Mode:  0644   Flags: 0x80000",
+      "Generation: 0    Version: 0x00000000:00000000",
+      "User:     0   Group:     0   Project:     0   Size: 201",
+      "File ACL: 0",
+      "Links: 1   Blockcount: 8",
+      "Fragment:  Address: 0    Number: 0    Size: 0",
+      " ctime: 0x00000000:00000000 -- Thu Jan  1 00:00:00 1970",
+      " atime: 0x00000000:00000000 -- Thu Jan  1 00:00:00 1970",
+      " mtime: 0x6b0a1980:00000000 -- Sat Nov 28 00:00:00 2026",
+      "crtime: 0x6b0a1980:00000000 -- Sat Nov 28 00:00:00 2026",
+      "Size of extra inode fields: 32",
+      "Inode checksum: 0x16c7d28f",
+      "EXTENTS:",
+      "(0):260045"
+    ]
+  },
+  "checksums": {
+    "initramfs.cpio": "7035354f71247926c6181f575b6abd3140ab3e7f0d7413ccb735d9bfdd9ad152",
+    "kernel": "75e2988c9a5070a95940b34d0be181884886199b69cc43337ecb3ee4a63c07e5",
+    "kernel.modules.builtin": "6dcdb3dd6973f6b4173af2107b79078e75ede7d44370dc5d94f5d9454091cd28",
+    "manifest.json": "32676b629ca6f506191bd03bf65b747e40136cb7d2777f78457339b34ab6379a",
+    "packages.tsv": "61b3809b6c7a8f3596e2e0be1591b63363d7a86336af0e555eb6ab1dcf6faccb",
+    "root.ext4": "bed521a12e7a69927c6d8b8b44ca708291820479146b032f82e97375be61e908"
+  },
+  "image_key": "447c29f78f85b15b073402e61a506bc9",
+  "installed_packages": {
+    "apparmor": {
+      "Architecture": "arm64",
+      "Depends": "debconf, debconf (>= 0.5) | debconf-2.0, libapparmor1 (>= 5.0.1), libc6 (>= 2.38), libgcc-s1 (>= 3.3.1), libstdc++6 (>= 14), libzstd1 (>= 1.5.5)",
+      "Version": "5.0.2-0ubuntu1~26.04.1"
+    },
+    "apt": {
+      "Architecture": "arm64",
+      "Depends": "base-passwd (>= 3.6.1) | adduser, gpgv, libapt-pkg7.0 (>= 3.2.1ubuntu0.1), ubuntu-keyring, libc6 (>= 2.38), libgcc-s1 (>= 3.3.1), libseccomp2 (>= 2.4.2), libssl3t64 (>= 3.0.0), libstdc++6 (>= 13.1), libsystemd0",
+      "Provides": "apt-transport-https (= 3.2.1ubuntu0.1)",
+      "Version": "3.2.1ubuntu0.1"
+    },
+    "base-files": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.34), libcrypt1 (>= 1:4.4.10-10ubuntu3)",
+      "Essential": "yes",
+      "Pre-Depends": "awk",
+      "Provides": "base, usr-is-merged",
+      "Version": "14ubuntu6.3"
+    },
+    "base-passwd": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.34), libdebconfclient0 (>= 0.145), libselinux1 (>= 3.1~)",
+      "Essential": "yes",
+      "Version": "3.6.8"
+    },
+    "bash": {
+      "Architecture": "arm64",
+      "Depends": "base-files (>= 2.1.12), debianutils (>= 5.6-0.1)",
+      "Essential": "yes",
+      "Pre-Depends": "libc6 (>= 2.38), libtinfo6 (>= 6)",
+      "Version": "5.3-2ubuntu1"
+    },
+    "bsdutils": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libsystemd0 (>= 254)",
+      "Version": "1:2.41.3-3ubuntu2.2"
+    },
+    "ca-certificates": {
+      "Architecture": "all",
+      "Depends": "openssl (>= 1.1.1), debconf (>= 0.5) | debconf-2.0",
+      "Version": "20260816ubuntu0.26.04.2"
+    },
+    "containerd.io": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libseccomp2 (>= 2.6.0)",
+      "Provides": "containerd, runc",
+      "Version": "2.4.2-4~ubuntu.26.04~resolute"
+    },
+    "coreutils": {
+      "Architecture": "all",
+      "Essential": "yes",
+      "Pre-Depends": "coreutils-from-uutils | coreutils-from-gnu",
+      "Version": "9.5-1ubuntu2+0.0.0~ubuntu25"
+    },
+    "coreutils-from-uutils": {
+      "Architecture": "all",
+      "Pre-Depends": "rust-coreutils (>> 0.1.0+git20250813), gnu-coreutils",
+      "Provides": "coreutils, coreutils-from",
+      "Version": "0.0.0~ubuntu25"
+    },
+    "dash": {
+      "Architecture": "arm64",
+      "Depends": "debianutils (>= 5.6-0.1)",
+      "Essential": "yes",
+      "Pre-Depends": "libc6 (>= 2.38)",
+      "Version": "0.5.12-12ubuntu3"
+    },
+    "dbus": {
+      "Architecture": "arm64",
+      "Depends": "dbus-bin (= 1.16.2-2ubuntu4), dbus-daemon (= 1.16.2-2ubuntu4), dbus-system-bus-common (>= 1.16.2-2ubuntu4), base-files (>= 13.4~), libc6 (>= 2.34), libdbus-1-3 (= 1.16.2-2ubuntu4), libexpat1 (>= 2.1~beta3)",
+      "Provides": "dbus-system-bus (= 1.16.2-2ubuntu4), default-dbus-system-bus",
+      "Version": "1.16.2-2ubuntu4"
+    },
+    "dbus-bin": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libdbus-1-3 (= 1.16.2-2ubuntu4)",
+      "Version": "1.16.2-2ubuntu4"
+    },
+    "dbus-daemon": {
+      "Architecture": "arm64",
+      "Depends": "dbus-bin (= 1.16.2-2ubuntu4), dbus-session-bus-common (>= 1.16.2-2ubuntu4), libapparmor1 (>= 2.8.94), libaudit1 (>= 1:2.2.1), libc6 (>= 2.34), libcap-ng0 (>= 0.7.9), libdbus-1-3 (= 1.16.2-2ubuntu4), libexpat1 (>= 2.1~beta3), libselinux1 (>= 3.1~), libsystemd0",
+      "Version": "1.16.2-2ubuntu4"
+    },
+    "dbus-session-bus-common": {
+      "Architecture": "all",
+      "Version": "1.16.2-2ubuntu4"
+    },
+    "dbus-system-bus-common": {
+      "Architecture": "all",
+      "Depends": "adduser (>= 3.130) | systemd-sysusers",
+      "Version": "1.16.2-2ubuntu4"
+    },
+    "debconf": {
+      "Architecture": "all",
+      "Provides": "debconf-2.0",
+      "Version": "1.5.92"
+    },
+    "debianutils": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libc6 (>= 2.38)",
+      "Version": "5.23.2build1"
+    },
+    "diffutils": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libc6 (>= 2.38)",
+      "Version": "1:3.12-1ubuntu0.1"
+    },
+    "docker-buildx-plugin": {
+      "Architecture": "arm64",
+      "Version": "0.39.1-1~ubuntu.26.04~resolute"
+    },
+    "docker-ce": {
+      "Architecture": "arm64",
+      "Depends": "containerd.io (>= 2.1.5), docker-ce-cli, iptables, nftables, libc6 (>= 2.34), libsystemd0",
+      "Pre-Depends": "init-system-helpers (>= 1.54~)",
+      "Version": "5:29.10.1-1~ubuntu.26.04~resolute"
+    },
+    "docker-ce-cli": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.34)",
+      "Version": "5:29.10.1-1~ubuntu.26.04~resolute"
+    },
+    "docker-compose-plugin": {
+      "Architecture": "arm64",
+      "Version": "5.8.1-1~ubuntu.26.04~resolute"
+    },
+    "dpkg": {
+      "Architecture": "arm64",
+      "Depends": "tar (>= 1.28-1)",
+      "Essential": "yes",
+      "Pre-Depends": "libbz2-1.0, libc6 (>= 2.38), liblzma5 (>= 5.4.0), libmd0 (>= 0.0.0), libselinux1 (>= 3.1~), libzstd1 (>= 1.5.5), zlib1g (>= 1:1.1.4)",
+      "Version": "1.23.7ubuntu1"
+    },
+    "e2fsprogs": {
+      "Architecture": "arm64",
+      "Depends": "logsave",
+      "Pre-Depends": "libblkid1 (>= 2.36), libc6 (>= 2.38), libcom-err2 (>= 1.43.9), libext2fs2t64 (= 1.47.2-3ubuntu4), libss2 (>= 1.38), libuuid1 (>= 2.16)",
+      "Version": "1.47.2-3ubuntu4"
+    },
+    "findutils": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libc6 (>= 2.38), libselinux1 (>= 3.1~)",
+      "Version": "4.10.0-3build2"
+    },
+    "gcc-16-base": {
+      "Architecture": "arm64",
+      "Version": "16-20260322-1ubuntu1"
+    },
+    "gnu-coreutils": {
+      "Architecture": "arm64",
+      "Pre-Depends": "libacl1 (>= 2.2.23), libattr1 (>= 1:2.4.48), libc6 (>= 2.42), libgmp10 (>= 2:6.3.0+dfsg), libselinux1 (>= 3.1~), libssl3t64 (>= 3.0.0), libsystemd0 (>= 254)",
+      "Version": "9.7-3ubuntu2.1"
+    },
+    "gpgv": {
+      "Architecture": "arm64",
+      "Depends": "libbz2-1.0, libc6 (>= 2.38), libgcrypt20 (>= 1.12.0), libgpg-error0 (>= 1.49), zlib1g (>= 1:1.1.4)",
+      "Version": "2.4.8-4ubuntu3.1"
+    },
+    "grep": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libc6 (>= 2.38), libpcre2-8-0 (>= 10.32)",
+      "Provides": "rgrep",
+      "Version": "3.12-1"
+    },
+    "gzip": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libc6 (>= 2.38)",
+      "Version": "1.14-1~exp2ubuntu1.1"
+    },
+    "hostname": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libc6 (>= 2.34)",
+      "Version": "3.25build1"
+    },
+    "init-system-helpers": {
+      "Architecture": "all",
+      "Essential": "yes",
+      "Version": "1.69"
+    },
+    "iptables": {
+      "Architecture": "arm64",
+      "Depends": "libip4tc2 (= 1.8.11-2ubuntu3), libip6tc2 (= 1.8.11-2ubuntu3), libxtables12 (= 1.8.11-2ubuntu3), netbase (>= 6.0), libc6 (>= 2.42), libmnl0 (>= 1.0.3-4~), libnetfilter-conntrack3 (>= 1.0.6), libnfnetlink0 (>= 1.0.2), libnftnl11 (>= 1.1.6)",
+      "Version": "1.8.11-2ubuntu3"
+    },
+    "kmod": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libssl3t64 (>= 3.0.0), libkmod2 (= 34.2-2ubuntu2)",
+      "Version": "34.2-2ubuntu2"
+    },
+    "libacl1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "2.3.2-2"
+    },
+    "libapparmor1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "5.0.2-0ubuntu1~26.04.1"
+    },
+    "libapt-pkg7.0": {
+      "Architecture": "arm64",
+      "Depends": "libbz2-1.0, libc6 (>= 2.38), libgcc-s1 (>= 3.3.1), liblz4-1 (>= 0.0~r127), liblzma5 (>= 5.1.1alpha+20120614), libssl3t64 (>= 3.0.0), libstdc++6 (>= 14), libsystemd0 (>= 221), libudev1 (>= 183), libxxhash0 (>= 0.8), libzstd1 (>= 1.5.5), zlib1g (>= 1:1.2.2.3)",
+      "Provides": "libapt-pkg (= 3.2.1ubuntu0.1)",
+      "Version": "3.2.1ubuntu0.1"
+    },
+    "libattr1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17)",
+      "Version": "1:2.5.2-4ubuntu0.1"
+    },
+    "libaudit-common": {
+      "Architecture": "all",
+      "Version": "1:4.1.2-1ubuntu0.1"
+    },
+    "libaudit1": {
+      "Architecture": "arm64",
+      "Depends": "libaudit-common (>= 1:4.1.2-1ubuntu0.1), libc6 (>= 2.38), libcap-ng0 (>= 0.7.9)",
+      "Version": "1:4.1.2-1ubuntu0.1"
+    },
+    "libblkid1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "2.41.3-3ubuntu2.2"
+    },
+    "libbsd0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libmd0 (>= 1.0.3-2)",
+      "Version": "0.12.2-2build2"
+    },
+    "libbz2-1.0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17)",
+      "Version": "1.0.8-6ubuntu0.1"
+    },
+    "libc-bin": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>> 2.43), libc6 (<< 2.44)",
+      "Essential": "yes",
+      "Version": "2.43-2ubuntu2.4"
+    },
+    "libc-gconv-modules-extra": {
+      "Architecture": "arm64",
+      "Version": "2.43-2ubuntu2.4"
+    },
+    "libc6": {
+      "Architecture": "arm64",
+      "Depends": "libgcc-s1, libc-gconv-modules-extra (= 2.43-2ubuntu2.4)",
+      "Provides": "libc6-lse",
+      "Version": "2.43-2ubuntu2.4"
+    },
+    "libcap-ng0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "0.8.5-4build5"
+    },
+    "libcom-err2": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Provides": "libcom-err2t64 (= 1.47.2-3ubuntu4), libcomerr2 (= 1.47.2-3ubuntu4)",
+      "Version": "1.47.2-3ubuntu4"
+    },
+    "libcrypt1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "1:4.5.1-1"
+    },
+    "libdb5.3t64": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Provides": "libdb5.3 (= 5.3.28+dfsg2-10ubuntu1)",
+      "Version": "5.3.28+dfsg2-10ubuntu1"
+    },
+    "libdbus-1-3": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libsystemd0",
+      "Version": "1.16.2-2ubuntu4"
+    },
+    "libdebconfclient0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "0.280ubuntu1"
+    },
+    "libedit2": {
+      "Architecture": "arm64",
+      "Depends": "libbsd0 (>= 0.1.3), libc6 (>= 2.42), libtinfo6 (>= 6)",
+      "Version": "3.1-20251016-1"
+    },
+    "libexpat1": {
+      "Architecture": "arm64",
+      "Pre-Depends": "libc6 (>= 2.38)",
+      "Version": "2.7.4-1ubuntu0.3"
+    },
+    "libext2fs2t64": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Provides": "e2fslibs (= 1.47.2-3ubuntu4), libext2fs2 (= 1.47.2-3ubuntu4)",
+      "Version": "1.47.2-3ubuntu4"
+    },
+    "libffi8": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Provides": "libffi8ubuntu1 (= 3.5.2-4)",
+      "Version": "3.5.2-4"
+    },
+    "libgcc-s1": {
+      "Architecture": "arm64",
+      "Depends": "gcc-16-base (= 16-20260322-1ubuntu1), libc6 (>= 2.35)",
+      "Provides": "libgcc1 (= 1:16-20260322-1ubuntu1)",
+      "Version": "16-20260322-1ubuntu1"
+    },
+    "libgcrypt20": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libgpg-error0 (>= 1.56)",
+      "Version": "1.12.0-2ubuntu1.1"
+    },
+    "libgmp10": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "2:6.3.0+dfsg-5ubuntu2"
+    },
+    "libgpg-error0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.42)",
+      "Version": "1.58-2"
+    },
+    "libip4tc2": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17)",
+      "Version": "1.8.11-2ubuntu3"
+    },
+    "libip6tc2": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17)",
+      "Version": "1.8.11-2ubuntu3"
+    },
+    "libjansson4": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "2.14-2build4"
+    },
+    "libkmod2": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libssl3t64 (>= 3.0.0)",
+      "Version": "34.2-2ubuntu2"
+    },
+    "liblz4-1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17), libxxhash0 (>= 0.6.5)",
+      "Version": "1.10.0-8"
+    },
+    "liblzma5": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.34)",
+      "Version": "5.8.3-1ubuntu0.1"
+    },
+    "libmd0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.33)",
+      "Version": "1.1.0-2build4"
+    },
+    "libmnl0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17)",
+      "Version": "1.0.5-3build1"
+    },
+    "libmount1": {
+      "Architecture": "arm64",
+      "Depends": "libblkid1 (= 2.41.3-3ubuntu2.2), libc6 (>= 2.38), libselinux1 (>= 3.1~)",
+      "Version": "2.41.3-3ubuntu2.2"
+    },
+    "libncursesw6": {
+      "Architecture": "arm64",
+      "Depends": "libtinfo6 (= 6.6+20251231-1), libc6 (>= 2.38)",
+      "Version": "6.6+20251231-1"
+    },
+    "libnetfilter-conntrack3": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libmnl0 (>= 1.0.3-4~), libnfnetlink0 (>= 1.0.2)",
+      "Version": "1.1.1-1"
+    },
+    "libnfnetlink0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17)",
+      "Version": "1.0.2-3build1"
+    },
+    "libnftables1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libgmp10 (>= 2:6.3.0+dfsg), libjansson4 (>= 2.14), libmnl0 (>= 1.0.3-4~), libnftnl11 (>= 1.3.1), libxtables12 (>= 1.6.0+snapshot20161117)",
+      "Version": "1.1.6-1"
+    },
+    "libnftnl11": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.34), libmnl0 (>= 1.0.3-4~)",
+      "Version": "1.3.1-1"
+    },
+    "libpam-modules": {
+      "Architecture": "arm64",
+      "Pre-Depends": "libaudit1 (>= 1:2.2.1), libc6 (>= 2.43), libcrypt1 (>= 1:4.3.0), libdb5.3t64, libpam0g (>= 1.4.1), libselinux1 (>= 3.1~), libsystemd0 (>= 254), debconf (>= 0.5) | debconf-2.0, libpam-modules-bin (= 1.7.0-5ubuntu3.2)",
+      "Provides": "libpam-mkhomedir, libpam-motd, libpam-umask",
+      "Version": "1.7.0-5ubuntu3.2"
+    },
+    "libpam-modules-bin": {
+      "Architecture": "arm64",
+      "Depends": "libaudit1 (>= 1:2.2.1), libc6 (>= 2.43), libcrypt1 (>= 1:4.3.0), libpam0g (>= 0.99.7.1), libselinux1 (>= 3.1~), libsystemd0 (>= 254)",
+      "Version": "1.7.0-5ubuntu3.2"
+    },
+    "libpam-runtime": {
+      "Architecture": "all",
+      "Depends": "debconf (>= 0.5) | debconf-2.0, debconf (>= 1.5.19) | cdebconf, libpam-modules (>= 1.0.1-6)",
+      "Version": "1.7.0-5ubuntu3.2"
+    },
+    "libpam0g": {
+      "Architecture": "arm64",
+      "Depends": "libaudit1 (>= 1:2.2.1), libc6 (>= 2.43), debconf (>= 0.5) | debconf-2.0",
+      "Version": "1.7.0-5ubuntu3.2"
+    },
+    "libpcre2-8-0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.34)",
+      "Version": "10.46-1ubuntu0.1"
+    },
+    "libproc2-0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libsystemd0",
+      "Version": "2:4.0.4-9ubuntu1"
+    },
+    "libpython3-stdlib": {
+      "Architecture": "arm64",
+      "Depends": "libpython3.14-stdlib (>= 3.14.3)",
+      "Version": "3.14.3-0ubuntu2"
+    },
+    "libpython3.14-minimal": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17), libssl3t64 (>= 3.4.0)",
+      "Version": "3.14.4-1ubuntu0.2"
+    },
+    "libpython3.14-stdlib": {
+      "Architecture": "arm64",
+      "Depends": "libpython3.14-minimal (= 3.14.4-1ubuntu0.2), media-types | mime-support, netbase, tzdata, libbz2-1.0, libc6 (>= 2.42), libdb5.3t64, libffi8 (>= 3.4), liblzma5 (>= 5.1.1alpha+20120614), libncursesw6 (>= 6.1), libreadline8t64 (>= 7.0~beta), libsqlite3-0 (>= 3.36.0), libtinfo6 (>= 6), libuuid1 (>= 2.20.1), libzstd1 (>= 1.5.5)",
+      "Version": "3.14.4-1ubuntu0.2"
+    },
+    "libreadline8t64": {
+      "Architecture": "arm64",
+      "Depends": "readline-common, libc6 (>= 2.38), libtinfo6 (>= 6)",
+      "Provides": "libreadline8 (= 8.3-4)",
+      "Version": "8.3-4"
+    },
+    "libseccomp2": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17)",
+      "Version": "2.6.0-2ubuntu5"
+    },
+    "libselinux1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libpcre2-8-0 (>= 10.22)",
+      "Version": "3.9-4build1"
+    },
+    "libsemanage-common": {
+      "Architecture": "all",
+      "Version": "3.9-1build1"
+    },
+    "libsemanage2": {
+      "Architecture": "arm64",
+      "Depends": "libsemanage-common (>= 3.9-1build1), libaudit1 (>= 1:2.2.1), libbz2-1.0, libc6 (>= 2.38), libselinux1 (>= 3.1~), libsepol2 (>= 3.9)",
+      "Version": "3.9-1build1"
+    },
+    "libsepol2": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "3.9-2"
+    },
+    "libsmartcols1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "2.41.3-3ubuntu2.2"
+    },
+    "libsqlite3-0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "3.46.1-9ubuntu0.4"
+    },
+    "libss2": {
+      "Architecture": "arm64",
+      "Depends": "libcom-err2, libc6 (>= 2.34)",
+      "Provides": "libss2t64 (= 1.47.2-3ubuntu4)",
+      "Version": "1.47.2-3ubuntu4"
+    },
+    "libssl3t64": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libzstd1 (>= 1.5.5), zlib1g (>= 1:1.1.4), openssl-provider-legacy",
+      "Provides": "libssl3 (= 3.5.5-1ubuntu3.7)",
+      "Version": "3.5.5-1ubuntu3.7"
+    },
+    "libstdc++6": {
+      "Architecture": "arm64",
+      "Depends": "gcc-16-base (= 16-20260322-1ubuntu1), libc6 (>= 2.38), libgcc-s1 (>= 4.5)",
+      "Version": "16-20260322-1ubuntu1"
+    },
+    "libsystemd-shared": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.39), libcrypt1 (>= 1:4.4.0), libssl3t64 (>= 3.4.0)",
+      "Version": "259.9-0ubuntu0.1"
+    },
+    "libsystemd0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.39)",
+      "Version": "259.9-0ubuntu0.1"
+    },
+    "libtinfo6": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.42)",
+      "Version": "6.6+20251231-1"
+    },
+    "libudev1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "259.9-0ubuntu0.1"
+    },
+    "libuuid1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Provides": "libuuid1t64 (= 2.41.3-3ubuntu2.2)",
+      "Version": "2.41.3-3ubuntu2.2"
+    },
+    "libxtables12": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Version": "1.8.11-2ubuntu3"
+    },
+    "libxxhash0": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17)",
+      "Version": "0.8.3-2build1"
+    },
+    "libzstd1": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.34)",
+      "Version": "1.5.7+dfsg-3"
+    },
+    "linux-base": {
+      "Architecture": "all",
+      "Depends": "debconf (>= 0.5) | debconf-2.0",
+      "Version": "4.15ubuntu5"
+    },
+    "linux-image-7.0.0-44-generic": {
+      "Architecture": "arm64",
+      "Depends": "kmod, linux-base (>= 4.5ubuntu1~16.04.1), linux-modules-7.0.0-44-generic",
+      "Provides": "fuse-module, ivtv-modules, kvm-api-4, linux-image, redhat-cluster-modules",
+      "Version": "7.0.0-44.44"
+    },
+    "linux-main-modules-zfs-7.0.0-44-generic": {
+      "Architecture": "arm64",
+      "Depends": "kmod, linux-image-7.0.0-44-generic | linux-image-unsigned-7.0.0-44-generic",
+      "Provides": "spl-dkms, spl-modules, zfs-dkms, zfs-modules",
+      "Version": "7.0.0-44.44"
+    },
+    "linux-modules-7.0.0-44-generic": {
+      "Architecture": "arm64",
+      "Depends": "linux-main-modules-zfs-7.0.0-44-generic, wireless-regdb",
+      "Version": "7.0.0-44.44"
+    },
+    "login": {
+      "Architecture": "arm64",
+      "Depends": "libpam-modules, libpam-runtime, libaudit1 (>= 1:2.2.1), libc6 (>= 2.38), libpam0g (>= 0.99.7.1)",
+      "Pre-Depends": "login.defs (>= 1:4.16.0-1~)",
+      "Version": "1:4.16.0-2+really2.41.3-3ubuntu2.2"
+    },
+    "login.defs": {
+      "Architecture": "all",
+      "Version": "1:4.17.4-2ubuntu3"
+    },
+    "logsave": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.34)",
+      "Version": "1.47.2-3ubuntu4"
+    },
+    "mawk": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Provides": "awk",
+      "Version": "1.3.4.20260129-1"
+    },
+    "media-types": {
+      "Architecture": "all",
+      "Version": "14.0.0build1"
+    },
+    "mount": {
+      "Architecture": "arm64",
+      "Pre-Depends": "libblkid1 (= 2.41.3-3ubuntu2.2), libc6 (>= 2.38), libmount1 (= 2.41.3-3ubuntu2.2), libselinux1 (>= 3.1~), libsmartcols1 (= 2.41.3-3ubuntu2.2)",
+      "Version": "2.41.3-3ubuntu2.2"
+    },
+    "ncurses-base": {
+      "Architecture": "all",
+      "Essential": "yes",
+      "Provides": "ncurses-runtime",
+      "Version": "6.6+20251231-1"
+    },
+    "ncurses-bin": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libc6 (>= 2.42), libtinfo6 (>= 6.6)",
+      "Version": "6.6+20251231-1"
+    },
+    "netbase": {
+      "Architecture": "all",
+      "Version": "6.5build1"
+    },
+    "nftables": {
+      "Architecture": "arm64",
+      "Depends": "libnftables1 (= 1.1.6-1), libc6 (>= 2.34), libedit2 (>= 3.1-20130611-0)",
+      "Version": "1.1.6-1"
+    },
+    "openssl": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libssl3t64 (>= 3.5.0)",
+      "Version": "3.5.5-1ubuntu3.7"
+    },
+    "openssl-provider-legacy": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libssl3t64 (>= 3.0.3)",
+      "Version": "3.5.5-1ubuntu3.7"
+    },
+    "passwd": {
+      "Architecture": "arm64",
+      "Depends": "base-passwd (>= 3.6.4), libpam-modules, login.defs, libacl1 (>= 2.2.23), libaudit1 (>= 1:2.2.1), libbsd0 (>= 0.11.0), libc6 (>= 2.38), libcrypt1 (>= 1:4.1.0), libpam0g (>= 0.99.7.1), libselinux1 (>= 3.1~), libsemanage2 (>= 2.0.32)",
+      "Version": "1:4.17.4-2ubuntu3"
+    },
+    "perl-base": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libc6 (>= 2.43), libcrypt1 (>= 1:4.1.0)",
+      "Provides": "libfile-path-perl (= 2.18), libfile-temp-perl (= 0.2311), libio-socket-ip-perl (= 0.42), libscalar-list-utils-perl (= 1:1.63), libsocket-perl (= 2.038), libxsloader-perl (= 0.32), perlapi-5.40.0, perlapi-5.40.1",
+      "Version": "5.40.1-7ubuntu0.3"
+    },
+    "procps": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.42), libncursesw6 (>= 6), libproc2-0 (>= 2:4.0.4), libsystemd0 (>= 254), libtinfo6 (>= 6), init-system-helpers (>= 1.29~)",
+      "Provides": "watch",
+      "Version": "2:4.0.4-9ubuntu1"
+    },
+    "python3": {
+      "Architecture": "arm64",
+      "Depends": "python3.14 (>= 3.14.3), libpython3-stdlib (= 3.14.3-0ubuntu2)",
+      "Pre-Depends": "python3-minimal (= 3.14.3-0ubuntu2)",
+      "Provides": "python3-profiler, python3-supported-max (= 3.14), python3-supported-min (= 3.14)",
+      "Version": "3.14.3-0ubuntu2"
+    },
+    "python3-minimal": {
+      "Architecture": "arm64",
+      "Pre-Depends": "python3.14-minimal (>= 3.14.3)",
+      "Version": "3.14.3-0ubuntu2"
+    },
+    "python3.14": {
+      "Architecture": "arm64",
+      "Depends": "python3.14-minimal (= 3.14.4-1ubuntu0.2), libpython3.14-stdlib (= 3.14.4-1ubuntu0.2), media-types | mime-support, tzdata",
+      "Version": "3.14.4-1ubuntu0.2"
+    },
+    "python3.14-minimal": {
+      "Architecture": "arm64",
+      "Depends": "libpython3.14-minimal (= 3.14.4-1ubuntu0.2), libexpat1 (>= 2.7.2), zlib1g (>= 1:1.2.0)",
+      "Pre-Depends": "libc6 (>= 2.38)",
+      "Version": "3.14.4-1ubuntu0.2"
+    },
+    "qemu-user": {
+      "Architecture": "arm64",
+      "Depends": "ubuntu-virt (>= 1:10.2.1+ds-1ubuntu3.3)",
+      "Version": "1:10.2.1+ds-1ubuntu3.3"
+    },
+    "qemu-user-binfmt": {
+      "Architecture": "arm64",
+      "Depends": "qemu-user (= 1:10.2.1+ds-1ubuntu3.3), ubuntu-virt (>= 1:10.2.1+ds-1ubuntu3.3)",
+      "Provides": "qemu-user-static",
+      "Version": "1:10.2.1+ds-1ubuntu3.3"
+    },
+    "readline-common": {
+      "Architecture": "all",
+      "Version": "8.3-4"
+    },
+    "rust-coreutils": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.43), libgcc-s1 (>= 4.2), libselinux1 (>= 3.1~), libsystemd0 (>= 254)",
+      "Version": "0.10.0-1ubuntu2~26.04.1"
+    },
+    "sed": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libacl1 (>= 2.2.23), libc6 (>= 2.38), libselinux1 (>= 3.1~)",
+      "Version": "4.9-2ubuntu1"
+    },
+    "sensible-utils": {
+      "Architecture": "all",
+      "Version": "0.0.26build1"
+    },
+    "systemd": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.41), libssl3t64 (>= 3.4.0), libsystemd0 (= 259.9-0ubuntu0.1), mount",
+      "Pre-Depends": "libc6 (>= 2.38), libsystemd-shared (= 259.9-0ubuntu0.1)",
+      "Provides": "systemd-sysusers (= 259.9-0ubuntu0.1), systemd-tmpfiles (= 259.9-0ubuntu0.1)",
+      "Version": "259.9-0ubuntu0.1"
+    },
+    "systemd-sysv": {
+      "Architecture": "arm64",
+      "Depends": "systemd (= 259.9-0ubuntu0.1)",
+      "Pre-Depends": "systemd",
+      "Version": "259.9-0ubuntu0.1"
+    },
+    "sysvinit-utils": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38)",
+      "Essential": "yes",
+      "Provides": "lsb-base (= 11.1.0)",
+      "Version": "3.15-5ubuntu1"
+    },
+    "tar": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libacl1 (>= 2.2.23), libc6 (>= 2.43), libselinux1 (>= 3.1~)",
+      "Version": "1.35+dfsg-4ubuntu0.4"
+    },
+    "tzdata": {
+      "Architecture": "all",
+      "Depends": "debconf (>= 0.5) | debconf-2.0",
+      "Provides": "tzdata-forky",
+      "Version": "2026f-0ubuntu0.26.04.1"
+    },
+    "ubuntu-helper-virt-hwe": {
+      "Architecture": "all",
+      "Depends": "python3",
+      "Version": "1:10.2.1+ds-1ubuntu4.4"
+    },
+    "ubuntu-keyring": {
+      "Architecture": "all",
+      "Version": "2023.11.28.1build1"
+    },
+    "ubuntu-virt": {
+      "Architecture": "arm64",
+      "Depends": "ubuntu-helper-virt-hwe (>= 1:10.2.1+ds-1ubuntu4.4~)",
+      "Version": "1:10.2.1+ds-1ubuntu3.3"
+    },
+    "udev": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.38), libsystemd-shared (= 259.9-0ubuntu0.1), systemd | systemd-standalone-sysusers | systemd-sysusers, libkmod2, libudev1 (= 259.9-0ubuntu0.1)",
+      "Version": "259.9-0ubuntu0.1"
+    },
+    "util-linux": {
+      "Architecture": "arm64",
+      "Essential": "yes",
+      "Pre-Depends": "libpam-modules, libpam-runtime, libblkid1 (= 2.41.3-3ubuntu2.2), libc6 (>= 2.42), libcap-ng0 (>= 0.7.9), libcrypt1 (>= 1:4.1.0), libmount1 (= 2.41.3-3ubuntu2.2), libpam0g (>= 0.99.7.1), libselinux1 (>= 3.1~), libsmartcols1 (= 2.41.3-3ubuntu2.2), libsystemd0, libtinfo6 (>= 6), libudev1 (>= 183), libuuid1 (= 2.41.3-3ubuntu2.2)",
+      "Provides": "hardlink",
+      "Version": "2.41.3-3ubuntu2.2"
+    },
+    "wireless-regdb": {
+      "Architecture": "all",
+      "Version": "2026.05.30-0ubuntu1~26.04.1"
+    },
+    "zlib1g": {
+      "Architecture": "arm64",
+      "Depends": "libc6 (>= 2.17)",
+      "Provides": "libz1",
+      "Version": "1:1.3.dfsg+really1.3.1-1ubuntu3.2"
+    }
+  },
+  "manifest": {
+    "arch": "arm64",
+    "kernel_format": "raw",
+    "kernel_release": "7.0.0-44-generic",
+    "root_uuid": "b656cc13-6b73-4080-ae13-5d40c3557bed",
+    "rootfs_oci_digest": "sha256:96d5bc28b00aa8c33859a2a6b3b6ea15d25fefb332b2f0f61c110049ad45e9eb",
+    "rootfs_tar_sha256": "5a66a1cca6bc19d3c7628c34611ee8e1eb9afa8b3184e60c1806d5b249aa5a17",
+    "source_date_epoch": 1795824000,
+    "ubuntu_image": "ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db",
+    "ubuntu_snapshot": "20261128T000000Z"
+  },
+  "root_logical_bytes": 1457520640,
+  "static_unit_links_not_activation": [
+    "/etc/systemd/system/default.target",
+    "/etc/systemd/system/getty.target",
+    "/etc/systemd/system/getty.target.wants/getty@tty1.service",
+    "/etc/systemd/system/getty@.service",
+    "/etc/systemd/system/multi-user.target.wants/containerd.service",
+    "/etc/systemd/system/multi-user.target.wants/docker.service",
+    "/etc/systemd/system/multi-user.target.wants/e2scrub_reap.service",
+    "/etc/systemd/system/multi-user.target.wants/remote-fs.target",
+    "/etc/systemd/system/multi-user.target.wants/sbxr-docker-proxy.service",
+    "/etc/systemd/system/multi-user.target.wants/sbxr-guest.service",
+    "/etc/systemd/system/multi-user.target.wants/systemd-networkd.service",
+    "/etc/systemd/system/serial-getty@.service",
+    "/etc/systemd/system/sockets.target.wants/docker.socket",
+    "/etc/systemd/system/sysinit.target.wants/apparmor.service",
+    "/etc/systemd/system/sysinit.target.wants/systemd-pstore.service",
+    "/etc/systemd/system/timers.target.wants/apt-daily-upgrade.timer",
+    "/etc/systemd/system/timers.target.wants/apt-daily.timer",
+    "/etc/systemd/system/timers.target.wants/dpkg-db-backup.timer",
+    "/etc/systemd/system/timers.target.wants/e2scrub_all.timer",
+    "/etc/systemd/system/timers.target.wants/fstrim.timer",
+    "/etc/systemd/system/timers.target.wants/motd-news.timer"
+  ]
+}
