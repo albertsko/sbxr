@@ -2,7 +2,7 @@
 
 This directory builds the three files a host VM boots, for `linux/arm64` and `linux/amd64`:
 
-- `kernel`: the pinned Ubuntu kernel, converted for `krun_set_kernel`.
+- `kernel`: the external kernel loaded by `krun_set_kernel`. Stage 6 replaces the extracted Ubuntu kernel with a pinned kernel.org build.
 - `initramfs.cpio`: a small BusyBox initramfs that mounts the disks and starts systemd.
 - `root.ext4`: the read-only root image.
 
@@ -33,7 +33,7 @@ Each output directory holds:
 
 ## Pins
 
-Every pin is in the `# image` block of `[env]` in `mise.toml`: the Ubuntu base image index digest, the `snapshot.ubuntu.com` timestamp, the kernel version and flavour, e2fsprogs, BuildKit, the Dockerfile frontend, the TLS bootstrap CA bundle, and the version and per-architecture SHA-256 of each Docker `.deb`. `SOURCE_DATE_EPOCH` is the snapshot timestamp.
+`mise.toml` holds the Ubuntu base image digest, apt snapshot timestamp, kernel source/build/release pins, e2fsprogs, BuildKit, Dockerfile frontend, TLS bootstrap CA bundle, and version and per-architecture SHA-256 of each Docker `.deb`. The root image's `SOURCE_DATE_EPOCH` is the snapshot timestamp. The kernel has its own pinned epoch.
 
 ## Root image
 
@@ -42,7 +42,7 @@ Every pin is in the `# image` block of `[env]` in `mise.toml`: the Ubuntu base i
 - Starts from `UBUNTU_IMAGE` and installs Ubuntu packages only with `apt --snapshot UBUNTU_SNAPSHOT`. `APT::Update::Error-Mode=any` makes any failed source fail the build.
 - The official image has no CA certificates, so apt cannot verify TLS to `snapshot.ubuntu.com`. The build fetches the dated curl.se Mozilla bundle, checks it against `CA_BUNDLE_SHA256`, and mounts it for apt only (`Acquire::https::snapshot.ubuntu.com::CAInfo`). TLS verification and apt signature checks stay on. The image gets its own `ca-certificates` from the snapshot.
 - `apt --snapshot` does not cover `download.docker.com`. BuildKit downloads `docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`, and `docker-compose-plugin` with `ADD --checksum` against their `*_SHA256_LINUX_<ARCH>` pins. The build then checks each package's name, version, and architecture with `dpkg-deb`.
-- Adds `systemd`, `systemd-sysv`, `kmod`, `nftables`, `iptables`, `ca-certificates`, `linux-modules-<release>` matching the kernel, and `qemu-user` with `qemu-user-binfmt`. Phase A also adds `e2fsprogs` (the initramfs checks and formats the data disk with it), `udev` (device units and module autoloading, for example vsock), `dbus`, `apparmor` (Docker loads its `docker-default` profile on the AppArmor-enabled Ubuntu kernel), and `procps` (`docker top` runs `ps`). Packages are installed without recommends. The QEMU emulators are static and registered with the `F` flag, so foreign-architecture containers work in any mount namespace. The build fails if an emulator is dynamic or a registration lacks `F`.
+- Adds `systemd`, `systemd-sysv`, `kmod`, `nftables`, `iptables`, `ca-certificates`, and `qemu-user` with `qemu-user-binfmt`. Phase A also adds `e2fsprogs` (the initramfs checks and formats the data disk with it), `udev`, `dbus`, `apparmor` (Docker loads its `docker-default` profile), and `procps` (`docker top` runs `ps`). Packages are installed without recommends. The QEMU emulators are static and registered with the `F` flag, so foreign-architecture containers work in any mount namespace. The build fails if an emulator is dynamic or a registration lacks `F`.
 - In the same step, removes apt lists and caches, apt and dpkg logs, `/usr/sbin/policy-rc.d`, the official image's `/etc/apt/apt.conf.d/docker-*`, `/var/lib/dbus/machine-id`, and leaves `/etc/machine-id` empty.
 - Sets `multi-user.target` as the default and creates the `/sbxr/data` mount point.
 - Moves `/root` to `/var/roothome` and `/home` to `/var/home` and leaves symlinks, as Fedora CoreOS does, so home directories are writable and persistent. `/etc/tmpfiles.d/home.conf` replaces systemd's `Q /home` entry, which fails on the symlink.
@@ -53,12 +53,7 @@ The task exports the stage with the BuildKit `tar` exporter, which sets every fi
 
 ## Kernel
 
-Stage `kernel` downloads `linux-image-<release>` from the snapshot (apt verifies it) and runs `images/kernel/extract.py`. The script reads every offset from a header and checks its bounds:
-
-- arm64: Ubuntu ships a PE stub. The script checks `.uname` against the pinned release, takes the `.linux` section (an EFI zboot image), decompresses its zstd payload, and checks the arm64 `Image` magic and header.
-- amd64: the script reads the bzImage setup header, checks `kernel_version`, decompresses the zstd payload, checks the appended size, and checks for a 64-bit x86-64 `ET_EXEC` ELF with valid `PT_LOAD` segments.
-
-The kernel builds in ext4, virtio-blk, virtio-net, virtio console, and the virtio transports. Overlayfs, vsock, and binfmt are modules. The initramfs loads only `overlay` and its dependencies. After `switch_root`, systemd and udev load other modules from `/usr/lib/modules/<release>` in the root image, which comes from the matching `linux-modules` package.
+The [Stage 6 kernel contract](../docs/guest-kernel.md) replaces Ubuntu package extraction with a verified architecture-specific release. Boot, networking, confinement and Docker features are built in. The root image keeps `kmod` and Kbuild's builtin metadata under `/usr/lib/modules/<kernelrelease>/`, not loadable `.ko` files. `packages.tsv` describes Ubuntu packages only.
 
 ## Boot contract
 
@@ -83,7 +78,7 @@ console=hvc0 rdinit=/init panic=-1 [reboot=k] [sbxr.root=<serial>] [sbxr.data=<s
 
 Boot steps in `images/initramfs/init`:
 
-1. Mount `/proc`, `/sys`, and `devtmpfs`. Load the modules in `/lib/modules/load.list`.
+1. Mount `/proc`, `/sys`, and `devtmpfs`. The Stage 6 kernel needs no initramfs modules.
 2. Mount the root disk read-only at `/sysroot`.
 3. If the data disk is ext4, run `e2fsck -p` from the root image. Exit code 4 or higher stops the boot. If it is not ext4, format it only under the rule above, otherwise stop the boot.
 4. Mount the data disk at `/sbxr/data` and check `layout` (current version `1`; a different version stops the boot).

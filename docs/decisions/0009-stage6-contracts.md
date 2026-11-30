@@ -124,7 +124,7 @@ libexec/sbxr/sbxr-keychain-helper # Darwin only
 libexec/sbxr/libkrun.so.1          # Linux only
 ```
 
-Darwin and Linux arm64 use the arm64 guest image. Linux amd64 uses the amd64 image. Keep the external Ubuntu kernel path and no libkrunfw. All payload files are regular staged files, not links into a development cache.
+Darwin and Linux arm64 use the arm64 guest image. Linux amd64 uses the amd64 image. Keep the external kernel path and no libkrunfw. K1 supersedes the original Ubuntu kernel choice. All payload files are regular staged files, not links into a development cache.
 
 Retain this `.goreleaser.yaml` build/archive/signing configuration. Keep the existing changelog, annotated-tag release header, prerelease handling, and dependency-tag exclusion outside this excerpt:
 
