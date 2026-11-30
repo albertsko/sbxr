@@ -10,10 +10,11 @@ rm -rf -- "$artifact_dir"
 mkdir -p "$artifact_dir"
 
 timeout 60m mise run build
-test_root="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-e2e-bin.XXXXXX")"
+test_root="$(mktemp -d "$PWD/bin/sbxr-e2e.XXXXXX")"
 trap 'rm -rf -- "$test_root"' EXIT
 mkdir -p "$test_root/bin"
-ln -s "$PWD/libexec" "$test_root/libexec"
+# Helper integrity requires real, trusted parent directories. Preserve only the payload file links.
+cp -RP "$PWD/libexec" "$test_root/libexec"
 CGO_ENABLED=0 go build -tags=sbxr_e2e -o "$test_root/bin/sbxr" ./cmd/sbxr
 if [[ "$(uname -s)" == Darwin ]]; then
 	codesign --force --sign - --entitlements packaging/entitlements.plist "$test_root/bin/sbxr"
