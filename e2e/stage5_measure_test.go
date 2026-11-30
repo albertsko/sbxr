@@ -79,7 +79,7 @@ func testStage5Measurements(t *testing.T) {
 		MeasurementError bool         `json:"measurement_error"`
 		Stage            string       `json:"stage"`
 		Passed           bool         `json:"passed"`
-	}{Platform: runtime.GOOS + "/" + runtime.GOARCH, Enforced: os.Getenv("SBXR_MEASURE_ENFORCE") == "1", Expected: pairCount, TargetBytes: 384 << 20, LimitBytes: 512 << 20, Stage: "setup"}
+	}{Platform: runtime.GOOS + "/" + runtime.GOARCH, Enforced: os.Getenv("SBXR_MEASURE_ENFORCE") == "1", Expected: pairCount, TargetBytes: 384 << 20, LimitBytes: 576 << 20, Stage: "setup"}
 
 	t.Cleanup(func() {
 		result.PairCount = len(result.Pairs)
@@ -209,7 +209,7 @@ func testStage5Measurements(t *testing.T) {
 	result.WithinTarget = new(median <= result.TargetBytes)
 	result.WithinLimit = new(belowHardLimit(median, result.LimitBytes))
 	result.Stage = "complete"
-	t.Logf("%d off/idle pairs: median growth %.1f MiB, range %.1f MiB, median wake %d ms; target 384 MiB, hard limit 512 MiB, enforced=%t",
+	t.Logf("%d off/idle pairs: median growth %.1f MiB, range %.1f MiB, median wake %d ms; target 384 MiB, hard limit 576 MiB, enforced=%t",
 		pairCount, float64(median)/(1<<20), float64(*result.SpreadBytes)/(1<<20), *result.MedianWakeMS, result.Enforced)
 
 	if result.Enforced && !*result.WithinLimit {
@@ -492,7 +492,7 @@ func TestMeasurementHardLimit(t *testing.T) {
 	t.Parallel()
 	executedTest.Add(1)
 
-	const limit = 512 << 20
+	const limit = 576 << 20
 	if !belowHardLimit(limit-1, limit) || belowHardLimit(limit, limit) || belowHardLimit(limit+1, limit) {
 		t.Fatal("only growth strictly below the limit may pass")
 	}

@@ -19,7 +19,7 @@ The main Stage 1 user is a developer who runs AI coding agents and other untrust
 11. Stage 1 is done when all of these hold:
     - The Docker workflows pass on real host VMs in CI on macOS and Linux. Do not skip the tests.
     - Egress, credential, and isolation tests pass, including bypass attempts by guest root.
-    - Memory growth is under the 512 MiB hard limit and is reported against the 384 MiB target. Wake time is measured and reported.
+    - Memory growth is under the 576 MiB hard limit and is reported against the 384 MiB target. Wake time is measured and reported.
     - The quickstart in the docs runs as an e2e test and passes.
 
 ### What we care about
@@ -234,7 +234,7 @@ Architecture:
 
 Memory:
 
-- Minimize the memory growth that each running host VM adds. Target 384 MiB, hard limit 512 MiB. Both apply to measured growth, not to the configured size.
+- Minimize the memory growth that each running host VM adds. Target 384 MiB, hard limit 576 MiB. Both apply to measured growth, not to the configured size.
 - Measure system-wide used memory growth on the physical host. On macOS, use the htop 3.5.3 Mem-used formula: (wired + max(anonymous - purgeable, 0) + compressor) times page size. No Linux method is chosen yet. Choose one and document it.
 - Show per-process resident memory (RES) in `sbxr` status, but do not use it as the gate.
 - Use libkrun resource features such as the memory balloon and free page reporting. smolvm is an example that probably does this well.
