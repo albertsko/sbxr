@@ -2,10 +2,32 @@
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
-sed -i -E 's/^Components: .*/Components: main universe/; s/ resolute-backports//g' /etc/apt/sources.list.d/ubuntu.sources
-apt=(apt-get --snapshot 20261128T000000Z -o Acquire::Retries=3 -o Acquire::https::snapshot.ubuntu.com::CAInfo=/bootstrap/ca.pem -o APT::Update::Error-Mode=any)
-"${apt[@]}" update
-"${apt[@]}" install -y --no-install-recommends \
+snapshot=20261128T000000Z
+arch=$(dpkg --print-architecture)
+port=$(cat /relay/port)
+args=(-arch "$arch" -cache /relay/index -snapshot "$snapshot")
+[[ ! -e /relay/block-snapshot-pool ]] || args+=(-block-snapshot-pool)
+SSL_CERT_FILE=/bootstrap/ca.pem /relay/apt-mirror "${args[@]}" &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+
+apt_snapshot() {
+	local host=localhost uri="http://127.0.0.1:$port/ubuntu/@SNAPSHOTID@/"
+	[[ $1 != update ]] || host=127.0.0.1
+	# Coalesce ordinary and dated metadata on update, but prefer the dated index on install.
+	sed -E -e 's/^Components: .*/Components: main universe/; s/ resolute-backports//g' \
+		-e "s|^URIs: .*|URIs: http://$host:$port/ubuntu/$snapshot/\nSnapshot: yes|" \
+		/etc/apt/sources.list.d/ubuntu.sources >/tmp/kernel-relay.sources
+	apt-get -o Dir::Etc::sourcelist=/tmp/kernel-relay.sources -o Dir::Etc::sourceparts=- \
+		-o "Acquire::Snapshots::URI::Host::$host=$uri" -o "Acquire::Snapshots::URI::Override::Origin::Ubuntu=$uri" \
+		-o Acquire::http::Proxy::127.0.0.1=DIRECT -o Acquire::http::Timeout=600 \
+		-o Acquire::Retries=8 -o APT::Update::Error-Mode=any -o APT::Get::Always-Include-Phased-Updates=true \
+		--snapshot "$snapshot" "$@"
+	kill -0 "$pid"
+}
+
+apt_snapshot update
+apt_snapshot install -y --no-install-recommends \
 	bc=1.07.1-4build1 bison=2:3.8.2+dfsg-1ubuntu0.26.04.1 build-essential=12.12ubuntu2.26.04.2 \
 	clang=1:21.1.6-71 clang-21=1:21.1.8-6ubuntu1 cpio=2.15+dfsg-2.1ubuntu0.1 flex=2.6.4-8.2build2 \
 	libelf-dev=0.194-4 libssl-dev=3.5.5-1ubuntu3.7 lld=1:21.1.6-71 lld-21=1:21.1.8-6ubuntu1 \
@@ -13,3 +35,4 @@ apt=(apt-get --snapshot 20261128T000000Z -o Acquire::Retries=3 -o Acquire::https
 	python3=3.14.3-0ubuntu2 xz-utils=5.8.3-1ubuntu0.1 zstd=1.5.7+dfsg-3
 dpkg-query -W -f='${binary:Package}=${Version}\n' >/usr/local/share/kernel-builder-packages
 rm -rf /var/lib/apt/lists/*
+rm /tmp/kernel-relay.sources

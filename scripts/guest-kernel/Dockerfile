@@ -4,6 +4,7 @@ ADD --chmod=0644 --checksum=sha256:427c064216761a1e72a8b30f0d954d08cb6e4435a8209
 
 FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 RUN --mount=type=bind,from=bootstrap,target=/bootstrap \
+    --mount=type=bind,from=relay,target=/relay,rw \
     --mount=type=bind,source=install-builder.sh,target=/install-builder.sh \
     bash /install-builder.sh
 RUN install -d -m 1777 /build
