@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json/v2"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -89,9 +91,11 @@ func testStage5Measurements(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		e2eSuite.cli(t, "host", "remove", host, "--yes", "--json")
 		if err := writeAtomicTestFile(path, append(original, []byte("memory: "+recipe+"MiB\n")...)); err != nil {
 			t.Fatal(err)
 		}
+		e2eSuite.cli(t, "host", "create", host, "--yes", "--json")
 	default:
 		t.Fatalf("unknown measurement recipe %q", recipe)
 	}
@@ -189,11 +193,25 @@ func runReclaimProbe(t *testing.T) {
 		t.Logf("diagnostic %s %s physical_used_bytes=%d\n%s", label, time.Now().UTC(), used, counters)
 	}
 	guest := func(script string) {
-		result, err := e2eSuite.execute(t.Context(), e2eSuite.commandTimeout, strings.NewReader(script+"\nexit\n"), e2eSuite.binary, "host", "shell", host)
-		if err != nil || !strings.Contains(result.stdout, "probe-complete") {
-			t.Fatalf("guest probe: %v: %s %s", err, result.stdout, result.stderr)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		cmd := stage5ShellCommand(ctx, host)
+		var output strings.Builder
+		cmd.Stdout, cmd.Stderr = &output, &output
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Logf("guest probe: %s %s", result.stdout, result.stderr)
+		defer input.Close()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_, writeErr := io.WriteString(input, "bash <<'SBXR_PROBE'\nset -e\n"+script+"\nprintf '\\036DONE\\037\\n'\nSBXR_PROBE\nexit\n")
+		err = cmd.Wait()
+		if writeErr != nil || err != nil || !strings.Contains(output.String(), "\x1eDONE\x1f") {
+			t.Fatalf("guest probe: write=%v exit=%v: %s", writeErr, err, &output)
+		}
+		t.Logf("guest probe: %s", &output)
 	}
 	probe, err := os.ReadFile(filepath.Join(e2eSuite.repoRoot, "tasks", "measure", "guest-probe.sh"))
 	if err != nil {
@@ -208,7 +226,7 @@ func runReclaimProbe(t *testing.T) {
 	sample("freed+10s")
 	time.Sleep(50 * time.Second)
 	sample("freed+60s")
-	guest("bash <<'SBXR_PROBE'\n" + string(probe) + "\necho probe-complete\nSBXR_PROBE")
+	guest(string(probe))
 }
 
 func waitForMeasurementIdle(t *testing.T) stage5Status {

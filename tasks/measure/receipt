@@ -9,8 +9,9 @@ status="$4"
 # Preserve the failure receipt even when setup failed before installing the payload.
 jq -n --arg start "$2" --arg end "$3" --argjson status "$status" \
 	--arg commit "$(git rev-parse HEAD)" --arg harness "$(git hash-object e2e/stage5_measure_test.go)" \
-	--arg image_key "$(basename "$(dirname "$image")")" \
-	'{start:$start,end:$end,exit_status:$status,commit:$commit,harness_blob:$harness,image_key:$image_key}' >"$dir/receipt.json"
+	--arg image_key "$(basename "$(dirname "$image")")" --arg recipe "${SBXR_MEASURE_RECIPE:-paired}" \
+	--arg host_condition "${SBXR_MEASURE_HOST_CONDITION:-unconfirmed}" \
+	'{start:$start,end:$end,exit_status:$status,commit:$commit,harness_blob:$harness,image_key:$image_key,recipe:$recipe,host_condition:$host_condition}' >"$dir/receipt.json"
 cp "$image"/{manifest.json,packages.tsv,SHA256SUMS} "$dir/"
 (
 	cd libexec/sbxr
@@ -23,4 +24,4 @@ if [[ "$(uname -s)" == Darwin ]]; then
 else
 	{ uname -srmo && lscpu; } >"$dir/hardware.txt"
 fi
-gzip -nc -6 "$image/root.ext4" | wc -c >"$dir/root.ext4.gzip-6.bytes"
+tasks/measure/root-size "$image" "$dir"
