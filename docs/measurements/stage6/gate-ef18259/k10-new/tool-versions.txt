@@ -1,0 +1,9 @@
+go 1.27.4
+github:golangci/golangci-lint 2.15.0
+github:goreleaser/goreleaser 2.20.2
+github:jdx/hk 2.12.0
+github:jdx/jactionlint 2.6.0
+github:koalaman/shellcheck 0.11.0
+github:mvdan/sh 3.14.1
+github:oxc-project/oxc 0.78.0
+github:indygreg/apple-platform-rs 0.29.0

@@ -1,0 +1,19 @@
+{
+  "arch": "arm64",
+  "kernel_release": "6.18.65-sbxr.1",
+  "kernel_format": "raw",
+  "kernel_version": "6.18.65",
+  "kernel_revision": "sbxr.1",
+  "kernel_source_sha256": "c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d",
+  "kernel_archive_sha256": "955a2e59ac392be8cabee4c18ba9a30e90ce2cc4f6cd478c067f3316ac3d2051",
+  "kernel_payload_sha256": "ef37cd1f02750a2497409c9e61e5c067c59504466a428f585f4048bf14acbc3a",
+  "kernel_config_sha256": "8d2bea381bb91e9927ef31c7e612fc817ff85c544ce56ebadaa4b1cfaeeff96d",
+  "kernel_source_archive_url": "https://github.com/albertsko/sbxr/releases/download/guest-kernel-v6.18.65-sbxr.1/sbxr-kernel-v6.18.65-sbxr.1-source.tar.gz",
+  "kernel_source_archive_sha256": "2b3dbfc56fbb430fb1609902796b0672e6368197a716fce0d0f73b7744d20940",
+  "root_uuid": "b656cc13-6b73-4080-ae13-5d40c3557bed",
+  "source_date_epoch": 1795824000,
+  "ubuntu_image": "ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db",
+  "ubuntu_snapshot": "20261128T000000Z",
+  "rootfs_tar_sha256": "c59d09ba68a9dee40bf3ff6d4387099594bc47a45982826c1503fd867fbb7ec3",
+  "rootfs_oci_digest": "sha256:b424973a6708e9f9077275f529c2f05386dcc626ddcc2b70ce01f0ad6e0b1c82"
+}
