@@ -2,6 +2,7 @@ name: Release candidate
 on:
   workflow_dispatch:
   push:
+    branches: [stage1/sbxr]
     tags: ["v[0-9]*"]
 permissions:
   contents: read
@@ -66,15 +67,58 @@ jobs:
         run: |
           archive=$(basename candidate/*_darwin_arm64.tar.gz)
           mise run release:inspect-darwin "candidate/$archive" "$(jq -er --arg name "$archive" '.archives[$name]' candidate/record.json)"
-      - name: Qualify local tap install and cold upgrade from a named previous keg
+      - name: Qualify local tap install and cold upgrade
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_RUN: ${{ vars.SBXR_PREVIOUS_CANDIDATE_RUN }}
           PREVIOUS_SHA: ${{ vars.SBXR_PREVIOUS_DARWIN_SHA256 }}
           SBXR_DISPOSABLE_BREW: "1"
         run: |
-          [[ "$PREVIOUS_RUN" =~ ^[0-9]+$ && "$PREVIOUS_SHA" =~ ^[0-9a-f]{64}$ ]]
-          gh run download "$PREVIOUS_RUN" -n candidate -D previous
           archive=$(basename candidate/*_darwin_arm64.tar.gz)
-          mise run release:check-upgrade "$(jq -er .version previous/record.json)" previous/*_darwin_arm64.tar.gz "$PREVIOUS_SHA" \
-            "$(jq -er .version candidate/record.json)" "candidate/$archive" "$(jq -er --arg name "$archive" '.archives[$name]' candidate/record.json)"
+          sha=$(jq -er --arg name "$archive" '.archives[$name]' candidate/record.json)
+          if [[ -z "$PREVIOUS_RUN" && -z "$PREVIOUS_SHA" ]]; then
+            echo 'Bootstrap rehearsal: previous keg uses this archive, not an earlier release.' >>"$GITHUB_STEP_SUMMARY"
+            previous=(0.0.0 "candidate/$archive" "$sha")
+          else
+            [[ "$PREVIOUS_RUN" =~ ^[0-9]+$ && "$PREVIOUS_SHA" =~ ^[0-9a-f]{64}$ ]]
+            gh run download "$PREVIOUS_RUN" -n candidate -D previous
+            previous=("$(jq -er .version previous/record.json)" previous/*_darwin_arm64.tar.gz "$PREVIOUS_SHA")
+          fi
+          mise run release:check-upgrade "${previous[@]}" "$(jq -er .version candidate/record.json)" "candidate/$archive" "$sha"
+  linux-quickstart:
+    needs: assemble
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: candidate
+      - uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5.2.7
+        with:
+          minimum_release_age: 7d
+          install_args: go
+      - name: Prepare KVM, HTTPS fixture port and real user service manager
+        run: |
+          printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+          sudo tee /etc/udev/rules.d/99-sbxr-kvm.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+          uid="$(id -u)"
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user-runtime-dir@$uid.service" "user@$uid.service"
+          test -S "/run/user/$uid/bus"
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >>"$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >>"$GITHUB_ENV"
+      - run: mise run test:quickstart prepare
+      - name: Boot the exact archive and execute the quickstart
+        run: |
+          archive=$(basename candidate/*_linux_amd64.tar.gz)
+          sha=$(jq -er --arg name "$archive" '.archives[$name]' candidate/record.json)
+          mise run test:quickstart "candidate/$archive" "$sha"
