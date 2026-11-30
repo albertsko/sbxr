@@ -124,9 +124,7 @@ func (actor *host) pollGuest() {
 		snapshot = guestObservation(observation, binding.BootID, epoch, at)
 	}
 
-	hostInput := newIdleEvent(idle.EventHostSnapshot)
-	hostInput.Host = tracker.Snapshot()
-	actor.idleEventLocked(hostInput)
+	actor.pollIdleHostLocked(tracker.Snapshot())
 
 	guestInput := newIdleEvent(idle.EventGuestSnapshot)
 	guestInput.Guest = snapshot
