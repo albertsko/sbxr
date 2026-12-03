@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -289,6 +290,8 @@ func TestEgressAllowSurvivesConcurrentReload(t *testing.T) {
 	// Pause the first reload after it reads the old config.
 	loaded := make(chan struct{})
 	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
 
 	var calls atomic.Int32
 
@@ -304,7 +307,19 @@ func TestEgressAllowSurvivesConcurrentReload(t *testing.T) {
 	staleDone := make(chan error, 1)
 	go func() { staleDone <- service.reloadAll(t.Context()) }()
 
-	<-loaded
+	select {
+	case <-loaded:
+	case err := <-staleDone:
+		t.Fatalf("reload returned before reading host config: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reload did not read host config")
+	}
+
+	// A reload must hold reloadMu from its read to its apply, so no other reload can interleave.
+	if service.reloadMu.TryLock() {
+		service.reloadMu.Unlock()
+		t.Fatal("a paused reload does not hold reloadMu")
+	}
 
 	allowDone := make(chan error, 1)
 
@@ -313,21 +328,24 @@ func TestEgressAllowSurvivesConcurrentReload(t *testing.T) {
 		allowDone <- err
 	}()
 
-	// Without serialized reloads the allow finishes first. With them it waits for the paused reload.
+	// Give the allow time to write its file and wait for reloadMu before the stale reload applies.
 	select {
 	case err := <-allowDone:
 		allowDone <- err
 	case <-time.After(200 * time.Millisecond):
 	}
 
-	close(release)
+	releaseOnce()
 
-	if err := <-staleDone; err != nil {
-		t.Fatalf("paused reload: %v", err)
-	}
-
-	if err := <-allowDone; err != nil {
-		t.Fatalf("allowEgress: %v", err)
+	for name, done := range map[string]chan error{"paused reload": staleDone, "allowEgress": allowDone} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s did not finish", name)
+		}
 	}
 
 	listed, err := service.listEgress(testHostName)
