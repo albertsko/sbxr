@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Measure paired idle memory and wake time and enforce the memory hard limit (768 MiB for v0.1.0, decision 0012)"
+#MISE description="Measure paired idle memory and wake time and enforce the memory hard limit (768 MiB for v0.1.0 and v0.1.1, decisions 0012 and 0013)"
 #MISE alias="test:measure"
 set -euo pipefail
 

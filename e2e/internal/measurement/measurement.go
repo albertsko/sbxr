@@ -3,7 +3,7 @@ package measurement
 
 const (
 	// HardLimitBytes is the exclusive upper bound on median physical memory growth.
-	// Decision 0012 W1 raises it from 576 MiB for v0.1.0.
+	// Decisions 0012 W1 and 0013 raise it from 576 MiB for v0.1.0 and v0.1.1.
 	HardLimitBytes = 768 << 20
 	TraceProbe     = "trace"
 	Order8Probe    = "order-8"
