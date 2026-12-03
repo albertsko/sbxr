@@ -1,0 +1,9 @@
+name: Install Linux native test tools
+description: Install the Secret Service and backup tools that `mise run ci` tests against on Linux
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes dbus-daemon dbus-bin gnome-keyring tar rsync restic borgbackup

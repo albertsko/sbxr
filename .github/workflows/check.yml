@@ -34,10 +34,7 @@ jobs:
             ~/go/pkg/mod
           key: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go }}-${{ github.sha }}
           restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go }}-
-      - name: Install native store and backup-profile tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes dbus-daemon dbus-bin gnome-keyring tar rsync restic borgbackup
+      - uses: ./.github/actions/linux-test-tools
       - name: Exercise Linux Secret Service
         run: go test -race ./internal/platform/linux/secretstore
       - name: Exercise Linux backup profiles
