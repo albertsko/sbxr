@@ -66,6 +66,9 @@ func (daemon *Daemon) reloadLoop(ctx context.Context) {
 }
 
 func (daemon *Daemon) reloadAll(ctx context.Context) error {
+	daemon.reloadMu.Lock()
+	defer daemon.reloadMu.Unlock()
+
 	configNames, configErr := daemon.configHostNames()
 	stateNames, stateErr := daemon.vms.Names(ctx)
 	dnsErr := daemon.reloadDNSUpstreams(ctx)
@@ -89,6 +92,10 @@ func (daemon *Daemon) reloadAll(ctx context.Context) error {
 		if err != nil {
 			actor.rejectConfig(err)
 			continue
+		}
+
+		if hook := daemon.reloadLoaded.Load(); hook != nil {
+			(*hook)()
 		}
 
 		if err := actor.applyConfig(effective); err != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -275,6 +276,68 @@ func TestJSONRPCEgressLifecycle(t *testing.T) {
 	)
 
 	stopTestDaemon(t, service, done)
+}
+
+func TestEgressAllowSurvivesConcurrentReload(t *testing.T) {
+	t.Parallel()
+
+	service, _ := startTestDaemonWithReload(t, time.Hour)
+
+	var create api.HostCreateResult
+	callRPC(t, service.SocketPath(), 1, api.MethodHostCreate, api.HostCreateRequest{Name: testHostName}, &create)
+
+	// Pause the first reload after it reads the old config.
+	loaded := make(chan struct{})
+	release := make(chan struct{})
+
+	var calls atomic.Int32
+
+	hook := func() {
+		if calls.Add(1) == 1 {
+			close(loaded)
+			<-release
+		}
+	}
+
+	service.reloadLoaded.Store(&hook)
+
+	staleDone := make(chan error, 1)
+	go func() { staleDone <- service.reloadAll(t.Context()) }()
+
+	<-loaded
+
+	allowDone := make(chan error, 1)
+
+	go func() {
+		_, err := service.allowEgress(t.Context(), api.EgressAllowRequest{Host: testHostName, Rule: testEgressRule, DryRun: false})
+		allowDone <- err
+	}()
+
+	// Without serialized reloads the allow finishes first. With them it waits for the paused reload.
+	select {
+	case err := <-allowDone:
+		allowDone <- err
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(release)
+
+	if err := <-staleDone; err != nil {
+		t.Fatalf("paused reload: %v", err)
+	}
+
+	if err := <-allowDone; err != nil {
+		t.Fatalf("allowEgress: %v", err)
+	}
+
+	listed, err := service.listEgress(testHostName)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !hasTestEgressRule(listed.Rules, "allow") {
+		t.Fatalf("Egress.List after allow and a concurrent reload lacks %q", testEgressRule)
+	}
 }
 
 func TestJSONRPCEgressDeniedFollowSwitchesToRawNDJSON(t *testing.T) {

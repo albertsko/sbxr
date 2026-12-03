@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/audit"
@@ -66,6 +67,11 @@ type Daemon struct {
 	audit          *audit.Log
 	dns            *effectiveDNS
 	upstreamRoots  *x509.CertPool
+
+	// reloadMu makes each reload read and apply config as one step, so an older read never replaces a newer one.
+	reloadMu sync.Mutex
+	// reloadLoaded runs after a reload reads a host config and before it applies it, so tests can order reloads.
+	reloadLoaded atomic.Pointer[func()]
 
 	hostInitMu sync.Mutex
 	mu         sync.Mutex
@@ -153,6 +159,8 @@ func New(opts Options) (*Daemon, error) {
 		audit:          nil,
 		dns:            newEffectiveDNS(),
 		upstreamRoots:  upstreamRoots,
+		reloadMu:       sync.Mutex{},
+		reloadLoaded:   atomic.Pointer[func()]{},
 		hostInitMu:     sync.Mutex{},
 		mu:             sync.Mutex{},
 		hosts:          make(map[string]*host),

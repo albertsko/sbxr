@@ -446,6 +446,12 @@ func waitForConfigStatus(t *testing.T, service *Daemon, want api.ConfigStatus) {
 func startTestDaemon(t *testing.T) (*Daemon, <-chan error) {
 	t.Helper()
 
+	return startTestDaemonWithReload(t, 10*time.Millisecond)
+}
+
+func startTestDaemonWithReload(t *testing.T, reloadInterval time.Duration) (*Daemon, <-chan error) {
+	t.Helper()
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
@@ -479,7 +485,7 @@ func startTestDaemon(t *testing.T) (*Daemon, <-chan error) {
 		Executable:     executable,
 		Version:        testDaemonVersion,
 		Logger:         slog.New(slog.DiscardHandler),
-		ReloadInterval: 10 * time.Millisecond,
+		ReloadInterval: reloadInterval,
 		RestartBackoff: 10 * time.Millisecond,
 		StopTimeout:    time.Second,
 	})
