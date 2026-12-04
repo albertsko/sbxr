@@ -25,7 +25,7 @@ jobs:
       - run: mise run upgrade
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: ./.github/actions/linux-test-tools
+      - run: scripts/ci/linux-test-tools.sh
       - run: mise run ci
       - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1
         with:

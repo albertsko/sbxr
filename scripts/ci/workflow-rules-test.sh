@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+
+temp=$(mktemp -d)
+trap 'rm -rf -- "$temp"' EXIT
+cat >"$temp/pass.yml" <<'YAML'
+name: Fixture
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - run: echo ok
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          path: cache
+          key: fixture
+YAML
+
+sed "s/github.ref == 'refs\\/heads\\/main'/startsWith(github.ref, 'refs\\/tags\\/')/g" \
+	"$temp/pass.yml" >"$temp/pass-tags.yml"
+sed 's/cache_save: .*/cache_save: false/' "$temp/pass.yml" >"$temp/pass-disabled.yml"
+sed 's/run: echo ok/run: |/' "$temp/pass.yml" >"$temp/multiline-run.yml"
+sed 's/on: pull_request/on: pull_request_target/' "$temp/pass.yml" >"$temp/unsafe-trigger.yml"
+sed 's/@3d3c42e5aac5ba805825da76410c181273ba90b1/@v7/' "$temp/pass.yml" >"$temp/action-pin.yml"
+sed 's/persist-credentials: false/persist-credentials: true/' "$temp/pass.yml" >"$temp/checkout-credentials.yml"
+sed 's/run: echo ok/run: echo ${{ github.head_ref }}/' "$temp/pass.yml" >"$temp/untrusted-run.yml"
+sed "/if: github.event_name/d" "$temp/pass.yml" >"$temp/cache-save.yml"
+sed 's/cache_save: .*/cache_save: true/' "$temp/pass.yml" >"$temp/cache-save-input.yml"
+sed 's/on: pull_request/on: workflow_run/' "$temp/pass.yml" >"$temp/unsafe-trigger-run.yml"
+sed 's/github.head_ref/github.event.issue.title/' "$temp/untrusted-run.yml" >"$temp/untrusted-run-event.yml"
+sed 's/run: |/run: >/' "$temp/multiline-run.yml" >"$temp/multiline-run-folded.yml"
+sed '/run: echo ok/a\
+          continued
+' "$temp/pass.yml" >"$temp/multiline-run-plain.yml"
+sed "s/if: github.event_name.*/if: github.ref == 'refs\\/heads\\/main'/" \
+	"$temp/pass.yml" >"$temp/cache-save-no-push.yml"
+sed "s/if: github.event_name.*/& || github.event_name == 'pull_request'/" \
+	"$temp/pass.yml" >"$temp/cache-save-or.yml"
+sed 's/if: github/if: ! github/' "$temp/pass.yml" >"$temp/cache-save-negated.yml"
+
+status=0
+for fixture in "$temp/"*.yml; do
+	name=${fixture##*/}
+	name=${name%.yml}
+	result=0
+	bash scripts/ci/workflow-rules.sh "$fixture" >"$temp/output" 2>&1 || result=$?
+	expected=1
+	[[ "$name" != pass* ]] || expected=0
+	if [[ $result != "$expected" ]]; then
+		printf 'workflow-rules-test: %s: expected %s, got %s\n' "$name" "$expected" "$result" >&2
+		cat "$temp/output" >&2
+		status=1
+		continue
+	fi
+	[[ "$name" != pass* ]] || continue
+	rule=$name
+	case "$name" in
+	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated) rule=cache-save ;;
+	unsafe-trigger-run) rule=unsafe-trigger ;;
+	untrusted-run-event) rule=untrusted-run ;;
+	multiline-run-folded | multiline-run-plain) rule=multiline-run ;;
+	esac
+	if ! grep -q ": workflow-rules: $rule\$" "$temp/output" ||
+		[[ $(grep -c ': workflow-rules:' "$temp/output") != 1 ]]; then
+		printf 'workflow-rules-test: %s: did not fail only its own rule\n' "$name" >&2
+		cat "$temp/output" >&2
+		status=1
+	fi
+done
+printf 'workflow-rules-test: status=%s\n' "$status"
+exit "$status"

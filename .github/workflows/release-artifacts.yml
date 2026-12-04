@@ -18,10 +18,8 @@ concurrency:
 jobs:
   check:
     uses: ./.github/workflows/check.yml
-  keychain:
-    uses: ./.github/workflows/keychain.yml
   assemble:
-    needs: [check, keychain]
+    needs: [check]
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
