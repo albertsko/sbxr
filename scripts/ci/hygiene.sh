@@ -38,7 +38,7 @@ grep_rule stages -nIiE \
 # Out of scope: multiline links, filename parentheses, nested 4-backtick fences and unequal inline delimiter runs.
 inline_link='\]\([[:space:]]*(<[^>]+>|[^[:space:]()]+)'
 reference_link='^[[:space:]]*\[[^]]+\]:[[:space:]]*(<[^>]+>|[^[:space:]]+)'
-code_fence='^[[:space:]]*(```|~~~)'
+code_fence='^[[:space:]]*(`{3,}|~{3,})'
 inline_code="\`+[^\`]*\`+"
 markdown_files=$(mktemp)
 trap 'rm -f "$markdown_files"' EXIT
@@ -55,7 +55,8 @@ while IFS= read -r -d '' file; do
 		fi
 		if [[ $line =~ $code_fence ]]; then
 			fence=${BASH_REMATCH[1]}
-			closing_fence="^[[:space:]]*${fence}[[:space:]]*$"
+			fence_length=${#fence}
+			closing_fence="^[[:space:]]*${fence:0:1}{${fence_length},}[[:space:]]*$"
 			continue
 		fi
 		while [[ $line =~ $inline_code ]]; do

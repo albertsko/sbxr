@@ -47,6 +47,22 @@ cat >"$temporary/backtick_content" <<'EOF'
 EOF
 printf '%s\n' '~~~markdown' '[example](missing.md)' $'~~~ \t' '[broken](missing.md)' >"$temporary/tilde_space"
 printf '%s\n' '```markdown' '[example](missing.md)' $'``` \t' '[broken](missing.md)' >"$temporary/backtick_space"
+printf '%s\n' '~~~' '[example](missing.md)' '~~~~' '[broken](missing.md)' >"$temporary/tilde_long_close"
+printf '%s\n' '```' '[example](missing.md)' '````' '[broken](missing.md)' >"$temporary/backtick_long_close"
+cat >"$temporary/tilde_short_close" <<'EOF'
+~~~~
+~~~
+[example](missing.md)
+~~~~
+[broken](missing.md)
+EOF
+cat >"$temporary/backtick_short_close" <<'EOF'
+````
+```
+[example](missing.md)
+````
+[broken](missing.md)
+EOF
 printf '%s\n' '[missing](missing.md)' >"$temporary/missing"
 printf '%s\n' '[existing](exists.md)' >"$temporary/existing"
 printf '%s\n' 'Plain text without links.' >"$temporary/plain"
@@ -63,11 +79,12 @@ chmod +x "$temporary/shim/git"
 status=0
 for interpreter in /bin/bash bash; do
 	for fixture in fenced inline tilde tilde_closed tilde_content backtick_content \
-		tilde_space backtick_space missing existing plain; do
+		tilde_space backtick_space tilde_long_close backtick_long_close \
+		tilde_short_close backtick_short_close missing existing plain; do
 		cp "$temporary/$fixture" docs/check.md
 		expected=0
 		case "$fixture" in
-		missing | tilde_closed | *_content | *_space) expected=1 ;;
+		missing | tilde_closed | *_content | *_space | *_close) expected=1 ;;
 		esac
 		result=0
 		output=$("$interpreter" "$root/scripts/ci/hygiene.sh" 2>&1) || result=$?
@@ -81,13 +98,14 @@ for interpreter in /bin/bash bash; do
 			status=1
 			continue
 		fi
-		if [[ ($fixture == tilde_closed || $fixture == *_space) &&
+		if [[ ($fixture == tilde_closed || $fixture == *_space || $fixture == *_long_close) &&
 			$output != 'hygiene: links: docs/check.md:4: missing.md' ]]; then
 			printf 'FAIL %s %s closing diagnostic: %s\n' "$interpreter" "$fixture" "$output"
 			status=1
 			continue
 		fi
-		if [[ $fixture == *_content && $output != 'hygiene: links: docs/check.md:5: missing.md' ]]; then
+		if [[ ($fixture == *_content || $fixture == *_short_close) &&
+			$output != 'hygiene: links: docs/check.md:5: missing.md' ]]; then
 			printf 'FAIL %s %s closing diagnostic: %s\n' "$interpreter" "$fixture" "$output"
 			status=1
 			continue
