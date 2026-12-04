@@ -82,7 +82,7 @@ linters:
     - wsl_v5
 
   settings:
-    # Package boundaries from PROMPT.md "DevEx". Each rule applies to every
+    # Package boundaries. Each rule applies to every
     # file that matches its globs, including test files and nested packages.
     # internal/lintcheck proves each rule with failing fixtures.
     depguard:

@@ -6,7 +6,9 @@ Open bugs in `v0.1.3`, found during the `v0.1.3` release and the showcase on mac
 
 - **The user service keeps the old keg path after `brew upgrade`.** The launchd unit stores the resolved, versioned path of the `sbxr` executable (`internal/local/unit/unit.go:61`). After `brew upgrade` and cleanup, the unit points at a removed keg. Workaround: run `sbxr init` after every upgrade.
 - **An auto-started daemon can lock out the launchd service.** When the CLI cannot reach the daemon, it starts one itself (`internal/local/cli/client.go:130-145`, `startDaemon`). If that happens while the launchd service is down, the CLI-started daemon holds the lock. launchd then restarts its own daemon again and again, and each try exits with `another sbxr daemon is already running` (exit code 70). Check with `launchctl print gui/$(id -u)/dev.sbxr.daemon`: a growing `runs` count and `last exit code = 70`. Workaround: stop the daemon whose command is `/opt/homebrew/bin/sbxr __daemon` (not the Cellar path) while no host VM runs. launchd then starts its own daemon.
-- **`sbxr host upgrade` does not exist.** `PROMPT.md` describes an explicit root image update command, but the CLI has none. An existing host VM uses the installed root image at its next start (`internal/local/daemon/host.go`). The `v0.1.3` tag message names this command by mistake. [Decision 0015](decisions/0015-v0.1.3-showcase-fixes-and-waivers.md) records the correction.
+- **`sbxr host upgrade` does not exist.** The CLI has no explicit root image update command.
+  An existing host VM uses the installed root image at its next start (`internal/local/daemon/host.go`).
+  The `v0.1.3` tag message names this command by mistake.
 
 ## Egress and credentials
 

@@ -14,7 +14,7 @@ if [[ "$GITHUB_REF_TYPE" == tag ]]; then
 	}
 	[[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$(git rev-parse HEAD)" ]]
 else
-	[[ "$GITHUB_EVENT_NAME" == workflow_dispatch || ("$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" == stage1/sbxr) ]]
+	[[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
 	args+=(--snapshot)
 fi
 mkdir candidate

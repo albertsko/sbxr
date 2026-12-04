@@ -40,7 +40,12 @@ Each output directory holds:
 `images/Dockerfile` stage `rootfs`:
 
 - Starts from `UBUNTU_IMAGE`. Apt resolves Ubuntu packages against `UBUNTU_SNAPSHOT` through a loopback HTTP relay. Apt verifies the signed indexes and package hashes, including when the relay serves cached metadata. `APT::Update::Error-Mode=any` makes any failed source fail the build.
-- The relay uses the bootstrap CA bundle verified against `CA_BUNDLE_SHA256` for upstream HTTPS. On a pool download failure it tries the same package from the architecture-specific Ubuntu archive, then Launchpad. A cold index cache still needs the snapshot service. See [decision 0010](../docs/decisions/0010-apt-download-fallback.md). The image gets its own `ca-certificates` from the pinned package set.
+- The relay uses the bootstrap CA bundle verified against `CA_BUNDLE_SHA256` for upstream HTTPS.
+  On a pool download failure it tries the same package from the architecture-specific Ubuntu archive, then Launchpad.
+  A cold index cache still needs the snapshot service. The image gets its own `ca-certificates` from the pinned package set.
+  Cached metadata remains subject to Ubuntu archive signature and index hash verification.
+  Apt checks package bytes against the authenticated snapshot index, regardless of the download server.
+  If no source serves the authenticated package, the build fails rather than selecting a replacement version or digest.
 - `apt --snapshot` does not cover `download.docker.com`. BuildKit downloads `docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`, and `docker-compose-plugin` with `ADD --checksum` against their `*_SHA256_LINUX_<ARCH>` pins. The build then checks each package's name, version, and architecture with `dpkg-deb`.
 - Adds `systemd`, `systemd-sysv`, `kmod`, `nftables`, `iptables`, `ca-certificates`, and `qemu-user` with `qemu-user-binfmt`. Phase A also adds `e2fsprogs` (the initramfs checks and formats the data disk with it), `udev`, `dbus`, `apparmor` (Docker loads its `docker-default` profile), and `procps` (`docker top` runs `ps`). Packages are installed without recommends. The QEMU emulators are static and registered with the `F` flag, so foreign-architecture containers work in any mount namespace. The build fails if an emulator is dynamic or a registration lacks `F`.
 - In the same step, removes apt lists and caches, apt and dpkg logs, `/usr/sbin/policy-rc.d`, the official image's `/etc/apt/apt.conf.d/docker-*`, `/var/lib/dbus/machine-id`, and leaves `/etc/machine-id` empty.

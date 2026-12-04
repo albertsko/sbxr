@@ -1,7 +1,0 @@
-      Dirty     (Swapped)         Clean   Reclaimable       (Wired)    Regions    Category
-  2424832 B           0 B           0 B           0 B           0 B          1    Malloc Large
-  2392064 B           0 B           0 B           0 B           0 B          6    Malloc Small
-   540672 B           0 B           0 B           0 B           0 B          9    Malloc Metadata
-   131072 B           0 B           0 B           0 B           0 B          1    Malloc Tiny
-    32768 B           0 B           0 B           0 B           0 B          1    Malloc Nano
-    phys_footprint_peak: 1282869312 B

@@ -2,7 +2,7 @@ name: VM
 on:
   workflow_dispatch:
   push:
-    branches: [main, "stage1/**"]
+    branches: [main]
 permissions:
   contents: read
 concurrency:

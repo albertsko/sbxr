@@ -3,6 +3,7 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+scripts/ci/hygiene.sh
 
 hk validate --deny-warnings
 tasks/fmt --check
@@ -10,7 +11,6 @@ tasks/schema/check
 tasks/vet
 tasks/lint
 tasks/test
-go -C e2e test -race ./internal/measurement
 python3 -I images/kernel/test_stage.py
 python3 -B -m unittest discover -s scripts/image
 python3 -I images/initramfs/test_build.py

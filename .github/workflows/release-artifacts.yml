@@ -9,7 +9,6 @@ on:
         description: Trusted SHA-256 of the previous Darwin archive
         type: string
   push:
-    branches: [stage1/sbxr]
     tags: ["v[0-9]*"]
 permissions:
   contents: read

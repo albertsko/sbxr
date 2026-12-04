@@ -11,7 +11,9 @@ The release runner uses `rcodesign` to add an ad-hoc signature and `packaging/en
 
 The macOS keychain helper is a separately versioned artifact under `packaging/keychain-helper/`. Its version, protocol, and final signed digest are pinned in `mise.toml`. `tasks/keychain-helper` verifies and copies those exact bytes into development and release layouts. Routine sbxr builds and releases never rebuild, re-sign, or resolve the helper through `PATH`.
 
-If the Linux `rcodesign` candidate fails the [Apple Silicon gate](../docs/measurements/stage6/release/apple-silicon.md), attribute the failure first. A native fallback requires owner approval after a focused signing repair proves infeasible. It creates a new candidate. Rerun all digest-bound gates. The native signer uses:
+If the Linux `rcodesign` candidate fails the Apple Silicon gate, attribute the failure first.
+A native fallback requires owner approval after a focused signing repair proves infeasible.
+It creates a new candidate. Rerun all digest-bound gates. The native signer uses:
 
 ```sh
 codesign --force --sign - --entitlements packaging/entitlements.plist <binary>
@@ -22,6 +24,25 @@ Sign after the final Go build and before archive checksums. Never replace a bina
 
 ## Homebrew and Linux installation
 
+### libkrun loading and Darwin bundle
+
+The [firmware lookup patch](../patches/libkrun/0001-disable-implicit-libkrunfw-lookup.patch) disables libkrun's
+implicit bare-name libkrunfw lookup by initializing `KRUNFW` to `None`.
+Otherwise `krun_create_ctx` searches loader paths before the caller can select an external kernel,
+allowing a matching library's constructors to run inside `sbxr __vm`.
+The C API and ABI remain unchanged. External-kernel boot uses `krun_set_kernel`.
+Boot without an external kernel fails with `-ENOENT` and `Couldn't find or load libkrunfw`.
+The canary checks in `scripts/libkrun/check.sh` verify that context creation and boot do not load firmware
+from the current directory, the libkrun directory, or loader search paths.
+
+Darwin arm64 uses an `MH_BUNDLE` named `libkrun.1.dylib`, loaded by absolute path with `purego.Dlopen`.
+Linux keeps its shared library and SONAME.
+The Darwin build links the pinned static library with `clang -bundle`, exports `krun_*`, and signs it ad hoc.
+The bundle has no `LC_ID_DYLIB` or `LC_RPATH` and uses only approved absolute system dependencies.
+Homebrew inspects bundles even with a `.dylib` suffix, but has no install ID, rpath, or dependency to relocate here.
+This preserves the pinned bytes and signature through archive extraction and Homebrew installation.
+Install and upgrade checks compare both bytes and CDHash against the input archive.
+
 Install the published macOS arm64 formula with `brew install albertsko/tap/sbxr`. Candidate assembly uses `mise run release:formula VERSION DARWIN_SHA256` to render this formula once. Before publication, `mise run release:check-upgrade OLD_VERSION OLD_ARCHIVE OLD_SHA NEW_VERSION NEW_ARCHIVE NEW_SHA` tests both kegs against their archives and the helper pin in a temporary local tap. It then sets the Cellar to the standard Homebrew mode `0775` with group `admin` and requires the `keychain_helper` check of `sbxr doctor` to pass on the new keg. It requires disposable macOS, `SBXR_DISPOSABLE_BREW=1`, a writable Homebrew prefix and no existing `sbxr` keg. Never use it against a person's active installation.
 
 Pass `previous_run` and `previous_sha` on manual dispatch, or use existing `SBXR_PREVIOUS_CANDIDATE_RUN` and `SBXR_PREVIOUS_DARWIN_SHA256` repository variables. Both identify an actual older archive. Without either value, a branch run rehearses two keg versions using the current archive. This checks installer behavior, not compatibility with a previous release. A tagged run fails without an actual previous candidate.
@@ -30,7 +51,10 @@ On Linux, select the archive matching the installed OS architecture. Verify its 
 
 ## Publish a release
 
-The read-only `Release candidate` workflow assembles once on Linux, verifies archive members against the final binaries and staged payloads, and stores the archives, checksums, formula and `record.json` as one `candidate` artifact. A push to `stage1/sbxr` or a manual branch run produces an engineering snapshot, not a promotable release. Boot gates use the downloaded archives, not files rebuilt from the same commit.
+The read-only `Release candidate` workflow assembles once on Linux and verifies archive members against the final binaries
+and staged payloads. It stores the archives, checksums, formula and `record.json` as one `candidate` artifact.
+A manual branch run produces an engineering snapshot, not a promotable release.
+Boot gates use the downloaded archives, not files rebuilt from the same commit.
 
 1. In `albertsko/sbxr`, configure the `release-promotion` GitHub environment with a required independent reviewer, prevention of self-review, and deployment limited to release tags (`v*`). Restrict creation, movement and deletion of these tags to release maintainers. The workflow needs `actions: read` and `contents: write` only for promotion. Do not grant the tap key to other jobs.
 2. Create an SSH deploy key dedicated to `albertsko/homebrew-tap`. Add the public key as a **write-enabled deploy key** there, ensure it may push to `main`, and save the private key (including newlines) as the `TAP_DEPLOY_KEY` **environment secret** in `sbxr`. No PAT is needed. The tap must be public.
@@ -60,7 +84,10 @@ For every gate in [check-receipts.py](check-receipts.py), supply an object in `r
 
 `archive_sha256` is the lowercase digest of that target's archive in `record.json`. `evidence` is an HTTPS link to immutable evidence bytes, and `evidence_sha256` is their lowercase SHA-256. For multiple logs, link and hash a retained report with their immutable locations and digests. Reviewers download and hash the evidence, confirm that it names the candidate run, commit and archive, and inspect the results. The validator checks the fields, not the truth of an external report. A missing gate fails closed.
 
-Use [decision 0009, H8-H11](../docs/decisions/0009-stage6-contracts.md#h8-apple-silicon-archive-boot-gate) as the test contract. Qualify code changes on physical macOS arm64 first, then hosted Linux amd64 after an authorized push. For release candidates, hosted exact-archive checks run at assembly. Collect the physical Apple Silicon boot receipt for the same Darwin archive digest. Both hosted and physical receipts are required before promotion, in either order.
+Qualify code changes on physical macOS arm64 first, then hosted Linux amd64 after an authorized push.
+For release candidates, hosted exact-archive checks run at assembly.
+Collect the physical Apple Silicon boot receipt for the same Darwin archive digest.
+Both hosted and physical receipts are required before promotion, in either order.
 
 For the `reproducibility` receipt, require both native matrix jobs from this candidate run to pass. Retain the `reproducibility-amd64` and `reproducibility-arm64` artifacts, including both build logs and the comparison report named `<archive_sha256>.txt` for every archive. Link and hash this evidence before promotion.
 

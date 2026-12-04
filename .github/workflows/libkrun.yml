@@ -1,7 +1,7 @@
 name: libkrun
 on:
   push:
-    branches: [main, "stage1/**"]
+    branches: [main]
     tags: ["libkrun-v*"]
     paths: &paths
       - mise.toml
@@ -74,7 +74,7 @@ jobs:
           install: false
           cache: false
       - if: runner.os == 'Linux'
-        run: mise install --locked go
+        run: mise install go
       - if: runner.os == 'Linux'
         uses: ./.github/actions/apt-index-cache
         with:

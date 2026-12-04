@@ -61,8 +61,6 @@ patches=("$repo"/patches/libkrun/*.patch)
 shopt -u nullglob
 [[ ${#patches[@]} -gt 0 ]] || die "no patches in patches/libkrun"
 for patch in "${patches[@]}"; do
-	decision="$(sed -n 's/^Decision: //p' "$patch")"
-	[[ -n "$decision" && -f "$repo/$decision" ]] || die "$patch needs a 'Decision:' header that names an existing file"
 	git -C "$src" apply --check "$patch" || die "$patch does not apply"
 	git -C "$src" apply "$patch"
 	printf '    %s\n' "${patch##*/}"

@@ -1,3 +1,0 @@
-    stage5_measure_test.go:241: diagnostic off 2026-11-30 10:27:53.56213 +0000 UTC physical_used_bytes=18716590080
-    stage5_measure_test.go:241: diagnostic idle 2026-11-30 10:28:07.714374 +0000 UTC physical_used_bytes=19605667840
-    stage5_measure_test.go:258: diagnostic idle worker_footprint_bytes=1338951744

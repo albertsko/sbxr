@@ -766,11 +766,6 @@ func (actor *host) spawnVM(networkFile *os.File) (state.ProcessIdentity, error) 
 	command.Stdout = io.Discard
 	command.Stderr = io.Discard
 
-	if trace := reclaimTrace(actor.paths.Dir); trace != nil {
-		command.Stderr = trace
-		defer func() { _ = trace.Close() }()
-	}
-
 	if err := command.Start(); err != nil {
 		return state.ProcessIdentity{}, fmt.Errorf("start libkrun VM: %w", err)
 	}

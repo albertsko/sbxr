@@ -33,7 +33,6 @@ jobs:
           delete-branch: true
           add-paths: |
             hk.pkl
-            mise.lock
             mise.toml
           commit-message: "build(tools): update mise tools"
           title: "build(tools): update mise tools"

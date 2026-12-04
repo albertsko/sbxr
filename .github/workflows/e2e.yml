@@ -2,7 +2,7 @@ name: E2E
 on:
   workflow_dispatch:
   push:
-    branches: [main, "stage1/**"]
+    branches: [main]
 permissions:
   contents: read
 concurrency:
