@@ -22,20 +22,21 @@ func image(t *testing.T) (map[string][]byte, string) {
 	t.Helper()
 
 	files := map[string][]byte{"oci-layout": []byte(`{"imageLayoutVersion":"1.0.0"}`)}
-	blob := func(data []byte, media string) map[string]any {
-		digest := fmt.Sprintf("%x", sha256.Sum256(data))
-		files["blobs/sha256/"+digest] = data
-
-		return map[string]any{
-			"digest": "sha256:" + digest, "size": len(data), "mediaType": "application/vnd.oci.image." + media,
-		}
-	}
-	config := blob([]byte(`{"os":"linux","architecture":"arm64"}`), "config.v1+json")
-	layer := blob([]byte("test layer"), "layer.v1.tar+gzip")
-	manifest := blob(marshal(t, map[string]any{"layers": []any{layer}, "config": config}), "manifest.v1+json")
+	config := addBlob(files, []byte(`{"os":"linux","architecture":"arm64"}`), "config.v1+json")
+	layer := addBlob(files, []byte("test layer"), "layer.v1.tar+gzip")
+	manifest := addBlob(files, marshal(t, map[string]any{"layers": []any{layer}, "config": config}), "manifest.v1+json")
 	files["index.json"] = marshal(t, map[string]any{"manifests": []any{manifest}})
 
 	return files, fmt.Sprint(manifest["digest"])
+}
+
+func addBlob(files map[string][]byte, data []byte, media string) map[string]any {
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	files["blobs/sha256/"+digest] = data
+
+	return map[string]any{
+		"digest": "sha256:" + digest, "size": len(data), "mediaType": "application/vnd.oci.image." + media,
+	}
 }
 
 func marshal(t *testing.T, value any) []byte {
@@ -216,22 +217,14 @@ func TestMetadataAndSharedBlobs(t *testing.T) {
 			t.Parallel()
 
 			files := map[string][]byte{"oci-layout": []byte(`{"imageLayoutVersion":"1.0.0"}`)}
-			blob := func(data []byte, media string) map[string]any {
-				digest := fmt.Sprintf("%x", sha256.Sum256(data))
-				files["blobs/sha256/"+digest] = data
-
-				return map[string]any{
-					"digest": "sha256:" + digest, "size": len(data), "mediaType": "application/vnd.oci.image." + media,
-				}
-			}
-			config := blob([]byte(tt.config), "config.v1+json")
+			config := addBlob(files, []byte(tt.config), "config.v1+json")
 
 			layerData := []byte{}
 			if tt.shared {
 				layerData = []byte(tt.config)
 			}
 
-			layer := blob(layerData, "layer.v1.tar+gzip")
+			layer := addBlob(files, layerData, "layer.v1.tar+gzip")
 
 			switch tt.sizeMode {
 			case "missing":
@@ -245,7 +238,8 @@ func TestMetadataAndSharedBlobs(t *testing.T) {
 				layer["size"] = "0"
 			}
 
-			manifest := blob(marshal(t, map[string]any{"config": config, "layers": []any{layer}}), "manifest.v1+json")
+			manifestData := marshal(t, map[string]any{"config": config, "layers": []any{layer}})
+			manifest := addBlob(files, manifestData, "manifest.v1+json")
 			files["index.json"] = marshal(t, map[string]any{"manifests": []any{manifest}})
 			dest := filepath.Join(t.TempDir(), "normalized.tar")
 
