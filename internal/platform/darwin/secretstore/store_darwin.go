@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -512,6 +515,10 @@ func validateHelper(path string, artifact helperArtifact) error {
 	return nil
 }
 
+// adminGroupID is the macOS admin group. Apple's default sudoers lets its members act as root,
+// and a standard Homebrew prefix makes its Cellar mode 0775 with this group.
+const adminGroupID = 80
+
 func validateParentDirectories(path string, owner uint32) error {
 	current := filepath.Dir(path)
 
@@ -521,17 +528,17 @@ func validateParentDirectories(path string, owner uint32) error {
 			return &Failure{Code: failureHelperIntegrity}
 		}
 
-		currentOwner, ok := fileOwner(info)
-		if !ok {
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || !trustedParentDirectory(info.Mode(), stat.Uid, stat.Gid, owner) {
 			return &Failure{Code: failureHelperIntegrity}
 		}
 
-		if info.Mode().Perm()&0o022 != 0 {
-			return &Failure{Code: failureHelperIntegrity}
-		}
-
-		if currentOwner != 0 && currentOwner != owner {
-			return &Failure{Code: failureHelperIntegrity}
+		// The admin-group exception must not widen access through an ACL.
+		if info.Mode().Perm()&0o020 != 0 {
+			hasACL, err := hasExtendedACL(current)
+			if err != nil || hasACL {
+				return &Failure{Code: failureHelperIntegrity}
+			}
 		}
 
 		parent := filepath.Dir(current)
@@ -541,6 +548,53 @@ func validateParentDirectories(path string, owner uint32) error {
 
 		current = parent
 	}
+}
+
+// trustedParentDirectory reports whether only root, the helper owner, or the admin group
+// can replace entries in a directory with this owner, group and mode.
+func trustedParentDirectory(mode os.FileMode, uid, gid, owner uint32) bool {
+	if uid != 0 && uid != owner {
+		return false
+	}
+
+	perm := mode.Perm()
+	if perm&0o002 != 0 {
+		return false
+	}
+
+	return perm&0o020 == 0 || gid == adminGroupID
+}
+
+// hasExtendedACL reports whether path itself, not a symlink target, carries an ACL.
+// It reads ATTR_CMN_EXTENDED_SECURITY with getattrlist(2) through libSystem.
+func hasExtendedACL(path string) (bool, error) {
+	pathBytes, err := unix.BytePtrFromString(path)
+	if err != nil {
+		return false, fmt.Errorf("encode path: %w", err)
+	}
+
+	request := unix.Attrlist{
+		Bitmapcount: unix.ATTR_BIT_MAP_COUNT,
+		Reserved:    0,
+		Commonattr:  unix.ATTR_CMN_EXTENDED_SECURITY,
+		Volattr:     0,
+		Dirattr:     0,
+		Fileattr:    0,
+		Forkattr:    0,
+	}
+
+	// The reply is a uint32 total length, then an attrreference_t: int32 offset, uint32 length.
+	reply := make([]byte, 4096)
+
+	if err := getattrlist(pathBytes, &request, reply, unix.FSOPT_NOFOLLOW); err != nil {
+		return false, fmt.Errorf("getattrlist %s: %w", path, err)
+	}
+
+	if binary.LittleEndian.Uint32(reply[:4]) < 12 {
+		return false, fmt.Errorf("getattrlist %s: short reply", path)
+	}
+
+	return binary.LittleEndian.Uint32(reply[8:12]) != 0, nil
 }
 
 func fileOwner(info os.FileInfo) (uint32, bool) {
