@@ -10,18 +10,26 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
+	"syscall"
 )
 
 const (
 	containerMountPath = "/run/sbxr"
 	stateFileName      = "state.json"
+
+	// Public trust directories and files must be usable by non-root container processes.
+	publicDirectoryMode fs.FileMode = 0o755
+	publicFileMode      fs.FileMode = 0o444
 )
+
+var publicFileNames = []string{"ca.pem", "ca-bundle.pem"}
 
 var imageRootCandidates = []string{
 	"/etc/ssl/certs/ca-certificates.crt",
@@ -528,6 +536,15 @@ func (manager *Manager) createBundle(token string, roots []byte, snapshot Snapsh
 		return fmt.Errorf("create container trust directory: %w", err)
 	}
 
+	// The guest proxy umask must not narrow the modes of the public mount.
+	for _, path := range []string{bundlePath, filepath.Join(bundlePath, "generations")} {
+		if err := setPublicMode(path, publicDirectoryMode); err != nil {
+			_ = os.RemoveAll(bundlePath)
+
+			return err
+		}
+	}
+
 	if err := os.WriteFile(filepath.Join(bundlePath, "roots.pem"), roots, 0o600); err != nil {
 		_ = os.RemoveAll(bundlePath)
 
@@ -540,7 +557,7 @@ func (manager *Manager) createBundle(token string, roots []byte, snapshot Snapsh
 		return err
 	}
 
-	for _, name := range []string{"ca.pem", "ca-bundle.pem"} {
+	for _, name := range publicFileNames {
 		if err := os.Symlink(filepath.Join("current", name), filepath.Join(bundlePath, name)); err != nil {
 			_ = os.RemoveAll(bundlePath)
 
@@ -617,6 +634,89 @@ func writeGeneration(bundlePath string, roots []byte, snapshot Snapshot) error {
 	// generationPath contains only a decimal generation under a manager-generated token.
 	if err := os.WriteFile(filepath.Join(generationPath, "ca-bundle.pem"), bundle, 0o444); err != nil { // #nosec G306,G703
 		return fmt.Errorf("write container CA bundle: %w", err)
+	}
+
+	return setGenerationModes(generationPath)
+}
+
+// setGenerationModes sets the modes of one generation directory and its public files.
+func setGenerationModes(generationPath string) error {
+	return setGenerationModesAllowMissing(generationPath, false)
+}
+
+// setGenerationModesAllowMissing optionally skips missing files of a generation that an interrupted rotation left
+// incomplete. The next rotation to that generation removes and rewrites it.
+func setGenerationModesAllowMissing(generationPath string, allowMissing bool) error {
+	if err := setPublicMode(generationPath, publicDirectoryMode); err != nil {
+		return err
+	}
+
+	for _, name := range publicFileNames {
+		err := setPublicMode(filepath.Join(generationPath, name), publicFileMode)
+		if allowMissing && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// repairBundleModes restores public modes on a bundle created under a narrowing umask.
+func repairBundleModes(bundlePath string) error {
+	generationsPath := filepath.Join(bundlePath, "generations")
+	for _, path := range []string{bundlePath, generationsPath} {
+		if err := setPublicMode(path, publicDirectoryMode); err != nil {
+			return err
+		}
+	}
+
+	entries, err := os.ReadDir(generationsPath)
+	if err != nil {
+		return fmt.Errorf("list trust generations: %w", err)
+	}
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+
+		if err := setGenerationModesAllowMissing(filepath.Join(generationsPath, entry.Name()), true); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// setPublicMode sets mode on a manager-created regular file or directory. It opens the path with O_NOFOLLOW and
+// changes the open descriptor, so a symlink in the final component is refused rather than followed.
+func setPublicMode(path string, mode fs.FileMode) error {
+	// The path is inside the root-only trust state directory and holds only public certificates.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304
+	if err != nil {
+		return fmt.Errorf("open container trust path: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect container trust path: %w", err)
+	}
+
+	if !info.Mode().IsRegular() && !info.IsDir() {
+		return fmt.Errorf("container trust path %s is not a regular file or directory", filepath.Base(path))
+	}
+
+	if info.Mode().Perm() == mode {
+		return nil
+	}
+
+	if err := file.Chmod(mode); err != nil {
+		return fmt.Errorf("set container trust mode: %w", err)
 	}
 
 	return nil
@@ -734,6 +834,7 @@ func (manager *Manager) persist() error {
 	return nil
 }
 
+// removeOrphanBundles removes bundles without a record and repairs the modes of live bundles.
 func (manager *Manager) removeOrphanBundles() error {
 	bundlesPath := filepath.Join(manager.stateDir, "bundles")
 	// Bundle directories become read-only mounts used by non-root container processes.
@@ -753,6 +854,11 @@ func (manager *Manager) removeOrphanBundles() error {
 
 	for _, entry := range entries {
 		if _, ok := live[entry.Name()]; ok {
+			// Bundles persist across guest restarts, including bundles written before modes were explicit.
+			if err := repairBundleModes(filepath.Join(bundlesPath, entry.Name())); err != nil {
+				return fmt.Errorf("repair trust bundle modes: %w", err)
+			}
+
 			continue
 		}
 

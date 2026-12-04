@@ -665,6 +665,7 @@ type clientInvocation struct {
 	ech         bool
 	privileged  bool
 	hostNetwork bool
+	user        string
 	clientArgs  []string
 }
 
@@ -694,6 +695,10 @@ func clientDockerArgs(invocation clientInvocation) []string {
 
 	if invocation.hostNetwork {
 		arguments = append(arguments, "--network=host")
+	}
+
+	if invocation.user != "" {
+		arguments = append(arguments, "--user", invocation.user)
 	}
 
 	if invocation.addHostName != "" {

@@ -59,6 +59,22 @@ func testCredentials(t *testing.T) {
 	t.Run("h2_injection", func(t *testing.T) {
 		assertCredentialRequest(t, host, testclient.ModeHTTPSH2, "HTTP/2.0")
 	})
+	t.Run("non_root_injection", func(t *testing.T) {
+		// A non-root client must trust the host VM CA through the injected bundle.
+		e2eSuite.testNetwork.ClearHTTPSRequests()
+
+		invocation := credentialClientInvocation(t, testclient.ModeHTTPS, liveName, "")
+		invocation.user = nonRootUser
+
+		result := runClient(t, host, invocation)
+		if result.Status != 200 {
+			t.Fatalf("non-root credential request status = %d, want 200", result.Status)
+		}
+
+		if observation := credentialObservation(t); !observation.CredentialMatches {
+			t.Fatalf("non-root upstream credential observation: %+v", observation)
+		}
+	})
 	t.Run("redirect_not_followed", func(t *testing.T) {
 		e2eSuite.testNetwork.ClearHTTPSRequests()
 
@@ -323,7 +339,13 @@ func runCredentialClient(
 ) testclient.Result {
 	t.Helper()
 
-	return runClient(t, host, clientInvocation{
+	return runClient(t, host, credentialClientInvocation(t, mode, authority, path))
+}
+
+func credentialClientInvocation(t *testing.T, mode, authority, path string) clientInvocation {
+	t.Helper()
+
+	return clientInvocation{
 		mode:    mode,
 		address: fixtureAddress(t, e2eSuite.testNetwork.Addresses.HTTPS, liveName),
 		name:    liveName,
@@ -333,7 +355,7 @@ func runCredentialClient(
 			"-ca",
 			"",
 		},
-	})
+	}
 }
 
 func credentialObservation(t *testing.T) testnet.HTTPSObservation {

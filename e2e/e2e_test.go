@@ -26,6 +26,8 @@ const (
 	helloRepository     = "testcontainers/helloworld"
 	disallowedHostPort  = 19080
 	publishedPortTarget = "8080/tcp"
+	// nonRootUser is the nobody user and group, which every test image accepts numerically.
+	nonRootUser = "65534:65534"
 )
 
 type rotateResult struct {
@@ -130,6 +132,8 @@ func testContainerTrustRotation(t *testing.T) {
 		t.Fatal("container CA mount contains private key material")
 	}
 
+	requireNonRootTrustRead(t, host, containerName)
+
 	exportBefore := filepath.Join(e2eSuite.root, "ca-before.pem")
 	e2eSuite.cli(t, "ca", "export", host, "--output", exportBefore, "--json")
 
@@ -179,7 +183,21 @@ func testContainerTrustRotation(t *testing.T) {
 		t.Fatal("CA export contains private key material")
 	}
 
+	requireNonRootTrustRead(t, host, containerName)
+
 	testLiveContainerTrustDefault(t, host, busybox, rotated.Generation)
+}
+
+// requireNonRootTrustRead checks that a non-root process can read every public trust file.
+func requireNonRootTrustRead(t *testing.T, host, containerName string) {
+	t.Helper()
+
+	for _, name := range []string{"ca.pem", "ca-bundle.pem"} {
+		result := e2eSuite.docker(t, host, "exec", "--user", nonRootUser, containerName, "cat", "/run/sbxr/"+name)
+		if !strings.Contains(result.stdout, "BEGIN CERTIFICATE") {
+			t.Fatalf("non-root read of /run/sbxr/%s returned no certificate", name)
+		}
+	}
 }
 
 func testLiveContainerTrustDefault(
