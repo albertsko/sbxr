@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+temporary=$(mktemp -d)
+trap 'rm -rf "$temporary"' EXIT
+export REAL_GIT
+REAL_GIT=$(command -v git)
+mkdir -p "$temporary/repo/docs" "$temporary/shim"
+cd "$temporary/repo"
+git init -q
+touch docs/exists.md docs/check.md
+git add docs
+
+cat >"$temporary/fenced" <<'EOF'
+```markdown
+[example](missing.md)
+```
+EOF
+cat >"$temporary/inline" <<'EOF'
+An example: `[example](missing.md)`.
+EOF
+printf '%s\n' '[missing](missing.md)' >"$temporary/missing"
+printf '%s\n' '[existing](exists.md)' >"$temporary/existing"
+printf '%s\n' 'Plain text without links.' >"$temporary/plain"
+cat >"$temporary/shim/git" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $1 == ls-files && $* == *'*.md'* ]]; then
+	exit 23
+fi
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$temporary/shim/git"
+
+status=0
+for interpreter in /bin/bash bash; do
+	for fixture in fenced inline missing existing plain; do
+		cp "$temporary/$fixture" docs/check.md
+		expected=0
+		[[ $fixture != missing ]] || expected=1
+		result=0
+		output=$("$interpreter" "$root/scripts/ci/hygiene.sh" 2>&1) || result=$?
+		if [[ $result != "$expected" ]]; then
+			printf 'FAIL %s %s: expected %s, got %s\n%s\n' "$interpreter" "$fixture" "$expected" "$result" "$output"
+			status=1
+			continue
+		fi
+		if [[ $fixture == missing && $output != *'hygiene: links: docs/check.md:1: missing.md'* ]]; then
+			printf 'FAIL %s missing diagnostic: %s\n' "$interpreter" "$output"
+			status=1
+			continue
+		fi
+		printf 'PASS %s %s\n' "$interpreter" "$fixture"
+	done
+	result=0
+	PATH="$temporary/shim:$PATH" "$interpreter" "$root/scripts/ci/hygiene.sh" || result=$?
+	if [[ $result != 23 ]]; then
+		printf 'FAIL %s enumeration: expected 23, got %s\n' "$interpreter" "$result"
+		status=1
+		continue
+	fi
+	printf 'PASS %s enumeration\n' "$interpreter"
+done
+exit "$status"

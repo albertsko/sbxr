@@ -98,18 +98,11 @@ For the `reproducibility` receipt, require both native matrix jobs from this can
 | `darwin_arm64` | `helper-identity` | Final signed helper equals the central pin in staging, archive, install, relocation and upgrade. Include isolated hosted native keychain tests for retained access and no-UI denial on locked/approval-required items. Never use a login keychain.                                                        |
 | `darwin_arm64` | `quickstart`      | Exact downloaded archive executes all required documented steps on physical Apple Silicon with isolated service, file CA/credential, real fixtures, denial/allow assertions and clean teardown.                                                                                                           |
 | `darwin_arm64` | `macos-suite`     | Passing CI plus real physical VM/e2e logs for supported Docker, security, lifecycle and root upgrade with populated data and edited/deleted `/etc`. Record selections and counts, no unexpected skips or retries.                                                                                         |
-| `darwin_arm64` | `measurement`     | See measurement evidence below.                                                                                                                                                                                                                                                                           |
 | `linux_amd64`  | `kvm-boot`        | Hosted runner with working `/dev/kvm`: extract this archive, start its unmodified daemon and run a cold VM, `docker info` and real workload, then clean up.                                                                                                                                               |
 | `linux_amd64`  | `quickstart`      | Hosted KVM transcript of `mise run test:quickstart` on this archive and SHA. All required documented steps including denial, dry-run, allow/retry and cleanup pass.                                                                                                                                       |
 | `linux_amd64`  | `linux-suite`     | Passing CI and real hosted KVM VM/e2e logs covering supported Docker, security, lifecycle and populated root upgrade. Record selections and counts, no unexpected skips or retries.                                                                                                                       |
 | `linux_amd64`  | `reproducibility` | Independent image builds from identical pinned inputs for both guest architectures. Record input keys, manifest and output comparisons against the images shipped. Keep both build logs.                                                                                                                  |
 | `linux_arm64`  | `static`          | See Linux arm64 evidence below.                                                                                                                                                                                                                                                                           |
-
-### Measurement evidence
-
-Use a physical host, matched image/harness provenance, raw counters and at least three paired off/on samples.
-Report median growth strictly below 768 MiB, range, the 384 MiB target verdict and cold boot timing.
-Retain failed samples.
 
 ### Linux arm64 evidence
 

@@ -35,13 +35,26 @@ stages+="|${boundary}K10${end}|phase[ -]?[ab]${end}|waiver|${boundary}ADR${end}|
 grep_rule stages -nIiE \
 	"$stages" -- . ':!scripts/ci/hygiene.sh' ':!internal/host/roots/mozilla.pem'
 
-inline_link='\]\([[:space:]]*(<[^>]+>|[^[:space:]()]+)'
+inline_link='\]\([[:space:]]*(<[^>]+>|[^[:space:]()]+)' # Multiline links and filename parentheses are out of scope.
 reference_link='^[[:space:]]*\[[^]]+\]:[[:space:]]*(<[^>]+>|[^[:space:]]+)'
-while IFS= read -r -d '' file; do
+code_fence='^[[:space:]]*```'
+inline_code="\`+[^\`]*\`+"
+markdown_files=$(git ls-files -- '*.md')
+while IFS= read -r file; do
+	[[ -n "$file" ]] || continue
 	directory=$(dirname -- "$file")
 	line_number=0
+	in_fence=0
 	while IFS= read -r line || [[ -n "$line" ]]; do
 		line_number=$((line_number + 1))
+		if [[ $line =~ $code_fence ]]; then
+			in_fence=$((1 - in_fence))
+			continue
+		fi
+		[[ $in_fence == 0 ]] || continue
+		while [[ $line =~ $inline_code ]]; do
+			line=${line/"${BASH_REMATCH[0]}"/}
+		done
 		targets=()
 		if [[ $line =~ $reference_link ]]; then
 			targets+=("${BASH_REMATCH[1]}")
@@ -50,6 +63,7 @@ while IFS= read -r -d '' file; do
 			targets+=("${BASH_REMATCH[1]}")
 			line=${line#*"${BASH_REMATCH[0]}"}
 		done
+		[[ ${#targets[@]} -gt 0 ]] || continue
 		for target in "${targets[@]}"; do
 			target=${target#<}
 			target=${target%>}
@@ -61,5 +75,5 @@ while IFS= read -r -d '' file; do
 			status=1
 		done
 	done <"$file"
-done < <(git ls-files -z -- '*.md')
+done <<<"$markdown_files"
 exit "$status"
