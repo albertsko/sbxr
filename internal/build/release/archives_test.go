@@ -205,6 +205,55 @@ func TestRuntimeDynamicTable(t *testing.T) {
 	}
 }
 
+func addPartialLoadOverlap(data []byte, address, size uint64, atStart bool) {
+	start := address + size - 1
+	if atStart {
+		start = address
+	}
+
+	copy(data[64:120], data[176:232]) // Replace the unused library interpreter header with another load segment.
+	binary.LittleEndian.PutUint64(data[72:], 0)
+	binary.LittleEndian.PutUint64(data[80:], start)
+	binary.LittleEndian.PutUint64(data[96:], 1) // Overlap one boundary byte without touching an adjacent table.
+	binary.LittleEndian.PutUint64(data[104:], 1)
+}
+
+func TestPartialLoadOverlap(t *testing.T) {
+	for _, table := range []string{"dynamic", "string"} {
+		for _, side := range []string{"start", "end"} {
+			t.Run(table+"-"+side, func(t *testing.T) {
+				t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.35")
+
+				data := elfFixture("amd64", true, "")
+				offset := binary.LittleEndian.Uint64(data[128:])
+				size := binary.LittleEndian.Uint64(data[152:])
+				address := binary.LittleEndian.Uint64(data[136:])
+				field := "runtime dynamic mapping"
+
+				if table == "string" {
+					dynamic := data[offset : offset+size]
+					for i := 0; i < len(dynamic); i += 16 {
+						switch binary.LittleEndian.Uint64(dynamic[i:]) {
+						case 5:
+							address = binary.LittleEndian.Uint64(dynamic[i+8:])
+						case 10:
+							size = binary.LittleEndian.Uint64(dynamic[i+8:])
+						}
+					}
+
+					field = "runtime string table mapping"
+				}
+
+				addPartialLoadOverlap(data, address, size, side == "start")
+
+				path := filepath.Join(t.TempDir(), "lib")
+				writeFixture(t, path, data)
+				checkResult(t, inspectLinux(path, "amd64", true), field)
+			})
+		}
+	}
+}
+
 func TestLoadRangeFileOffset(t *testing.T) {
 	t.Parallel()
 

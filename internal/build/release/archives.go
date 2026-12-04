@@ -581,37 +581,48 @@ func mappedRange(file *elf.File, address, size uint64) (*elf.Prog, uint64, error
 		return nil, 0, fmt.Errorf("invalid virtual address range")
 	}
 
-	var (
-		selected       *elf.Prog
-		selectedOffset uint64
-	)
+	end := address + size
+
+	var selected *elf.Prog
 
 	for _, program := range file.Progs {
-		if program.Type != elf.PT_LOAD || address < program.Vaddr {
+		if program.Type != elf.PT_LOAD || program.Filesz == 0 {
 			continue
 		}
 
-		offset := address - program.Vaddr
-		if offset > program.Filesz || size > program.Filesz-offset || offset > math.MaxInt64 {
-			continue
+		if program.Vaddr > math.MaxUint64-program.Filesz {
+			return nil, 0, fmt.Errorf("invalid load segment virtual range")
 		}
 
-		if program.Off > math.MaxInt64-offset || size > math.MaxInt64-(program.Off+offset) {
-			return nil, 0, fmt.Errorf("invalid mapped file range")
+		if program.Vaddr >= end || program.Vaddr+program.Filesz <= address {
+			continue
 		}
 
 		if selected != nil {
 			return nil, 0, fmt.Errorf("ambiguous load segments")
 		}
 
-		selected, selectedOffset = program, offset
+		selected = program
 	}
 
 	if selected == nil {
 		return nil, 0, fmt.Errorf("range is not file-backed")
 	}
 
-	return selected, selectedOffset, nil
+	if address < selected.Vaddr {
+		return nil, 0, fmt.Errorf("range is not fully file-backed")
+	}
+
+	offset := address - selected.Vaddr
+	if offset > selected.Filesz || size > selected.Filesz-offset || offset > math.MaxInt64 {
+		return nil, 0, fmt.Errorf("range is not fully file-backed")
+	}
+
+	if selected.Off > math.MaxInt64-offset || size > math.MaxInt64-(selected.Off+offset) {
+		return nil, 0, fmt.Errorf("invalid mapped file range")
+	}
+
+	return selected, offset, nil
 }
 
 func runtimeName(table []byte, offset uint64) ([]byte, error) {
