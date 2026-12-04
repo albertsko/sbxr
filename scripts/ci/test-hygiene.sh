@@ -133,7 +133,7 @@ for interpreter in /bin/bash bash; do
 	fi
 	printf 'PASS %s enumeration\n' "$interpreter"
 	for fixture in stray uv_run uv_pip interpreter installer lock reference excluded_promote excluded_receipts \
-		excluded_release excluded_artifacts package package_extra domains kernel_package kernel_extra bytecode; do
+		excluded_release excluded_artifacts package package_extra domains kernel_package kernel_extra bytecode env_result; do
 		path=check.txt
 		content=
 		expected=1
@@ -187,7 +187,7 @@ for interpreter in /bin/bash bash; do
 			path=scripts/guest-kernel/install-builder.sh
 			content='python''3 tool'
 			;;
-		bytecode)
+		bytecode | env_result)
 			path=images/Dockerfile
 			content="    source=\${directory%/*}/\${name%%.*}.p"'y'
 			expected=0
@@ -197,7 +197,9 @@ for interpreter in /bin/bash bash; do
 		printf '%s\n' "$content" >"$path"
 		git add "$path"
 		result=0
-		output=$("$interpreter" "$root/scripts/ci/hygiene.sh" 2>&1) || result=$?
+		inherited_result=0
+		[[ $fixture != env_result ]] || inherited_result=2
+		output=$(result=$inherited_result "$interpreter" "$root/scripts/ci/hygiene.sh" 2>&1) || result=$?
 		git rm -qf "$path"
 		if [[ $result != "$expected" || ($expected == 1 && $output != *'hygiene: python:'*) ||
 			($expected == 0 && -n "$output") ]]; then

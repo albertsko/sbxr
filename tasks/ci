@@ -11,6 +11,7 @@ tasks/schema/check
 tasks/vet
 tasks/lint
 tasks/test
+timeout 2m go -C e2e test -race ./testdata/tls-client
 if [[ "$(go env GOOS)" == darwin ]]; then
 	SBXR_SKIP_DARWIN_SIGNING=1 tasks/build
 else

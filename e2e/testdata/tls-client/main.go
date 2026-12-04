@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+const unknownAuthorityExitCode = 2
+
 func main() {
 	if len(os.Args) != 4 {
 		fmt.Fprintln(os.Stderr, "usage: tls-client CA_BUNDLE URL PROOF")
@@ -20,6 +22,9 @@ func main() {
 	}
 	if err := run(context.Background(), os.Args[1], os.Args[2], os.Args[3]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+			os.Exit(unknownAuthorityExitCode)
+		}
 		os.Exit(1)
 	}
 }

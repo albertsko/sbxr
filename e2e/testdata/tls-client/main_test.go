@@ -12,12 +12,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
 
 func TestTrustAndProof(t *testing.T) {
-	for _, name := range []string{"upstream_only", "combined", "bad_status", "bad_body", "proof_write"} {
+	binary := filepath.Join(t.TempDir(), "tls-client")
+	if output, err := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build client: %v\n%s", err, output)
+	}
+	for _, name := range []string{"upstream_only", "combined", "bad_status", "bad_body", "proof_write", "connection"} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				if name == "bad_status" {
@@ -60,6 +65,28 @@ func TestTrustAndProof(t *testing.T) {
 			proof := filepath.Join(directory, "proof")
 			if name == "proof_write" {
 				proof = filepath.Join(directory, "missing", "proof")
+			}
+			if name == "connection" {
+				server.Close()
+			}
+			wantCode := 1
+			if name == "combined" {
+				wantCode = 0
+			}
+			if name == "upstream_only" {
+				wantCode = 2
+			}
+			output, commandErr := exec.CommandContext(t.Context(), binary, bundle, server.URL, proof).CombinedOutput()
+			gotCode := 0
+			if commandErr != nil {
+				exit, ok := errors.AsType[*exec.ExitError](commandErr)
+				if !ok {
+					t.Fatal(commandErr)
+				}
+				gotCode = exit.ExitCode()
+			}
+			if gotCode != wantCode {
+				t.Fatalf("exit code = %d, want %d\n%s", gotCode, wantCode, output)
 			}
 			err = run(t.Context(), bundle, server.URL, proof)
 			if name != "combined" {

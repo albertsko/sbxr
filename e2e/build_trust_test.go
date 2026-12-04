@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -153,12 +152,9 @@ https.get(process.argv[2], (response) => {
 		}
 	}
 
-	result, err := e2eSuite.execute(t.Context(), e2eSuite.commandTimeout, nil,
-		"env", "CGO_ENABLED=0", "GOOS="+linuxOS, "GOARCH="+runtime.GOARCH,
-		"go", "-C", filepath.Join(e2eSuite.repoRoot, "e2e"), "build", "-trimpath",
-		"-o", filepath.Join(directory, "tls-client"), "./testdata/tls-client")
+	err := e2eSuite.buildLinuxBinary(t.Context(), "./testdata/tls-client", filepath.Join(directory, "tls-client"), "")
 	if err != nil {
-		t.Fatalf("build TLS client: %v\n%s", err, result.stderr)
+		t.Fatal(err)
 	}
 }
 
@@ -193,7 +189,7 @@ FROM %s AS go-client
 COPY upstream-ca.pem /tmp/upstream-ca.pem
 COPY tls-client /tmp/tls-client
 RUN /tmp/tls-client /tmp/upstream-ca.pem https://%s/ /tmp/passthrough-proof
-RUN ! /tmp/tls-client /tmp/upstream-ca.pem https://%s/ /tmp/go-proof
+RUN result=0; /tmp/tls-client /tmp/upstream-ca.pem https://%s/ /tmp/go-proof || result=$?; test "$result" -eq 2
 RUN test ! -e /tmp/go-proof
 RUN --mount=type=secret,id=sbxr-ca,required=true \
     cat /tmp/upstream-ca.pem /run/secrets/sbxr-ca >/tmp/combined.pem && \

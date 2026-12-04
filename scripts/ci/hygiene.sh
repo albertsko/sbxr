@@ -45,9 +45,10 @@ fi
 python_pattern="python3|${boundary}uv (run|pip)|pipx|wheels\\.lock|\\.py${end}"
 grep_rule python -nE "$python_pattern" -- . "${python_exclusions[@]}" \
 	':!images/Dockerfile' ':!scripts/guest-kernel/install-builder.sh'
+result=0
 docker_matches=$(git grep -nE "$python_pattern" -- \
 	images/Dockerfile scripts/guest-kernel/install-builder.sh) || result=$?
-[[ ${result:-0} -le 1 ]] || exit "$result"
+[[ $result -le 1 ]] || exit "$result"
 package_exclusion="^[[:space:]]*\\| grep -vE '\\^\\(python3\\)\\$' \\\\$"
 while IFS= read -r match; do
 	[[ -n "$match" ]] || continue

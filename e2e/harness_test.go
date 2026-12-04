@@ -62,7 +62,6 @@ type suite struct {
 	registryURL      string
 	registry         *registry.Server
 	testNetwork      *testnet.Network
-	imageCache       string
 	images           map[string]string
 	hosts            []string
 	removedHosts     map[string]bool
@@ -655,8 +654,6 @@ func (s *suite) preloadImages() error {
 		cache = filepath.Join(userCache, "sbxr", "e2e", "images", "linux-"+runtime.GOARCH)
 	}
 
-	s.imageCache = cache
-
 	for _, locked := range locks {
 		archive := filepath.Join(cache, strings.TrimPrefix(locked.digest, "sha256:")+".tar")
 		if err := verifyArchiveChecksum(archive); err != nil {
@@ -685,14 +682,13 @@ func (s *suite) preloadImages() error {
 	return nil
 }
 
-func (s *suite) buildClientImage() error {
-	binaryPath := filepath.Join(s.root, "sbxr-e2e-client")
+func (s *suite) buildLinuxBinary(parent context.Context, pkg, binaryPath, linkerFlags string) error {
 	buildEnvironment := environmentMap(s.env)
 	buildEnvironment["CGO_ENABLED"] = "0"
 	buildEnvironment["GOARCH"] = runtime.GOARCH
 	buildEnvironment["GOOS"] = linuxOS
 
-	ctx, cancel := context.WithTimeout(context.Background(), s.commandTimeout)
+	ctx, cancel := context.WithTimeout(parent, s.commandTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(
@@ -702,10 +698,10 @@ func (s *suite) buildClientImage() error {
 		filepath.Join(s.repoRoot, "e2e"),
 		"build",
 		"-trimpath",
-		"-ldflags=-s -w",
+		"-ldflags="+linkerFlags,
 		"-o",
 		binaryPath,
-		"./cmd/sbxr-e2e-client",
+		pkg,
 	)
 	cmd.Dir = s.repoRoot
 	cmd.Env = sortedEnvironment(buildEnvironment)
@@ -722,11 +718,20 @@ func (s *suite) buildClientImage() error {
 	s.recordCommand(fmt.Sprintf("$ %s\n%s%s", strings.Join(cmd.Args, " "), stdout.String(), stderr.String()))
 
 	if ctx.Err() != nil {
-		return fmt.Errorf("build e2e client timed out: %w", ctx.Err())
+		return fmt.Errorf("build %s timed out: %w", pkg, ctx.Err())
 	}
 
 	if err != nil {
-		return fmt.Errorf("build Linux e2e client: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("build Linux %s: %w: %s", pkg, err, strings.TrimSpace(stderr.String()))
+	}
+
+	return nil
+}
+
+func (s *suite) buildClientImage() error {
+	binaryPath := filepath.Join(s.root, "sbxr-e2e-client")
+	if err := s.buildLinuxBinary(context.Background(), "./cmd/sbxr-e2e-client", binaryPath, "-s -w"); err != nil {
+		return err
 	}
 
 	layerPath := filepath.Join(s.root, "e2e-client-layer.tar")
