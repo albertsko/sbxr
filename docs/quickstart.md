@@ -39,7 +39,7 @@ sbxr doctor
 sbxr host create dev --yes
 ```
 
-The first host becomes `default_host`. Creation registers the Docker context `sbxr-dev` but does not change Docker's current context. By default the `registries` preset allows image pulls.
+The first host becomes `default_host`. Creation registers the Docker context `sbxr-dev` but does not change Docker's current context. A new host file contains `presets: [registries]`, which allows image pulls. If `hosts/dev.yaml` already exists, `host create` uses it as-is, without adding the preset. The default `ca_key_store` is already `file`, so you do not need a host file before creation.
 
 ## Run and inspect containers
 
