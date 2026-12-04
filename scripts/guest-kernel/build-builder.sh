@@ -21,6 +21,7 @@ export LANG=C LC_ALL=C TZ=UTC
 
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+go build -C "$scripts/../.." -o "$tmp/sbxr-build" ./cmd/sbxr-build
 export DOCKER_HOST="${DOCKER_HOST:-unix:///var/run/docker.sock}"
 [[ $DOCKER_HOST == unix://* ]] || {
 	echo 'Expected a local Unix Docker socket' >&2
@@ -46,7 +47,7 @@ esac
 }
 
 if [[ $1 == load ]]; then
-	digest=$(python3 "$scripts/builder-oci.py" "$arch" "$3")
+	digest=$("$tmp/sbxr-build" oci-normalize "$arch" "$3")
 	[[ $digest == "$4" ]] || {
 		echo "Archive manifest $digest does not match $4" >&2
 		exit 1
@@ -75,8 +76,8 @@ docker buildx build --platform "linux/$arch" --no-cache --build-context "relay=$
 	--provenance=false --sbom=false --build-arg SOURCE_DATE_EPOCH=0 --tag "$tag" \
 	--output "type=oci,dest=$tmp/export.tar,rewrite-timestamp=true,oci-mediatypes=true,compression=gzip,compression-level=6,force-compression=true" \
 	--metadata-file "$out/buildx-metadata.json" "$tmp/context"
-digest=$(python3 "$scripts/builder-oci.py" "$arch" "$tmp/export.tar" "$out/builder.oci.tar")
-expected=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$out/buildx-metadata.json")
+digest=$("$tmp/sbxr-build" oci-normalize "$arch" "$tmp/export.tar" "$out/builder.oci.tar")
+expected=$(jq -er '."containerimage.digest"' "$out/buildx-metadata.json")
 [[ $digest == "$expected" ]] || {
 	echo "Buildx reported $expected, archive contains $digest" >&2
 	exit 1

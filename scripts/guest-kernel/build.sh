@@ -60,7 +60,7 @@ sed -E '/^(# )?CONFIG_(TSI|ARM64_ACTLR_STATE|ARM64_MEMORY_MODEL_CONTROL|CAN_VIRT
 cp .config "$review/kernel.config"
 /src/scripts/diffconfig "$seed" "$review/untouched.config" >"$review/seed-to-untouched.diff"
 /src/scripts/diffconfig "$review/untouched.config" .config >"$review/untouched-to-candidate.diff"
-python3 "$scripts/assert-config.py" "$arch" .config
+/build-tools/sbxr-build kernel-config "$arch" .config --config-dir "$scripts/config"
 
 "${kmake[@]}" -j"${KERNEL_JOBS:-$(nproc)}" "$target"
 cmp .config "$review/kernel.config"
@@ -69,5 +69,5 @@ release=$("${kmake[@]}" kernelrelease)
 	echo "Unexpected built kernel release: $release" >&2
 	exit 1
 }
-python3 "$scripts/validate-kernel.py" "$arch" "$image"
+/build-tools/sbxr-build kernel-format "$arch" "$image"
 bash "$scripts/pack.sh" "$arch" "$release" "$image"

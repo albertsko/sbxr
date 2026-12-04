@@ -57,7 +57,7 @@ for target_arch in "${arches[@]}"; do
 		[[ "${!pin:-}" =~ ^[0-9a-f]{64}$ ]] || die "missing or invalid $pin"
 	done
 done
-for validator in scripts/guest-kernel/{assert-config,validate-kernel}.py; do
+for validator in cmd/sbxr-build/main.go internal/build/kernel/{config,format}.go; do
 	[[ -f "$validator" ]] || die "missing kernel validator: $validator"
 done
 
@@ -128,7 +128,8 @@ input_key() {
 		printf 'units %s\n' "$guest_units"
 		printf 'kernel notice %s\n' "$(sha256_of packaging/kernel-NOTICE.txt)"
 		tree_digest scripts/guest-kernel/config
-		sha256sum scripts/guest-kernel/{assert-config,validate-kernel}.py
+		tree_digest cmd/sbxr-build
+		tree_digest internal/build
 		tree_digest images | sed 's/^/images /'
 		tree_digest scripts/apt-mirror | sed 's/^/relay /'
 		tree_digest internal/logging | sed 's/^/relay logging /'
@@ -150,10 +151,12 @@ output_dir() {
 
 guest_stage=""
 temp_builder=""
+build_tools=""
 cleanup() {
 	[[ -z "$temp_builder" ]] || docker buildx rm --force "$temp_builder" >/dev/null 2>&1 || true
 	[[ -z "${work:-}" ]] || rm -rf "$work"
 	[[ -z "$guest_stage" ]] || rm -rf "$guest_stage"
+	[[ -z "$build_tools" ]] || rm -rf "$build_tools"
 }
 trap cleanup EXIT
 
@@ -171,6 +174,9 @@ fi
 
 command -v docker >/dev/null || die "docker is not installed"
 docker buildx version >/dev/null || die "docker buildx is not available"
+build_tools="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-build.XXXXXX")"
+go build -o "$build_tools/sbxr-build" ./cmd/sbxr-build
+export SBXR_BUILD="$build_tools/sbxr-build"
 
 # A fresh builder per --no-cache run makes the build independent of any earlier BuildKit state.
 # A builder in BUILDX_BUILDER (for example a standalone buildkitd) is used as is, with --no-cache.

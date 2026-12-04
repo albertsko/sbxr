@@ -64,8 +64,10 @@ def verify(stage, arch, env):
     }
     for key, value in expected.items():
         require(manifest.get(key) == value, f"invalid kernel manifest {key}")
-    for script, member in (("assert-config.py", "kernel.config"), ("validate-kernel.py", "kernel")):
-        subprocess.run([sys.executable, "-I", ROOT / "scripts/guest-kernel" / script, arch, stage / member], check=True)
+    tool = env.get("SBXR_BUILD", "sbxr-build")
+    subprocess.run([tool, "kernel-config", arch, stage / "kernel.config",
+                    "--config-dir", ROOT / "scripts/guest-kernel/config"], check=True)
+    subprocess.run([tool, "kernel-format", arch, stage / "kernel"], check=True)
     return release
 
 

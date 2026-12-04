@@ -47,6 +47,8 @@ printf '{"auths":{"unused.invalid":{}}}\n' >"$DOCKER_CONFIG/config.json"
 inputs=$scratch/inputs
 "$scripts/stage.sh" "$inputs"
 asset=sbxr-kernel-v$KERNEL_VERSION-$KERNEL_REVISION-linux-$arch.tar.gz
+mkdir "$scratch/bin"
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -C "$repo" -o "$scratch/bin/sbxr-build" ./cmd/sbxr-build
 for pass in first second; do
 	mkdir -- "$scratch/$pass"
 	docker run --rm --pull=never --platform "linux/$arch" --network none \
@@ -56,6 +58,7 @@ for pass in first second; do
 		--env KERNEL_SEED_SHA256_AMD64 --env KERNEL_SEED_SHA256_ARM64 \
 		--volume "$inputs/src:/src:ro" --volume "$inputs:/inputs:ro" \
 		--volume "$repo:/work:ro" --volume "$scratch/$pass:/out" \
+		--volume "$scratch/bin:/build-tools:ro" \
 		--workdir /work "$image" /work/scripts/guest-kernel/build.sh "$arch"
 done
 

@@ -87,6 +87,15 @@ linters:
     # internal/lintcheck proves each rule with failing fixtures.
     depguard:
       rules:
+        build:
+          files: ["**/internal/build/**"]
+          list-mode: strict
+          allow: [$gostd, github.com/albertsko/sbxr/internal/build]
+        build-consumers:
+          files: ["$all", "!**/internal/build/**", "!**/cmd/sbxr-build/**"]
+          deny:
+            - pkg: github.com/albertsko/sbxr/internal/build
+              desc: build packages are private to sbxr-build
         proto:
           files: ["**/internal/proto/**"]
           list-mode: strict

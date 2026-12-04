@@ -1,0 +1,173 @@
+// Command sbxr-build provides internal artifact checks for build scripts.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/albertsko/sbxr/internal/build/kernel"
+	"github.com/albertsko/sbxr/internal/build/oci"
+)
+
+var errUsage = errors.New(
+	"usage: sbxr-build {kernel-config|kernel-format|kernel-manifest|oci-normalize} <arch> <path/release>",
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		finish(errUsage)
+		return
+	}
+
+	var err error
+
+	switch os.Args[1] {
+	case "kernel-config":
+		err = checkConfig(os.Args[2:])
+	case "kernel-format":
+		err = checkFormat(os.Args[2:])
+	case "kernel-manifest":
+		err = writeManifest(os.Args[2:])
+	case "oci-normalize":
+		err = normalize(os.Args[2:])
+	default:
+		err = errUsage
+	}
+
+	finish(err)
+}
+
+func finish(err error) {
+	if err == nil {
+		return
+	}
+
+	fmt.Fprintln(os.Stderr, err)
+
+	code := 1
+	if errors.Is(err, errUsage) {
+		code = 2
+	}
+
+	os.Exit(code)
+}
+
+func parseFlags(flags *flag.FlagSet, args []string, maximum int) ([]string, error) {
+	flags.SetOutput(io.Discard)
+
+	options := make([]string, 0, len(args))
+
+	positionals := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positionals = append(positionals, args[i+1:]...)
+			break
+		}
+
+		if !strings.HasPrefix(arg, "-") {
+			positionals = append(positionals, arg)
+			continue
+		}
+
+		options = append(options, arg)
+		if !strings.Contains(arg, "=") && i+1 < len(args) {
+			i++
+			options = append(options, args[i])
+		}
+	}
+
+	if err := flags.Parse(options); err != nil {
+		return nil, fmt.Errorf("%w: %w", errUsage, err)
+	}
+
+	if flags.NArg() != 0 || len(positionals) < 2 || len(positionals) > maximum ||
+		(positionals[0] != "arm64" && positionals[0] != "amd64") {
+		return nil, errUsage
+	}
+
+	return positionals, nil
+}
+
+func checkConfig(args []string) error {
+	flags := flag.NewFlagSet("kernel-config", flag.ContinueOnError)
+	directory := flags.String("config-dir", "scripts/guest-kernel/config", "configuration fragment directory")
+
+	args, err := parseFlags(flags, args, 2)
+	if err != nil {
+		return err
+	}
+
+	data, err := os.ReadFile(args[1]) //nolint:gosec // This internal CLI intentionally reads caller-selected files.
+	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
+
+	if err := kernel.CheckConfig(args[0], data, os.DirFS(*directory)); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+
+	return nil
+}
+
+func checkFormat(args []string) error {
+	flags := flag.NewFlagSet("kernel-format", flag.ContinueOnError)
+	ram := flags.Int64("ram-bytes", 512<<20, "guest RAM bytes")
+	initrd := flags.Int64("initrd-bytes", 32<<20, "initrd bytes")
+
+	args, err := parseFlags(flags, args, 2)
+	if err != nil {
+		return err
+	}
+
+	data, err := os.ReadFile(args[1]) //nolint:gosec // This internal CLI intentionally reads caller-selected files.
+	if err != nil {
+		return fmt.Errorf("read kernel: %w", err)
+	}
+
+	if err := kernel.CheckFormat(args[0], data, *ram, *initrd); err != nil {
+		return fmt.Errorf("%s: %w", args[1], err)
+	}
+
+	return nil
+}
+
+func writeManifest(args []string) error {
+	args, err := parseFlags(flag.NewFlagSet("kernel-manifest", flag.ContinueOnError), args, 2)
+	if err != nil {
+		return err
+	}
+
+	if err := kernel.WriteManifest(os.Stdout, args[0], args[1], os.DirFS(".")); err != nil {
+		return fmt.Errorf("manifest: %w", err)
+	}
+
+	return nil
+}
+
+func normalize(args []string) error {
+	args, err := parseFlags(flag.NewFlagSet("oci-normalize", flag.ContinueOnError), args, 3)
+	if err != nil {
+		return err
+	}
+
+	destination := ""
+	if len(args) == 3 {
+		destination = args[2]
+	}
+
+	digest, err := oci.Normalize(args[0], args[1], destination)
+	if err != nil {
+		return fmt.Errorf("normalize: %w", err)
+	}
+
+	if _, err := fmt.Fprintln(os.Stdout, digest); err != nil {
+		return fmt.Errorf("write digest: %w", err)
+	}
+
+	return nil
+}

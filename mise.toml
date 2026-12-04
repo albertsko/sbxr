@@ -9,7 +9,7 @@ includes = ["tasks"]
 
 [tasks."guest-kernel:check"]
 description = "Test guest kernel configuration and direct-loader assertions"
-run = "python3 -B -m unittest discover -s scripts/guest-kernel"
+run = "go test ./internal/build/kernel/... ./internal/build/oci/..."
 
 [tasks."guest-kernel:build"]
 description = "Build one guest architecture twice and verify reproducibility"

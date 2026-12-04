@@ -15,6 +15,13 @@ stage = runpy.run_path(str(Path(__file__).with_name("stage.py")))
 
 
 class KernelArchive(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.tool = str(Path(temp.name) / "sbxr-build")
+        subprocess.run(["go", "build", "-o", cls.tool, "./cmd/sbxr-build"], cwd=stage["ROOT"], check=True)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -23,6 +30,7 @@ class KernelArchive(unittest.TestCase):
         self.dest = self.root / "stage"
         self.builders = {"arm64": "sha256:" + "1" * 64, "amd64": "sha256:" + "2" * 64}
         self.env = {
+            "SBXR_BUILD": self.tool,
             **{f"KERNEL_BUILDER_{arch.upper()}": digest for arch, digest in self.builders.items()},
             "KERNEL_VERSION": "6.18.65", "KERNEL_REVISION": "sbxr.1",
             "KERNEL_RELEASE_TAG": "guest-kernel-v6.18.65-sbxr.1", "KERNEL_EPOCH": "1",
