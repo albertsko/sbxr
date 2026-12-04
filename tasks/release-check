@@ -11,4 +11,4 @@ fi
 	echo 'usage: release-check [dist version]' >&2
 	exit 2
 }
-exec uv run --no-project packaging/check-archives.py "$1" "$2"
+exec go run ./cmd/sbxr-build release-check-archives "$1" "$2"

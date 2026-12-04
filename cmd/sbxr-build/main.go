@@ -3,11 +3,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -16,12 +19,13 @@ import (
 	"github.com/albertsko/sbxr/internal/build/initramfs"
 	"github.com/albertsko/sbxr/internal/build/kernel"
 	"github.com/albertsko/sbxr/internal/build/oci"
+	"github.com/albertsko/sbxr/internal/build/release"
 	"github.com/albertsko/sbxr/internal/build/rootfs"
 )
 
 var errUsage = errors.New(
 	"usage: sbxr-build <kernel-config|kernel-format|kernel-manifest|oci-normalize|" +
-		"initramfs|kernel-stage|rootfs-verify|image-prune> <arguments>",
+		"initramfs|kernel-stage|rootfs-verify|image-prune|release-check-archives|release-check-candidate> <arguments>",
 )
 
 func main() {
@@ -45,11 +49,68 @@ func main() {
 		err = writeInitramfs(os.Args[2:])
 	case "kernel-stage", "rootfs-verify", "image-prune":
 		err = imageCommand(os.Args[1], os.Args[2:])
+	case "release-check-archives", "release-check-candidate":
+		err = releaseCommand(os.Args[1], os.Args[2:])
 	default:
 		err = errUsage
 	}
 
 	finish(err)
+}
+
+func releaseCommand(command string, args []string) error {
+	if command == "release-check-candidate" && len(args) == 1 {
+		if err := release.CheckCandidate(args[0]); err != nil {
+			return fmt.Errorf("release candidate: %w", err)
+		}
+
+		return nil
+	}
+
+	if command != "release-check-archives" || len(args) != 2 {
+		return errUsage
+	}
+
+	if err := release.CheckArchives(args[0], args[1]); err != nil {
+		return fmt.Errorf("release archives: %w", err)
+	}
+
+	digests := make(map[string]string)
+
+	for _, target := range []string{"darwin_arm64", "linux_amd64", "linux_arm64"} {
+		name := "sbxr_" + args[1] + "_" + target + ".tar.gz"
+
+		digest, err := releaseArchiveDigest(filepath.Join(args[0], name))
+		if err != nil {
+			return err
+		}
+
+		digests[name] = digest
+	}
+
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetIndent("", "  ")
+
+	if err := encoder.Encode(digests); err != nil {
+		return fmt.Errorf("write archive digests: %w", err)
+	}
+
+	return nil
+}
+
+func releaseArchiveDigest(path string) (string, error) {
+	file, err := os.Open(path) //nolint:gosec // The CLI intentionally reads caller-selected build outputs.
+	if err != nil {
+		return "", fmt.Errorf("open archive: %w", err)
+	}
+	defer func() { _ = file.Close() }() // Read-only close cannot affect the digest.
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return "", fmt.Errorf("hash archive: %w", err)
+	}
+
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
 func imageCommand(command string, args []string) error {
