@@ -48,6 +48,25 @@ sed "s/if: github.event_name.*/if: github.ref == 'refs\\/heads\\/main'/" \
 sed "s/if: github.event_name.*/& || github.event_name == 'pull_request'/" \
 	"$temp/pass.yml" >"$temp/cache-save-or.yml"
 sed 's/if: github/if: ! github/' "$temp/pass.yml" >"$temp/cache-save-negated.yml"
+sed "/if: github.event_name/d" "$temp/pass.yml" >"$temp/cache-save-next-step.yml"
+cat >>"$temp/cache-save-next-step.yml" <<'YAML'
+      - env: {LABEL: ok}
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: echo ok
+YAML
+sed 's/run: echo ok/run: '\''echo "issue #${{ github.event.issue.title }}"'\''/' \
+	"$temp/pass.yml" >"$temp/untrusted-run-quoted.yml"
+sed 's/run: echo ok/name: Reject workflow_run\
+        run: echo ok/' "$temp/pass.yml" >"$temp/pass-trigger-name.yml"
+sed "s/github.event_name == 'push' \\&\\& github.ref == 'refs\\/heads\\/main'/\
+github.ref == 'refs\\/heads\\/main' \\&\\& github.event_name == 'push'/g" \
+	"$temp/pass.yml" >"$temp/pass-reversed.yml"
+sed "s/github.ref == 'refs\\/heads\\/main'/startsWith(github.ref, 'refs\\/tags\\/')/g" \
+	"$temp/pass-reversed.yml" >"$temp/pass-tags-reversed.yml"
+sed 's/on: pull_request/on: [pull_request, workflow_run]/' "$temp/pass.yml" >"$temp/unsafe-trigger-list.yml"
+sed 's/on: pull_request/on: {pull_request_target: {}}/' "$temp/pass.yml" >"$temp/unsafe-trigger-map.yml"
+sed 's/on: pull_request/on:\
+  workflow_run:/' "$temp/pass.yml" >"$temp/unsafe-trigger-block.yml"
 
 status=0
 for fixture in "$temp/"*.yml; do
@@ -66,9 +85,9 @@ for fixture in "$temp/"*.yml; do
 	[[ "$name" != pass* ]] || continue
 	rule=$name
 	case "$name" in
-	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated) rule=cache-save ;;
-	unsafe-trigger-run) rule=unsafe-trigger ;;
-	untrusted-run-event) rule=untrusted-run ;;
+	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated | cache-save-next-step) rule=cache-save ;;
+	unsafe-trigger-run | unsafe-trigger-list | unsafe-trigger-map | unsafe-trigger-block) rule=unsafe-trigger ;;
+	untrusted-run-event | untrusted-run-quoted) rule=untrusted-run ;;
 	multiline-run-folded | multiline-run-plain) rule=multiline-run ;;
 	esac
 	if ! grep -q ": workflow-rules: $rule\$" "$temp/output" ||

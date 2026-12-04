@@ -23,7 +23,9 @@ function safe(value) {
 	sub(/[[:space:]]*$/, "", value)
 	sub(/ && steps\.go-cache\.outputs\.cache-hit != \047true\047$/, "", value)
 	return value ~ /^github\.event_name == \047push\047 && github\.ref == \047refs\/heads\/main\047$/ ||
-		value ~ /^github\.event_name == \047push\047 && startsWith\(github\.ref, \047refs\/tags\/\047\)$/
+		value ~ /^github\.ref == \047refs\/heads\/main\047 && github\.event_name == \047push\047$/ ||
+		value ~ /^github\.event_name == \047push\047 && startsWith\(github\.ref, \047refs\/tags\/\047\)$/ ||
+		value ~ /^startsWith\(github\.ref, \047refs\/tags\/\047\) && github\.event_name == \047push\047$/
 }
 function finish() {
 	if (save && !safe(condition)) fail("cache-save", stepLine)
@@ -31,22 +33,43 @@ function finish() {
 	save = checkout = credentials = 0
 	condition = ""
 }
-FNR == 1 { finish(); runIndent = -1 }
+FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventIndent = -1 }
 {
 	line = $0
-	sub(/[[:space:]]+#.*$/, "", line)
 	if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next
+	if (line ~ /^[[:space:]]*(-[[:space:]]+)?run:/ &&
+		line ~ /\$\{\{[[:space:]]*github\.(event\.|head_ref)/) fail("untrusted-run", FNR)
+	sub(/[[:space:]]+#.*$/, "", line)
 	match(line, /[^ ]/)
 	indent = RSTART - 1
 	if (runIndent >= 0 && indent > runIndent) {
 		fail("multiline-run", FNR)
 	}
 	runIndent = -1
-	if (line ~ /^[[:space:]]*-[[:space:]]+((name|uses|if|run|id):|[&*])/) {
+	if (stepIndent >= 0 && indent < stepIndent) {
 		finish()
+		stepsIndent = stepIndent = -1
+	}
+	if (line ~ /^[[:space:]]*steps:/) {
+		finish()
+		stepsIndent = indent
+		stepIndent = -1
+	}
+	if (stepsIndent >= 0 && line ~ /^[[:space:]]*-[[:space:]]/ &&
+		(stepIndent < 0 || indent == stepIndent)) {
+		finish()
+		stepIndent = indent
 		stepLine = FNR
 	}
-	if (line ~ /(^|[^[:alnum:]_])(pull_request_target|workflow_run)([^[:alnum:]_]|$)/)
+	if (onIndent >= 0 && indent <= onIndent) onIndent = eventIndent = -1
+	if (line ~ /^[[:space:]]*(on|"on"|\047on\047):/) {
+		onIndent = indent
+		if (line ~ /(^|[^[:alnum:]_])(pull_request_target|workflow_run)([^[:alnum:]_]|$)/)
+			fail("unsafe-trigger", FNR)
+	}
+	if (onIndent >= 0 && indent > onIndent && eventIndent < 0) eventIndent = indent
+	if (onIndent >= 0 && indent == eventIndent &&
+		line ~ /^[[:space:]]*(pull_request_target|workflow_run):/)
 		fail("unsafe-trigger", FNR)
 	if (line ~ /^[[:space:]]*(-[[:space:]]+)?if:/) condition = line
 	if (line ~ /^[[:space:]]*(-[[:space:]]+)?uses:/) {
@@ -67,7 +90,6 @@ FNR == 1 { finish(); runIndent = -1 }
 			fail("multiline-run", FNR)
 			runIndent = -1
 		}
-		if (line ~ /\$\{\{[[:space:]]*github\.(event\.|head_ref)/) fail("untrusted-run", FNR)
 	}
 }
 END {

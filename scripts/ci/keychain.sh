@@ -3,11 +3,11 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
 runner_temp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
-tasks/keychain-helper "$runner_temp/sbxr-keychain-helper"
 first=$(mktemp -d "$runner_temp/sbxr-helper-first.XXXXXX")
 second=
 temp=
 trap 'rm -rf -- "$first" "${second:-}" "${temp:-}"' EXIT
+tasks/keychain-helper "$first/verified-keychain-helper"
 second=$(mktemp -d "$runner_temp/sbxr-helper-second.XXXXXX")
 mkdir -p "$first/cache" "$first/tmp" "$second/cache" "$second/tmp"
 mkdir -p artifacts/keychain-helper
