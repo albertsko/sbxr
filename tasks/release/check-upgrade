@@ -80,6 +80,23 @@ brew cleanup --prune=all "$formula"
 [[ ! -e "$cellar/$1" ]]
 restart_check "$(brew --prefix)/bin/sbxr"
 brew test "$formula"
+# A standard Homebrew prefix makes the Cellar mode 0775 with group admin. The helper check must accept it.
+cellar_root="$(brew --cellar)"
+cellar_mode="$(stat -f '%Lp:%g' "$cellar_root")"
+restore_cellar() {
+	chgrp "${cellar_mode#*:}" "$cellar_root" && chmod "${cellar_mode%%:*}" "$cellar_root"
+}
+trap 'restore_cellar || :; cleanup' EXIT
+chgrp admin "$cellar_root"
+chmod 775 "$cellar_root"
+ls -ld "$cellar_root"
+doctor="$(env -u XDG_CONFIG_HOME -u XDG_RUNTIME_DIR -u XDG_CACHE_HOME -u XDG_STATE_HOME \
+	HOME="$tmp" "$(brew --prefix)/bin/sbxr" doctor --json)"
+printf '%s\n' "$doctor"
+jq -e '.checks[] | select(.name == "keychain_helper") | .status == "pass"' <<<"$doctor"
+restore_cellar
+[[ "$(stat -f '%Lp:%g' "$cellar_root")" == "$cellar_mode" ]]
+trap cleanup EXIT
 ditto "$(realpath "$(brew --prefix "$formula")")" "$tmp/relocated"
 cmp "$cellar/$4/libexec/sbxr/sbxr-keychain-helper" "$tmp/relocated/libexec/sbxr/sbxr-keychain-helper"
 ln -s "$tmp/relocated/bin/sbxr" "$tmp/through-link"

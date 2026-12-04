@@ -34,6 +34,11 @@ tar -xOzf "$archive" libexec/sbxr/libkrun.1.dylib >archive-libkrun
 expected="$(cdhash archive-libkrun)"
 [[ "$expected" =~ ^[0-9a-f]{40}$ && "$(cdhash "$prefix/libexec/sbxr/libkrun.1.dylib")" == "$expected" ]]
 [[ "$("$prefix/bin/sbxr" --version)" == "sbxr version $version" ]]
+# The installed helper must pass its integrity check in this Homebrew layout, not only match bytes.
+ls -ld "$(brew --cellar)"
+doctor="$(HOME="$RUNNER_TEMP" "$prefix/bin/sbxr" doctor --json)"
+printf '%s\n' "$doctor"
+jq -e '.checks[] | select(.name == "keychain_helper") | .status == "pass"' <<<"$doctor"
 brew uninstall "$formula"
 brew untap "$tap"
 trap - EXIT
