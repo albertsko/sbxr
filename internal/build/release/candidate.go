@@ -178,7 +178,7 @@ func readJSON(path string, value any) error {
 		return err
 	}
 
-	if err := json.Unmarshal([]byte(text), value); err != nil {
+	if err := json.Unmarshal([]byte(text), value); err != nil { // NaN/Infinity are rejected on purpose.
 		return fmt.Errorf("%s: %w", path, err)
 	}
 

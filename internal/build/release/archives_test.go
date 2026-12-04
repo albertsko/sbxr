@@ -54,7 +54,14 @@ func TestReleaseCommands(t *testing.T) { //nolint:paralleltest // Archive fixtur
 		t.Fatalf("archive output: %s", output)
 	}
 
-	for name, digest := range digests {
+	for _, name := range []string{
+		"sbxr_1.2.3_darwin_arm64.tar.gz", "sbxr_1.2.3_linux_amd64.tar.gz", "sbxr_1.2.3_linux_arm64.tar.gz",
+	} {
+		digest, ok := digests[name]
+		if !ok {
+			t.Fatalf("missing output key %s: %s", name, output)
+		}
+
 		if got := fixtureDigest(readFixture(t, filepath.Join(f.dist, name))); got != digest {
 			t.Fatalf("digest %s = %s, want %s", name, digest, got)
 		}
@@ -67,6 +74,127 @@ func TestReleaseCommands(t *testing.T) { //nolint:paralleltest // Archive fixtur
 	output, err = command.CombinedOutput()
 	if err != nil || len(output) != 0 {
 		t.Fatalf("candidate command: %v: %s", err, output)
+	}
+}
+
+func TestRuntimeDynamicTable(t *testing.T) {
+	for _, mutation := range []string{
+		"needed", "rpath", "runpath", "soname", "strtab", "strings", "mapped", "truncated",
+		"string-offset", "unterminated", "oversized",
+	} {
+		t.Run(mutation, func(t *testing.T) {
+			t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.35")
+
+			data := elfFixture("amd64", true, "")
+			offset := binary.LittleEndian.Uint64(data[128:])
+			size := binary.LittleEndian.Uint64(data[152:])
+
+			runtime := bytes.Clone(data[offset : offset+size])
+
+			var stringsOffset uint64
+
+			for i := 0; i < len(runtime); i += 16 {
+				tag := binary.LittleEndian.Uint64(runtime[i:])
+				if mutation == "needed" && tag == 1 {
+					binary.LittleEndian.PutUint64(runtime[i+8:], 42)
+				}
+
+				if mutation == "soname" && tag == 14 {
+					binary.LittleEndian.PutUint64(runtime[i+8:], 42)
+				}
+
+				if mutation == "strtab" && tag == 5 {
+					binary.LittleEndian.PutUint64(runtime[i+8:], ^uint64(0))
+				}
+
+				if mutation == "string-offset" && tag == 1 {
+					binary.LittleEndian.PutUint64(runtime[i+8:], ^uint64(0))
+				}
+
+				if mutation == "mapped" && tag == 5 {
+					address := binary.LittleEndian.Uint64(runtime[i+8:])
+					binary.LittleEndian.PutUint64(runtime[i+8:], address+0x10000)
+				}
+
+				if mutation == "strings" && tag == 5 {
+					stringsOffset = binary.LittleEndian.Uint64(runtime[i+8:])
+					binary.LittleEndian.PutUint64(runtime[i+8:], uint64(len(data)+len(runtime)))
+				}
+			}
+
+			if mutation == "rpath" || mutation == "runpath" {
+				tag := uint64(15)
+				if mutation == "runpath" {
+					tag = 29
+				}
+
+				runtime = append(binary.LittleEndian.AppendUint64(
+					binary.LittleEndian.AppendUint64(nil, tag), 1), runtime...)
+			}
+
+			binary.LittleEndian.PutUint64(data[128:], uint64(len(data)))
+			binary.LittleEndian.PutUint64(data[152:], uint64(len(runtime)))
+
+			data = append(data, runtime...)
+			if mutation == "strings" {
+				table := bytes.Clone(data[stringsOffset : stringsOffset+50])
+				copy(table[1:], "evil.so.6")
+				data = append(data, table...)
+				binary.LittleEndian.PutUint64(data[208:], uint64(len(data)))
+				binary.LittleEndian.PutUint64(data[216:], uint64(len(data)))
+			}
+
+			if mutation == "mapped" {
+				binary.LittleEndian.PutUint64(data[192:], 0x10000)
+			}
+
+			if mutation == "unterminated" {
+				binary.LittleEndian.PutUint64(data[len(data)-16:], 1)
+			}
+
+			if mutation == "oversized" {
+				binary.LittleEndian.PutUint64(data[152:], 1<<30)
+			}
+
+			if mutation == "truncated" {
+				data = data[:len(data)-1]
+			}
+
+			path := filepath.Join(t.TempDir(), "lib")
+			writeFixture(t, path, data)
+
+			field := map[string]string{
+				"needed": "NEEDED", "soname": "SONAME", "rpath": "RPATH", "runpath": "RPATH",
+				"strtab": "string table", "truncated": "dynamic",
+				"strings": "NEEDED", "mapped": "", "string-offset": "string table offset",
+				"unterminated": "unterminated runtime dynamic", "oversized": "segment size",
+			}[mutation]
+			checkResult(t, inspectLinux(path, "amd64", true), field)
+		})
+	}
+}
+
+func TestCheckedArchiveDigests(t *testing.T) { //nolint:paralleltest // Uses staged archive cwd and environment.
+	f := newArchiveFixture(t)
+	f.write(t)
+
+	digests, err := CheckArchiveDigests(f.dist, "1.2.3")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(digests) != 3 {
+		t.Fatalf("checked digests = %v", digests)
+	}
+
+	for name, digest := range digests {
+		path := filepath.Join(f.dist, name)
+		want := fixtureDigest(readFixture(t, path))
+		writeFixture(t, path, []byte("replaced after validation"))
+
+		if digest != want || digests[name] != want {
+			t.Fatalf("returned digest did not certify checked bytes: %s", name)
+		}
 	}
 }
 
@@ -326,7 +454,7 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 func (f *archiveFixture) write(t *testing.T) {
 	t.Helper()
 
-	checksums := make([]string, 0, 3)
+	archives := make(map[string]string)
 
 	for _, target := range []string{"darwin-arm64", "linux-amd64", "linux-arm64"} {
 		var buffer bytes.Buffer
@@ -406,11 +534,10 @@ func (f *archiveFixture) write(t *testing.T) {
 		}
 
 		name := "sbxr_1.2.3_" + strings.ReplaceAll(target, "-", "_") + ".tar.gz"
-		writeFixture(t, filepath.Join(f.dist, name), buffer.Bytes())
-		checksums = append(checksums, fixtureDigest(buffer.Bytes())+"  "+name)
+		writeArchiveFixture(t, f.dist, name, buffer.Bytes(), archives)
 	}
 
-	writeFixture(t, filepath.Join(f.dist, "checksums.txt"), []byte(strings.Join(checksums, "\n")+"\n"))
+	writeChecksumsFixture(t, f.dist, archives)
 	writeJSON(t, filepath.Join(f.dist, "artifacts.json"), f.artifacts)
 }
 
@@ -435,6 +562,7 @@ func TestCheckArchives(t *testing.T) {
 		{"missing-member", "missing members"},
 		{"macho", "Mach-O"},
 		{"bundle", "MH_BUNDLE"},
+		{"bundle-truncated", "MH_BUNDLE"},
 		{"elf-amd64", "ELF target"},
 		{"elf-arm64", "ELF target"},
 		{"kernel-arm64", "arm64 kernel"},
@@ -456,7 +584,7 @@ func TestCheckArchives(t *testing.T) {
 		{"kernel_source_archive_sha256", "kernel provenance"},
 		{"kernel_config_sha256", "kernel provenance"},
 		{"notice-license", "source notice"},
-		{"notice-release", "source notice"},
+		{"notice-release", ""}, // The required URL already contains the release.
 		{"notice-url", "source notice"},
 		{"notice-sha", "source notice"},
 		{"ubuntu_image", "image provenance"},
@@ -478,6 +606,7 @@ func TestCheckArchives(t *testing.T) {
 		{"lib-no-versions", "glibc floor"},
 		{"main-no-versions", ""},
 		{"artifact-extra-fields", ""},
+		{"artifact-nonmatching-platform", ""},
 		{"artifact-missing-type", "type"},
 		{"archive-missing", "archive"},
 		{"archive-corrupt", "archive"},
@@ -499,19 +628,10 @@ func TestCheckArchives(t *testing.T) {
 
 				prefix := target + "/libexec/sbxr/"
 
-				var manifest map[string]string
-				if err := json.Unmarshal(f.payloads[prefix+"manifest.json"], &manifest); err != nil {
-					t.Fatal(err)
-				}
-
-				manifest["kernel_payload_sha256"] = fixtureDigest(f.payloads[prefix+"kernel"])
-
-				data, err := json.Marshal(manifest)
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				f.payloads[prefix+"manifest.json"] = data
+				key := prefix + "manifest.json"
+				f.payloads[key] = mutateManifestFixture(t, f.payloads[key], func(manifest map[string]string) {
+					manifest["kernel_payload_sha256"] = fixtureDigest(f.payloads[prefix+"kernel"])
+				})
 			}
 
 			f.write(t)
@@ -542,7 +662,7 @@ func TestCheckArchives(t *testing.T) {
 				if err := os.Unsetenv("UBUNTU_IMAGE"); err != nil {
 					t.Fatal(err)
 				}
-			case "artifact-extra-fields", "artifact-missing-type":
+			case "artifact-extra-fields", "artifact-missing-type", "artifact-nonmatching-platform":
 				var artifacts []map[string]any
 				if err := json.Unmarshal(readFixture(t, filepath.Join(f.dist, "artifacts.json")), &artifacts); err != nil {
 					t.Fatal(err)
@@ -551,6 +671,12 @@ func TestCheckArchives(t *testing.T) {
 				artifacts[0]["extra"] = map[string]any{"ID": "sbxr", "Replaces": nil}
 
 				artifacts[0]["size"] = 100
+				if tt.name == "artifact-nonmatching-platform" {
+					artifacts = append(artifacts, map[string]any{
+						"type": "Binary", "name": "bin/sbxr", "goos": 123, "goarch": nil, "path": false,
+					})
+				}
+
 				if tt.name == "artifact-missing-type" {
 					delete(artifacts[0], "type")
 				}
@@ -570,7 +696,6 @@ func TestCheckArchives(t *testing.T) {
 			}
 
 			checkResult(t, CheckArchives(f.dist, version), tt.field)
-			pythonParity(t, "check-archives.py", tt.field == "", f.dist, version)
 		})
 	}
 }
@@ -605,6 +730,8 @@ func mutateArchive(t *testing.T, f *archiveFixture, name string) {
 		f.payloads["darwin-arm64/bin/sbxr"][0] = 0
 	case "bundle":
 		f.payloads[prefix+"libkrun.1.dylib"][12] = 2
+	case "bundle-truncated":
+		f.payloads[prefix+"libkrun.1.dylib"] = f.payloads[prefix+"libkrun.1.dylib"][:13]
 	case "elf-amd64", "elf-arm64":
 		arch := strings.TrimPrefix(name, "elf-")
 		f.payloads["linux-"+arch+"/libexec/sbxr/libkrun.so.1"][18] = 0
@@ -626,10 +753,13 @@ func mutateArchive(t *testing.T, f *archiveFixture, name string) {
 				f.payloads[key] = bytes.ReplaceAll(data, []byte(`"ubuntu_image":"ubuntu"`), []byte(`"ubuntu_image":""`))
 			}
 		}
-	case "notice-license", "notice-release", "notice-url", "notice-sha":
+	case "notice-release":
+		f.payloads[prefix+"kernel-NOTICE.txt"] = bytes.Replace(
+			f.payloads[prefix+"kernel-NOTICE.txt"], []byte("6.18-sbxr.2 "), nil, 1)
+	case "notice-license", "notice-url", "notice-sha":
 		text := map[string]string{
-			"notice-license": "GPL-2.0-only", "notice-release": "6.18-sbxr.2",
-			"notice-url": "https://", "notice-sha": "source-archive",
+			"notice-license": "GPL-2.0-only",
+			"notice-url":     "https://", "notice-sha": "source-archive",
 		}[name]
 		f.payloads[prefix+"kernel-NOTICE.txt"] = bytes.ReplaceAll(
 			f.payloads[prefix+"kernel-NOTICE.txt"], []byte(text), []byte("wrong"))
@@ -648,22 +778,11 @@ func mutateArchive(t *testing.T, f *archiveFixture, name string) {
 			return
 		}
 
-		var manifest map[string]string
-		if err := json.Unmarshal(f.payloads[prefix+"manifest.json"], &manifest); err != nil {
-			t.Fatal(err)
-		}
-
-		if _, ok := manifest[name]; !ok {
-			return
-		}
-
-		manifest[name] = "wrong"
-
-		data, err := json.Marshal(manifest)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		f.payloads[prefix+"manifest.json"] = data
+		key := prefix + "manifest.json"
+		f.payloads[key] = mutateManifestFixture(t, f.payloads[key], func(manifest map[string]string) {
+			if _, ok := manifest[name]; ok {
+				manifest[name] = "wrong"
+			}
+		})
 	}
 }

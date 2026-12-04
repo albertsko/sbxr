@@ -3,14 +3,12 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -71,21 +69,9 @@ func releaseCommand(command string, args []string) error {
 		return errUsage
 	}
 
-	if err := release.CheckArchives(args[0], args[1]); err != nil {
+	digests, err := release.CheckArchiveDigests(args[0], args[1])
+	if err != nil {
 		return fmt.Errorf("release archives: %w", err)
-	}
-
-	digests := make(map[string]string)
-
-	for _, target := range []string{"darwin_arm64", "linux_amd64", "linux_arm64"} {
-		name := "sbxr_" + args[1] + "_" + target + ".tar.gz"
-
-		digest, err := releaseArchiveDigest(filepath.Join(args[0], name))
-		if err != nil {
-			return err
-		}
-
-		digests[name] = digest
 	}
 
 	encoder := json.NewEncoder(os.Stdout)
@@ -96,21 +82,6 @@ func releaseCommand(command string, args []string) error {
 	}
 
 	return nil
-}
-
-func releaseArchiveDigest(path string) (string, error) {
-	file, err := os.Open(path) //nolint:gosec // The CLI intentionally reads caller-selected build outputs.
-	if err != nil {
-		return "", fmt.Errorf("open archive: %w", err)
-	}
-	defer func() { _ = file.Close() }() // Read-only close cannot affect the digest.
-
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", fmt.Errorf("hash archive: %w", err)
-	}
-
-	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
 func imageCommand(command string, args []string) error {

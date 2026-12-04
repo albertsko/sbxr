@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -31,13 +32,19 @@ var (
 
 // CheckArchives validates the GoReleaser outputs against their staged payloads.
 func CheckArchives(dist, version string) error {
+	_, err := CheckArchiveDigests(dist, version)
+	return err
+}
+
+// CheckArchiveDigests returns the digest map verified against checksums.txt.
+func CheckArchiveDigests(dist, version string) (map[string]string, error) {
 	if !versionPattern.MatchString(version) {
-		return fmt.Errorf("invalid version")
+		return nil, fmt.Errorf("invalid version")
 	}
 
 	var artifacts []map[string]any
 	if err := readJSON(filepath.Join(dist, "artifacts.json"), &artifacts); err != nil {
-		return err
+		return nil, err
 	}
 
 	archives := make(map[string]string)
@@ -45,40 +52,40 @@ func CheckArchives(dist, version string) error {
 	for i, target := range []string{"darwin-arm64", "linux-amd64", "linux-arm64"} {
 		binary, err := artifactBinary(artifacts, target)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		name := archiveNames(version)[i]
 
 		path := filepath.Join(dist, name)
 		if err := checkArchive(path, target, binary); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 
 		digest, err := fileDigest(path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		archives[name] = digest
 	}
 
 	if err := checkChecksums(dist, archives); err != nil {
-		return err
+		return nil, err
 	}
 
 	entries, err := os.ReadDir(dist)
 	if err != nil {
-		return fmt.Errorf("read dist: %w", err)
+		return nil, fmt.Errorf("read dist: %w", err)
 	}
 
 	for _, entry := range entries {
 		if _, ok := archives[entry.Name()]; !ok && strings.HasSuffix(entry.Name(), ".tar.gz") {
-			return fmt.Errorf("unexpected archives: %s", entry.Name())
+			return nil, fmt.Errorf("unexpected archives: %s", entry.Name())
 		}
 	}
 
-	return nil
+	return archives, nil
 }
 
 func artifactBinary(artifacts []map[string]any, target string) (string, error) {
@@ -101,14 +108,15 @@ func artifactBinary(artifacts []map[string]any, target string) (string, error) {
 			continue
 		}
 
-		goos, osOK := artifact["goos"].(string)
+		goos, osOK := artifact["goos"]
 
-		goarch, archOK := artifact["goarch"].(string)
+		goarch, archOK := artifact["goarch"]
 		if !osOK || !archOK {
 			return "", fmt.Errorf("artifact goos/goarch")
 		}
 
-		if goos+"-"+goarch != target {
+		system, arch, _ := strings.Cut(target, "-")
+		if goos != system || goarch != arch {
 			continue
 		}
 
@@ -169,7 +177,7 @@ func checkArchive(path, target, binary string) error {
 
 		name := member.Name
 		if member.Typeflag == tar.TypeDir {
-			name = strings.TrimRight(name, "/") // Python tarfile strips directory trailing slashes.
+			name = strings.TrimRight(name, "/") // Directory headers allow trailing slashes.
 		}
 
 		if member.Typeflag == tar.TypeDir && directories[name] && member.Mode&0o7022 != 0 {
@@ -313,7 +321,7 @@ func checkExecutableHeader(has func(int, string) bool, name, arch, library strin
 			return fmt.Errorf("not Mach-O arm64: %s", name)
 		}
 
-		if strings.HasSuffix(name, library) && !has(12, "\x08\x00\x00\x00") {
+		if strings.HasSuffix(name, library) && !has(12, "\x08\x00\x00\x00") { // Deliberately require all 16 header bytes.
 			return fmt.Errorf("not MH_BUNDLE: %s", name)
 		}
 
@@ -413,8 +421,13 @@ func inspectLinux(path, arch string, library bool) error {
 	}
 	defer func() { _ = file.Close() }() // Read-only close cannot affect validation.
 
+	dynamic, err := runtimeDynamic(file)
+	if err != nil {
+		return err
+	}
+
 	if library {
-		names, err := file.DynString(elf.DT_SONAME)
+		names, err := runtimeStrings(file, dynamic, elf.DT_SONAME)
 		if err != nil {
 			return fmt.Errorf("linux library SONAME: %w", err)
 		}
@@ -427,17 +440,12 @@ func inspectLinux(path, arch string, library bool) error {
 	}
 
 	for _, tag := range []elf.DynTag{elf.DT_RPATH, elf.DT_RUNPATH} {
-		values, err := file.DynValue(tag)
-		if err != nil {
-			return fmt.Errorf("linux RPATH or RUNPATH: %w", err)
-		}
-
-		if len(values) != 0 {
+		if len(dynamic[tag]) != 0 {
 			return fmt.Errorf("linux RPATH or RUNPATH")
 		}
 	}
 
-	needed, err := file.DynString(elf.DT_NEEDED)
+	needed, err := runtimeStrings(file, dynamic, elf.DT_NEEDED)
 	if err != nil {
 		return fmt.Errorf("linux NEEDED: %w", err)
 	}
@@ -461,6 +469,111 @@ func inspectLinux(path, arch string, library bool) error {
 	}
 
 	return checkGLIBC(file, library)
+}
+
+func runtimeDynamic(file *elf.File) (map[elf.DynTag][]uint64, error) {
+	if file.Class != elf.ELFCLASS64 {
+		return nil, fmt.Errorf("runtime dynamic table requires ELF64")
+	}
+
+	var segment *elf.Prog
+
+	for _, program := range file.Progs {
+		if program.Type != elf.PT_DYNAMIC {
+			continue
+		}
+
+		if segment != nil {
+			return nil, fmt.Errorf("duplicate runtime dynamic segment")
+		}
+
+		segment = program
+	}
+
+	if segment == nil || segment.Filesz == 0 || segment.Filesz > 1<<20 || segment.Filesz%16 != 0 {
+		return nil, fmt.Errorf("invalid runtime dynamic segment size")
+	}
+
+	data := make([]byte, int(segment.Filesz))
+	if _, err := io.ReadFull(segment.Open(), data); err != nil {
+		return nil, fmt.Errorf("runtime dynamic segment: %w", err)
+	}
+
+	dynamic := make(map[elf.DynTag][]uint64)
+
+	for offset := 0; offset < len(data); offset += 16 {
+		value := file.ByteOrder.Uint64(data[offset:])
+		if value > math.MaxInt {
+			return nil, fmt.Errorf("invalid runtime dynamic tag")
+		}
+
+		tag := elf.DynTag(value)
+		if tag == elf.DT_NULL {
+			return dynamic, nil
+		}
+
+		dynamic[tag] = append(dynamic[tag], file.ByteOrder.Uint64(data[offset+8:]))
+	}
+
+	return nil, fmt.Errorf("unterminated runtime dynamic segment")
+}
+
+func runtimeStrings(file *elf.File, dynamic map[elf.DynTag][]uint64, tag elf.DynTag) ([]string, error) {
+	if len(dynamic[tag]) == 0 {
+		return nil, nil
+	}
+
+	if len(dynamic[elf.DT_STRTAB]) != 1 || len(dynamic[elf.DT_STRSZ]) != 1 {
+		return nil, fmt.Errorf("runtime string table address/size")
+	}
+
+	base, size := dynamic[elf.DT_STRTAB][0], dynamic[elf.DT_STRSZ][0]
+
+	var names []string
+
+	for _, offset := range dynamic[tag] {
+		if offset >= size || base > math.MaxUint64-offset {
+			return nil, fmt.Errorf("runtime string table offset")
+		}
+
+		name, err := runtimeString(file, base+offset, size-offset)
+		if err != nil {
+			return nil, err
+		}
+
+		names = append(names, name)
+	}
+
+	return names, nil
+}
+
+func runtimeString(file *elf.File, address, remaining uint64) (string, error) {
+	for _, program := range file.Progs {
+		if program.Type != elf.PT_LOAD || address < program.Vaddr {
+			continue
+		}
+
+		offset := address - program.Vaddr
+		if offset >= program.Filesz || offset > math.MaxInt64 {
+			continue
+		}
+
+		length := min(remaining, program.Filesz-offset, 1<<20) // Bound each runtime name read.
+
+		data := make([]byte, int(length))
+		if _, err := program.ReadAt(data, int64(offset)); err != nil {
+			return "", fmt.Errorf("runtime string table: %w", err)
+		}
+
+		before, _, ok := bytes.Cut(data, []byte{0})
+		if !ok {
+			return "", fmt.Errorf("unterminated runtime string table name")
+		}
+
+		return string(before), nil
+	}
+
+	return "", fmt.Errorf("runtime string table address is not file-backed")
 }
 
 func checkLoader(file *elf.File, arch string) error {

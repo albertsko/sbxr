@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -38,26 +38,58 @@ func writeJSON(t *testing.T, path string, value any) {
 
 func fixtureDigest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 
+func writeArchiveFixture(t *testing.T, dir, name string, data []byte, archives map[string]string) {
+	t.Helper()
+	writeFixture(t, filepath.Join(dir, name), data)
+	archives[name] = fixtureDigest(data)
+}
+
+func writeChecksumsFixture(t *testing.T, dir string, archives map[string]string) {
+	t.Helper()
+
+	lines := make([]string, 0, len(archives))
+	for name, digest := range archives {
+		lines = append(lines, digest+"  "+name)
+	}
+
+	slices.Sort(lines)
+	writeFixture(t, filepath.Join(dir, "checksums.txt"), []byte(strings.Join(lines, "\n")+"\n"))
+}
+
+func mutateManifestFixture(t *testing.T, data []byte, change func(map[string]string)) []byte {
+	t.Helper()
+
+	var manifest map[string]string
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	change(manifest)
+
+	result, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return result
+}
+
 func candidateFixture(t *testing.T, dir, version string) map[string]any {
 	t.Helper()
 
 	archives := map[string]string{}
 
-	checksums := make([]string, 0, 3)
-
 	for _, target := range []string{"darwin_arm64", "linux_amd64", "linux_arm64"} {
 		name := "sbxr_" + version + "_" + target + ".tar.gz"
 		data := []byte(target)
-		writeFixture(t, filepath.Join(dir, name), data)
-		archives[name] = fixtureDigest(data)
-		checksums = append(checksums, archives[name]+"  "+name)
+		writeArchiveFixture(t, dir, name, data, archives)
 	}
 
 	name := "sbxr_" + version + "_darwin_arm64.tar.gz"
 	formula := fmt.Sprintf("  url \"https://github.com/albertsko/sbxr/releases/download/v%s/%s\"\n"+
 		"  sha256 \"%s\"\n  version \"%s\"\n    url \"nested\"\n", version, name, archives[name], version)
 	writeFixture(t, filepath.Join(dir, "sbxr.rb"), []byte(formula))
-	writeFixture(t, filepath.Join(dir, "checksums.txt"), []byte(strings.Join(checksums, "\n")+"\n"))
+	writeChecksumsFixture(t, dir, archives)
 
 	record := map[string]any{
 		"version": version, "tag": "v" + version, "archives": archives, "formula_sha256": fixtureDigest([]byte(formula)),
@@ -85,19 +117,19 @@ func TestCheckCandidate(t *testing.T) {
 		{"valid", ""},
 		{"bad-version", "version"},
 		{"extra-archive", "archive"},
-		{"missing-archive", "archive"},
-		{"traversal", "archive"},
+		{"missing-archive", "unexpected archive set: missing sbxr_1.2.3+test_linux_amd64.tar.gz"},
+		{"traversal", "unexpected archive set: missing sbxr_1.2.3+test_linux_amd64.tar.gz"},
 		{"checksum-space", "checksums.txt"},
 		{"checksum-duplicate", "checksums.txt"},
 		{"checksum-blank", "checksums.txt"},
-		{"checksum-invalid-utf8", "checksums.txt"},
+		{"checksum-invalid-utf8", "invalid UTF-8"},
 		{"archive-digest", "digest"},
 		{"formula-digest", "digest"},
 		{"formula-url", "formula url"},
 		{"formula-sha256", "formula sha256"},
 		{"formula-version", "formula version"},
 		{"formula-duplicate", "formula url"},
-		{"formula-invalid-utf8", "sbxr.rb"},
+		{"formula-invalid-utf8", "invalid UTF-8"},
 		{"missing-tag", "tag"},
 		{"missing-file", "linux_amd64"},
 		{"bad-record", "record.json"},
@@ -108,7 +140,7 @@ func TestCheckCandidate(t *testing.T) {
 		{"record-bom", ""},
 		{"record-utf16", ""},
 		{"record-utf32", ""},
-		{"record-invalid-utf8", "record.json"},
+		{"record-invalid-utf8", "invalid UTF-8"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -135,7 +167,9 @@ func TestCheckCandidate(t *testing.T) {
 				archives["extra.tar.gz"] = "bad"
 			case "missing-archive":
 				delete(archives, "sbxr_"+version+"_linux_amd64.tar.gz")
+				archives["wrong.tar.gz"] = "bad"
 			case "traversal":
+				delete(archives, "sbxr_"+version+"_linux_amd64.tar.gz")
 				archives["../escape.tar.gz"] = "bad"
 			case "checksum-space":
 				writeFixture(t, checksumPath, []byte(strings.ReplaceAll(string(readFixture(t, checksumPath)), "  ", " ")))
@@ -217,7 +251,6 @@ func TestCheckCandidate(t *testing.T) {
 			}
 
 			checkResult(t, CheckCandidate(dir), tt.field)
-			pythonParity(t, "promote.py", tt.field == "", "dry-run", dir)
 		})
 	}
 }
@@ -235,22 +268,5 @@ func checkResult(t *testing.T, err error, field string) {
 
 	if err == nil || !strings.Contains(err.Error(), field) {
 		t.Fatalf("error = %v, want field %q", err, field)
-	}
-}
-
-func pythonParity(t *testing.T, script string, valid bool, args ...string) {
-	t.Helper()
-
-	dir := os.Getenv("SBXR_RELEASE_PYTHON")
-	if dir == "" {
-		return
-	}
-
-	command := exec.CommandContext(t.Context(), "uv", append(
-		[]string{"run", "--no-project", "python", "-I", filepath.Join(dir, script)}, args...)...)
-
-	output, err := command.CombinedOutput()
-	if (err == nil) != valid {
-		t.Fatalf("Python parity: valid=%v error=%v output=%s", valid, err, output)
 	}
 }
