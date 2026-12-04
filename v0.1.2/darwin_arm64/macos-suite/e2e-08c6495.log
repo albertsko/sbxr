@@ -1,0 +1,289 @@
+commit=08c6495c7645d4d86772f202194e3f0fdfbae4c4 slot=2 kind=e2e date=2026-12-04T08:04:17Z
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+[test-e2e] $ ~/dev/github.com/albertsko/sbxr-worktrees/v012/tasks/test-e2e
+[deps] $ ~/dev/github.com/albertsko/sbxr-worktrees/v012/tasks/deps/_default
+mise all tools are installed
+libkrun: source: verified cache for the pinned GitHub release
+/Users/albertsko/.cache/sbxr/deps/libkrun/1.19.8-sbxr.5/darwin-arm64
+image: arm64: cached
+/Users/albertsko/.cache/sbxr/deps/image/df0d98b3ac28b1ab167cc3febae6183f/linux-arm64
+[build] $ ~/dev/github.com/albertsko/sbxr-worktrees/v012/tasks/build
+bin/sbxr: replacing existing signature
+Finished in 3.10s
+/Users/albertsko/dev/github.com/albertsko/sbxr-worktrees/v012/bin/sbxr-e2e.AJq6BE/bin/sbxr: replacing existing signature
+=== RUN   TestE2E
+=== RUN   TestE2E/initialize
+=== RUN   TestE2E/shell_resize
+=== RUN   TestE2E/golden_path
+=== RUN   TestE2E/container_trust_rotation
+=== RUN   TestE2E/credentials
+=== RUN   TestE2E/credentials/h1_injection
+=== RUN   TestE2E/credentials/h2_injection
+=== RUN   TestE2E/credentials/redirect_not_followed
+=== RUN   TestE2E/credentials/invalid_authorities
+=== RUN   TestE2E/credentials/invalid_authorities/h1_mismatch
+=== RUN   TestE2E/credentials/invalid_authorities/h1_duplicate
+=== RUN   TestE2E/credentials/invalid_authorities/h2_mismatch
+=== RUN   TestE2E/credentials/invalid_authorities/h2_duplicate_authority
+=== RUN   TestE2E/credentials/invalid_authorities/h2_regular_host
+=== RUN   TestE2E/credentials/cache_and_test_bypass
+=== RUN   TestE2E/credentials/live_remove_and_add
+=== RUN   TestE2E/credentials/host_restart
+=== RUN   TestE2E/credentials/source_failure
+=== RUN   TestE2E/egress_golden_path
+=== RUN   TestE2E/egress_golden_path/allow_without_restart
+=== RUN   TestE2E/egress_golden_path/allow_last
+=== RUN   TestE2E/egress_golden_path/live_deny_resets_flow
+=== RUN   TestE2E/egress_golden_path/invalid_config_keeps_policy
+=== RUN   TestE2E/egress_golden_path/registry_mirror_still_pulls
+=== RUN   TestE2E/egress_bypass_security
+=== RUN   TestE2E/egress_bypass_security/direct_ip
+=== RUN   TestE2E/egress_bypass_security/ipv6
+=== RUN   TestE2E/egress_bypass_security/doh_by_name
+=== RUN   TestE2E/egress_bypass_security/doh_by_ip_without_sni
+=== RUN   TestE2E/egress_bypass_security/dot
+=== RUN   TestE2E/egress_bypass_security/quic
+=== RUN   TestE2E/egress_bypass_security/sni_differs_from_host
+=== RUN   TestE2E/egress_bypass_security/vsock_cid_2
+=== RUN   TestE2E/egress_bypass_security/guest_root_route_change
+=== RUN   TestE2E/egress_bypass_security/other_host_published_port
+=== RUN   TestE2E/egress_bypass_security/hard_coded_ech
+=== RUN   TestE2E/egress_bypass_security/allowed_sni_to_unrelated_ip
+=== RUN   TestE2E/egress_bypass_security/allowed_host_to_unrelated_ip
+=== RUN   TestE2E/egress_bypass_security/guest_root_listener
+=== RUN   TestE2E/egress_bypass_security/guest_host_network_listener
+=== RUN   TestE2E/docker_workflows
+=== RUN   TestE2E/docker_workflows/run_exec_logs
+=== RUN   TestE2E/docker_workflows/stdin_eof
+=== RUN   TestE2E/docker_workflows/scratch_build
+=== RUN   TestE2E/docker_workflows/buildkit_ca_secret
+=== RUN   TestE2E/docker_workflows/buildkit_ca_secret/embedded
+=== RUN   TestE2E/docker_workflows/buildkit_ca_secret/docker-container
+=== RUN   TestE2E/docker_workflows/compose
+=== RUN   TestE2E/docker_workflows/testcontainers
+2026/12/04 09:09:33 github.com/testcontainers/testcontainers-go - Connected to docker: 
+  Server Version: 29.10.1
+  API Version: 1.56
+  Operating System: Ubuntu 26.04.1 LTS
+  Total Memory: 1992 MB
+  Testcontainers for Go Version: v0.45.0
+  Resolved Docker Host: unix:///Users/albertsko/.sx-2469500795/h/.sbxr/run/hosts/e2e-504c/docker.sock
+  Resolved Docker Socket Path: /var/run/docker.sock
+  Test SessionID: 78c2419132128805eb52a1638812d35897ea87a82cdfba5db9e2f9705fee511e
+  Test ProcessID: b05d34af-9876-4014-b8a4-bad78b0f092b
+    lifecycle.go:77: 🐳 Creating container for image sbxr-e2e-testcontainers:20556
+    docker.go:1536: No image auth found for https://index.docker.io/v1/. Setting empty credentials for the image: testcontainers/ryuk:0.14.0. This is expected for public images. Details: credentials not found in native keychain
+    lifecycle.go:77: 🐳 Creating container for image testcontainers/ryuk:0.14.0
+    lifecycle.go:83: ✅ Container created: 011a0ef35316
+    lifecycle.go:89: 🐳 Starting container: 011a0ef35316
+    lifecycle.go:95: ✅ Container started: 011a0ef35316
+    lifecycle.go:226: ⏳ Waiting for container id 011a0ef35316 image: testcontainers/ryuk:0.14.0. Waiting for: all of: [log message "Started", port 8080/tcp to be listening]
+2026/12/04 09:09:34 Shell not found in container
+    lifecycle.go:101: 🔔 Container is ready: 011a0ef35316
+    lifecycle.go:83: ✅ Container created: 64c0edb5cc80
+    lifecycle.go:89: 🐳 Starting container: 64c0edb5cc80
+    lifecycle.go:95: ✅ Container started: 64c0edb5cc80
+    lifecycle.go:226: ⏳ Waiting for container id 64c0edb5cc80 image: sbxr-e2e-testcontainers:20556. Waiting for: HTTP GET request on port 8080 path "/"
+    lifecycle.go:101: 🔔 Container is ready: 64c0edb5cc80
+    lifecycle.go:107: 🐳 Stopping container: 64c0edb5cc80
+    lifecycle.go:113: ✅ Container stopped: 64c0edb5cc80
+    lifecycle.go:119: 🐳 Terminating container: 64c0edb5cc80
+    lifecycle.go:125: 🚫 Container terminated: 64c0edb5cc80
+=== RUN   TestE2E/port_policy
+=== RUN   TestE2E/port_policy/physical_host_conflict
+=== RUN   TestE2E/port_policy/outside_allow
+=== RUN   TestE2E/port_policy/wildcard_rewrite
+=== RUN   TestE2E/port_policy/two_hosts_conflict
+=== RUN   TestE2E/stopped_host_wakes
+=== RUN   TestE2E/stage5_measurements
+    e2e_test.go:74: 3 off/idle pairs: median growth 535.7 MiB, range 78.3 MiB, median wake 2706 ms; target 384 MiB, hard limit 768 MiB, enforced=false
+    stage5_measure_test.go:95: stage5_measurements: {"guest":{"cpus":2,"memory_mib":2048},"platform":"darwin/arm64","limit_enforced":false,"pair_count":3,"expected_pairs":3,"pairs":[{"data_state":"persistent","spawn_marker_at":"2026-12-04T09:09:46.07450733+01:00","spawn_to_docker_info_ns":2667877670,"off_counters":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                                   151057.\nPages active:                                 343766.\nPages inactive:                               345468.\nPages speculative:                               355.\nPages throttled:                                   0.\nPages wired down:                             140470.\nPages purgeable:                                1300.\n\"Translation faults\":                     4029677023.\nPages copy-on-write:                       333010056.\nPages zero filled:                        1272124615.\nPages reactivated:                         129450456.\nPages purged:                                9724442.\nFile-backed pages:                            258593.\nAnonymous pages:                              430996.\nPages stored in compressor:                   841031.\nPages occupied by compressor:                 550562.\nDecompressions:                             89082655.\nCompressions:                              103710599.\nPageins:                                   106596818.\nPageouts:                                      62577.\nSwapins:                                        9019.\nSwapouts:                                      24848.\n","on_counters":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                                   118812.\nPages active:                                 360951.\nPages inactive:                               360175.\nPages speculative:                               619.\nPages throttled:                                   0.\nPages wired down:                             140559.\nPages purgeable:                                1300.\n\"Translation faults\":                     4029811428.\nPages copy-on-write:                       333019313.\nPages zero filled:                        1272175151.\nPages reactivated:                         129450480.\nPages purged:                                9724442.\nFile-backed pages:                            258912.\nAnonymous pages:                              462833.\nPages stored in compressor:                   841020.\nPages occupied by compressor:                 550562.\nDecompressions:                             89082666.\nCompressions:                              103710599.\nPageins:                                   106597609.\nPageouts:                                      62577.\nSwapins:                                        9019.\nSwapouts:                                      24848.\n","off_bytes":18362007552,"on_bytes":18885083136,"growth_bytes":523075584,"docker_info_elapsed_ns":2744060584,"accepted_to_ready_ms":2706,"docker_info_to_idle_sample_ms":6242},{"data_state":"persistent","spawn_marker_at":"2026-12-04T09:09:55.609903875+01:00","spawn_to_docker_info_ns":2863720125,"off_counters":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                                   149715.\nPages active:                                 345375.\nPages inactive:                               345826.\nPages speculative:                               671.\nPages throttled:                                   0.\nPages wired down:                             139648.\nPages purgeable:                                1355.\n\"Translation faults\":                     4029822997.\nPages copy-on-write:                       333020250.\nPages zero filled:                        1272178537.\nPages reactivated:                         129450480.\nPages purged:                                9724442.\nFile-backed pages:                            259235.\nAnonymous pages:                              432637.\nPages stored in compressor:                   840523.\nPages occupied by compressor:                 550443.\nDecompressions:                             89083168.\nCompressions:                              103710599.\nPageins:                                   106597654.\nPageouts:                                      62577.\nSwapins:                                        9019.\nSwapouts:                                      24848.\n","on_counters":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                                   108590.\nPages active:                                 366104.\nPages inactive:                               365150.\nPages speculative:                              1673.\nPages throttled:                                   0.\nPages wired down:                             139828.\nPages purgeable:                                5848.\n\"Translation faults\":                     4029959504.\nPages copy-on-write:                       333028973.\nPages zero filled:                        1272239440.\nPages reactivated:                         129450480.\nPages purged:                                9724457.\nFile-backed pages:                            261585.\nAnonymous pages:                              471342.\nPages stored in compressor:                   840053.\nPages occupied by compressor:                 550333.\nDecompressions:                             89083639.\nCompressions:                              103710599.\nPageins:                                   106599563.\nPageouts:                                      62577.\nSwapins:                                        9019.\nSwapouts:                                      24848.\n","off_bytes":18372575232,"on_bytes":18934251520,"growth_bytes":561676288,"docker_info_elapsed_ns":2939539792,"accepted_to_ready_ms":2906,"docker_info_to_idle_sample_ms":6246},{"data_state":"persistent","spawn_marker_at":"2026-12-04T09:10:05.396814519+01:00","spawn_to_docker_info_ns":2664050481,"off_counters":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                                   141755.\nPages active:                                 349050.\nPages inactive:                               348396.\nPages speculative:                              1692.\nPages throttled:                                   0.\nPages wired down:                             140452.\nPages purgeable:                                5048.\n\"Translation faults\":                     4029969639.\nPages copy-on-write:                       333029912.\nPages zero filled:                        1272242305.\nPages reactivated:                         129450480.\nPages purged:                                9724457.\nFile-backed pages:                            261647.\nAnonymous pages:                              437491.\nPages stored in compressor:                   840053.\nPages occupied by compressor:                 550333.\nDecompressions:                             89083639.\nCompressions:                              103710599.\nPageins:                                   106599594.\nPageouts:                                      62577.\nSwapins:                                        9019.\nSwapouts:                                      24848.\n","on_counters":"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                                   105086.\nPages active:                                 368445.\nPages inactive:                               364681.\nPages speculative:                              3267.\nPages throttled:                                   0.\nPages wired down:                             140669.\nPages purgeable:                                1647.\n\"Translation faults\":                     4030118818.\nPages copy-on-write:                       333039641.\nPages zero filled:                        1272297819.\nPages reactivated:                         129450480.\nPages purged:                                9724697.\nFile-backed pages:                            264779.\nAnonymous pages:                              471614.\nPages stored in compressor:                   837104.\nPages occupied by compressor:                 549530.\nDecompressions:                             89086589.\nCompressions:                              103710599.\nPageins:                                   106602391.\nPageouts:                                      62577.\nSwapins:                                        9019.\nSwapouts:                                      24848.\n","off_bytes":18402967552,"on_bytes":19008159744,"growth_bytes":605192192,"docker_info_elapsed_ns":2738654834,"accepted_to_ready_ms":2706,"docker_info_to_idle_sample_ms":6774}],"median_growth_bytes":561676288,"growth_range_bytes":82116608,"median_accepted_to_ready_ms":2706,"target_bytes":402653184,"limit_bytes":805306368,"within_target":false,"within_limit":true,"measurement_error":false,"stage":"complete","passed":true}
+=== RUN   TestE2E/stage5_dns_refresh
+    e2e_test.go:74: DNS probe start=371.209µs docker exit=27.823334ms fresh=false err=<nil>
+        guest probe start=9.78
+        Server:		10.200.0.1
+        Address:	10.200.0.1:53
+        
+        Name:	refresh-fresh.e2e.sbxr.test
+        Address: <lan-ip>
+        
+        guest lookup end=9.78
+    e2e_test.go:74: DNS probe start=54.908459ms docker exit=82.949875ms fresh=false err=<nil>
+        guest probe start=9.83
+        Server:		10.200.0.1
+        Address:	10.200.0.1:53
+        
+        Name:	refresh-fresh.e2e.sbxr.test
+        Address: <lan-ip>
+        
+        guest lookup end=9.83
+    e2e_test.go:74: DNS probe start=108.829084ms docker exit=138.899959ms fresh=true err=<nil>
+        guest probe start=9.89
+        Server:		10.200.0.1
+        Address:	10.200.0.1:53
+        
+        Name:	refresh-fresh.e2e.sbxr.test
+        Address: 198.51.100.29
+        
+        guest lookup end=9.89
+=== RUN   TestE2E/stage5_resume
+=== RUN   TestE2E/stage5_queued_resume
+=== RUN   TestE2E/stage5_live_rpc
+=== RUN   TestE2E/stage5_pull_idle
+=== RUN   TestE2E/stage5_pull_idle/completed
+    stage5_pull_test.go:40: boot=6161b951-30a0-4a11-90b2-77db250442d9 layer=<lan-ip>:52790/sbxr/pull-idle:84a859f77181f2b2e5ee73673d2db122feed6be13cc58371e5deeda50a5042cc kill=false prefix=1024/2097911 client_pid=22509
+    stage5_pull_test.go:40: boot=6161b951-30a0-4a11-90b2-77db250442d9 +919.539958ms running/busy/none activity=[{Kind:egress_tcp Count:1} {Kind:guest_docker_connections Count:1}]
+    stage5_pull_test.go:40: boot=6161b951-30a0-4a11-90b2-77db250442d9 +30.107580542s running/countdown/none activity=[]
+    stage5_pull_test.go:40: boot=6161b951-30a0-4a11-90b2-77db250442d9 +33.738688583s stopping/unknown/not_ready activity=[]
+    stage5_pull_test.go:40: boot=6161b951-30a0-4a11-90b2-77db250442d9 +34.990713s stopped/off/none activity=[]
+    stage5_pull_test.go:40: idle audit: idle_stop_started attempt=32 cause=idle_timeout
+    stage5_pull_test.go:40: idle audit: idle_stop_completed attempt=32 cause=idle_timeout
+=== RUN   TestE2E/stage5_pull_idle/killed
+    stage5_pull_test.go:40: boot=9f94c41c-1d9c-4048-861d-2f92e22a5963 layer=<lan-ip>:52790/sbxr/pull-idle:86d1f244e9e36e012e0541ecc7fcfd1035479836ed83ee66e8aaeb6f54312c42 kill=true prefix=1024/2097907 client_pid=23514
+    stage5_pull_test.go:40: boot=9f94c41c-1d9c-4048-861d-2f92e22a5963 +31.50025ms running/busy/none activity=[{Kind:egress_tcp Count:1} {Kind:guest_docker_connections Count:1}]
+    stage5_pull_test.go:40: boot=9f94c41c-1d9c-4048-861d-2f92e22a5963 +744.140541ms running/countdown/none activity=[]
+    stage5_pull_test.go:40: boot=9f94c41c-1d9c-4048-861d-2f92e22a5963 +4.798452958s stopping/unknown/not_ready activity=[]
+    stage5_pull_test.go:40: boot=9f94c41c-1d9c-4048-861d-2f92e22a5963 +6.148784083s stopped/off/none activity=[]
+    stage5_pull_test.go:40: idle audit: idle_stop_started attempt=34 cause=idle_timeout
+    stage5_pull_test.go:40: idle audit: idle_stop_completed attempt=34 cause=idle_timeout
+=== RUN   TestE2E/stage5_idle_activity
+=== RUN   TestE2E/stage5_idle_activity/network_relays
+=== RUN   TestE2E/stage5_idle_activity/docker_streams
+=== RUN   TestE2E/stage5_idle_activity/build
+=== RUN   TestE2E/stage5_idle_activity/silent_socket
+=== RUN   TestE2E/stage5_idle_activity/paused_container
+=== RUN   TestE2E/stage5_idle_activity/shell
+=== RUN   TestE2E/stage5_shared_wake
+=== RUN   TestE2E/stage5_failed_wake
+=== RUN   TestE2E/stage5_crash_after_idle
+=== RUN   TestE2E/stage5_crash_boundaries
+=== RUN   TestE2E/stage5_crash_boundaries/stop_persisted
+=== RUN   TestE2E/stage5_crash_boundaries/stop_requested
+=== RUN   TestE2E/stage5_crash_boundaries/wake_spawned
+=== RUN   TestE2E/remove_leaves_nothing
+--- PASS: TestE2E (835.43s)
+    --- PASS: TestE2E/initialize (0.59s)
+    --- PASS: TestE2E/shell_resize (2.64s)
+    --- PASS: TestE2E/golden_path (1.12s)
+    --- PASS: TestE2E/container_trust_rotation (2.45s)
+    --- PASS: TestE2E/credentials (15.88s)
+        --- PASS: TestE2E/credentials/h1_injection (0.30s)
+        --- PASS: TestE2E/credentials/h2_injection (0.22s)
+        --- PASS: TestE2E/credentials/redirect_not_followed (0.57s)
+        --- PASS: TestE2E/credentials/invalid_authorities (2.74s)
+            --- PASS: TestE2E/credentials/invalid_authorities/h1_mismatch (0.59s)
+            --- PASS: TestE2E/credentials/invalid_authorities/h1_duplicate (0.56s)
+            --- PASS: TestE2E/credentials/invalid_authorities/h2_mismatch (0.52s)
+            --- PASS: TestE2E/credentials/invalid_authorities/h2_duplicate_authority (0.51s)
+            --- PASS: TestE2E/credentials/invalid_authorities/h2_regular_host (0.56s)
+        --- PASS: TestE2E/credentials/cache_and_test_bypass (5.36s)
+        --- PASS: TestE2E/credentials/live_remove_and_add (0.70s)
+        --- PASS: TestE2E/credentials/host_restart (3.54s)
+        --- PASS: TestE2E/credentials/source_failure (0.64s)
+    --- PASS: TestE2E/egress_golden_path (9.31s)
+        --- PASS: TestE2E/egress_golden_path/allow_without_restart (1.32s)
+        --- PASS: TestE2E/egress_golden_path/allow_last (0.81s)
+        --- PASS: TestE2E/egress_golden_path/live_deny_resets_flow (0.66s)
+        --- PASS: TestE2E/egress_golden_path/invalid_config_keeps_policy (6.24s)
+        --- PASS: TestE2E/egress_golden_path/registry_mirror_still_pulls (0.27s)
+    --- PASS: TestE2E/egress_bypass_security (160.99s)
+        --- PASS: TestE2E/egress_bypass_security/direct_ip (20.00s)
+        --- PASS: TestE2E/egress_bypass_security/ipv6 (5.84s)
+        --- PASS: TestE2E/egress_bypass_security/doh_by_name (5.87s)
+        --- PASS: TestE2E/egress_bypass_security/doh_by_ip_without_sni (5.88s)
+        --- PASS: TestE2E/egress_bypass_security/dot (11.05s)
+        --- PASS: TestE2E/egress_bypass_security/quic (8.90s)
+        --- PASS: TestE2E/egress_bypass_security/sni_differs_from_host (36.71s)
+        --- PASS: TestE2E/egress_bypass_security/vsock_cid_2 (7.98s)
+        --- PASS: TestE2E/egress_bypass_security/guest_root_route_change (5.91s)
+        --- PASS: TestE2E/egress_bypass_security/other_host_published_port (11.85s)
+        --- PASS: TestE2E/egress_bypass_security/hard_coded_ech (6.05s)
+        --- PASS: TestE2E/egress_bypass_security/allowed_sni_to_unrelated_ip (5.94s)
+        --- PASS: TestE2E/egress_bypass_security/allowed_host_to_unrelated_ip (5.96s)
+        --- PASS: TestE2E/egress_bypass_security/guest_root_listener (12.08s)
+        --- PASS: TestE2E/egress_bypass_security/guest_host_network_listener (11.00s)
+    --- PASS: TestE2E/docker_workflows (112.18s)
+        --- PASS: TestE2E/docker_workflows/run_exec_logs (0.38s)
+        --- PASS: TestE2E/docker_workflows/stdin_eof (0.61s)
+        --- PASS: TestE2E/docker_workflows/scratch_build (0.29s)
+        --- PASS: TestE2E/docker_workflows/buildkit_ca_secret (95.64s)
+            --- PASS: TestE2E/docker_workflows/buildkit_ca_secret/embedded (30.14s)
+            --- PASS: TestE2E/docker_workflows/buildkit_ca_secret/docker-container (64.89s)
+        --- PASS: TestE2E/docker_workflows/compose (12.76s)
+        --- PASS: TestE2E/docker_workflows/testcontainers (2.49s)
+    --- PASS: TestE2E/port_policy (6.95s)
+        --- PASS: TestE2E/port_policy/physical_host_conflict (0.05s)
+        --- PASS: TestE2E/port_policy/outside_allow (0.05s)
+        --- PASS: TestE2E/port_policy/wildcard_rewrite (0.43s)
+        --- PASS: TestE2E/port_policy/two_hosts_conflict (6.43s)
+    --- PASS: TestE2E/stopped_host_wakes (3.47s)
+    --- PASS: TestE2E/stage5_measurements (29.44s)
+    --- PASS: TestE2E/stage5_dns_refresh (3.18s)
+    --- PASS: TestE2E/stage5_resume (12.25s)
+    --- PASS: TestE2E/stage5_queued_resume (0.51s)
+    --- PASS: TestE2E/stage5_live_rpc (20.11s)
+    --- PASS: TestE2E/stage5_pull_idle (58.91s)
+        --- PASS: TestE2E/stage5_pull_idle/completed (43.88s)
+        --- PASS: TestE2E/stage5_pull_idle/killed (15.03s)
+    --- PASS: TestE2E/stage5_idle_activity (220.01s)
+        --- PASS: TestE2E/stage5_idle_activity/network_relays (128.02s)
+        --- PASS: TestE2E/stage5_idle_activity/docker_streams (16.03s)
+        --- PASS: TestE2E/stage5_idle_activity/build (30.01s)
+        --- PASS: TestE2E/stage5_idle_activity/silent_socket (14.93s)
+        --- PASS: TestE2E/stage5_idle_activity/paused_container (14.98s)
+        --- PASS: TestE2E/stage5_idle_activity/shell (16.03s)
+    --- PASS: TestE2E/stage5_shared_wake (11.69s)
+    --- PASS: TestE2E/stage5_failed_wake (4.49s)
+    --- PASS: TestE2E/stage5_crash_after_idle (47.15s)
+    --- PASS: TestE2E/stage5_crash_boundaries (111.95s)
+        --- PASS: TestE2E/stage5_crash_boundaries/stop_persisted (56.48s)
+        --- PASS: TestE2E/stage5_crash_boundaries/stop_requested (47.19s)
+        --- PASS: TestE2E/stage5_crash_boundaries/wake_spawned (7.79s)
+    --- PASS: TestE2E/remove_leaves_nothing (0.16s)
+=== RUN   TestStage5ClockTranscript
+=== PAUSE TestStage5ClockTranscript
+=== CONT  TestStage5ClockTranscript
+--- PASS: TestStage5ClockTranscript (0.00s)
+PASS
+ok  	github.com/albertsko/sbxr/e2e	842.149s
+?   	github.com/albertsko/sbxr/e2e/cmd/sbxr-e2e-client	[no test files]
+?   	github.com/albertsko/sbxr/e2e/cmd/sbxr-e2e-image-cache	[no test files]
+?   	github.com/albertsko/sbxr/e2e/cmd/sbxr-e2e-registry	[no test files]
+=== RUN   TestMeasurementHardLimit
+=== PAUSE TestMeasurementHardLimit
+=== RUN   TestMeasurementCounterRecipes
+=== PAUSE TestMeasurementCounterRecipes
+=== CONT  TestMeasurementHardLimit
+--- PASS: TestMeasurementHardLimit (0.00s)
+=== CONT  TestMeasurementCounterRecipes
+--- PASS: TestMeasurementCounterRecipes (0.00s)
+PASS
+ok  	github.com/albertsko/sbxr/e2e/internal/measurement	0.257s
+=== RUN   TestBlobTransfer
+=== PAUSE TestBlobTransfer
+=== CONT  TestBlobTransfer
+--- PASS: TestBlobTransfer (0.01s)
+PASS
+ok  	github.com/albertsko/sbxr/e2e/internal/registry	0.300s
+?   	github.com/albertsko/sbxr/e2e/internal/testclient	[no test files]
+=== RUN   TestNetworkStartsAndEveryServiceAnswers
+=== PAUSE TestNetworkStartsAndEveryServiceAnswers
+=== RUN   TestPhysicalIPListenerRejectsOtherLocalAddresses
+=== PAUSE TestPhysicalIPListenerRejectsOtherLocalAddresses
+=== RUN   TestGeneratedCertificateIdentifiesItsAuthority
+=== PAUSE TestGeneratedCertificateIdentifiesItsAuthority
+=== RUN   TestContendedHTTPSLeaseHonorsDeadline
+=== PAUSE TestContendedHTTPSLeaseHonorsDeadline
+=== CONT  TestNetworkStartsAndEveryServiceAnswers
+=== CONT  TestGeneratedCertificateIdentifiesItsAuthority
+=== CONT  TestPhysicalIPListenerRejectsOtherLocalAddresses
+=== CONT  TestContendedHTTPSLeaseHonorsDeadline
+--- PASS: TestGeneratedCertificateIdentifiesItsAuthority (0.00s)
+--- PASS: TestPhysicalIPListenerRejectsOtherLocalAddresses (0.00s)
+--- PASS: TestNetworkStartsAndEveryServiceAnswers (0.01s)
+--- PASS: TestContendedHTTPSLeaseHonorsDeadline (0.02s)
+PASS
+ok  	github.com/albertsko/sbxr/e2e/internal/testnet	0.275s
+suite e2e exit=0
