@@ -12,8 +12,8 @@ import (
 const mib = 1 << 20
 
 // CheckFormat validates physical load ranges for libkrun's direct loader.
-func CheckFormat(arch string, image []byte, ramBytes, initrdBytes int64) error {
-	if ramBytes <= 0 || initrdBytes < 0 || initrdBytes >= ramBytes {
+func CheckFormat(arch string, image []byte, ramBytes, initrdBytes uint64) error {
+	if ramBytes == 0 || initrdBytes >= ramBytes {
 		return errors.New("invalid guest layout")
 	}
 
@@ -27,7 +27,7 @@ func CheckFormat(arch string, image []byte, ramBytes, initrdBytes int64) error {
 	}
 }
 
-func checkARM(data []byte, ram, initrd int64) error {
+func checkARM(data []byte, ram, initrd uint64) error {
 	if len(data) < 64 || string(data[56:60]) != "ARM\x64" {
 		return errors.New("not an arm64 Image")
 	}
@@ -50,7 +50,7 @@ func checkARM(data []byte, ram, initrd int64) error {
 	}
 
 	ceiling := ram - initrd - 2*mib
-	if size > uint64(ceiling) { //nolint:gosec // The preceding guard makes ceiling nonnegative.
+	if size > ceiling {
 		return errors.New("Image overlaps initrd or FDT") //nolint:staticcheck // Preserve the Python diagnostic.
 	}
 
@@ -62,7 +62,7 @@ type loadSegment struct {
 	offset, virtual, physical, fileSize, memorySize, align uint64
 }
 
-func checkELF(data []byte, ram, initrd int64) error {
+func checkELF(data []byte, ram, initrd uint64) error {
 	if len(data) < 64 || string(data[:7]) != "\x7fELF\x02\x01\x01" {
 		return errors.New("not ELF64 LE")
 	}
@@ -81,7 +81,12 @@ func checkELF(data []byte, ram, initrd int64) error {
 		return errors.New("bad PHDR table")
 	}
 
-	ceiling := min(ram, (4096-768)*mib) - initrd
+	lowRAM := min(ram, (4096-768)*mib)
+	if initrd > lowRAM {
+		return errors.New("PT_LOAD outside free guest RAM")
+	}
+
+	ceiling := lowRAM - initrd
 	ranges := make([][2]uint64, 0, count)
 	executable := false
 
@@ -126,7 +131,7 @@ func checkELF(data []byte, ram, initrd int64) error {
 	return nil
 }
 
-func (s loadSegment) check(data []byte, ceiling int64) error {
+func (s loadSegment) check(data []byte, ceiling uint64) error {
 	if s.fileSize > s.memorySize || !inFile(data, s.offset, s.fileSize) {
 		return errors.New("invalid PT_LOAD file bounds")
 	}
@@ -139,8 +144,8 @@ func (s loadSegment) check(data []byte, ceiling int64) error {
 		return errors.New("invalid PT_LOAD alignment")
 	}
 
-	if ceiling < mib || s.physical < mib || s.physical > uint64(ceiling) ||
-		s.memorySize > uint64(ceiling)-s.physical {
+	if ceiling < mib || s.physical < mib || s.physical > ceiling ||
+		s.memorySize > ceiling-s.physical {
 		return errors.New("PT_LOAD outside free guest RAM")
 	}
 

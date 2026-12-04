@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/build/oci"
 )
@@ -59,10 +61,16 @@ func archive(t *testing.T, files map[string][]byte, reverse bool, extra *tar.Hea
 		slices.Reverse(names)
 	}
 
-	for _, name := range names {
+	for index, name := range names {
 		header := &tar.Header{}
 
 		header.Name, header.Size, header.Mode = name, int64(len(files[name])), 0o644
+
+		header.ModTime = time.Unix(int64(index), 0)
+		if reverse {
+			header.ModTime = header.ModTime.Add(time.Second)
+		}
+
 		if err := writer.WriteHeader(header); err != nil {
 			t.Fatal(err)
 		}
@@ -151,6 +159,9 @@ func TestRejectArchive(t *testing.T) {
 		{"symlink", arm64, "link", tar.TypeSymlink, false, unexpectedMember},
 		{"device", arm64, "device", tar.TypeChar, false, unexpectedMember},
 		{"duplicate", arm64, "index.json", tar.TypeReg, false, unexpectedMember},
+		{"directory traversal", arm64, "../x/", tar.TypeDir, false, unexpectedFile},
+		{"absolute directory", arm64, "/x/", tar.TypeDir, false, unexpectedFile},
+		{"directory collision", arm64, "index.json/", tar.TypeDir, false, unexpectedMember},
 		{"corrupt", arm64, "", 0, true, "digest mismatch"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -176,5 +187,160 @@ func TestRejectArchive(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestMetadataAndSharedBlobs(t *testing.T) {
+	t.Parallel()
+
+	const validConfig = `{"os":"linux","architecture":"arm64"}`
+
+	for _, tt := range []struct {
+		name     string
+		config   string
+		sizeMode string
+		shared   bool
+	}{
+		{"architecture case", `{"os":"linux","Architecture":"arm64"}`, "", false},
+		{"OS case", `{"OS":"linux","architecture":"arm64"}`, "", false},
+		{"missing architecture", `{"os":"linux"}`, "", false},
+		{"null architecture", `{"os":"linux","architecture":null}`, "", false},
+		{"wrong architecture type", `{"os":"linux","architecture":42}`, "", false},
+		{"missing size", validConfig, "missing", false},
+		{"null size", validConfig, "null", false},
+		{"case size", validConfig, "case", false},
+		{"string size", validConfig, "string", false},
+		{"shared blob", validConfig, "", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := map[string][]byte{"oci-layout": []byte(`{"imageLayoutVersion":"1.0.0"}`)}
+			blob := func(data []byte, media string) map[string]any {
+				digest := fmt.Sprintf("%x", sha256.Sum256(data))
+				files["blobs/sha256/"+digest] = data
+
+				return map[string]any{
+					"digest": "sha256:" + digest, "size": len(data), "mediaType": "application/vnd.oci.image." + media,
+				}
+			}
+			config := blob([]byte(tt.config), "config.v1+json")
+
+			layerData := []byte{}
+			if tt.shared {
+				layerData = []byte(tt.config)
+			}
+
+			layer := blob(layerData, "layer.v1.tar+gzip")
+
+			switch tt.sizeMode {
+			case "missing":
+				delete(layer, "size")
+			case "null":
+				layer["size"] = nil
+			case "case":
+				delete(layer, "size")
+				layer["Size"] = 0
+			case "string":
+				layer["size"] = "0"
+			}
+
+			manifest := blob(marshal(t, map[string]any{"config": config, "layers": []any{layer}}), "manifest.v1+json")
+			files["index.json"] = marshal(t, map[string]any{"manifests": []any{manifest}})
+			dest := filepath.Join(t.TempDir(), "normalized.tar")
+
+			_, err := oci.Normalize("arm64", archive(t, files, false, nil), dest)
+			if !tt.shared {
+				if err == nil {
+					t.Fatal("accepted malformed metadata")
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := oci.Normalize("arm64", dest, ""); err != nil {
+				t.Fatalf("shared blob revalidation: %v", err)
+			}
+
+			data, err := os.ReadFile(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			reader := tar.NewReader(bytes.NewReader(data))
+			canonical := make(map[string][]byte)
+
+			for range 4 { // Two unique blobs and two metadata members.
+				header, err := reader.Next()
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				content, err := io.ReadAll(reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				canonical[header.Name] = content
+			}
+
+			canonical["manifest.json"] = []byte("{}")
+			if _, err := oci.Normalize("arm64", archive(t, canonical, false, nil), ""); err == nil {
+				t.Fatal("accepted unrelated member beside shared blob")
+			}
+		})
+	}
+}
+
+func TestSafeDirectories(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"./", ".", "blobs/", "./blobs/sha256/"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			files, _ := image(t)
+			header := &tar.Header{}
+			header.Name, header.Typeflag = name, tar.TypeDir
+
+			dest := filepath.Join(t.TempDir(), "normalized.tar")
+			if _, err := oci.Normalize("arm64", archive(t, files, false, header), dest); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDirectoryBeforeFileCollision(t *testing.T) {
+	t.Parallel()
+
+	var data bytes.Buffer
+
+	writer := tar.NewWriter(&data)
+
+	for _, kind := range []byte{tar.TypeDir, tar.TypeReg} {
+		header := &tar.Header{}
+
+		header.Name, header.Typeflag = "index.json", kind
+		if err := writer.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	source := filepath.Join(t.TempDir(), "input.tar")
+	if err := os.WriteFile(source, data.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := oci.Normalize("arm64", source, ""); err == nil || !strings.Contains(err.Error(), "unexpected member") {
+		t.Fatalf("directory/file collision: %v", err)
 	}
 }

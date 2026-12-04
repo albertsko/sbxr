@@ -9,14 +9,17 @@ import (
 	"github.com/albertsko/sbxr/internal/build/kernel"
 )
 
-const testAMD64 = "amd64"
+const (
+	testAMD64 = "amd64"
+	testARM64 = "arm64"
+)
 
 func TestCheckConfig(t *testing.T) {
 	t.Parallel()
 
 	fragments := os.DirFS("../../../scripts/guest-kernel/config")
 
-	for _, arch := range []string{testAMD64, "arm64"} {
+	for _, arch := range []string{testAMD64, testARM64} {
 		t.Run(arch, func(t *testing.T) {
 			t.Parallel()
 
@@ -33,6 +36,12 @@ func TestCheckConfig(t *testing.T) {
 				{"base small omitted", strings.ReplaceAll(config, "# CONFIG_BASE_SMALL is not set\n", ""), nil},
 				{"duplicate", config + "CONFIG_MODULES=y\n", []string{"duplicate CONFIG_MODULES"}},
 				{"invalid", config + "garbage\n", []string{"invalid config line"}},
+				{"invalid UTF8", config + "# invalid \xff\n", []string{"UTF-8"}},
+				{"CR lines", strings.ReplaceAll(config, "\n", "\r"), nil},
+				{"CRLF lines", strings.ReplaceAll(config, "\n", "\r\n"), nil},
+				{"CR duplicate", config + "# comment\rCONFIG_MODULES=y", []string{"duplicate CONFIG_MODULES"}},
+				{"CR forbidden", config + "# comment\rCONFIG_TSI=y", []string{"fork-only"}},
+				{"Unicode line boundary", config + "# comment\u2028CONFIG_TSI=y", []string{"fork-only"}},
 				{
 					"unix diag", strings.ReplaceAll(config, "CONFIG_UNIX_DIAG=y", "# CONFIG_UNIX_DIAG is not set"),
 					[]string{"CONFIG_UNIX_DIAG: expected y"},
@@ -70,7 +79,7 @@ func TestCheckConfig(t *testing.T) {
 	}
 
 	config := string(readFile(t, fragments, "common.config")) + string(readFile(t, fragments, "amd64.config"))
-	checkError(t, kernel.CheckConfig("arm64", []byte(config), fragments), []string{"CONFIG_ARM64_4K_PAGES:"})
+	checkError(t, kernel.CheckConfig(testARM64, []byte(config), fragments), []string{"CONFIG_ARM64_4K_PAGES:"})
 	config = strings.NewReplacer(
 		"CONFIG_AUDITSYSCALL=y\n", "",
 		"CONFIG_PHYSICAL_START=0x1000000", "CONFIG_PHYSICAL_START=0x200000",

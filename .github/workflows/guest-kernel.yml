@@ -51,9 +51,9 @@ jobs:
           minimum_release_age: 7d
           install: false
           cache: false
+      - run: mise install go
       - name: Check producer assertions
         run: mise run guest-kernel:check
-      - run: mise install go
       - uses: ./.github/actions/apt-index-cache
         with:
           suite: resolute

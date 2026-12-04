@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -75,13 +76,25 @@ func CheckConfig(arch string, finalConfig []byte, fragments fs.FS) error {
 }
 
 func parseConfig(data []byte) (map[string]string, error) {
+	if !utf8.Valid(data) {
+		return nil, errors.New("invalid UTF-8 config text")
+	}
+
 	assignment := regexp.MustCompile(`^(CONFIG_[A-Za-z0-9_]+)=(.+)$`)
 	disabled := regexp.MustCompile(`^# (CONFIG_[A-Za-z0-9_]+) is not set$`)
 	values := make(map[string]string)
 
-	for index, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSuffix(line, "\r")
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 
+	text = strings.Map(func(r rune) rune {
+		switch r {
+		case '\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\u0085', '\u2028', '\u2029':
+			return '\n'
+		default:
+			return r
+		}
+	}, text)
+	for index, line := range strings.Split(text, "\n") {
 		match := assignment.FindStringSubmatch(line)
 		if match == nil {
 			match = disabled.FindStringSubmatch(line)

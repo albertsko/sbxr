@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // WriteManifest writes the revision 1 manifest for the staged archive members.
@@ -47,6 +49,10 @@ func WriteManifest(w io.Writer, arch, release string, members fs.FS) error {
 			return fmt.Errorf("%s version: %w", program, err)
 		}
 
+		if len(output) == 0 {
+			return fmt.Errorf("%s version: empty output", program)
+		}
+
 		line, _, _ := strings.Cut(string(output), "\n")
 		manifest[key] = strings.TrimSuffix(line, "\r")
 	}
@@ -65,11 +71,32 @@ func WriteManifest(w io.Writer, arch, release string, members fs.FS) error {
 	}
 
 	manifest["files"] = files
-	encoder := json.NewEncoder(w)
+
+	var buffer bytes.Buffer
+
+	encoder := json.NewEncoder(&buffer)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
 
 	if err := encoder.Encode(manifest); err != nil {
+		return fmt.Errorf("write manifest: %w", err)
+	}
+
+	var escaped strings.Builder
+
+	for _, r := range buffer.String() {
+		switch {
+		case r < 0x7f:
+			escaped.WriteRune(r)
+		case r <= 0xffff:
+			fmt.Fprintf(&escaped, "\\u%04x", r)
+		default:
+			high, low := utf16.EncodeRune(r)
+			fmt.Fprintf(&escaped, "\\u%04x\\u%04x", high, low)
+		}
+	}
+
+	if _, err := io.WriteString(w, escaped.String()); err != nil {
 		return fmt.Errorf("write manifest: %w", err)
 	}
 

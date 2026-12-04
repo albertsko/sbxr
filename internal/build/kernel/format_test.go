@@ -69,7 +69,7 @@ func TestCheckFormat(t *testing.T) {
 		makeImage func() []byte
 		changes   [][3]uint64
 	}{
-		{"arm64", armImage, [][3]uint64{{8, 8, 4096}, {16, 8, 16}, {16, 8, 510 * mib}, {24, 8, 3}, {56, 8, 0}}},
+		{testARM64, armImage, [][3]uint64{{8, 8, 4096}, {16, 8, 16}, {16, 8, 510 * mib}, {24, 8, 3}, {56, 8, 0}}},
 		{testAMD64, elfImage, [][3]uint64{
 			{24, 8, 0xFFFFFFFF81000000},
 			{24, 8, 16*mib + 16},
@@ -112,4 +112,30 @@ func TestCheckFormat(t *testing.T) {
 	copy(data[120:176], data[64:120])
 	binary.LittleEndian.PutUint16(data[56:], 2)
 	checkError(t, kernel.CheckFormat(testAMD64, data, 512*mib, mib), []string{"overlapping"})
+}
+
+func TestUnsignedLayout(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name   string
+		arch   string
+		image  []byte
+		ram    uint64
+		initrd uint64
+		want   []string
+	}{
+		{"maximum ARM RAM", testARM64, armImage(), ^uint64(0), 0, nil},
+		{"maximum ELF RAM", testAMD64, elfImage(), ^uint64(0), mib, nil},
+		{"upper initrd", testARM64, armImage(), ^uint64(0), 1 << 63, nil},
+		{"ELF low RAM underflow", testAMD64, elfImage(), ^uint64(0), 1 << 63, []string{"outside free guest RAM"}},
+		{"ARM reserve underflow", testARM64, armImage(), ^uint64(0), ^uint64(0) - 1, []string{"overlaps"}},
+		{"zero RAM", testARM64, armImage(), 0, 0, []string{"invalid guest layout"}},
+		{"equal initrd", testARM64, armImage(), ^uint64(0), ^uint64(0), []string{"invalid guest layout"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			checkError(t, kernel.CheckFormat(tt.arch, tt.image, tt.ram, tt.initrd), tt.want)
+		})
+	}
 }

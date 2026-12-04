@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"reflect"
@@ -27,6 +28,31 @@ type descriptor struct {
 	Digest    string `json:"digest"`
 	MediaType string `json:"mediaType"`
 	Size      int64  `json:"size"`
+}
+
+// UnmarshalJSON requires the exact mandatory OCI descriptor keys and non-null values.
+func (d *descriptor) UnmarshalJSON(data []byte) error {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		return fmt.Errorf("decode descriptor: %w", err)
+	}
+
+	return decodeFields(object, map[string]any{"digest": &d.Digest, "mediaType": &d.MediaType, "size": &d.Size})
+}
+
+func decodeFields(object map[string]json.RawMessage, fields map[string]any) error {
+	for key, target := range fields {
+		value, found := object[key]
+		if !found || string(value) == "null" {
+			return fmt.Errorf("missing or null metadata field: %s", key)
+		}
+
+		if err := json.Unmarshal(value, target); err != nil {
+			return fmt.Errorf("decode %s: %w", key, err)
+		}
+	}
+
+	return nil
 }
 
 type archive struct {
@@ -71,6 +97,7 @@ func Normalize(arch, path, destination string) (string, error) {
 func (a archive) scan() error {
 	reader := tar.NewReader(a.file)
 	blobName := regexp.MustCompile(`^blobs/sha256/[0-9a-f]{64}$`)
+	seen := make(map[string]bool)
 
 	for {
 		header, err := reader.Next()
@@ -82,14 +109,29 @@ func (a archive) scan() error {
 			return fmt.Errorf("read OCI tar: %w", err)
 		}
 
+		name := strings.TrimPrefix(header.Name, "./")
+		if header.Typeflag == tar.TypeDir {
+			name = strings.TrimSuffix(name, "/")
+			if header.Name == "./" {
+				name = "."
+			}
+		}
+
+		if !fs.ValidPath(name) {
+			return fmt.Errorf("unexpected file: %s", name)
+		}
+
+		if seen[name] {
+			return fmt.Errorf("unexpected member: %s", name)
+		}
+
+		seen[name] = true
+
 		if header.Typeflag == tar.TypeDir {
 			continue
 		}
 
-		name := strings.TrimPrefix(header.Name, "./")
-
-		_, duplicate := a.members[name]
-		if header.Typeflag != tar.TypeReg || duplicate {
+		if header.Typeflag != tar.TypeReg {
 			return fmt.Errorf("unexpected member: %s", name)
 		}
 
@@ -104,6 +146,15 @@ func (a archive) scan() error {
 
 		a.members[name] = member{offset: offset, size: header.Size}
 	}
+}
+
+func (a archive) readFields(name string, fields map[string]any) error {
+	var object map[string]json.RawMessage
+	if err := a.readJSON(name, &object); err != nil {
+		return err
+	}
+
+	return decodeFields(object, fields)
 }
 
 func (a archive) readJSON(name string, target any) error {
@@ -156,7 +207,7 @@ func (a archive) inspect(arch string) (string, map[string]any, []string, error) 
 	var layout struct {
 		Version string `json:"imageLayoutVersion"`
 	}
-	if err := a.readJSON("oci-layout", &layout); err != nil {
+	if err := a.readFields("oci-layout", map[string]any{"imageLayoutVersion": &layout.Version}); err != nil {
 		return "", nil, nil, err
 	}
 
@@ -167,7 +218,7 @@ func (a archive) inspect(arch string) (string, map[string]any, []string, error) 
 	var index struct {
 		Manifests []descriptor `json:"manifests"`
 	}
-	if err := a.readJSON("index.json", &index); err != nil {
+	if err := a.readFields("index.json", map[string]any{"manifests": &index.Manifests}); err != nil {
 		return "", nil, nil, err
 	}
 
@@ -186,7 +237,9 @@ func (a archive) inspect(arch string) (string, map[string]any, []string, error) 
 		Config descriptor   `json:"config"`
 		Layers []descriptor `json:"layers"`
 	}
-	if err := a.readJSON(manifestPath, &manifest); err != nil {
+
+	err = a.readFields(manifestPath, map[string]any{"config": &manifest.Config, "layers": &manifest.Layers})
+	if err != nil {
 		return "", nil, nil, err
 	}
 
@@ -199,7 +252,9 @@ func (a archive) inspect(arch string) (string, map[string]any, []string, error) 
 		OS           string `json:"os"`
 		Architecture string `json:"architecture"`
 	}
-	if err := a.readJSON(configPath, &config); err != nil {
+
+	err = a.readFields(configPath, map[string]any{"os": &config.OS, "architecture": &config.Architecture})
+	if err != nil {
 		return "", nil, nil, err
 	}
 
@@ -230,12 +285,21 @@ func (a archive) inspect(arch string) (string, map[string]any, []string, error) 
 		"oci-layout": map[string]string{"imageLayoutVersion": "1.0.0"},
 	}
 
-	return desc.Digest, metadata, []string{manifestPath, configPath, layerPath}, nil
+	blobs := []string{manifestPath, configPath, layerPath}
+	slices.Sort(blobs)
+
+	return desc.Digest, metadata, slices.Compact(blobs), nil
 }
 
 func (a archive) checkNormalized(metadata map[string]any, blobs []string) error {
 	if len(a.members) != len(blobs)+len(metadata) {
 		return errors.New("archive contains unrelated files")
+	}
+
+	for name := range a.members {
+		if _, found := metadata[name]; !found && !slices.Contains(blobs, name) {
+			return errors.New("archive contains unrelated files")
+		}
 	}
 
 	for name, expected := range metadata {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/albertsko/sbxr/internal/build/kernel"
@@ -116,12 +117,22 @@ func checkConfig(args []string) error {
 
 func checkFormat(args []string) error {
 	flags := flag.NewFlagSet("kernel-format", flag.ContinueOnError)
-	ram := flags.Int64("ram-bytes", 512<<20, "guest RAM bytes")
-	initrd := flags.Int64("initrd-bytes", 32<<20, "initrd bytes")
+	ramText := flags.String("ram-bytes", "536870912", "guest RAM bytes (decimal)")
+	initrdText := flags.String("initrd-bytes", "33554432", "initrd bytes (decimal)")
 
 	args, err := parseFlags(flags, args, 2)
 	if err != nil {
 		return err
+	}
+
+	ram, err := strconv.ParseUint(*ramText, 10, 64)
+	if err != nil {
+		return fmt.Errorf("%w: ram-bytes: %w", errUsage, err)
+	}
+
+	initrd, err := strconv.ParseUint(*initrdText, 10, 64)
+	if err != nil {
+		return fmt.Errorf("%w: initrd-bytes: %w", errUsage, err)
 	}
 
 	data, err := os.ReadFile(args[1]) //nolint:gosec // This internal CLI intentionally reads caller-selected files.
@@ -129,7 +140,7 @@ func checkFormat(args []string) error {
 		return fmt.Errorf("read kernel: %w", err)
 	}
 
-	if err := kernel.CheckFormat(args[0], data, *ram, *initrd); err != nil {
+	if err := kernel.CheckFormat(args[0], data, ram, initrd); err != nil {
 		return fmt.Errorf("%s: %w", args[1], err)
 	}
 

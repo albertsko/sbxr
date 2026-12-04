@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,11 +16,12 @@ func TestCommand(t *testing.T) {
 		arm64         = "arm64"
 		configCommand = "kernel-config"
 		formatCommand = "kernel-format"
+		ramFlag       = "--ram-bytes"
 	)
 
-	binary := filepath.Join(t.TempDir(), "sbxr-build")
+	executable := filepath.Join(t.TempDir(), "sbxr-build")
 
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, ".")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", executable, ".")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, output)
 	}
@@ -41,6 +43,16 @@ func TestCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	image := make([]byte, 128)
+	copy(image[56:], "ARM\x64")
+	binary.LittleEndian.PutUint64(image[16:], 4096)
+	binary.LittleEndian.PutUint64(image[24:], 2)
+
+	imagePath := filepath.Join(t.TempDir(), "kernel")
+	if err := os.WriteFile(imagePath, image, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tt := range []struct {
 		name string
 		args []string
@@ -51,9 +63,14 @@ func TestCommand(t *testing.T) {
 		{"missing argument", []string{configCommand, arm64}, 2},
 		{"wrong arch", []string{configCommand, "mips", config}, 2},
 		{"unknown flag", []string{formatCommand, arm64, config, "--nope"}, 2},
-		{"bad number", []string{formatCommand, arm64, config, "--ram-bytes", "x"}, 2},
-		{"invalid image", []string{formatCommand, arm64, config, "--ram-bytes", "100"}, 1},
+		{"bad number", []string{formatCommand, arm64, config, ramFlag, "x"}, 2},
+		{"invalid image", []string{formatCommand, arm64, config, ramFlag, "100"}, 1},
 		{"missing file", []string{formatCommand, arm64, config + ".absent"}, 1},
+		{"decimal leading zero", []string{formatCommand, arm64, imagePath, "--initrd-bytes", "08"}, 0},
+		{"decimal RAM", []string{formatCommand, arm64, imagePath, ramFlag, "04000000", "--initrd-bytes", "0"}, 0},
+		{"upper RAM", []string{formatCommand, arm64, imagePath, ramFlag, "18446744073709551615"}, 0},
+		{"hex rejected", []string{formatCommand, arm64, imagePath, ramFlag, "0x20000000"}, 2},
+		{"overflow rejected", []string{formatCommand, arm64, imagePath, ramFlag, "18446744073709551616"}, 2},
 		{"config flags after", []string{
 			configCommand, arm64, config,
 			"--config-dir", "../../scripts/guest-kernel/config",
@@ -65,7 +82,7 @@ func TestCommand(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			command := exec.CommandContext(t.Context(), binary, tt.args...)
+			command := exec.CommandContext(t.Context(), executable, tt.args...)
 
 			var stdout, stderr strings.Builder
 

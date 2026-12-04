@@ -1,0 +1,8 @@
+// Command other is a lint fixture.
+package main
+
+import "github.com/albertsko/sbxr/internal/build/kernel" // want: depguard:build-consumers
+
+func main() {
+	println(kernel.X)
+}
