@@ -10,10 +10,10 @@ import (
 	"time"
 )
 
-func testStage5CrashAfterIdle(t *testing.T) {
+func testCrashAfterIdle(t *testing.T) {
 	t.Helper()
 
-	const stage5Stopped = "stopped"
+	const stopped = "stopped"
 
 	host := e2eSuite.primaryHost + "-c"
 	e2eSuite.hosts = append(e2eSuite.hosts, host)
@@ -33,10 +33,10 @@ func testStage5CrashAfterIdle(t *testing.T) {
 	e2eSuite.cli(t, "host", "create", host, "--yes", "--json")
 	e2eSuite.docker(t, host, "pull", e2eSuite.images[busyboxRepository])
 	boot := guestBootID(t, host)
-	status := func() stage5Status {
+	status := func() idleObservation {
 		result := e2eSuite.cli(t, "host", "status", host, "--json")
 
-		var observation stage5Status
+		var observation idleObservation
 		if err := json.Unmarshal([]byte(result.stdout), &observation); err != nil {
 			t.Fatal(err)
 		}
@@ -45,7 +45,7 @@ func testStage5CrashAfterIdle(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(time.Minute)
-	for status().Host.State != stage5Stopped {
+	for status().Host.State != stopped {
 		if time.Now().After(deadline) {
 			t.Fatal("fresh crash fixture never idle-stopped")
 		}
@@ -80,11 +80,11 @@ func testStage5CrashAfterIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	waitForStage5Restart(t, daemon.Pid)
+	waitForRestart(t, daemon.Pid)
 
 	for until := time.Now().Add(2 * shortIdle); time.Now().Before(until); {
 		current := status()
-		if current.Host.State != stage5Stopped || len(current.Host.Processes) != 0 {
+		if current.Host.State != stopped || len(current.Host.Processes) != 0 {
 			t.Fatalf("daemon restart resurrected idle-stopped host: %+v", current.Host)
 		}
 
@@ -99,7 +99,7 @@ func testStage5CrashAfterIdle(t *testing.T) {
 	e2eSuite.removedHosts[host] = true
 }
 
-func waitForStage5Restart(t *testing.T, previous int) {
+func waitForRestart(t *testing.T, previous int) {
 	t.Helper()
 
 	deadline := time.Now().Add(30 * time.Second)

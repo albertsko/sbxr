@@ -59,16 +59,16 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 		{name: "docker_workflows", run: testDockerWorkflows},
 		{name: "port_policy", run: testPortPolicy},
 		{name: "stopped_host_wakes", run: testStoppedHostWakes},
-		{name: "stage5_dns_refresh", run: testStage5DNSRefresh},
-		{name: "stage5_resume", run: testStage5Resume},
-		{name: "stage5_queued_resume", run: testStage5QueuedResume},
-		{name: "stage5_live_rpc", run: testStage5LiveRPC},
-		{name: "stage5_pull_idle", run: testStage5PullIdle},
-		{name: "stage5_idle_activity", run: testStage5IdleActivity},
-		{name: "stage5_shared_wake", run: testStage5SharedWake},
-		{name: "stage5_failed_wake", run: testStage5FailedWake},
-		{name: "stage5_crash_after_idle", run: testStage5CrashAfterIdle},
-		{name: "stage5_crash_boundaries", run: testStage5CrashBoundaries},
+		{name: "dns_refresh", run: testDNSRefresh},
+		{name: "resume", run: testResume},
+		{name: "queued_resume", run: testQueuedResume},
+		{name: "live_rpc", run: testLiveRPC},
+		{name: "pull_idle", run: testPullIdle},
+		{name: "idle_activity", run: testIdleActivity},
+		{name: "shared_wake", run: testSharedWake},
+		{name: "failed_wake", run: testFailedWake},
+		{name: "crash_after_idle", run: testCrashAfterIdle},
+		{name: "crash_boundaries", run: testCrashBoundaries},
 		{name: "remove_leaves_nothing", run: testRemoveLeavesNothing},
 	}
 	for _, step := range steps {
@@ -76,7 +76,7 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 			t.FailNow()
 		}
 		// The remaining idle, RPC and crash tests do not contact the HTTPS fixture.
-		if step.name == "stage5_resume" && os.Getenv("SBXR_E2E_HTTPS_LOCK") == "1" {
+		if step.name == "resume" && os.Getenv("SBXR_E2E_HTTPS_LOCK") == "1" {
 			if err := e2eSuite.testNetwork.ReleaseHTTPS(t.Context()); err != nil {
 				t.Fatal(err)
 			}

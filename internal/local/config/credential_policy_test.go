@@ -7,11 +7,11 @@ import (
 )
 
 const (
-	stage4Domain              = "example.com"
-	stage4AuthorizationHeader = "Authorization"
+	credentialDomain    = "example.com"
+	authorizationHeader = "Authorization"
 )
 
-func TestStage4CredentialConfigRoundTrip(t *testing.T) {
+func TestCredentialConfigRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	input := []byte(`version: 1
@@ -47,11 +47,11 @@ credentials:
 		t.Fatal(err)
 	}
 
-	if got := document.Value.Credentials[0].Domain; got != stage4Domain {
+	if got := document.Value.Credentials[0].Domain; got != credentialDomain {
 		t.Errorf("normalized domain = %q, want example.com", got)
 	}
 
-	if got := document.Value.Credentials[0].Header; got != stage4AuthorizationHeader {
+	if got := document.Value.Credentials[0].Header; got != authorizationHeader {
 		t.Errorf("normalized header = %q, want Authorization", got)
 	}
 
@@ -79,11 +79,11 @@ credentials:
 	}
 }
 
-func TestStage4CredentialDomains(t *testing.T) {
+func TestCredentialDomains(t *testing.T) {
 	t.Parallel()
 
 	valid := []string{
-		stage4Domain,
+		credentialDomain,
 		"EXAMPLE.COM.",
 		"xn--bcher-kva.example",
 		"a.b",
@@ -119,10 +119,10 @@ func TestStage4CredentialDomains(t *testing.T) {
 	}
 }
 
-func TestStage4CredentialHeaders(t *testing.T) {
+func TestCredentialHeaders(t *testing.T) {
 	t.Parallel()
 
-	for _, header := range []string{stage4AuthorizationHeader, "X-Api-Key", "x_custom"} {
+	for _, header := range []string{authorizationHeader, "X-Api-Key", "x_custom"} {
 		if _, err := canonicalCredentialHeader(header); err != nil {
 			t.Errorf("canonicalCredentialHeader(%q): %v", header, err)
 		}
@@ -152,7 +152,7 @@ func TestStage4CredentialHeaders(t *testing.T) {
 	}
 }
 
-func TestStage4CredentialTemplates(t *testing.T) {
+func TestCredentialTemplates(t *testing.T) {
 	t.Parallel()
 
 	for _, template := range []string{"{secret}", "Bearer {secret}", "prefix-{secret}-suffix"} {
@@ -176,13 +176,13 @@ func TestStage4CredentialTemplates(t *testing.T) {
 	}
 }
 
-func TestStage4CredentialValidationRejectsAmbiguityAndUnsafeReferences(t *testing.T) {
+func TestCredentialValidationRejectsAmbiguityAndUnsafeReferences(t *testing.T) {
 	t.Parallel()
 
 	base := Credential{
 		Name:     "one",
-		Domain:   stage4Domain,
-		Header:   stage4AuthorizationHeader,
+		Domain:   credentialDomain,
+		Header:   authorizationHeader,
 		Template: "Bearer {secret}",
 		Source: CredentialSource{
 			Keychain: &KeychainSource{Keychain: "", Service: "dev.sbxr", Account: "one"},
@@ -216,7 +216,7 @@ func TestStage4CredentialValidationRejectsAmbiguityAndUnsafeReferences(t *testin
 	}
 }
 
-func TestStage4CredentialErrorsRedactTokenLikeValues(t *testing.T) {
+func TestCredentialErrorsRedactTokenLikeValues(t *testing.T) {
 	t.Parallel()
 
 	const canary = "ghp_DO_NOT_PRINT_THIS_CANARY"
@@ -246,7 +246,7 @@ credentials:
 	}
 }
 
-func TestStage4CredentialValidationDoesNotEchoFields(t *testing.T) {
+func TestCredentialValidationDoesNotEchoFields(t *testing.T) {
 	t.Parallel()
 
 	const canary = "private-canary..example"

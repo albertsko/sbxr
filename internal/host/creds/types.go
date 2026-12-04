@@ -47,7 +47,7 @@ type Options struct {
 
 // Failure reports a credential failure without provider or secret-bearing details.
 //
-//nolint:errname // The frozen Stage 4 API names this static failure type Failure.
+//nolint:errname // The public API names this static failure type Failure.
 type Failure struct {
 	Code string
 }

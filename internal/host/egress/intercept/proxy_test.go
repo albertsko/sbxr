@@ -244,7 +244,7 @@ func TestProxyRejectsUnsafeManagedHeaders(t *testing.T) {
 		managed map[string]string
 	}{
 		{
-			name:    "rendered value above F13 limit",
+			name:    "rendered value above header size limit",
 			managed: map[string]string{"Authorization": strings.Repeat("a", maxRenderedValueBytes+1)},
 		},
 		{
@@ -473,7 +473,7 @@ func TestOptionsEnforceF13Limits(t *testing.T) {
 		defaults.opts.MaxHeaderBytes != 64<<10 ||
 		defaults.opts.MaxConnections != 128 ||
 		defaults.opts.MaxStreams != 32 {
-		t.Fatalf("defaults = %+v, want F13 limits", defaults.opts)
+		t.Fatalf("defaults = %+v, want interception resource limits", defaults.opts)
 	}
 
 	tests := []struct {
@@ -492,7 +492,7 @@ func TestOptionsEnforceF13Limits(t *testing.T) {
 			tt.change(&opts)
 
 			if _, err := New(opts); err == nil {
-				t.Fatal("New() succeeded above F13 limit")
+				t.Fatal("New() succeeded above interception resource limit")
 			}
 		})
 	}

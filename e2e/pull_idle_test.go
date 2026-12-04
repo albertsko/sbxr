@@ -23,7 +23,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 )
 
-func testStage5PullIdle(t *testing.T) {
+func testPullIdle(t *testing.T) {
 	t.Helper()
 	shortenIdleTimeout(t)
 
@@ -159,7 +159,7 @@ func runGatedPull(t *testing.T, ref string, size int64, gate *registry.BlobTrans
 		t.Fatalf("expected incomplete active layer: active=%d bytes=%d/%d", active, prefix, size)
 	}
 
-	boot := stage5Boot(t)
+	boot := idleBoot(t)
 	after := lastEventID(t)
 	released := time.Now()
 
@@ -235,7 +235,7 @@ func verifyPullQuiet(t *testing.T, boot string, after uint64, released time.Time
 		}
 
 		if status.Host.State == running {
-			if stage5Boot(t) != boot || !bootPattern.MatchString(boot) {
+			if idleBoot(t) != boot || !bootPattern.MatchString(boot) {
 				t.Fatal("pull changed the guest boot")
 			}
 
@@ -256,7 +256,7 @@ func verifyPullQuiet(t *testing.T, boot string, after uint64, released time.Time
 			t.Fatalf("VM left running state before verified full quiet interval: %s", raw)
 		}
 
-		if idle.Phase == "off" && status.Host.State == stopped && len(stage5WorkerPIDs(t, command)) == 0 {
+		if idle.Phase == "off" && status.Host.State == stopped && len(workerPIDs(t, command)) == 0 {
 			requirePullStopAudit(t, after, quietEnd)
 			return
 		}

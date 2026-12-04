@@ -60,7 +60,7 @@ type HelperInfo struct {
 }
 
 // Failure is a safe secret-store failure.
-type Failure struct { //nolint:errname // The frozen Stage 4 API names this safe error Failure.
+type Failure struct { //nolint:errname // The public API names this safe error Failure.
 	Code string
 }
 

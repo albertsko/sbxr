@@ -36,7 +36,7 @@ type DoctorCheck struct {
 	Remediation string      `json:"remediation,omitempty"`
 }
 
-// DoctorReport is the Stage 2 physical-host diagnostic report.
+// DoctorReport is the physical-host diagnostic report.
 type DoctorReport struct {
 	Checks []DoctorCheck `json:"checks"`
 }
@@ -49,7 +49,7 @@ type DoctorOptions struct {
 	GOOS       string
 }
 
-// Doctor runs the Stage 2 physical-host checks.
+// Doctor runs the physical-host checks.
 func Doctor(ctx context.Context, options DoctorOptions) DoctorReport {
 	goos := options.GOOS
 	if goos == "" {

@@ -108,16 +108,16 @@ linters:
           files: ["**/internal/host/**", "**/internal/guest/agent/**"]
           deny:
             - pkg: github.com/albertsko/sbxr/internal/local
-              desc: reusable code takes plain option structs and never imports Stage 1-only code
+              desc: reusable code takes plain option structs and never imports local application code
             - pkg: github.com/albertsko/sbxr/internal/guest/dockerproxy
-              desc: reusable code never imports the Stage 1-only Docker API proxy
+              desc: reusable code never imports the Docker API proxy
         guest:
           files: ["**/internal/guest/**"]
           deny:
             - pkg: github.com/albertsko/sbxr/internal/host
               desc: guest code never imports physical-host code
             - pkg: github.com/albertsko/sbxr/internal/local
-              desc: guest code never imports Stage 1-only physical-host code
+              desc: guest code never imports physical-host code
         charm:
           files: ["$all", "!**/cmd/**", "!**/internal/local/cli/**"]
           deny:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assert ADR 0009 K3-K5 against the resolved olddefconfig output."""
+"""Assert required kernel capabilities against the resolved olddefconfig output."""
 
 import argparse
 from pathlib import Path

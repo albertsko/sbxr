@@ -27,7 +27,7 @@ type idleConnectionEvidence struct {
 }
 
 // This failure-only reader mirrors the four read-only control methods in internal/proto/guestapi.
-func logIdleAgentDiagnostics(t *testing.T, status stage5Status) {
+func logIdleAgentDiagnostics(t *testing.T, status idleObservation) {
 	t.Helper()
 
 	root := filepath.Join(environmentValue(e2eSuite.env, "HOME"), ".sbxr", "run")

@@ -12,15 +12,15 @@ func TestSpawnLedgerRecordsEveryStart(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	path := filepath.Join(dir, ".stage5-spawns")
-	stage5TestSpawn(dir, 1)
+	path := filepath.Join(dir, ".spawns")
+	testSpawn(dir, 1)
 
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	stage5TestSpawn(dir, 5)
-	stage5TestSpawn(dir, 8)
+	testSpawn(dir, 5)
+	testSpawn(dir, 8)
 
 	got, err := os.ReadFile(path)
 	if err != nil {

@@ -214,7 +214,7 @@ chown "$owner" "$journal"
 chmod "$mode" "$journal"
 EOF
 
-# Stage 1 hook: tasks/image/build passes the directory in SBXR_GUEST_ROOT as the `guest` build context.
+# tasks/image/build passes the directory in SBXR_GUEST_ROOT as the `guest` build context.
 # Its tree is copied onto / (for example usr/libexec/sbxr/sbxr-guest and usr/lib/systemd/system/sbxr-guest.service).
 # GUEST_UNITS names the units to enable. Both are empty until the guest agent exists.
 ARG GUEST_UNITS=""

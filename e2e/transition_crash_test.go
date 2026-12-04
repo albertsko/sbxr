@@ -18,21 +18,21 @@ import (
 
 const wakeSpawned = "wake_spawned"
 
-func testStage5CrashBoundaries(t *testing.T) {
+func testCrashBoundaries(t *testing.T) {
 	t.Helper()
 	requireResumeBuild(t)
 	e2eSuite.cli(t, "host", "stop", e2eSuite.primaryHost, "--json")
 
 	for index, boundary := range []string{"stop_persisted", "stop_requested", wakeSpawned} {
 		if !t.Run(boundary, func(t *testing.T) {
-			stage5BoundaryCrash(t, boundary, fmt.Sprintf("%s-b%d", e2eSuite.primaryHost, index))
+			boundaryCrash(t, boundary, fmt.Sprintf("%s-b%d", e2eSuite.primaryHost, index))
 		}) {
 			t.FailNow()
 		}
 	}
 }
 
-func stage5BoundaryCrash(t *testing.T, boundary, host string) {
+func boundaryCrash(t *testing.T, boundary, host string) {
 	t.Helper()
 
 	e2eSuite.hosts = append(e2eSuite.hosts, host)
@@ -74,7 +74,7 @@ func stage5BoundaryCrash(t *testing.T, boundary, host string) {
 	daemon := isolatedDaemon(t)
 	hostDir := filepath.Join(environmentValue(e2eSuite.env, "XDG_STATE_HOME"), "sbxr", "hosts", host)
 
-	reached := armStage5Boundary(t, hostDir, boundary, daemon)
+	reached := armBoundary(t, hostDir, boundary, daemon)
 	if boundary == wakeSpawned {
 		// A silent accepted connection is Docker demand even if it never writes a request.
 		var dialer net.Dialer
@@ -104,7 +104,7 @@ func stage5BoundaryCrash(t *testing.T, boundary, host string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	// The daemon is paused here. Use the physical process table, not another daemon RPC.
-	before := stage5WorkerPIDs(t, workerCommand)
+	before := workerPIDs(t, workerCommand)
 	if len(before) > 1 || (boundary == wakeSpawned && len(before) != 1) {
 		t.Fatalf("unexpected VM workers at %s: %v", boundary, before)
 	}
@@ -113,18 +113,18 @@ func stage5BoundaryCrash(t *testing.T, boundary, host string) {
 		t.Fatal(err)
 	}
 
-	waitForStage5Restart(t, daemon.Pid)
+	waitForRestart(t, daemon.Pid)
 
 	if boundary == wakeSpawned {
 		// Adoption must not spawn a replacement while this known healthy worker is alive.
 		next := guestBootID(t, host)
 
-		after := stage5WorkerPIDs(t, workerCommand)
+		after := workerPIDs(t, workerCommand)
 		if !bootPattern.MatchString(next) || next == originalBoot || len(after) != 1 || after[0] != before[0] {
 			t.Fatalf("boot adoption replaced or duplicated worker: %v/%q -> %v/%q", before, originalBoot, after, next)
 		}
 	} else {
-		verifyStage5StopRecovery(t, host, workerCommand, before)
+		verifyStopRecovery(t, host, workerCommand, before)
 
 		if next := guestBootID(t, host); !bootPattern.MatchString(next) || next == originalBoot {
 			t.Fatalf("independent wake after %s reused old boot: %q -> %q", boundary, originalBoot, next)
@@ -135,7 +135,7 @@ func stage5BoundaryCrash(t *testing.T, boundary, host string) {
 	e2eSuite.removedHosts[host] = true
 }
 
-func stage5WorkerPIDs(t *testing.T, command string) []int {
+func workerPIDs(t *testing.T, command string) []int {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -157,7 +157,7 @@ func stage5WorkerPIDs(t *testing.T, command string) []int {
 	return pids
 }
 
-func armStage5Boundary(t *testing.T, dir, boundary string, daemon *os.Process) string {
+func armBoundary(t *testing.T, dir, boundary string, daemon *os.Process) string {
 	t.Helper()
 
 	info, err := os.Lstat(dir)
@@ -165,9 +165,9 @@ func armStage5Boundary(t *testing.T, dir, boundary string, daemon *os.Process) s
 		t.Fatalf("refusing to arm outside a private host state directory: %s (%v)", dir, err)
 	}
 
-	arm := filepath.Join(dir, ".stage5-arm-"+boundary)
+	arm := filepath.Join(dir, ".boundary-arm-"+boundary)
 
-	reached := filepath.Join(dir, ".stage5-reached-"+boundary)
+	reached := filepath.Join(dir, ".boundary-reached-"+boundary)
 	if boundaryReached(t, reached) {
 		t.Fatalf("stale crash marker: %s", reached)
 	}
@@ -238,7 +238,7 @@ func boundaryReached(t *testing.T, path string) bool {
 	return true
 }
 
-func verifyStage5StopRecovery(t *testing.T, host, command string, before []int) {
+func verifyStopRecovery(t *testing.T, host, command string, before []int) {
 	t.Helper()
 
 	deadline := time.Now().Add(time.Minute)
@@ -246,14 +246,14 @@ func verifyStage5StopRecovery(t *testing.T, host, command string, before []int) 
 	var stopped time.Time
 
 	for {
-		pids := stage5WorkerPIDs(t, command)
+		pids := workerPIDs(t, command)
 		if len(pids) > 1 || (len(pids) == 1 && (len(before) == 0 || pids[0] != before[0])) {
 			t.Fatalf("stop recovery created another VM without demand: %v -> %v", before, pids)
 		}
 
 		result := e2eSuite.cli(t, "host", "status", host, "--json")
 
-		var observation stage5Status
+		var observation idleObservation
 		if err := json.Unmarshal([]byte(result.stdout), &observation); err != nil {
 			t.Fatal(err)
 		}

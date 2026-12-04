@@ -23,7 +23,7 @@ func TestFlowPrecedenceMatrix(t *testing.T) {
 		wantReason Reason
 		wantRule   string
 	}{
-		// E1: fixed deny, deny rules, allow rules, then deny by default.
+		// Fixed deny, deny rules, allow rules, then deny by default.
 		{name: "fixed beats every matching rule", proto: ProtoTCP, dst: testAddrPort, names: []string{testGoodName}, allow: []string{testGoodName, testIPv4}, deny: []string{testGoodName, testIPv4}, fixed: true, want: VerdictDeny, wantReason: ReasonFixedDeny},
 		{name: "domain deny beats IP allow", proto: ProtoTCP, dst: testAddrPort, names: []string{testBlockedName}, allow: []string{testIPv4Prefix}, deny: []string{testBlockedName}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testBlockedName},
 		{name: "IP deny beats domain allow", proto: ProtoTCP, dst: testAddrPort, names: []string{testGoodName}, allow: []string{testGoodName}, deny: []string{testIPv4Prefix}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testIPv4Prefix},
@@ -35,7 +35,7 @@ func TestFlowPrecedenceMatrix(t *testing.T) {
 		{name: "IP allow needs no name", proto: ProtoTCP, dst: testAddrPort, allow: []string{testIPv4Prefix}, want: VerdictAllow, wantReason: ReasonAllowRule, wantRule: testIPv4Prefix},
 		{name: "default deny for verified name", proto: ProtoTCP, dst: testAddrPort, names: []string{testOtherName}, want: VerdictDeny, wantReason: ReasonDefaultDeny},
 
-		// E3: only verified, unambiguous names can authorize a TCP flow.
+		// Only verified, unambiguous names can authorize a TCP flow.
 		{name: "domain allow does not match nameless flow", proto: ProtoTCP, dst: testAddrPort, allow: []string{testGoodName}, want: VerdictDeny, wantReason: ReasonDefaultDeny},
 		{name: "visible unbound name is unclassified", proto: ProtoTCP, dst: testAddrPort, source: "sni", allow: []string{testGoodName}, want: VerdictDeny, wantReason: ReasonUnclassified},
 		{name: "invalid verified name is unclassified", proto: ProtoTCP, dst: testAddrPort, names: []string{testInvalidName}, allow: []string{"192.0.2.2"}, want: VerdictDeny, wantReason: ReasonUnclassified},
@@ -45,7 +45,7 @@ func TestFlowPrecedenceMatrix(t *testing.T) {
 		{name: "domain deny blocks an ambiguous allow", proto: ProtoTCP, dst: testAddrPort, names: []string{testGoodName, testBlockedName}, allow: []string{testGoodName}, deny: []string{testBlockedName}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testBlockedName},
 		{name: "different names with allow verdict agree", proto: ProtoTCP, dst: testAddrPort, names: []string{"a.example", testBName}, allow: []string{testBName, "a.example"}, want: VerdictAllow, wantReason: ReasonAllowRule, wantRule: testBName},
 
-		// E3: UDP domain allows never authorize, but every matching deny still wins.
+		// UDP domain allows never authorize, but every matching deny still wins.
 		{name: "UDP IP deny beats IP allow", proto: ProtoUDP, dst: testAddrPort, names: []string{testGoodName}, allow: []string{testIPv4}, deny: []string{testIPv4Prefix}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testIPv4Prefix},
 		{name: "UDP exact domain deny beats CIDR allow", proto: ProtoUDP, dst: testAddrPort, names: []string{testBlockedName}, allow: []string{testIPv4Prefix}, deny: []string{testBlockedName}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: testBlockedName},
 		{name: "UDP wildcard domain deny beats CIDR allow", proto: ProtoUDP, dst: testAddrPort, names: []string{"deep.blocked.example"}, allow: []string{testIPv4Prefix}, deny: []string{"*.blocked.example"}, want: VerdictDeny, wantReason: ReasonDenyRule, wantRule: "*.blocked.example"},

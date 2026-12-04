@@ -103,7 +103,7 @@ func TestNewHostConfigIncludesRegistriesPreset(t *testing.T) {
 	}
 }
 
-func TestStage3BuiltinPresets(t *testing.T) {
+func TestBuiltinPresetNamesAndRules(t *testing.T) {
 	t.Parallel()
 
 	wantNames := []PresetName{"goproxy", "npm", "pypi", registriesPresetName}

@@ -108,8 +108,8 @@ func (actor *host) loadCA(
 			_ = manager.Close()
 
 			return errors.Join(
-				fmt.Errorf("load pre-Stage-4 host VM CA: %w", err),
-				fmt.Errorf("provision pre-Stage-4 host VM CA: %w", provisionErr),
+				fmt.Errorf("load host VM CA from credential store that predates encrypted CA keys: %w", err),
+				fmt.Errorf("provision host VM CA for credential store that predates encrypted CA keys: %w", provisionErr),
 			)
 		}
 	}

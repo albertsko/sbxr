@@ -57,7 +57,7 @@ func (out *clockTranscript) Write(data []byte) (int, error) {
 	return size, nil
 }
 
-func TestStage5ClockTranscript(t *testing.T) {
+func TestClockTranscript(t *testing.T) {
 	t.Parallel()
 
 	out := newClockTranscript()

@@ -275,7 +275,7 @@ func (s *Server) classifyUnits(ctx context.Context, records []unitRecord, baseli
 			if testImageErr == nil {
 				const key = "classification"
 
-				s.logger.InfoContext(ctx, "A2 unit classification", key, fmt.Sprintf(
+				s.logger.InfoContext(ctx, "unit classification", key, fmt.Sprintf(
 					"%s: transient=%t new=%t modified=%t pending_reload=%t populated=%t shell=%t", record.name,
 					record.transient, !known, known && identity != record.identity, record.pending, populated, shell))
 			}

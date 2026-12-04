@@ -52,7 +52,7 @@ func applyPowerEvent(ctx context.Context, actor *host, kind idle.ContinuityKind)
 	actor.mu.Unlock()
 
 	if kind == idle.ContinuityResume {
-		stage5TestBoundary(actor.paths.Dir, "resume_check")
+		testBoundary(actor.paths.Dir, "resume_check")
 	}
 
 	actor.checkGuestClock(ctx)

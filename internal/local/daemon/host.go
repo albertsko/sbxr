@@ -649,7 +649,7 @@ func (actor *host) startLocked(ctx context.Context) error {
 	}
 
 	if actor.vm.Intent == state.IntentWake {
-		stage5TestBoundary(actor.paths.Dir, "wake_spawned")
+		testBoundary(actor.paths.Dir, "wake_spawned")
 	}
 
 	if err := actor.network.endpoint.SetState(link.StateActive); err != nil {
@@ -770,7 +770,7 @@ func (actor *host) spawnVM(networkFile *os.File) (state.ProcessIdentity, error) 
 		return state.ProcessIdentity{}, fmt.Errorf("start libkrun VM: %w", err)
 	}
 
-	stage5TestSpawn(actor.paths.Dir, command.Process.Pid)
+	testSpawn(actor.paths.Dir, command.Process.Pid)
 
 	identity, err := state.CaptureProcess(command.Process.Pid, state.ProcessVM, actor.vm.Generation)
 	if err != nil {

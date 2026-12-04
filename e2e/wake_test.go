@@ -114,7 +114,7 @@ func pingDocker(ctx context.Context, path string) error {
 	return nil
 }
 
-func testStage5SharedWake(t *testing.T) {
+func testSharedWake(t *testing.T) {
 	t.Helper()
 	requireResumeBuild(t)
 
@@ -127,7 +127,7 @@ func testStage5SharedWake(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldBoot := stage5Boot(t)
+	oldBoot := idleBoot(t)
 	if oldBoot == "" {
 		t.Fatal("missing original boot ID")
 	}
@@ -173,7 +173,7 @@ func testStage5SharedWake(t *testing.T) {
 		}
 	}
 
-	if afterBoot := stage5Boot(t); afterBoot == "" || afterBoot == oldBoot {
+	if afterBoot := idleBoot(t); afterBoot == "" || afterBoot == oldBoot {
 		t.Fatalf("shared wake boot ID %q, original %q", afterBoot, oldBoot)
 	}
 
@@ -211,7 +211,7 @@ func armSpawnRecord(t *testing.T, host string) *os.File {
 		t.Fatalf("expected a private host state directory at %s: %v", dir, err)
 	}
 
-	path := filepath.Join(dir, ".stage5-spawns")
+	path := filepath.Join(dir, ".spawns")
 
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
 	if err != nil {
@@ -236,7 +236,7 @@ func armSpawnRecord(t *testing.T, host string) *os.File {
 	return file
 }
 
-func testStage5FailedWake(t *testing.T) {
+func testFailedWake(t *testing.T) {
 	t.Helper()
 
 	host := e2eSuite.primaryHost

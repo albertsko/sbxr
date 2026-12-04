@@ -103,7 +103,7 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 
 	// Even a lost reply may mean shutdown started. Only verified VM exit or
 	// explicit guest reconciliation permits the next generation to run.
-	stage5TestBoundary(actor.paths.Dir, "stop_persisted")
+	testBoundary(actor.paths.Dir, "stop_persisted")
 
 	actor.mu.Lock()
 	valid := !actor.closed && !actor.power.blocked && actor.control == binding && actor.idleState.Fence == fence &&
@@ -122,7 +122,7 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 	} else if err := client.CommitIdleStop(commitCtx, wire, binding.Token); err != nil {
 		actor.logger.WarnContext(ctx, "conditional idle shutdown needs reconciliation")
 	} else {
-		stage5TestBoundary(actor.paths.Dir, "stop_requested")
+		testBoundary(actor.paths.Dir, "stop_requested")
 	}
 
 	actor.mu.Lock()

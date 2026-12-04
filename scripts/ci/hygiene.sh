@@ -24,4 +24,20 @@ if [[ -n "$matches" ]]; then
 	status=1
 fi
 
+result=0
+boundary='(^|[^[:alnum:]_])'
+end='([^[:alnum:]_]|$)'
+stages="${boundary}stage[ _-]?[1-6]${end}|stage[1-6]|${boundary}g4[_A-Z]|${boundary}G4${end}"
+stages+="|${boundary}K10${end}|phase[ -]?[ab]${end}|waiver|${boundary}ADR${end}|pre-stage|by this stage"
+matches=$(git grep -nIiE \
+	"$stages" -- . ':!scripts/ci/hygiene.sh' ':!*.md' ':!internal/host/roots/mozilla.pem') || result=$?
+if [[ $result -gt 1 ]]; then
+	exit "$result"
+fi
+if [[ -n "$matches" ]]; then
+	while IFS= read -r match; do
+		printf 'hygiene: stages: %s\n' "$match" >&2
+	done <<<"$matches"
+	status=1
+fi
 exit "$status"

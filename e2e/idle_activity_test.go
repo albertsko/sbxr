@@ -19,7 +19,7 @@ import (
 
 const shortIdle = 3 * time.Second
 
-type stage5Status struct {
+type idleObservation struct {
 	Host struct {
 		State string `json:"state"`
 		Idle  struct {
@@ -37,10 +37,10 @@ type stage5Status struct {
 	} `json:"host"`
 }
 
-func idleStatus(t *testing.T) stage5Status {
+func idleStatus(t *testing.T) idleObservation {
 	t.Helper()
 
-	var status stage5Status
+	var status idleObservation
 
 	data := e2eSuite.cli(t, "host", "status", e2eSuite.primaryHost, "--json").stdout
 	if err := json.Unmarshal([]byte(data), &status); err != nil {
@@ -50,7 +50,7 @@ func idleStatus(t *testing.T) stage5Status {
 	return status
 }
 
-func stage5Boot(t *testing.T) string {
+func idleBoot(t *testing.T) string {
 	t.Helper()
 
 	path := filepath.Join(environmentValue(e2eSuite.env, "XDG_STATE_HOME"), "sbxr", "hosts", e2eSuite.primaryHost, "vm.json")
@@ -112,7 +112,7 @@ func setSuiteIdleTimeout(t *testing.T, timeout time.Duration) {
 	}
 }
 
-func stage5WaitOff(t *testing.T, released time.Time) {
+func waitIdleOff(t *testing.T, released time.Time) {
 	t.Helper()
 	waitOffAfter(t, released, shortIdle)
 }
@@ -165,7 +165,7 @@ func requireHeldFor(t *testing.T, timeout time.Duration, kinds ...string) {
 			present[activity.Kind] = activity.Count > 0
 		}
 
-		current := stage5Boot(t)
+		current := idleBoot(t)
 
 		ready := current != "" && status.Host.State == "running"
 		for _, kind := range kinds {
@@ -192,15 +192,15 @@ func requireHeldFor(t *testing.T, timeout time.Duration, kinds ...string) {
 	}
 }
 
-func testStage5IdleActivity(t *testing.T) {
+func testIdleActivity(t *testing.T) {
 	t.Helper()
 
 	host := e2eSuite.primaryHost
 	path := dockerSocketPath(t)
 	shortenIdleTimeout(t)
-	t.Run("network_relays", testStage5NetworkActivity)
-	t.Run("docker_streams", testStage5DockerStreams)
-	t.Run("build", testStage5Build)
+	t.Run("network_relays", testNetworkActivity)
+	t.Run("docker_streams", testDockerStreams)
+	t.Run("build", testBuild)
 	t.Run("silent_socket", func(t *testing.T) {
 		e2eSuite.docker(t, host, "version")
 
@@ -220,10 +220,10 @@ func testStage5IdleActivity(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		stage5WaitOff(t, released)
+		waitIdleOff(t, released)
 	})
 	t.Run("paused_container", func(t *testing.T) {
-		const name = "sbxr-stage5-paused"
+		const name = "sbxr-paused"
 		e2eSuite.docker(t, host, "run", "-d", "--name", name, e2eSuite.images[busyboxRepository], "sleep", "300")
 		e2eSuite.docker(t, host, "pause", name)
 		requireHeldActivity(t, "containers")
@@ -231,7 +231,7 @@ func testStage5IdleActivity(t *testing.T) {
 		released := time.Now()
 
 		e2eSuite.docker(t, host, "rm", "-f", name)
-		stage5WaitOff(t, released)
+		waitIdleOff(t, released)
 	})
 	t.Run("shell", func(t *testing.T) {
 		e2eSuite.docker(t, host, "version")
@@ -239,7 +239,7 @@ func testStage5IdleActivity(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), e2eSuite.commandTimeout)
 		defer cancel()
 
-		cmd := stage5ShellCommand(ctx, host)
+		cmd := shellCommand(ctx, host)
 
 		var output bytes.Buffer
 
@@ -273,11 +273,11 @@ func testStage5IdleActivity(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		stage5WaitOff(t, released)
+		waitIdleOff(t, released)
 	})
 }
 
-func testStage5NetworkActivity(t *testing.T) {
+func testNetworkActivity(t *testing.T) {
 	t.Helper()
 
 	host := e2eSuite.primaryHost
@@ -290,7 +290,7 @@ func testStage5NetworkActivity(t *testing.T) {
 	address := fmt.Sprintf("127.0.0.1:%d", port)
 	publish := address + ":8080"
 
-	const name = "sbxr-stage5-relays"
+	const name = "sbxr-relays"
 	e2eSuite.docker(t, host, "run", "-d", "--name", name, "-p", publish+"/tcp", "-p", publish+"/udp", e2eSuite.images[clientRepository],
 		"-mode", testclient.ModeIdleFlows, "-address", e2eSuite.testNetwork.Addresses.HTTP, "-name", e2eSuite.testNetwork.Addresses.DNS, "-timeout", "180s")
 	requireHeldActivity(t, "egress_tcp", "egress_udp", "dns_queries")
@@ -309,7 +309,7 @@ func testStage5NetworkActivity(t *testing.T) {
 	}
 	defer udp.Close()
 
-	if _, err := udp.Write([]byte("stage5")); err != nil {
+	if _, err := udp.Write([]byte("activity")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -318,15 +318,15 @@ func testStage5NetworkActivity(t *testing.T) {
 	released := time.Now()
 
 	e2eSuite.docker(t, host, "rm", "-f", name)
-	stage5WaitOff(t, released)
+	waitIdleOff(t, released)
 }
 
-func testStage5DockerStreams(t *testing.T) {
+func testDockerStreams(t *testing.T) {
 	t.Helper()
 
 	host := e2eSuite.primaryHost
 
-	const name = "sbxr-stage5-streams"
+	const name = "sbxr-streams"
 	e2eSuite.docker(t, host, "run", "-di", "--name", name, e2eSuite.images[busyboxRepository], "cat")
 	e2eSuite.docker(t, host, "exec", "-d", name, "sleep", "180")
 	ctx, cancel := context.WithCancel(t.Context())
@@ -347,10 +347,10 @@ func testStage5DockerStreams(t *testing.T) {
 	released := time.Now()
 
 	e2eSuite.docker(t, host, "rm", "-f", name)
-	stage5WaitOff(t, released)
+	waitIdleOff(t, released)
 }
 
-func testStage5Build(t *testing.T) {
+func testBuild(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 
@@ -377,5 +377,5 @@ func testStage5Build(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stage5WaitOff(t, released)
+	waitIdleOff(t, released)
 }

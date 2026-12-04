@@ -101,7 +101,7 @@ echo "$!" >/tmp/solve-pid`)
 func waitForUnownedCgroup(t *testing.T, vm *runningVM) guestapi.GuestActivity {
 	t.Helper()
 
-	const freshness = 3 * time.Second // G2: poll each second; evidence expires after three seconds.
+	const freshness = 3 * time.Second // Poll each second; evidence expires after three seconds.
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*freshness)
 	defer cancel()

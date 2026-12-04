@@ -119,7 +119,7 @@ func requireResumeBuild(t *testing.T) {
 var bootPattern = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$`)
 
 // The production CLI reads its initial window size from stdin, not from LINES or COLUMNS.
-func stage5ShellCommand(ctx context.Context, host string) *exec.Cmd {
+func shellCommand(ctx context.Context, host string) *exec.Cmd {
 	const launch = `stty rows 24 cols 80 -echo && exec "$SBXR_TEST_SHELL_BINARY" host shell "$SBXR_TEST_SHELL_HOST"`
 
 	return scriptShellCommand(ctx, host, launch)
@@ -156,7 +156,7 @@ func guestClockOnStart(t *testing.T, boot string, offset time.Duration, started 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
-	cmd := stage5ShellCommand(ctx, e2eSuite.primaryHost)
+	cmd := shellCommand(ctx, e2eSuite.primaryHost)
 
 	output := newClockTranscript()
 
@@ -244,7 +244,7 @@ func guestClockOnStart(t *testing.T, boot string, offset time.Duration, started 
 }
 
 // Freeze the real VM so no clock acknowledgement can race the queued shell request.
-func testStage5QueuedResume(t *testing.T) {
+func testQueuedResume(t *testing.T) {
 	t.Helper()
 	requireResumeBuild(t)
 
@@ -267,7 +267,7 @@ func testStage5QueuedResume(t *testing.T) {
 		}
 	}()
 
-	reached := armStage5Boundary(t, hostDir, "resume_check", nil)
+	reached := armBoundary(t, hostDir, "resume_check", nil)
 	if err := daemon.Signal(syscall.SIGUSR2); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func testStage5QueuedResume(t *testing.T) {
 	}
 }
 
-func testStage5Resume(t *testing.T) {
+func testResume(t *testing.T) {
 	t.Helper()
 	requireResumeBuild(t)
 

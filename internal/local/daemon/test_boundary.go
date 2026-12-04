@@ -2,6 +2,6 @@
 
 package daemon
 
-func stage5TestBoundary(_, _ string) {}
+func testBoundary(_, _ string) {}
 
-func stage5TestSpawn(_ string, _ int) {}
+func testSpawn(_ string, _ int) {}

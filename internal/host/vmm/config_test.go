@@ -94,7 +94,7 @@ func TestConfigValidate(t *testing.T) {
 				cfg.NetFD = 3
 				cfg.MAC = "02:00:00:00:00:01"
 			},
-			wantErr: "mac must be the Stage 1 guest address",
+			wantErr: "mac must be the fixed guest address",
 		},
 		{
 			name: "MAC without network",
@@ -108,7 +108,7 @@ func TestConfigValidate(t *testing.T) {
 			mutate: func(cfg *Config) {
 				cfg.VsockPorts[0].Port = 9999
 			},
-			wantErr: "is not allowed by C4",
+			wantErr: "is not a supported guest service port",
 		},
 		{
 			name: "wrong vsock direction",

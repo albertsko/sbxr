@@ -24,10 +24,8 @@ const (
 )
 
 var (
-	// GuestMAC is the C2 guest Ethernet address.
-	GuestMAC = mustParseLinkAddress(guestapi.GuestMAC)
-	// GatewayMAC is the C2 gateway Ethernet address.
-	GatewayMAC = mustParseLinkAddress(guestapi.GatewayMAC)
+	GuestMAC   = mustParseLinkAddress(guestapi.GuestMAC)   // GuestMAC is the fixed guest Ethernet address.
+	GatewayMAC = mustParseLinkAddress(guestapi.GatewayMAC) // GatewayMAC is the fixed gateway Ethernet address.
 )
 
 var (
@@ -132,7 +130,7 @@ func New(opts Options) (*Endpoint, error) {
 	}, nil
 }
 
-// SetMTU implements stack.LinkEndpoint. The C2 wire MTU is fixed.
+// SetMTU implements stack.LinkEndpoint. The wire MTU is fixed.
 func (e *Endpoint) SetMTU(uint32) {
 	e.raw.SetMTU(MaxFrameSize)
 }

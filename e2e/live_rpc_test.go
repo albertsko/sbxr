@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-func testStage5LiveRPC(t *testing.T) {
+func testLiveRPC(t *testing.T) {
 	t.Helper()
 
 	const (
-		name    = "sbxr-stage5-doctor"
+		name    = "sbxr-doctor"
 		timeout = time.Second
 	)
 
@@ -19,7 +19,7 @@ func testStage5LiveRPC(t *testing.T) {
 	id := strings.TrimSpace(e2eSuite.docker(t, host, "run", "-d", "--name", name, e2eSuite.images[busyboxRepository], "sleep", "180").stdout)
 	doctorContainerResult(t, host, id)
 	setSuiteIdleTimeout(t, timeout)
-	boot := stage5Boot(t)
+	boot := idleBoot(t)
 
 	vm := isolatedVM(t)
 	if err := vm.Signal(syscall.SIGSTOP); err != nil {
@@ -44,7 +44,7 @@ func testStage5LiveRPC(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	if boot == "" || stage5Boot(t) != boot {
+	if boot == "" || idleBoot(t) != boot {
 		t.Fatal("guest boot changed while observer was unavailable")
 	}
 

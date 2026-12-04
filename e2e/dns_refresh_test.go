@@ -13,11 +13,11 @@ import (
 	"github.com/albertsko/sbxr/e2e/internal/testnet"
 )
 
-func testStage5DNSRefresh(t *testing.T) {
+func testDNSRefresh(t *testing.T) {
 	t.Helper()
 
 	host := e2eSuite.primaryHost
-	container := "sbxr-stage5-dns"
+	container := "sbxr-dns"
 	e2eSuite.docker(t, host, "run", "-d", "--name", container, e2eSuite.images[busyboxRepository], "sleep", "300")
 	t.Cleanup(func() { e2eSuite.dockerCleanup(t, host, "rm", "-f", container) })
 

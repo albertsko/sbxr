@@ -19,8 +19,7 @@ const (
 	RootBlockID = "sbxr-root"
 	// DataBlockID is the virtio-blk serial of the persistent data image.
 	DataBlockID = "sbxr-data"
-	// GuestMAC is the MAC address assigned by the Stage 1 network contract.
-	GuestMAC = guestapi.GuestMAC
+	GuestMAC    = guestapi.GuestMAC // GuestMAC is the fixed guest Ethernet address.
 
 	kernelFormatRaw = 0
 	kernelFormatELF = 1
@@ -209,7 +208,7 @@ func validateNetwork(fd int, mac string) []error {
 	if err != nil || len(parsed) != 6 {
 		errs = append(errs, fmt.Errorf("mac must be a six-byte address, got %q", mac))
 	} else if parsed.String() != GuestMAC {
-		errs = append(errs, fmt.Errorf("mac must be the Stage 1 guest address %s", GuestMAC))
+		errs = append(errs, fmt.Errorf("mac must be the fixed guest address %s", GuestMAC))
 	}
 
 	return errs
@@ -222,7 +221,7 @@ func validateVsockPorts(ports []VsockPort) []error {
 	for i, port := range ports {
 		contract, ok := allowedVsockPorts[port.Port]
 		if !ok {
-			errs = append(errs, fmt.Errorf("vsock_ports[%d].port %d is not allowed by C4", i, port.Port))
+			errs = append(errs, fmt.Errorf("vsock_ports[%d].port %d is not a supported guest service port", i, port.Port))
 		} else {
 			if port.Listen != contract.listen {
 				errs = append(errs, fmt.Errorf("vsock_ports[%d].listen must be %t for port %d", i, contract.listen, port.Port))

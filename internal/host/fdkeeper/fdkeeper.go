@@ -68,7 +68,7 @@ func Listen(cfg Config) (*Server, error) {
 
 	listener.SetUnlinkOnClose(true)
 
-	if err := os.Chmod(cfg.SocketPath, 0o700); err != nil { //nolint:gosec // C1 requires this owner-only executable socket mode.
+	if err := os.Chmod(cfg.SocketPath, 0o700); err != nil { //nolint:gosec // Only the owner may access the socket.
 		_ = listener.Close()
 		return nil, fmt.Errorf("chmod descriptor keeper socket: %w", err)
 	}

@@ -42,7 +42,7 @@ const (
 	defaultCommandTimeout = 5 * time.Minute
 	cleanupTimeout        = 30 * time.Second
 	clientRepository      = "sbxr/e2e-client"
-	clientTag             = "stage3"
+	clientTag             = "e2e"
 	linuxOS               = "linux"
 )
 
