@@ -60,6 +60,14 @@ func TestCommand(t *testing.T) {
 	}{
 		{"missing", nil, 2},
 		{"unknown", []string{"unknown"}, 2},
+		{"initramfs missing flags", []string{"initramfs"}, 2},
+		{"initramfs bad epoch", []string{
+			"initramfs", "--busybox", imagePath, "--init", config, "--epoch", "0x2a", "--out", imagePath,
+		}, 2},
+		{"stage missing args", []string{"kernel-stage"}, 2},
+		{"rootfs missing args", []string{"rootfs-verify"}, 2},
+		{"prune missing args", []string{"image-prune"}, 2},
+		{"prune outside cache", []string{"image-prune", t.TempDir()}, 0},
 		{"missing argument", []string{configCommand, arm64}, 2},
 		{"wrong arch", []string{configCommand, "mips", config}, 2},
 		{"unknown flag", []string{formatCommand, arm64, config, "--nope"}, 2},
@@ -101,5 +109,25 @@ func TestCommand(t *testing.T) {
 				t.Fatalf("unexpected stderr: %s", stderr.String())
 			}
 		})
+	}
+}
+
+func TestInitramfsFailurePreservesOutput(t *testing.T) {
+	t.Parallel()
+
+	out := filepath.Join(t.TempDir(), "archive")
+	if err := os.WriteFile(out, []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeInitramfs([]string{
+		"--busybox", out + ".missing", "--init", out, "--epoch", "42", "--out", out,
+	}); err == nil {
+		t.Fatal("accepted missing busybox")
+	}
+
+	data, err := os.ReadFile(out)
+	if err != nil || string(data) != "existing" {
+		t.Fatalf("failed build changed existing output: %q, %v", data, err)
 	}
 }

@@ -1,0 +1,8 @@
+This distribution includes Linux 6.18.65-sbxr.1, licensed under GPL-2.0-only,
+with the Linux-syscall-note exception for the userspace API.
+
+Complete corresponding source, configuration and build scripts:
+https://github.com/albertsko/sbxr/releases/download/guest-kernel-v6.18.65-sbxr.1/sbxr-kernel-v6.18.65-sbxr.1-source.tar.gz
+SHA256: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+
+fixture

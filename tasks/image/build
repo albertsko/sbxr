@@ -226,7 +226,10 @@ build_arch() {
 	else
 		curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 "$base_url/$asset" -o "$work/kernel.tar.gz"
 	fi
-	kernel_release="$(python3 -I images/kernel/stage.py "$work/kernel.tar.gz" "$work/kernel" "$target_arch")"
+	kernel_release="$("$SBXR_BUILD" kernel-stage "$work/kernel.tar.gz" "$work/kernel" "$target_arch")"
+	mkdir -p "$work/build-tools"
+	CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" go build -trimpath -buildvcs=false \
+		-o "$work/build-tools/sbxr-build" ./cmd/sbxr-build
 
 	mkdir -p "$work/relay/index" "$index"
 	cp -R "$index/." "$work/relay/index/"
@@ -246,6 +249,7 @@ build_arch() {
 		--build-context "guest=$guest"
 		--build-context "guest-kernel=$work/kernel"
 		--build-context "relay=$work/relay"
+		--build-context "build-tools=$work/build-tools"
 		--build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX"
 		--build-arg "SOURCE_DATE_EPOCH=$epoch"
 		--build-arg "KERNEL_RELEASE=$kernel_release"
@@ -344,7 +348,7 @@ for target_arch in "${arches[@]}"; do
 	work=""
 	touch "$parent"
 	if [[ -z "$out" ]]; then
-		python3 -I scripts/image/prune.py "$parent"
+		"$SBXR_BUILD" image-prune "$parent"
 	fi
 	printf '%s\n' "$dest"
 done

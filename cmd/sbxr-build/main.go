@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,13 +10,18 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/albertsko/sbxr/internal/build/imagecache"
+	"github.com/albertsko/sbxr/internal/build/initramfs"
 	"github.com/albertsko/sbxr/internal/build/kernel"
 	"github.com/albertsko/sbxr/internal/build/oci"
+	"github.com/albertsko/sbxr/internal/build/rootfs"
 )
 
 var errUsage = errors.New(
-	"usage: sbxr-build {kernel-config|kernel-format|kernel-manifest|oci-normalize} <arch> <path/release>",
+	"usage: sbxr-build <kernel-config|kernel-format|kernel-manifest|oci-normalize|" +
+		"initramfs|kernel-stage|rootfs-verify|image-prune> <arguments>",
 )
 
 func main() {
@@ -35,11 +41,85 @@ func main() {
 		err = writeManifest(os.Args[2:])
 	case "oci-normalize":
 		err = normalize(os.Args[2:])
+	case "initramfs":
+		err = writeInitramfs(os.Args[2:])
+	case "kernel-stage", "rootfs-verify", "image-prune":
+		err = imageCommand(os.Args[1], os.Args[2:])
 	default:
 		err = errUsage
 	}
 
 	finish(err)
+}
+
+func imageCommand(command string, args []string) error {
+	switch {
+	case command == "kernel-stage" && len(args) == 3:
+		if err := kernel.Stage(args[0], args[1], args[2]); err != nil {
+			return fmt.Errorf("kernel stage: %w", err)
+		}
+
+		fmt.Println(os.Getenv("KERNEL_VERSION") + "-" + os.Getenv("KERNEL_REVISION"))
+
+		return nil
+	case command == "rootfs-verify" && len(args) == 2:
+		if err := rootfs.Verify(args[0], args[1]); err != nil {
+			return fmt.Errorf("rootfs verify: %w", err)
+		}
+
+		return nil
+	case command == "image-prune" && len(args) == 1:
+		home := os.Getenv("XDG_CACHE_HOME")
+		if home == "" {
+			userHome, err := os.UserHomeDir()
+			if err != nil {
+				return fmt.Errorf("user home: %w", err)
+			}
+
+			home = userHome + "/.cache"
+		}
+
+		if err := imagecache.Prune(home, args[0], time.Now()); err != nil {
+			return fmt.Errorf("image prune: %w", err)
+		}
+
+		return nil
+	default:
+		return errUsage
+	}
+}
+
+func writeInitramfs(args []string) error {
+	flags := flag.NewFlagSet("initramfs", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	busybox := flags.String("busybox", "", "static BusyBox")
+	init := flags.String("init", "", "init script")
+	epochText := flags.String("epoch", "", "archive timestamp")
+
+	out := flags.String("out", "", "output archive")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w: %w", errUsage, err)
+	}
+
+	if flags.NArg() != 0 || *busybox == "" || *init == "" || *out == "" || *epochText == "" {
+		return errUsage
+	}
+
+	epoch, err := strconv.ParseInt(*epochText, 10, 64)
+	if err != nil {
+		return fmt.Errorf("%w: epoch: %w", errUsage, err)
+	}
+
+	var archive bytes.Buffer
+	if err := initramfs.Write(&archive, *busybox, *init, epoch); err != nil {
+		return fmt.Errorf("initramfs: %w", err)
+	}
+
+	if err := os.WriteFile(*out, archive.Bytes(), 0o666); err != nil { //nolint:gosec // Public output honors caller umask.
+		return fmt.Errorf("write initramfs: %w", err)
+	}
+
+	return nil
 }
 
 func finish(err error) {

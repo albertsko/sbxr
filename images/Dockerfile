@@ -100,10 +100,11 @@ RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap \
     --mount=type=bind,from=apt-indexes,source=/var/lib/apt/lists,target=/var/lib/apt/lists,rw <<EOF
 set -eux
 sh /run/sbxr-bootstrap/apt.sh install -y --no-install-recommends \
-    "e2fsprogs=$E2FSPROGS_VERSION" libarchive13t64 busybox-static python3
+    "e2fsprogs=$E2FSPROGS_VERSION" libarchive13t64 busybox-static
 # mke2fs loads libarchive with dlopen, so a missing library only shows up as a failed tar import.
 test -e "/usr/lib/$(uname -m)-linux-gnu/libarchive.so.13"
 EOF
+COPY --from=build-tools /sbxr-build /usr/local/bin/sbxr-build
 
 FROM base AS rootfs
 ARG UBUNTU_SNAPSHOT
@@ -166,15 +167,19 @@ rm -f /var/lib/dbus/machine-id
 EOF
 
 # Drop generated Python bytecode only when a regular, non-symlink source file remains.
-RUN python3 -IB - <<'PY'
-from importlib.util import source_from_cache
-from pathlib import Path
-
-for cache in Path("/usr/lib").glob("python*/**/__pycache__/*.pyc"):
-    source = Path(source_from_cache(str(cache)))
-    if source.is_file() and not source.is_symlink():
-        cache.unlink()
-PY
+RUN <<'SH'
+set -eu
+find /usr/lib/python* -name '*.pyc' \( -type f -o -type l \) -exec sh -ec '
+for cache do
+    directory=${cache%/*}
+    [ "${directory##*/}" = __pycache__ ] || continue
+    name=${cache##*/}
+    source=${directory%/*}/${name%%.*}.py
+    [ -f "$source" ] && [ ! -L "$source" ] || continue
+    rm -- "$cache"
+done
+' sh {} +
+SH
 
 RUN --mount=type=bind,from=guest-kernel,target=/run/sbxr-kernel <<EOF
 set -eux
@@ -204,7 +209,7 @@ q /srv 0755 - - -
 CONF
 
 # mke2fs -d <tar> imports only the security.capability xattr, so it would drop this directory's POSIX ACLs.
-# systemd-tmpfiles sets them again at boot on the /var overlay. images/rootfs/verify.py fails on any other dropped xattr.
+# systemd-tmpfiles sets them again at boot on the /var overlay. sbxr-build rootfs-verify rejects other dropped xattrs.
 journal=/var/log/journal
 mode=$(stat -c %a "$journal")
 owner=$(stat -c %u:%g "$journal")
@@ -231,7 +236,7 @@ ARG SOURCE_DATE_EPOCH
 RUN --mount=type=bind,source=initramfs,target=/run/sbxr-src <<EOF
 set -eux
 mkdir -p /out
-python3 -I /run/sbxr-src/build.py \
+sbxr-build initramfs \
     --busybox /usr/bin/busybox \
     --init /run/sbxr-src/init \
     --epoch "$SOURCE_DATE_EPOCH" \
@@ -260,8 +265,7 @@ FROM tools AS root-ext4-build
 ARG SOURCE_DATE_EPOCH
 ARG ROOT_UUID
 ARG ROOT_HASH_SEED
-RUN --mount=type=bind,from=rootfs-tar,target=/run/sbxr-in \
-    --mount=type=bind,source=rootfs,target=/run/sbxr-src <<EOF
+RUN --mount=type=bind,from=rootfs-tar,target=/run/sbxr-in <<EOF
 set -eux
 mkdir -p /out
 tar_bytes=$(stat -c %s /run/sbxr-in/rootfs.tar)
@@ -274,7 +278,7 @@ E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" mke2fs -q -F -t ext4 \
     -E "hash_seed=$ROOT_HASH_SEED,lazy_itable_init=0,nodiscard" \
     -d /run/sbxr-in/rootfs.tar /out/root.ext4
 e2fsck -fn /out/root.ext4
-python3 -I /run/sbxr-src/verify.py /run/sbxr-in/rootfs.tar /out/root.ext4
+sbxr-build rootfs-verify /run/sbxr-in/rootfs.tar /out/root.ext4
 EOF
 
 FROM scratch AS root-ext4
