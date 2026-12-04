@@ -5,14 +5,16 @@ cd "$(git rev-parse --show-toplevel)"
 
 status=0
 for path in docs/decisions docs/measurements PROMPT.md mise.lock tasks/measure; do
-	[[ -n "$(git ls-files -- "$path")" ]] || continue
+	tracked=$(git ls-files -- "$path")
+	[[ -n "$tracked" ]] || continue
 	printf 'hygiene: history: %s\n' "$path" >&2
 	status=1
 done
 
+result=0
 matches=$(git grep -nE 'docs/decisions|docs/measurements|PROMPT\.md|mise\.lock|SBXR_MEASURE_' \
 	-- . ':!scripts/ci/hygiene.sh') || result=$?
-if [[ ${result:-0} -gt 1 ]]; then
+if [[ $result -gt 1 ]]; then
 	exit "$result"
 fi
 if [[ -n "$matches" ]]; then
