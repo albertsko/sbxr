@@ -18,13 +18,19 @@ grep_rule() {
 cd "$(git rev-parse --show-toplevel)"
 
 status=0
-tracked=$(git ls-files ':(glob)scripts/**' ':(exclude,glob)scripts/**/*.sh' \
-	':(exclude,glob)scripts/libkrun/canary/*' ':(exclude,glob)scripts/libkrun/*.txt' \
-	':(exclude,glob)scripts/libkrun/bundle.mk' ':(exclude,glob)scripts/guest-kernel/config/*' \
-	':(exclude,glob)scripts/guest-kernel/*.md' ':(exclude,glob)scripts/guest-kernel/Dockerfile' \
-	':(exclude,glob)scripts/guest-kernel/stable.gpg')
+tracked=$(git ls-files ':(glob)scripts/**')
 while IFS= read -r path; do
 	[[ -n "$path" ]] || continue
+	case "$path" in
+	*.sh | scripts/libkrun/bundle.mk | scripts/guest-kernel/Dockerfile | scripts/guest-kernel/stable.gpg) continue ;;
+	esac
+	directory=${path%/*}
+	name=${path##*/}
+	case "$directory" in
+	scripts/libkrun/canary | scripts/guest-kernel/config) continue ;;
+	scripts/libkrun) [[ $name != *.txt ]] || continue ;;
+	scripts/guest-kernel) [[ $name != *.md ]] || continue ;;
+	esac
 	printf 'hygiene: scripts-bash-only: %s\n' "$path" >&2
 	status=1
 done <<<"$tracked"
