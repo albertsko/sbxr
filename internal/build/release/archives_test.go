@@ -5,6 +5,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"debug/elf"
 	"encoding/binary"
 	"encoding/json"
 	"os"
@@ -81,6 +82,7 @@ func TestRuntimeDynamicTable(t *testing.T) {
 	for _, mutation := range []string{
 		"needed", "rpath", "runpath", "soname", "strtab", "strings", "mapped", "truncated",
 		"string-offset", "unterminated", "oversized",
+		"dynamic-offset", "dynamic-unmapped", "dynamic-ambiguous", "strings-ambiguous", "strings-oversized",
 	} {
 		t.Run(mutation, func(t *testing.T) {
 			t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.35")
@@ -111,6 +113,10 @@ func TestRuntimeDynamicTable(t *testing.T) {
 					binary.LittleEndian.PutUint64(runtime[i+8:], ^uint64(0))
 				}
 
+				if mutation == "strings-oversized" && tag == 10 {
+					binary.LittleEndian.PutUint64(runtime[i+8:], (1<<20)+1)
+				}
+
 				if mutation == "mapped" && tag == 5 {
 					address := binary.LittleEndian.Uint64(runtime[i+8:])
 					binary.LittleEndian.PutUint64(runtime[i+8:], address+0x10000)
@@ -133,6 +139,7 @@ func TestRuntimeDynamicTable(t *testing.T) {
 			}
 
 			binary.LittleEndian.PutUint64(data[128:], uint64(len(data)))
+			binary.LittleEndian.PutUint64(data[136:], uint64(len(data)))
 			binary.LittleEndian.PutUint64(data[152:], uint64(len(runtime)))
 
 			data = append(data, runtime...)
@@ -146,6 +153,27 @@ func TestRuntimeDynamicTable(t *testing.T) {
 
 			if mutation == "mapped" {
 				binary.LittleEndian.PutUint64(data[192:], 0x10000)
+				address := binary.LittleEndian.Uint64(data[136:])
+				binary.LittleEndian.PutUint64(data[136:], address+0x10000)
+			}
+
+			binary.LittleEndian.PutUint64(data[208:], uint64(len(data)))
+			binary.LittleEndian.PutUint64(data[216:], uint64(len(data)))
+
+			if mutation == "dynamic-offset" {
+				binary.LittleEndian.PutUint64(data[136:], offset)
+			}
+
+			if mutation == "dynamic-unmapped" {
+				binary.LittleEndian.PutUint64(data[136:], ^uint64(0))
+			}
+
+			if mutation == "dynamic-ambiguous" || mutation == "strings-ambiguous" {
+				copy(data[64:120], data[176:232])
+
+				if mutation == "strings-ambiguous" {
+					binary.LittleEndian.PutUint64(data[96:], offset) // Cover strings but not relocated dynamic bytes.
+				}
 			}
 
 			if mutation == "unterminated" {
@@ -168,9 +196,82 @@ func TestRuntimeDynamicTable(t *testing.T) {
 				"strtab": "string table", "truncated": "dynamic",
 				"strings": "NEEDED", "mapped": "", "string-offset": "string table offset",
 				"unterminated": "unterminated runtime dynamic", "oversized": "segment size",
+				"dynamic-offset": "dynamic mapping", "dynamic-unmapped": "dynamic mapping",
+				"dynamic-ambiguous": "dynamic mapping", "strings-ambiguous": "string table mapping",
+				"strings-oversized": "string table size",
 			}[mutation]
 			checkResult(t, inspectLinux(path, "amd64", true), field)
 		})
+	}
+}
+
+func TestLoadRangeFileOffset(t *testing.T) {
+	t.Parallel()
+
+	data := elfFixture("amd64", true, "")
+	binary.LittleEndian.PutUint64(data[184:], (^uint64(0)>>1)-7)
+
+	file, err := elf.NewFile(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = mappedRange(file, 8, 16)
+	checkResult(t, err, "file range")
+}
+
+func TestRepeatedRuntimeReferences(t *testing.T) {
+	t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.35")
+
+	data := elfFixture("amd64", true, "")
+	offset := binary.LittleEndian.Uint64(data[128:])
+	size := binary.LittleEndian.Uint64(data[152:])
+
+	dynamic := bytes.Clone(data[offset : offset+size-16])
+	for range 256 {
+		dynamic = binary.LittleEndian.AppendUint64(dynamic, 1)
+		dynamic = binary.LittleEndian.AppendUint64(dynamic, 1)
+	}
+
+	dynamic = append(dynamic, make([]byte, 16)...)
+	table := make([]byte, 64<<10)
+	copy(table, "\x00libc.so.6\x00libkrun.so.1\x00")
+
+	for i := 0; i < len(dynamic); i += 16 {
+		switch binary.LittleEndian.Uint64(dynamic[i:]) {
+		case 5:
+			binary.LittleEndian.PutUint64(dynamic[i+8:], uint64(len(data)+len(dynamic)))
+		case 10:
+			binary.LittleEndian.PutUint64(dynamic[i+8:], uint64(len(table)))
+		}
+	}
+
+	binary.LittleEndian.PutUint64(data[128:], uint64(len(data)))
+	binary.LittleEndian.PutUint64(data[136:], uint64(len(data)))
+	binary.LittleEndian.PutUint64(data[152:], uint64(len(dynamic)))
+	data = append(data, dynamic...)
+	data = append(data, table...)
+	binary.LittleEndian.PutUint64(data[208:], uint64(len(data)))
+	binary.LittleEndian.PutUint64(data[216:], uint64(len(data)))
+
+	path := filepath.Join(t.TempDir(), "lib")
+	writeFixture(t, path, data)
+
+	result := testing.Benchmark(func(b *testing.B) {
+		b.Helper()
+
+		for b.Loop() {
+			if err := inspectLinux(path, "amd64", true); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	if result.N == 0 {
+		t.Fatal("repeated-reference validation failed")
+	}
+
+	if result.AllocedBytesPerOp() > 2<<20 {
+		t.Fatalf("repeated references allocated %d bytes, budget 2 MiB", result.AllocedBytesPerOp())
 	}
 }
 
@@ -322,6 +423,7 @@ func elfFixture(arch string, library bool, mutation string) []byte {
 
 	binary.LittleEndian.PutUint32(data[120:], 2)
 	binary.LittleEndian.PutUint64(data[128:], offsets[2])
+	binary.LittleEndian.PutUint64(data[136:], offsets[2])
 	binary.LittleEndian.PutUint64(data[152:], uint64(len(dynamic)))
 
 	for offset := 0; offset < len(dynamic); offset += 16 {
@@ -563,6 +665,7 @@ func TestCheckArchives(t *testing.T) {
 		{"macho", "Mach-O"},
 		{"bundle", "MH_BUNDLE"},
 		{"bundle-truncated", "MH_BUNDLE"},
+		{"main-truncated", "Mach-O"},
 		{"elf-amd64", "ELF target"},
 		{"elf-arm64", "ELF target"},
 		{"kernel-arm64", "arm64 kernel"},
@@ -732,6 +835,8 @@ func mutateArchive(t *testing.T, f *archiveFixture, name string) {
 		f.payloads[prefix+"libkrun.1.dylib"][12] = 2
 	case "bundle-truncated":
 		f.payloads[prefix+"libkrun.1.dylib"] = f.payloads[prefix+"libkrun.1.dylib"][:13]
+	case "main-truncated":
+		f.payloads["darwin-arm64/bin/sbxr"] = f.payloads["darwin-arm64/bin/sbxr"][:8]
 	case "elf-amd64", "elf-arm64":
 		arch := strings.TrimPrefix(name, "elf-")
 		f.payloads["linux-"+arch+"/libexec/sbxr/libkrun.so.1"][18] = 0

@@ -22,6 +22,7 @@ const (
 	mainMember = "bin/sbxr"
 	archARM64  = "arm64"
 	archAMD64  = "amd64"
+	libcName   = "libc.so.6"
 )
 
 var (
@@ -317,7 +318,7 @@ func checkHeader(header []byte, name, arch, library string, darwin bool) error {
 
 func checkExecutableHeader(has func(int, string) bool, name, arch, library string, darwin bool) error {
 	if darwin {
-		if !has(0, "\xcf\xfa\xed\xfe\x0c\x00\x00\x01") {
+		if !has(0, "\xcf\xfa\xed\xfe\x0c\x00\x00\x01") || (name == mainMember && !has(16, "")) {
 			return fmt.Errorf("not Mach-O arm64: %s", name)
 		}
 
@@ -426,17 +427,38 @@ func inspectLinux(path, arch string, library bool) error {
 		return err
 	}
 
+	table, err := runtimeStringTable(file, dynamic)
+	if err != nil {
+		return err
+	}
+
+	if !library {
+		if err := checkLoader(file, arch); err != nil {
+			return err
+		}
+	}
+
+	if err := checkRuntimeLibraries(dynamic, table, arch, library); err != nil {
+		return err
+	}
+
+	return checkGLIBC(file, library)
+}
+
+func checkRuntimeLibraries(dynamic map[elf.DynTag][]uint64, table []byte, arch string, library bool) error {
 	if library {
-		names, err := runtimeStrings(file, dynamic, elf.DT_SONAME)
-		if err != nil {
-			return fmt.Errorf("linux library SONAME: %w", err)
+		if len(dynamic[elf.DT_SONAME]) != 1 {
+			return fmt.Errorf("linux library SONAME count")
 		}
 
-		if !slices.Equal(names, []string{"libkrun.so.1"}) {
-			return fmt.Errorf("linux library SONAME: %v", names)
+		name, err := runtimeName(table, dynamic[elf.DT_SONAME][0])
+		if err != nil {
+			return err
 		}
-	} else if err := checkLoader(file, arch); err != nil {
-		return err
+
+		if string(name) != "libkrun.so.1" {
+			return fmt.Errorf("linux library SONAME: %s", name)
+		}
 	}
 
 	for _, tag := range []elf.DynTag{elf.DT_RPATH, elf.DT_RUNPATH} {
@@ -445,30 +467,34 @@ func inspectLinux(path, arch string, library bool) error {
 		}
 	}
 
-	needed, err := runtimeStrings(file, dynamic, elf.DT_NEEDED)
-	if err != nil {
-		return fmt.Errorf("linux NEEDED: %w", err)
-	}
-
-	allowed := []string{"libc.so.6", "libdl.so.2", "libpthread.so.0"}
+	allowed := map[string]bool{libcName: true, "libdl.so.2": true, "libpthread.so.0": true}
 	if library {
-		allowed = []string{"libc.so.6", "libgcc_s.so.1"}
+		allowed = map[string]bool{libcName: true, "libgcc_s.so.1": true}
 		if arch == archAMD64 {
-			allowed = append(allowed, "ld-linux-x86-64.so.2")
+			allowed["ld-linux-x86-64.so.2"] = true
 		}
 	}
 
-	if !slices.Contains(needed, "libc.so.6") {
+	libc := false
+
+	for _, offset := range dynamic[elf.DT_NEEDED] {
+		name, err := runtimeName(table, offset)
+		if err != nil {
+			return err
+		}
+
+		if !allowed[string(name)] {
+			return fmt.Errorf("linux NEEDED: %s", name)
+		}
+
+		libc = libc || string(name) == libcName
+	}
+
+	if !libc {
 		return fmt.Errorf("linux NEEDED: missing libc.so.6")
 	}
 
-	for _, name := range needed {
-		if !slices.Contains(allowed, name) {
-			return fmt.Errorf("linux NEEDED: %s", name)
-		}
-	}
-
-	return checkGLIBC(file, library)
+	return nil
 }
 
 func runtimeDynamic(file *elf.File) (map[elf.DynTag][]uint64, error) {
@@ -494,8 +520,17 @@ func runtimeDynamic(file *elf.File) (map[elf.DynTag][]uint64, error) {
 		return nil, fmt.Errorf("invalid runtime dynamic segment size")
 	}
 
+	load, offset, err := mappedRange(file, segment.Vaddr, segment.Filesz)
+	if err != nil {
+		return nil, fmt.Errorf("runtime dynamic mapping: %w", err)
+	}
+
+	if load.Off > math.MaxUint64-offset || load.Off+offset != segment.Off {
+		return nil, fmt.Errorf("runtime dynamic mapping disagrees with file offset")
+	}
+
 	data := make([]byte, int(segment.Filesz))
-	if _, err := io.ReadFull(segment.Open(), data); err != nil {
+	if _, err := load.ReadAt(data, int64(offset)); err != nil { //nolint:gosec // mappedRange bounds offset to MaxInt64.
 		return nil, fmt.Errorf("runtime dynamic segment: %w", err)
 	}
 
@@ -518,62 +553,78 @@ func runtimeDynamic(file *elf.File) (map[elf.DynTag][]uint64, error) {
 	return nil, fmt.Errorf("unterminated runtime dynamic segment")
 }
 
-func runtimeStrings(file *elf.File, dynamic map[elf.DynTag][]uint64, tag elf.DynTag) ([]string, error) {
-	if len(dynamic[tag]) == 0 {
-		return nil, nil
-	}
-
+func runtimeStringTable(file *elf.File, dynamic map[elf.DynTag][]uint64) ([]byte, error) {
 	if len(dynamic[elf.DT_STRTAB]) != 1 || len(dynamic[elf.DT_STRSZ]) != 1 {
 		return nil, fmt.Errorf("runtime string table address/size")
 	}
 
 	base, size := dynamic[elf.DT_STRTAB][0], dynamic[elf.DT_STRSZ][0]
-
-	var names []string
-
-	for _, offset := range dynamic[tag] {
-		if offset >= size || base > math.MaxUint64-offset {
-			return nil, fmt.Errorf("runtime string table offset")
-		}
-
-		name, err := runtimeString(file, base+offset, size-offset)
-		if err != nil {
-			return nil, err
-		}
-
-		names = append(names, name)
+	if size == 0 || size > 1<<20 {
+		return nil, fmt.Errorf("runtime string table size exceeds limit")
 	}
 
-	return names, nil
+	load, offset, err := mappedRange(file, base, size)
+	if err != nil {
+		return nil, fmt.Errorf("runtime string table mapping: %w", err)
+	}
+
+	data := make([]byte, int(size))
+	if _, err := load.ReadAt(data, int64(offset)); err != nil { //nolint:gosec // mappedRange bounds offset to MaxInt64.
+		return nil, fmt.Errorf("runtime string table: %w", err)
+	}
+
+	return data, nil
 }
 
-func runtimeString(file *elf.File, address, remaining uint64) (string, error) {
+func mappedRange(file *elf.File, address, size uint64) (*elf.Prog, uint64, error) {
+	if size == 0 || address > math.MaxUint64-size {
+		return nil, 0, fmt.Errorf("invalid virtual address range")
+	}
+
+	var (
+		selected       *elf.Prog
+		selectedOffset uint64
+	)
+
 	for _, program := range file.Progs {
 		if program.Type != elf.PT_LOAD || address < program.Vaddr {
 			continue
 		}
 
 		offset := address - program.Vaddr
-		if offset >= program.Filesz || offset > math.MaxInt64 {
+		if offset > program.Filesz || size > program.Filesz-offset || offset > math.MaxInt64 {
 			continue
 		}
 
-		length := min(remaining, program.Filesz-offset, 1<<20) // Bound each runtime name read.
-
-		data := make([]byte, int(length))
-		if _, err := program.ReadAt(data, int64(offset)); err != nil {
-			return "", fmt.Errorf("runtime string table: %w", err)
+		if program.Off > math.MaxInt64-offset || size > math.MaxInt64-(program.Off+offset) {
+			return nil, 0, fmt.Errorf("invalid mapped file range")
 		}
 
-		before, _, ok := bytes.Cut(data, []byte{0})
-		if !ok {
-			return "", fmt.Errorf("unterminated runtime string table name")
+		if selected != nil {
+			return nil, 0, fmt.Errorf("ambiguous load segments")
 		}
 
-		return string(before), nil
+		selected, selectedOffset = program, offset
 	}
 
-	return "", fmt.Errorf("runtime string table address is not file-backed")
+	if selected == nil {
+		return nil, 0, fmt.Errorf("range is not file-backed")
+	}
+
+	return selected, selectedOffset, nil
+}
+
+func runtimeName(table []byte, offset uint64) ([]byte, error) {
+	if offset >= uint64(len(table)) {
+		return nil, fmt.Errorf("runtime string table offset")
+	}
+
+	name, _, ok := bytes.Cut(table[offset:], []byte{0})
+	if !ok {
+		return nil, fmt.Errorf("unterminated runtime string table name")
+	}
+
+	return name, nil
 }
 
 func checkLoader(file *elf.File, arch string) error {
