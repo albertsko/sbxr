@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from subprocess import CompletedProcess
-from run import link_systemd_socket, parse, REQUIRED, wait_launchd
+from run import denial_summary, link_systemd_socket, parse, REQUIRED, wait_launchd
 
 
 class FenceTests(unittest.TestCase):
@@ -23,6 +23,21 @@ class FenceTests(unittest.TestCase):
         credential = parse(self.doc)["credential"]
         self.assertIn("--template 'Bearer {secret}'", credential)
         self.assertNotIn("{{secret}}", credential)
+
+    def test_denial_summary_allowlists_fields(self):
+        domain = "https.e2e.sbxr.test"
+        records = [
+            {"id": 1, "name": domain + ".", "reason": "default_deny", "name_source": "dns", "dst": "10.0.0.1:443"},
+            {"id": 2, "name": domain + ".localdomain", "reason": "default_deny", "name_source": "dns"},
+            {"id": 3, "name": "private.example", "reason": "default_deny", "name_source": "dns",
+             "dst": "192.0.2.7:443", "token": "do-not-copy"},
+        ]
+        lines = [denial_summary(r, domain) for r in records]
+        self.assertIn("name=domain ", lines[0])
+        self.assertIn("name=domain+suffix ", lines[1])
+        self.assertIn("name=other-name ", lines[2])
+        for text in ("private.example", "192.0.2.7", "do-not-copy", "10.0.0.1"):
+            self.assertNotIn(text, "\n".join(lines))
 
     def test_invalid_selection(self):
         marker = "<!-- quickstart: init foreground -->"

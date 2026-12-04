@@ -84,6 +84,21 @@ def wait_launchd(service, binary, timeout=10):
         time.sleep(0.1)
 
 
+def denial_summary(record, domain):
+    """Describe one denial with allowlisted fields and no raw names beyond the fixture domain."""
+    name = str(record.get("name") or "").rstrip(".")
+    if name == domain:
+        kind = "domain"
+    elif name.startswith(domain + "."):
+        kind = "domain+suffix"
+    elif name:
+        kind = "other-name"
+    else:
+        kind = "no-name"
+    return (f"denied: id={record['id']} name={kind} reason={record.get('reason')} "
+            f"name_source={record.get('name_source')} has_dst={bool(record.get('dst'))}")
+
+
 def link_systemd_socket(private_runtime, manager_runtime):
     # systemctl 259 uses this socket even when DBUS_SESSION_BUS_ADDRESS is set.
     link = private_runtime / "systemd/private"
@@ -242,8 +257,23 @@ def run(mirror, dns):
                             r.get("reason") == "default_deny" and r.get("name_source") == "dns"
                             for r in records(json.loads(result.stdout))), "missing exact policy denial")
             elif name == "preview":
-                require(original == host.read_bytes() and DOMAIN in result.stdout, "incorrect or mutating preview")
-                require(rules() == previous_rules, "preview changed effective policy")
+                unchanged = original == host.read_bytes()
+                policy_unchanged = rules() == previous_rules
+                # The documented command's own status line names the selected rule exactly.
+                status = (result.stdout.splitlines() or [""])[0]
+                exact = status.startswith("Would allow rule ") and f' rule "{DOMAIN}" ' in status
+                suffixed = f' rule "{DOMAIN}.' in status
+                if not (unchanged and policy_unchanged and exact):
+                    # Allowlisted policy metadata only: never copy command output, diffs or config contents.
+                    transcript.append(f"preview: host_file_unchanged={unchanged} policy_unchanged={policy_unchanged} "
+                                      f"selected_is_domain={exact} "
+                                      f"selected_has_domain_suffix={suffixed}")
+                    denied = json.loads(command(["sbxr", "egress", "denied", "--json"], False).stdout or "[]")
+                    recent = sorted((r for r in records(denied) if "reason" in r and isinstance(r.get("id"), int)),
+                                    key=lambda r: r["id"])[-8:]
+                    transcript.extend(denial_summary(r, DOMAIN) for r in recent)
+                require(unchanged and exact, "incorrect or mutating preview")
+                require(policy_unchanged, "preview changed effective policy")
             elif name == "allow":
                 require(("allow", DOMAIN) not in previous_rules and rules() == previous_rules | {("allow", DOMAIN)},
                         "allow did not add exactly one narrow effective rule")

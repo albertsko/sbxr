@@ -189,3 +189,10 @@ jobs:
           archive=$(basename candidate/*_linux_amd64.tar.gz)
           sha=$(jq -er --arg name "$archive" '.archives[$name]' candidate/record.json)
           mise run test:quickstart "candidate/$archive" "$sha"
+      - name: Retain the sanitized quickstart failure log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quickstart-linux-amd64-${{ github.sha }}
+          path: artifacts/quickstart/
+          if-no-files-found: warn
