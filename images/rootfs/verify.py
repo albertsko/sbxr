@@ -2,7 +2,8 @@
 
 For each tar member it compares, through one debugfs batch: file type, permission bits including
 setuid/setgid/sticky, numeric owner, size, mtime, device numbers, extended attribute names and
-sizes, and hardlink identity. It also requires an empty /etc/machine-id.
+sizes, and hardlink identity. It also requires an empty /etc/machine-id and a dot-free /etc/hostname,
+so Go resolvers in the guest derive no DNS search domain from the hostname.
 """
 
 import os
@@ -57,6 +58,13 @@ def debugfs_stats(image, paths):
         elif m := XATTR.match(line):
             current["xattrs"][m[1]] = int(m[2])
     return stats
+
+def debugfs_cat(image, path):
+    env = dict(os.environ, DEBUGFS_PAGER="__none__")
+    result = subprocess.run(
+        ["debugfs", "-R", f'cat "{path}"', image], capture_output=True, text=True, env=env, check=True
+    )
+    return result.stdout
 
 
 def tar_xattrs(member):
@@ -119,6 +127,10 @@ def main():
     machine_id = stats.get("/etc/machine-id", {})
     if machine_id.get("type") != "regular" or machine_id.get("size") != 0:
         failures.append("/etc/machine-id: must be an empty regular file")
+
+    hostname = stats.get("/etc/hostname", {})
+    if hostname.get("type") != "regular" or debugfs_cat(image, "/etc/hostname") != "sbxr\n":
+        failures.append("/etc/hostname: must be a regular file containing the dot-free name sbxr")
 
     for failure in failures[:50]:
         print("verify:", failure)

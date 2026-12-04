@@ -26,6 +26,7 @@ const (
 	allowedName   = "allowed.e2e.sbxr.test"
 	blockedName   = "blocked.e2e.sbxr.test"
 	lastName      = "last.e2e.sbxr.test"
+	pullName      = "pull.e2e.sbxr.test"
 	liveName      = "https.e2e.sbxr.test"
 	clientTimeout = "3s"
 )
@@ -55,6 +56,7 @@ func testEgressGoldenPath(t *testing.T) {
 	}{
 		{name: "allow_without_restart", run: testEgressAllowWithoutRestart},
 		{name: "allow_last", run: testEgressAllowLast},
+		{name: "allow_last_after_pull", run: testEgressAllowLastAfterPull},
 		{name: "live_deny_resets_flow", run: testEgressLiveDeny},
 		{name: "invalid_config_keeps_policy", run: testInvalidConfigKeepsPolicy},
 		{name: "registry_mirror_still_pulls", run: testRegistryMirrorAfterPolicyChanges},
@@ -139,6 +141,49 @@ func testEgressAllowLast(t *testing.T) {
 	})
 	if clientResult.Status != 200 {
 		t.Fatalf("allow --last HTTPS status = %d, want 200", clientResult.Status)
+	}
+}
+
+// testEgressAllowLastAfterPull checks that dockerd's Go resolver adds no search domain to a denied name.
+func testEgressAllowLastAfterPull(t *testing.T) {
+	t.Helper()
+
+	host := e2eSuite.primaryHost
+
+	closePrimaryPolicy(t)
+
+	e2eSuite.dockerFailure(t, host, "pull", pullName+"/library/denied:1")
+	requireDenied(t, host, "default_deny", "dns")
+
+	denied := e2eSuite.cli(t, "egress", "denied", "--host", host, "--json")
+
+	var value any
+	if err := json.Unmarshal([]byte(denied.stdout), &value); err != nil {
+		t.Fatalf("decode egress denied output: %v\n%s", err, denied.stdout)
+	}
+
+	var records []deniedRecord
+	collectDeniedRecords(value, &records)
+
+	for _, record := range records {
+		name := strings.TrimSuffix(record.Name, ".")
+		if strings.HasPrefix(name, pullName+".") {
+			t.Fatalf("guest resolver added a search domain to the denied pull: %q", record.Name)
+		}
+	}
+
+	result := e2eSuite.cli(t, "egress", "allow", "--last", "--dry-run", "--host", host, "--json")
+	requireJSON(t, result.stdout)
+
+	var preview struct {
+		Rule string `json:"rule"`
+	}
+	if err := json.Unmarshal([]byte(result.stdout), &preview); err != nil {
+		t.Fatalf("decode allow --last preview: %v\n%s", err, result.stdout)
+	}
+
+	if preview.Rule != pullName {
+		t.Fatalf("allow --last after a failed pull previews %q, want %q", preview.Rule, pullName)
 	}
 }
 
