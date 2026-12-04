@@ -1,0 +1,188 @@
+commit=7014dd34e6aaf76479aee4dfe5d339db63d07526 slot=1 kind=vm date=2026-12-04T12:44:36Z
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+[test-vm] $ ~/dev/github.com/albertsko/sbxr-worktrees/v013/tasks/test-vm
+0 issues.
+[deps:libkrun:download] $ ~/dev/github.com/albertsko/sbxr-worktrees/v013/tasks/deps/libkrun/download --target darwin-arm64
+libkrun: source: verified cache for the pinned GitHub release
+[guest:build] $ ~/dev/github.com/albertsko/sbxr-worktrees/v013/tasks/guest/build --arch arm64 --out /var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T//sbxr-test-vm.aT6sAd/guest
+/private/var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T/sbxr-test-vm.aT6sAd/guest/linux-arm64/root
+[test-e2e-images] $ ~/dev/github.com/albertsko/sbxr-worktrees/v013/tasks/test-e2e-images
+[image:build] $ ~/dev/github.com/albertsko/sbxr-worktrees/v013/tasks/image/build --arch arm64
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+  0 7403k    0  9637    0     0  23425      0  0:05:23 --:--:--  0:05:23 23425100 7403k  100 7403k    0     0  8989k      0 --:--:-- --:--:-- --:--:-- 17.5M
+image: arm64: snapshot indexes
+
+image: arm64: rootfs tar
+
+image: arm64: rootfs OCI layout with rewrite-timestamp
+sha256:bec0aa68d76f4134ccd7dea2ced658bdb522c9738972cb833498b1cdf20d274b
+image: arm64: kernel and initramfs
+
+image: arm64: ext4 root image
+
+/Users/albertsko/.cache/sbxr/deps/image/1427fb27f7b749c2f9eadcbb3ce0bdc9/linux-arm64
+[image:build] $ ~/dev/github.com/albertsko/sbxr-worktrees/v013/tasks/image/build --arch arm64 --print-dir
+/var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T//sbxr-test-vm.aT6sAd/sbxr: replacing existing signature
+=== RUN   TestBuildHistoryAfterClientExit
+--- PASS: TestBuildHistoryAfterClientExit (6.03s)
+=== RUN   TestPrivateBuildAfterShellExit
+    build_history_test.go:90: solve-state=running
+    build_history_test.go:105: solve-state=canceled
+--- PASS: TestPrivateBuildAfterShellExit (6.88s)
+=== RUN   TestGuestClockCorrection
+--- PASS: TestGuestClockCorrection (5.05s)
+=== RUN   TestHostControlBinding
+    control_binding_test.go:60: ]3008;end=680efb0c-ca98-40cc-8ef9-8768482177aa;exit=success\]3008;start=f92af01e-e681-43cc-99cb-4632b4734a07;type=shell;machineid=57dfedc719df4c2892ce82ec2b6fb42a;user=root;hostname=sbxr;bootid=d21652dc-b5cb-4902-90d1-12a684ac4c4b;pid=921;cwd=/\[?2004h]0;root@sbxr: /root@sbxr:/# [?2004l
+        ]3008;start=bb1a8a2b-6105-4779-82d7-5187cdc989e7;type=command;machineid=57dfedc719df4c2892ce82ec2b6fb42a;user=root;hostname=sbxr;bootid=d21652dc-b5cb-4902-90d1-12a684ac4c4b;pid=921;cwd=/\CID 1: agent denied binding
+        CID 1: agent denied binding
+        CID 1: agent denied binding
+        CID 3: agent denied binding
+        CID 3: agent denied binding
+        CID 3: agent denied binding
+        ]3008;end=bb1a8a2b-6105-4779-82d7-5187cdc989e7;exit=success\]3008;start=f92af01e-e681-43cc-99cb-4632b4734a07;type=shell;machineid=57dfedc719df4c2892ce82ec2b6fb42a;user=root;hostname=sbxr;bootid=d21652dc-b5cb-4902-90d1-12a684ac4c4b;pid=921;cwd=/\[?2004h]0;root@sbxr: /root@sbxr:/# [?2004l
+        ]3008;start=5406e5b1-01a5-422b-b1f1-fad393261446;type=command;machineid=57dfedc719df4c2892ce82ec2b6fb42a;user=root;hostname=sbxr;bootid=d21652dc-b5cb-4902-90d1-12a684ac4c4b;pid=921;cwd=/\]3008;end=5406e5b1-01a5-422b-b1f1-fad393261446;exit=success\]3008;start=f92af01e-e681-43cc-99cb-4632b4734a07;type=shell;machineid=57dfedc719df4c2892ce82ec2b6fb42a;user=root;hostname=sbxr;bootid=d21652dc-b5cb-4902-90d1-12a684ac4c4b;pid=921;cwd=/\[?2004h]0;root@sbxr: /root@sbxr:/# [?2004l
+        ]3008;start=0b880883-5587-4f9b-8f87-28101aaf21c7;type=command;machineid=57dfedc719df4c2892ce82ec2b6fb42a;user=root;hostname=sbxr;bootid=d21652dc-b5cb-4902-90d1-12a684ac4c4b;pid=921;cwd=/\
+--- PASS: TestHostControlBinding (4.83s)
+=== RUN   TestEngineEventLifetimes
+--- PASS: TestEngineEventLifetimes (3.44s)
+=== RUN   TestPrivateEnginePermissions
+--- PASS: TestPrivateEnginePermissions (5.21s)
+=== RUN   TestProxyActivityIPC
+--- PASS: TestProxyActivityIPC (8.68s)
+=== RUN   TestVMInfo
+--- PASS: TestVMInfo (4.93s)
+=== RUN   TestConditionalShutdownFailsClosed
+    idle_fence_test.go:54: ]3008;end=ba251aa7-ed5a-4f4d-bad4-4f9360b5fc47;exit=success\]3008;start=e965a421-5204-41d4-9875-c405525c79bc;type=shell;machineid=210feb17af894c4d8109d34eded13a79;user=root;hostname=sbxr;bootid=9c00b020-1f36-4f61-bf0f-1ac39d183da8;pid=1028;cwd=/\[?2004h]0;root@sbxr: /root@sbxr:/# [?2004l
+        ]3008;start=0aae0023-83bd-45de-b4f1-5c8fbd90bc1d;type=command;machineid=210feb17af894c4d8109d34eded13a79;user=root;hostname=sbxr;bootid=9c00b020-1f36-4f61-bf0f-1ac39d183da8;pid=1028;cwd=/\29.10.1
+        ]3008;end=0aae0023-83bd-45de-b4f1-5c8fbd90bc1d;exit=success\]3008;start=e965a421-5204-41d4-9875-c405525c79bc;type=shell;machineid=210feb17af894c4d8109d34eded13a79;user=root;hostname=sbxr;bootid=9c00b020-1f36-4f61-bf0f-1ac39d183da8;pid=1028;cwd=/\[?2004h]0;root@sbxr: /root@sbxr:/# [?2004l
+        ]3008;start=d0a2a88a-2c91-4eb0-89e0-29cf1f2577a5;type=command;machineid=210feb17af894c4d8109d34eded13a79;user=root;hostname=sbxr;bootid=9c00b020-1f36-4f61-bf0f-1ac39d183da8;pid=1028;cwd=/\]3008;end=d0a2a88a-2c91-4eb0-89e0-29cf1f2577a5;exit=success\]3008;start=e965a421-5204-41d4-9875-c405525c79bc;type=shell;machineid=210feb17af894c4d8109d34eded13a79;user=root;hostname=sbxr;bootid=9c00b020-1f36-4f61-bf0f-1ac39d183da8;pid=1028;cwd=/\[?2004h]0;root@sbxr: /root@sbxr:/# [?2004l
+        ]3008;start=273e4571-1693-4077-a6c5-d3562a55affd;type=command;machineid=210feb17af894c4d8109d34eded13a79;user=root;hostname=sbxr;bootid=9c00b020-1f36-4f61-bf0f-1ac39d183da8;pid=1028;cwd=/\
+--- PASS: TestConditionalShutdownFailsClosed (5.06s)
+=== RUN   TestConditionalShutdownFromCompleteIdle
+--- PASS: TestConditionalShutdownFromCompleteIdle (12.22s)
+=== RUN   TestNetworkRecovery
+--- PASS: TestNetworkRecovery (7.31s)
+=== RUN   TestPrivateEnginePeerInventory
+--- PASS: TestPrivateEnginePeerInventory (5.20s)
+=== RUN   TestInventoryAfterEventSubscription
+--- PASS: TestInventoryAfterEventSubscription (3.60s)
+=== RUN   TestInternalFrontendExecutorAfterClientExit
+--- PASS: TestInternalFrontendExecutorAfterClientExit (7.05s)
+=== RUN   TestPinnedReplayCatchesTransientGapWork
+--- PASS: TestPinnedReplayCatchesTransientGapWork (3.12s)
+=== RUN   TestIdleAfterHealthyBuildInventories
+--- PASS: TestIdleAfterHealthyBuildInventories (6.93s)
+=== RUN   TestPublishedPortReachesGuest
+--- PASS: TestPublishedPortReachesGuest (2.94s)
+=== RUN   TestSettledGuestAccounting
+--- PASS: TestSettledGuestAccounting (8.30s)
+=== RUN   TestGuestRestartBackoff
+    restart_backoff_test.go:74: retry window: before={RestartCount:1 State:{Status:restarting Restarting:true ExitCode:1}} after={RestartCount:1 State:{Status:restarting Restarting:true ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:47 Counts:{Connections:0 Containers:1 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:113 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:false Reason:unit_observer_unavailable} err=<nil>
+    restart_backoff_test.go:74: retry window: before={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} after={RestartCount:3 State:{Status:exited Restarting:false ExitCode:1}} observation={Version:1 BootID:8eab2fef-7abc-452b-99b2-93a6f759d1dd ObserverEpoch:1 Sequence:114 Counts:{Connections:0 Containers:0 Builds:0 BuildKitSessions:0 Exec:0 Attach:0 HostShell:0} Complete:true Reason:} err=<nil>
+--- PASS: TestGuestRestartBackoff (5.60s)
+=== RUN   TestGuestShellScopeAfterDisconnect
+--- PASS: TestGuestShellScopeAfterDisconnect (5.08s)
+=== RUN   TestGuestUnitActivity
+--- PASS: TestGuestUnitActivity (11.90s)
+=== RUN   TestGuestUnitBaseline
+--- PASS: TestGuestUnitBaseline (5.04s)
+=== RUN   TestGuestServiceInventory
+--- PASS: TestGuestServiceInventory (5.72s)
+=== RUN   TestDockerOnBoot
+    vm_test.go:44: docker-first boot to docker info: 12.741s
+    vm_test.go:51: docker-second boot to docker info: 12.804s
+    vm_test.go:66: docker-fresh-data boot to docker info: 12.742s
+--- PASS: TestDockerOnBoot (100.41s)
+=== RUN   TestGuestPoweroffExitsVM
+--- PASS: TestGuestPoweroffExitsVM (5.08s)
+PASS
+ok  	github.com/albertsko/sbxr/internal/host/vmtest	245.886s
+=== RUN   TestRealVMBootAndPersistentData
+--- PASS: TestRealVMBootAndPersistentData (10.65s)
+PASS
+ok  	github.com/albertsko/sbxr/internal/host/vmm	10.863s
+=== RUN   TestDockerEndpointRealVM
+    vm_test.go:57: libkrun host SHUT_WR reset the guest stream: read Docker ping response: read unix ->/var/folders/6d/wrk9z2y50kd3mzffcmg1fwmw0000gn/T/sbxr-davm-2403362606/vm/docker.sock: i/o timeout
+=== RUN   TestDockerEndpointRealVM/logs_follow
+=== RUN   TestDockerEndpointRealVM/events
+=== RUN   TestDockerEndpointRealVM/attach
+--- PASS: TestDockerEndpointRealVM (7.69s)
+    --- PASS: TestDockerEndpointRealVM/logs_follow (0.03s)
+    --- PASS: TestDockerEndpointRealVM/events (0.03s)
+    --- PASS: TestDockerEndpointRealVM/attach (0.03s)
+PASS
+ok  	github.com/albertsko/sbxr/internal/local/dockerapi	7.903s
+=== RUN   TestImageSourceRealVM
+=== RUN   TestImageSourceRealVM/Debian
+=== RUN   TestImageSourceRealVM/Alpine
+=== RUN   TestImageSourceRealVM/Fedora
+=== RUN   TestImageSourceRealVM/distroless
+--- PASS: TestImageSourceRealVM (5.31s)
+    --- PASS: TestImageSourceRealVM/Debian (0.06s)
+    --- PASS: TestImageSourceRealVM/Alpine (0.03s)
+    --- PASS: TestImageSourceRealVM/Fedora (0.05s)
+    --- PASS: TestImageSourceRealVM/distroless (0.06s)
+=== RUN   TestKernelLayoutRandomization
+    kaslr_vm_test.go:76: KASLR boots=3 virtual_base_varies=false virtual_distinct=1 physical_base_varies=false physical_distinct=1
+--- PASS: TestKernelLayoutRandomization (8.67s)
+=== RUN   TestKernelAcceptance
+--- PASS: TestKernelAcceptance (7.33s)
+=== RUN   TestDockerRelayRequestReset
+=== PAUSE TestDockerRelayRequestReset
+=== RUN   TestDockerRelayResponseClose
+=== PAUSE TestDockerRelayResponseClose
+=== RUN   TestVMDockerPublishedPortLifecycle
+--- PASS: TestVMDockerPublishedPortLifecycle (14.39s)
+=== CONT  TestDockerRelayRequestReset
+=== CONT  TestDockerRelayResponseClose
+=== RUN   TestDockerRelayRequestReset/after_delivery
+=== PAUSE TestDockerRelayRequestReset/after_delivery
+=== RUN   TestDockerRelayResponseClose/after_delivery
+=== PAUSE TestDockerRelayResponseClose/after_delivery
+=== RUN   TestDockerRelayRequestReset/bytes_still_owed
+=== PAUSE TestDockerRelayRequestReset/bytes_still_owed
+=== CONT  TestDockerRelayRequestReset/after_delivery
+=== CONT  TestDockerRelayRequestReset/bytes_still_owed
+=== RUN   TestDockerRelayResponseClose/bytes_still_owed
+=== PAUSE TestDockerRelayResponseClose/bytes_still_owed
+=== CONT  TestDockerRelayResponseClose/after_delivery
+=== CONT  TestDockerRelayResponseClose/bytes_still_owed
+--- PASS: TestDockerRelayRequestReset (0.00s)
+    --- PASS: TestDockerRelayRequestReset/after_delivery (0.00s)
+    --- PASS: TestDockerRelayRequestReset/bytes_still_owed (0.00s)
+--- PASS: TestDockerRelayResponseClose (0.00s)
+    --- PASS: TestDockerRelayResponseClose/bytes_still_owed (0.00s)
+    --- PASS: TestDockerRelayResponseClose/after_delivery (0.00s)
+PASS
+ok  	github.com/albertsko/sbxr/internal/host/guestproxytest	35.912s
+=== RUN   TestInstalledUnitRecovery
+    g4_vm_test.go:179: unit restarted daemon PID 71762 as PID 71783
+--- PASS: TestInstalledUnitRecovery (18.74s)
+PASS
+ok  	github.com/albertsko/sbxr/internal/local/daemon	18.997s
+suite vm exit=0
