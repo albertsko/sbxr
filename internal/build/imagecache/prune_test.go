@@ -138,7 +138,9 @@ func TestPruneExclusions(t *testing.T) {
 	t.Parallel()
 
 	const unrelated = "unrelated"
-	for _, kind := range []string{"incomplete", "empty", unrelated} {
+	for _, kind := range []string{
+		"incomplete", "empty", unrelated, "architecture-file", "marker-directory", "marker-symlink",
+	} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 
@@ -155,9 +157,44 @@ func TestPruneExclusions(t *testing.T) {
 				if err := os.RemoveAll(filepath.Join(entry, "linux-amd64")); err != nil {
 					t.Fatal(err)
 				}
-
-				cacheTime(t, entry, time.Unix(-100, 0))
 			}
+
+			build := filepath.Join(entry, "linux-amd64")
+			marker := filepath.Join(build, "SHA256SUMS")
+
+			switch kind {
+			case "architecture-file":
+				if err := os.RemoveAll(build); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.WriteFile(build, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "marker-directory":
+				if err := os.Remove(marker); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.Mkdir(marker, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "marker-symlink":
+				if err := os.Remove(marker); err != nil {
+					t.Fatal(err)
+				}
+
+				target := filepath.Join(t.TempDir(), "regular-marker")
+				if err := os.WriteFile(target, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.Symlink(target, marker); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cacheTime(t, entry, time.Unix(-100, 0))
 
 			if err := Prune(home, filepath.Join(root, "keep"), now); err != nil {
 				t.Fatal(err)

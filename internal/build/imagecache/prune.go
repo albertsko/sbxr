@@ -102,11 +102,11 @@ func complete(name string) (bool, error) {
 
 	for _, build := range builds {
 		if (build.Name() != "linux-amd64" && build.Name() != "linux-arm64") ||
-			build.Type()&os.ModeSymlink != 0 {
+			!build.IsDir() || build.Type()&os.ModeSymlink != 0 {
 			return false, nil
 		}
 
-		info, err := os.Stat(filepath.Join(name, build.Name(), "SHA256SUMS"))
+		info, err := os.Lstat(filepath.Join(name, build.Name(), "SHA256SUMS"))
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
