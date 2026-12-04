@@ -41,7 +41,7 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := run(context.Background(), logger); err != nil {
 		logger.Error("apt mirror failed", logging.Err(err))
-		os.Exit(1) //nolint:forbidigo // The command entry point owns the exit status.
+		os.Exit(1)
 	}
 }
 

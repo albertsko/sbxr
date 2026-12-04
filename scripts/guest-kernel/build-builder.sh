@@ -69,7 +69,7 @@ cache=${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/apt-snapshot/resolute-snapshot.ubuntu
 [[ ! -d $cache ]] || cp -R "$cache/." "$tmp/relay/index/"
 [[ ${SBXR_APT_BLOCK_SNAPSHOT_POOL:-0} != 1 ]] || touch "$tmp/relay/block-snapshot-pool"
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOAMD64=v1 GOARM64=v8.0 GOENV=off GOWORK=off GOFLAGS='' \
-	go build -C "$scripts/../.." -mod=readonly -trimpath -buildvcs=false -o "$tmp/relay/apt-mirror" ./scripts/apt-mirror
+	go build -C "$scripts/../.." -mod=readonly -trimpath -buildvcs=false -o "$tmp/relay/apt-mirror" ./cmd/sbxr-apt-mirror
 cp "$scripts"/{Dockerfile,install-builder.sh} "$tmp/context/"
 
 docker buildx build --platform "linux/$arch" --no-cache --build-context "relay=$tmp/relay" \

@@ -209,5 +209,25 @@ for interpreter in /bin/bash bash; do
 		fi
 		printf 'PASS %s %s\n' "$interpreter" "$fixture"
 	done
+	for path in scripts/stray.go scripts/nested/stray.go scripts/allowed.sh \
+		scripts/libkrun/canary/main.c scripts/libkrun/packages.txt scripts/libkrun/bundle.mk \
+		scripts/guest-kernel/config/arm64 scripts/guest-kernel/README.md \
+		scripts/guest-kernel/Dockerfile scripts/guest-kernel/stable.gpg; do
+		expected=0
+		[[ $path != *.go ]] || expected=1
+		mkdir -p "$(dirname "$path")"
+		touch "$path"
+		git add "$path"
+		result=0
+		output=$("$interpreter" "$root/scripts/ci/hygiene.sh" 2>&1) || result=$?
+		git rm -qf "$path"
+		if [[ $result != "$expected" || ($expected == 0 && -n "$output") ||
+			($expected == 1 && $output != "hygiene: scripts-bash-only: $path") ]]; then
+			printf 'FAIL %s %s: expected %s, got %s\n%s\n' "$interpreter" "$path" "$expected" "$result" "$output"
+			status=1
+			continue
+		fi
+		printf 'PASS %s %s\n' "$interpreter" "$path"
+	done
 done
 exit "$status"

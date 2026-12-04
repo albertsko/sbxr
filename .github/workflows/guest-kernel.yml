@@ -9,7 +9,7 @@ on:
       - go.sum
       - scripts/guest-kernel/**
       - e2e/testdata/kernel/**
-      - scripts/apt-mirror/**
+      - cmd/sbxr-apt-mirror/**
       - internal/logging/**
       - .github/actions/apt-index-cache/**
       - .github/workflows/guest-kernel.yml

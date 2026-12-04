@@ -19,7 +19,12 @@ mise run guest-kernel:build amd64 evidence builder-only
 cat evidence/manifest.digest
 ```
 
-Review the recipe diff, pinned inputs, package inventory and matching manifest digests. Submit the reviewed per-target values in a separate pin review before tagging. CI prints candidate digests, but never writes pins or uses an unpinned candidate to build kernels. A cache miss does not skip either run. The [shared apt relay](../apt-mirror/main.go) uses the cached repository indexes when available. Apt still authenticates them. `SBXR_APT_BLOCK_SNAPSHOT_POOL=1` exercises the package fallback.
+Review the recipe diff, pinned inputs, package inventory and matching manifest digests.
+Submit the reviewed per-target values in a separate pin review before tagging.
+CI prints candidate digests, but never writes pins or uses an unpinned candidate to build kernels.
+A cache miss does not skip either run.
+The [shared apt relay](../../cmd/sbxr-apt-mirror/main.go) uses the cached repository indexes when available.
+Apt still authenticates them. `SBXR_APT_BLOCK_SNAPSHOT_POOL=1` exercises the package fallback.
 
 With an admitted pin, run from the root of a clean checkout, once per native Linux host. Use Docker with OCI import enabled, the pinned BuildKit, `mise`, Go, `jq`, Git and the [staging tools](stage.sh):
 

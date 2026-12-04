@@ -38,7 +38,7 @@ case "$arch" in
 amd64 | arm64) ;;
 *) die "unsupported builder architecture: $arch" ;;
 esac
-CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$tmp/sbxr/apt-mirror" ./scripts/apt-mirror
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$tmp/sbxr/apt-mirror" ./cmd/sbxr-apt-mirror
 # The minimal Jammy image lacks CA roots. Bootstrap relay TLS without any live apt source.
 ca_bundle="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
 [[ -f "$ca_bundle" ]] || ca_bundle=/etc/ssl/cert.pem

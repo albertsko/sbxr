@@ -10,7 +10,7 @@ on:
       - .github/actions/apt-index-cache/**
       - patches/libkrun/**
       - scripts/_lib.sh
-      - scripts/apt-mirror/**
+      - cmd/sbxr-apt-mirror/**
       - internal/logging/**
       - scripts/libkrun/**
       - tasks/libkrun/**
