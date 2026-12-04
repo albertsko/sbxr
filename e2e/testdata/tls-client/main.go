@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const unknownAuthorityExitCode = 2
+const unknownAuthorityExitCode = 42
 
 func main() {
 	if len(os.Args) != 4 {
@@ -23,6 +23,7 @@ func main() {
 	if err := run(context.Background(), os.Args[1], os.Args[2], os.Args[3]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+			fmt.Fprintln(os.Stderr, "tls-client: unknown authority")
 			os.Exit(unknownAuthorityExitCode)
 		}
 		os.Exit(1)

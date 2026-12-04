@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -74,7 +76,7 @@ func TestTrustAndProof(t *testing.T) {
 				wantCode = 0
 			}
 			if name == "upstream_only" {
-				wantCode = 2
+				wantCode = 42
 			}
 			output, commandErr := exec.CommandContext(t.Context(), binary, bundle, server.URL, proof).CombinedOutput()
 			gotCode := 0
@@ -87,6 +89,10 @@ func TestTrustAndProof(t *testing.T) {
 			}
 			if gotCode != wantCode {
 				t.Fatalf("exit code = %d, want %d\n%s", gotCode, wantCode, output)
+			}
+			hasMarker := slices.Contains(strings.Split(string(output), "\n"), "tls-client: unknown authority")
+			if hasMarker != (name == "upstream_only") {
+				t.Fatalf("unknown-authority marker = %t\n%s", hasMarker, output)
 			}
 			err = run(t.Context(), bundle, server.URL, proof)
 			if name != "combined" {
@@ -111,5 +117,24 @@ func TestTrustAndProof(t *testing.T) {
 				t.Fatalf("proof = %q, error = %v", data, err)
 			}
 		})
+	}
+}
+
+func TestPanicDoesNotReportUnknownAuthority(t *testing.T) {
+	if os.Getenv("SBXR_TLS_TEST_PANIC") == "1" {
+		panic("simulate a client runtime failure")
+	}
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPanicDoesNotReportUnknownAuthority$")
+	command.Env = append(os.Environ(), "SBXR_TLS_TEST_PANIC=1")
+	output, err := command.CombinedOutput()
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		t.Fatalf("expected runtime failure, got %v\n%s", err, output)
+	}
+	if exit.ExitCode() == unknownAuthorityExitCode {
+		t.Fatalf("panic uses the unknown-authority code %d\n%s", exit.ExitCode(), output)
+	}
+	if slices.Contains(strings.Split(string(output), "\n"), "tls-client: unknown authority") {
+		t.Fatalf("panic produced unknown-authority marker\n%s", output)
 	}
 }

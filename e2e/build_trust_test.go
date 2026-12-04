@@ -189,7 +189,9 @@ FROM %s AS go-client
 COPY upstream-ca.pem /tmp/upstream-ca.pem
 COPY tls-client /tmp/tls-client
 RUN /tmp/tls-client /tmp/upstream-ca.pem https://%s/ /tmp/passthrough-proof
-RUN result=0; /tmp/tls-client /tmp/upstream-ca.pem https://%s/ /tmp/go-proof || result=$?; test "$result" -eq 2
+RUN result=0; \
+    /tmp/tls-client /tmp/upstream-ca.pem https://%s/ /tmp/go-proof 2>/tmp/tls-error || result=$?; \
+    test "$result" -eq 42 && grep -qx 'tls-client: unknown authority' /tmp/tls-error && rm /tmp/tls-error
 RUN test ! -e /tmp/go-proof
 RUN --mount=type=secret,id=sbxr-ca,required=true \
     cat /tmp/upstream-ca.pem /run/secrets/sbxr-ca >/tmp/combined.pem && \
