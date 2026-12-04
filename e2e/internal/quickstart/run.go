@@ -34,6 +34,100 @@ type result struct {
 	code           int
 }
 
+func validateManagerRuntime(path string) error {
+	if !filepath.IsAbs(path) {
+		return errors.New("XDG_RUNTIME_DIR must be absolute and non-empty")
+	}
+
+	return nil
+}
+
+type backgroundProcess struct {
+	process *os.Process
+	reaped  bool
+	waitErr error
+}
+
+func (r *runner) startBackground(body string) (*backgroundProcess, error) {
+	cmd := r.process("sh", "-eu", "-c", body)
+	if cmd.Err != nil {
+		return nil, fmt.Errorf("background executable: %w", cmd.Err)
+	}
+
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return nil, fmt.Errorf("background output: %w", err)
+	}
+
+	process, err := os.StartProcess(cmd.Path, cmd.Args, &os.ProcAttr{
+		Dir: "", Env: cmd.Env, Files: []*os.File{null, null, null}, Sys: cmd.SysProcAttr,
+	})
+
+	closeErr := null.Close()
+	if err != nil {
+		return nil, fmt.Errorf("start background: %w", errors.Join(err, closeErr))
+	}
+
+	child := &backgroundProcess{process: process, reaped: false, waitErr: nil}
+	if closeErr != nil {
+		return child, fmt.Errorf("close background output: %w", closeErr)
+	}
+
+	return child, nil
+}
+
+func (b *backgroundProcess) poll() (bool, error) {
+	if b.reaped {
+		return true, nil
+	}
+
+	var status syscall.WaitStatus
+
+	pid, err := syscall.Wait4(b.process.Pid, &status, syscall.WNOHANG, nil)
+	if errors.Is(err, syscall.EINTR) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("poll background: %w", err)
+	}
+
+	if pid == 0 {
+		return false, nil
+	}
+
+	b.reaped = true
+
+	b.waitErr = b.process.Release()
+	if status.ExitStatus() != 0 {
+		b.waitErr = errors.Join(b.waitErr, fmt.Errorf("nginx command failed: wait status %d", status))
+	}
+
+	return true, nil
+}
+
+func (b *backgroundProcess) signal(signal syscall.Signal) error {
+	done, err := b.poll() // Only the runner reaps and signals, preventing reuse of a reaped PID.
+	if err != nil || done {
+		return err
+	}
+
+	return signalGroup(b.process.Pid, signal)
+}
+
+func signalGroup(pid int, signal syscall.Signal) error {
+	err := syscall.Kill(-pid, signal)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("signal command group: %w", err)
+	}
+
+	return nil
+}
+
 // Env supplies the private install and fixture endpoints.
 type Env struct{ Prefix, Cache, ArtifactDir, Mirror, DNS string }
 
@@ -44,8 +138,7 @@ type runner struct {
 	transcript                                    []string
 	host, ip, port, baseline, unit, managerSocket string
 	created, initialized                          bool
-	nginx                                         *exec.Cmd
-	nginxDone                                     chan error
+	nginx                                         *backgroundProcess
 	original                                      []byte
 	previousRules                                 map[rule]bool
 }
@@ -54,6 +147,12 @@ type runner struct {
 func Run(ctx context.Context, steps []Step, env Env) (runErr error) {
 	if !filepath.IsAbs(env.Prefix) {
 		return errors.New("quickstart prefix must be absolute")
+	}
+
+	if runtime.GOOS == linux {
+		if err := validateManagerRuntime(os.Getenv("XDG_RUNTIME_DIR")); err != nil {
+			return err
+		}
 	}
 
 	r := runner{}
@@ -204,7 +303,7 @@ func writeFile(path, body string) error {
 	return nil
 }
 
-func (r *runner) process(ctx context.Context, args ...string) *exec.Cmd {
+func (r *runner) process(args ...string) *exec.Cmd {
 	path := args[0]
 	if !strings.ContainsRune(path, '/') {
 		path = ""
@@ -220,26 +319,13 @@ func (r *runner) process(ctx context.Context, args ...string) *exec.Cmd {
 		}
 	}
 
-	cmd := exec.CommandContext(ctx, path, args[1:]...)
+	cmd := exec.Command(path, args[1:]...) //nolint:noctx // The owner handles cancellation through output EOF.
 	for key, value := range r.vars {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
 
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
 	cmd.SysProcAttr.Setpgid = true
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-
-		if err != nil {
-			return fmt.Errorf("kill command group: %w", err)
-		}
-
-		return nil
-	}
-	cmd.WaitDelay = time.Second
 
 	return cmd
 }
@@ -250,10 +336,36 @@ func (r *runner) command(ctx context.Context, check bool, args ...string) (resul
 
 	var stdout, stderr bytes.Buffer
 
-	cmd := r.process(ctx, args...)
+	cmd := r.process(args...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+
+	if err := ctx.Err(); err != nil {
+		return result{}, fmt.Errorf("command canceled: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		return result{}, fmt.Errorf("start %s: %w", args[0], err)
+	}
+
+	killed := make(chan error, 1)
+	stop := context.AfterFunc(ctx, func() { killed <- signalGroup(cmd.Process.Pid, syscall.SIGKILL) })
+	err := cmd.Wait() // Wait for output EOF until the command deadline, even after the shell exits.
+
+	var cancelErr error
+	if !stop() {
+		cancelErr = <-killed
+	}
+
+	groupErr := errors.Join(cancelErr, signalGroup(cmd.Process.Pid, syscall.SIGKILL))
+
 	out := result{stdout: normalizeNewlines(stdout.String()), stderr: normalizeNewlines(stderr.String()), code: 0}
+	if ctx.Err() != nil {
+		return out, fmt.Errorf("command timeout or cancellation: %w", errors.Join(ctx.Err(), groupErr))
+	}
+
+	if groupErr != nil {
+		return out, groupErr
+	}
 
 	if err != nil {
 		exitErr, ok := errors.AsType[*exec.ExitError](err)
@@ -262,16 +374,15 @@ func (r *runner) command(ctx context.Context, check bool, args ...string) (resul
 		}
 
 		out.code = exitErr.ExitCode()
+		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			out.code = -int(status.Signal())
+		}
 	}
 
 	r.transcript = append(r.transcript, fmt.Sprintf("%s: exit=%d stdout_bytes=%d stderr_bytes=%d",
 		filepath.Base(args[0]), out.code, len([]rune(out.stdout)), len([]rune(out.stderr))))
 	if strings.Contains(out.stdout+out.stderr, r.token) {
 		return out, errors.New("credential leaked in command output")
-	}
-
-	if ctx.Err() != nil {
-		return out, fmt.Errorf("command timeout or cancellation: %w", ctx.Err())
 	}
 
 	if check && err != nil {
@@ -440,21 +551,25 @@ func (r *runner) step(ctx context.Context, step Step) error {
 }
 
 func (r *runner) startNginx(ctx context.Context, body string) error {
-	cmd := r.process(ctx, "sh", "-eu", "-c", body)
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start nginx: %w", err)
-	}
+	var err error
 
-	r.nginx, r.nginxDone = cmd, make(chan error, 1)
-	go func() { r.nginxDone <- cmd.Wait() }()
+	r.nginx, err = r.startBackground(body)
+	if err != nil {
+		return err
+	}
 
 	deadline := time.Now().Add(90 * time.Second)
 	for time.Now().Before(deadline) {
-		select {
-		case err := <-r.nginxDone:
+		done, err := r.nginx.poll()
+		if err != nil {
+			return err
+		}
+
+		if done {
+			waitErr := r.nginx.waitErr
 			r.nginx = nil
-			return errors.Join(errors.New("nginx did not become ready"), err)
-		default:
+
+			return errors.Join(errors.New("nginx did not become ready"), waitErr)
 		}
 
 		out, err := r.command(ctx, false, "curl", "-fsS", "--max-time", "1",
@@ -781,23 +896,42 @@ func (r *runner) saveEvidence() error {
 }
 
 func (r *runner) waitNginx(ctx context.Context, timeout time.Duration) error {
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+	deadline := time.Now().Add(timeout)
 
-	select {
-	case err := <-r.nginxDone:
-		r.nginx = nil
-
+	for {
+		done, err := r.nginx.poll()
 		if err != nil {
-			return fmt.Errorf("nginx command failed: %w", err)
+			return err
 		}
 
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("wait nginx: %w", ctx.Err())
-	case <-timer.C:
-		return errors.New("nginx command did not exit")
+		if done {
+			err := r.nginx.waitErr
+			r.nginx = nil
+
+			return err
+		}
+
+		if !time.Now().Before(deadline) {
+			return errors.New("nginx command did not exit")
+		}
+
+		if err := pause(ctx, 10*time.Millisecond); err != nil {
+			return err
+		}
 	}
+}
+
+func (r *runner) terminateNginx(ctx context.Context) error {
+	signalErr := r.nginx.signal(syscall.SIGTERM)
+
+	waitErr := r.waitNginx(ctx, 10*time.Second)
+	if r.nginx == nil {
+		return errors.Join(signalErr, waitErr)
+	}
+
+	killErr := r.nginx.signal(syscall.SIGKILL)
+
+	return errors.Join(signalErr, waitErr, killErr, r.waitNginx(ctx, 5*time.Second))
 }
 
 func (r *runner) cleanup(ctx context.Context) error {
@@ -813,17 +947,7 @@ func (r *runner) cleanup(ctx context.Context) error {
 	if r.nginx != nil {
 		command("docker", "--context", "sbxr-dev", "stop", "quickstart-nginx")
 
-		err := syscall.Kill(-r.nginx.Process.Pid, syscall.SIGTERM)
-		if !errors.Is(err, syscall.ESRCH) {
-			add(err)
-		}
-
-		add(r.waitNginx(ctx, 10*time.Second))
-
-		if r.nginx != nil {
-			add(r.nginx.Cancel())
-			add(r.waitNginx(ctx, 5*time.Second))
-		}
+		add(r.terminateNginx(ctx))
 	}
 
 	if r.created {

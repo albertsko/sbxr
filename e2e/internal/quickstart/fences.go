@@ -50,7 +50,7 @@ func Parse(markdown []byte) ([]Step, error) {
 		pending []string
 	)
 
-	lines := strings.SplitAfter(string(markdown), "\n")
+	lines := strings.SplitAfter(normalizeNewlines(string(markdown)), "\n")
 	for i := 0; i < len(lines); i++ {
 		text := strings.TrimSpace(lines[i])
 		switch {

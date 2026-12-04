@@ -3,14 +3,21 @@ package quickstart
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+const processTestToken = "unique-test-token"
 
 func document(t *testing.T) string {
 	t.Helper()
@@ -80,11 +87,29 @@ func TestExactBodies(t *testing.T) {
 	}
 }
 
+//nolint:goconst // Literal expected errors identify each isolated rejection.
 func TestInvalidSelection(t *testing.T) {
 	t.Parallel()
 	doc := document(t)
 
 	marker := "<!-- quickstart: init foreground -->"
+	wantErrors := map[string]string{
+		"empty":              "required steps missing or out of order",
+		"missing":            "unclassified or empty fence",
+		"duplicate_metadata": "invalid or duplicate fence metadata",
+		"wrong_mode":         "unexpected classification:",
+		"unclassified":       "unclassified or empty fence",
+		"empty_body":         "unclassified or empty fence",
+		"malformed":          "invalid or duplicate fence metadata",
+		"intervening_text":   "metadata must immediately precede a fence",
+		"unterminated":       "unterminated fence",
+		"pending":            "required steps missing or out of order",
+		"duplicate_step":     "unexpected classification:",
+		"wrong_fence":        "unclassified or empty fence",
+		"traversal_name":     "invalid or duplicate fence metadata",
+		"out_of_order":       "unexpected classification:",
+	}
+
 	for name, input := range map[string]string{
 		"empty":              "",
 		"missing":            strings.Replace(doc, marker, "", 1),
@@ -107,8 +132,8 @@ func TestInvalidSelection(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if _, err := Parse([]byte(input)); err == nil {
-				t.Fatal("accepted invalid selection")
+			if _, err := Parse([]byte(input)); err == nil || !strings.HasPrefix(err.Error(), wantErrors[name]) {
+				t.Fatalf("error = %v, want %q", err, wantErrors[name])
 			}
 		})
 	}
@@ -195,8 +220,8 @@ func TestLaunchdReadiness(t *testing.T) {
 		cancel()
 
 		if err := waitLaunchd(ctx, func() (result, error) { return result{}, nil },
-			"/fixture/sbxr", time.Second); err == nil {
-			t.Fatal("ignored cancellation")
+			"/fixture/sbxr", time.Second); !errors.Is(err, context.Canceled) {
+			t.Fatalf("error = %v, want context cancellation", err)
 		}
 	})
 }
@@ -215,23 +240,19 @@ func TestOnlyManagerSocketIsShared(t *testing.T) {
 
 	socket := filepath.Join(native, "systemd", "private")
 
-	server, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		if err := server.Close(); err != nil {
-			t.Error(err)
-		}
-	})
+	listenUnix(t, socket)
 
 	link, err := linkSystemdSocket(private, native)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	client, err := (&net.Dialer{}).DialContext(t.Context(), "unix", link)
+	expectedLink := filepath.Join(private, "systemd", "private")
+	if link != expectedLink {
+		t.Fatalf("cleanup path = %q, want %q", link, expectedLink)
+	}
+
+	client, err := (&net.Dialer{}).DialContext(t.Context(), "unix", expectedLink)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,27 +317,16 @@ func TestCommandEvidence(t *testing.T) {
 func TestRunRejectsRelativePrefix(t *testing.T) {
 	t.Parallel()
 
-	if err := Run(t.Context(), nil, Env{Prefix: "../escape"}); err == nil {
-		t.Fatal("accepted relative prefix")
+	if err := Run(t.Context(), nil, Env{Prefix: "../escape"}); err == nil ||
+		err.Error() != "quickstart prefix must be absolute" {
+		t.Fatalf("error = %v, want absolute prefix rejection", err)
 	}
 }
 
 func TestFailureEvidence(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	r := runner{
-		env: Env{Prefix: dir, ArtifactDir: filepath.Join(dir, "artifacts")}, token: "secret",
-		transcript: []string{"step=preview"},
-	}
-
-	state := filepath.Join(dir, "s")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(filepath.Join(state, "audit.log"), []byte("private\nsecret\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	r := stateFixture(t, "private\nsecret\n")
+	r.transcript = []string{"step=preview"}
 
 	if err := r.summarizeLogs(); err != nil {
 		t.Fatal(err)
@@ -384,16 +394,7 @@ func TestLogLineCounts(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			dir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(dir, "s"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-
-			if err := os.WriteFile(filepath.Join(dir, "s", "audit.log"), []byte(data), 0o600); err != nil {
-				t.Fatal(err)
-			}
-
-			r := runner{env: Env{Prefix: dir}, token: "secret"}
+			r := stateFixture(t, data)
 			if err := r.summarizeLogs(); err != nil {
 				t.Fatal(err)
 			}
@@ -498,16 +499,7 @@ func TestCleanupRejectsSocketSymlink(t *testing.T) {
 
 	socket := filepath.Join(dir, "socket")
 
-	server, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		if err := server.Close(); err != nil {
-			t.Error(err)
-		}
-	})
+	listenUnix(t, socket)
 
 	link := filepath.Join(dir, "r", "link")
 	if err := os.Symlink(socket, link); err != nil {
@@ -544,5 +536,278 @@ func TestCleanupRejectsSocketSymlink(t *testing.T) {
 
 	if err := r.checkCleanup(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMarkdownNewlineParity(t *testing.T) {
+	t.Parallel()
+	doc := document(t)
+
+	want, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, newline := range map[string]string{"LF": "\n", "CRLF": "\r\n", "CR": "\r"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := Parse([]byte(strings.ReplaceAll(doc, "\n", newline)))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !reflect.DeepEqual(got, want) {
+				t.Fatal("script bytes changed with file newlines")
+			}
+		})
+	}
+}
+
+func listenUnix(t *testing.T, path string) {
+	t.Helper()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := listener.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func stateFixture(t *testing.T, data string) runner {
+	t.Helper()
+	dir := t.TempDir()
+
+	state := filepath.Join(dir, "s")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(state, "audit.log"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return runner{env: Env{Prefix: dir, ArtifactDir: filepath.Join(dir, "artifacts")}, token: "secret"}
+}
+
+func TestManagerRuntimeRequiresAbsolutePath(t *testing.T) {
+	t.Parallel()
+
+	for _, path := range []string{"", "relative", "../escape"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			if err := validateManagerRuntime(path); err == nil ||
+				err.Error() != "XDG_RUNTIME_DIR must be absolute and non-empty" {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
+func TestLinuxRunRejectsManagerRuntimeBeforeSetup(t *testing.T) {
+	if runtime.GOOS != linux {
+		t.Skip("Linux manager preflight")
+	}
+
+	for _, path := range []string{"", "relative"} {
+		t.Run(path, func(t *testing.T) {
+			t.Setenv("XDG_RUNTIME_DIR", path)
+			prefix := t.TempDir()
+
+			err := Run(t.Context(), nil, Env{Prefix: prefix})
+			if err == nil || err.Error() != "XDG_RUNTIME_DIR must be absolute and non-empty" {
+				t.Fatalf("error = %v", err)
+			}
+
+			entries, err := os.ReadDir(prefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(entries) != 0 {
+				t.Fatal("runtime validation wrote private files")
+			}
+		})
+	}
+}
+
+func TestForegroundWaitsForOutputEOF(t *testing.T) {
+	t.Parallel()
+
+	r := runner{vars: map[string]string{"PATH": "/usr/bin:/bin"}, token: processTestToken}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	out, err := r.command(ctx, true, "sh", "-c", "(sleep 1.2; printf complete) & exit 0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if out.stdout != "complete" {
+		t.Fatalf("output = %q", out.stdout)
+	}
+}
+
+func TestForegroundKillsDescendant(t *testing.T) {
+	t.Parallel()
+
+	for _, holdPipe := range []bool{false, true} {
+		t.Run(strconv.FormatBool(holdPipe), func(t *testing.T) {
+			t.Parallel()
+
+			r := runner{vars: map[string]string{"PATH": "/usr/bin:/bin"}, token: processTestToken}
+
+			body := "sleep 30 >/dev/null 2>&1 & echo $!; exit 0"
+			if holdPipe {
+				body = "sleep 30 & echo $!; exit 0"
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+			defer cancel()
+
+			out, err := r.command(ctx, true, "sh", "-c", body)
+
+			pid, parseErr := strconv.Atoi(strings.TrimSpace(out.stdout))
+			if parseErr != nil {
+				t.Fatalf("child PID: %q: %v", out.stdout, parseErr)
+			}
+
+			gone := false
+
+			t.Cleanup(func() {
+				if gone {
+					return
+				}
+
+				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+					t.Error(err)
+				}
+			})
+
+			if holdPipe && !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("error = %v, want deadline", err)
+			}
+
+			if !holdPipe && err != nil {
+				t.Error(err)
+			}
+
+			deadline := time.Now().Add(2 * time.Second)
+			for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+				if time.Now().After(deadline) {
+					t.Fatal("descendant survived command")
+				}
+
+				if err := pause(t.Context(), 10*time.Millisecond); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			gone = true
+		})
+	}
+}
+
+func TestSignalAndDeadlineEvidence(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name, script, want string
+		deadline           bool
+	}{
+		{"signal", "kill -TERM $$", "step=probe\nsh: exit=-15 stdout_bytes=0 stderr_bytes=0\n", false},
+		{"deadline", "printf partial; sleep 30", "step=probe\n", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r := runner{
+				env: Env{ArtifactDir: t.TempDir()}, vars: map[string]string{"PATH": "/usr/bin:/bin"},
+				token: processTestToken, transcript: []string{"step=probe"},
+			}
+			ctx := t.Context()
+
+			if test.deadline {
+				var cancel context.CancelFunc
+
+				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+			}
+
+			_, err := r.command(ctx, false, "sh", "-c", test.script)
+			if test.deadline && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("error = %v", err)
+			}
+
+			if !test.deadline && err != nil {
+				t.Fatal(err)
+			}
+
+			if err := r.saveEvidence(); err != nil {
+				t.Fatal(err)
+			}
+
+			data, err := os.ReadFile(filepath.Join(r.env.ArtifactDir, fmt.Sprintf("failure-%d.log", os.Getpid())))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if string(data) != test.want {
+				t.Fatalf("got %q, want %q", data, test.want)
+			}
+		})
+	}
+}
+
+func TestReapedBackgroundIsNeverSignaled(t *testing.T) {
+	t.Parallel()
+
+	r := runner{vars: map[string]string{"PATH": "/usr/bin:/bin"}}
+
+	child, err := r.startBackground("exit 0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if child == nil {
+		t.Fatal("background process not started")
+	}
+
+	deadline := time.Now().Add(time.Second)
+
+	for {
+		done, err := child.poll()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if done {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("background process was not reaped")
+		}
+
+		if err := pause(t.Context(), time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	child.process = nil // Any attempted signal after reaping must fail instead of using a stale group ID.
+
+	r.nginx = child
+	if err := r.terminateNginx(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if r.nginx != nil {
+		t.Fatal("cleanup retained the reaped process")
 	}
 }
