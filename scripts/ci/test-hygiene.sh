@@ -20,6 +20,17 @@ EOF
 cat >"$temporary/inline" <<'EOF'
 An example: `[example](missing.md)`.
 EOF
+cat >"$temporary/tilde" <<'EOF'
+~~~markdown
+[example](missing.md)
+~~~
+EOF
+cat >"$temporary/tilde_closed" <<'EOF'
+~~~markdown
+[example](missing.md)
+~~~
+[broken](missing.md)
+EOF
 printf '%s\n' '[missing](missing.md)' >"$temporary/missing"
 printf '%s\n' '[existing](exists.md)' >"$temporary/existing"
 printf '%s\n' 'Plain text without links.' >"$temporary/plain"
@@ -35,10 +46,10 @@ chmod +x "$temporary/shim/git"
 
 status=0
 for interpreter in /bin/bash bash; do
-	for fixture in fenced inline missing existing plain; do
+	for fixture in fenced inline tilde tilde_closed missing existing plain; do
 		cp "$temporary/$fixture" docs/check.md
 		expected=0
-		[[ $fixture != missing ]] || expected=1
+		[[ $fixture != missing && $fixture != tilde_closed ]] || expected=1
 		result=0
 		output=$("$interpreter" "$root/scripts/ci/hygiene.sh" 2>&1) || result=$?
 		if [[ $result != "$expected" ]]; then
@@ -51,8 +62,25 @@ for interpreter in /bin/bash bash; do
 			status=1
 			continue
 		fi
+		if [[ $fixture == tilde_closed && $output != 'hygiene: links: docs/check.md:4: missing.md' ]]; then
+			printf 'FAIL %s tilde closing diagnostic: %s\n' "$interpreter" "$output"
+			status=1
+			continue
+		fi
 		printf 'PASS %s %s\n' "$interpreter" "$fixture"
 	done
+	tab_file=$'docs/tab\tname.md'
+	cp "$temporary/existing" "$tab_file"
+	git add "$tab_file"
+	result=0
+	output=$("$interpreter" "$root/scripts/ci/hygiene.sh" 2>&1) || result=$?
+	git rm -qf "$tab_file"
+	if [[ $result != 0 || -n "$output" ]]; then
+		printf 'FAIL %s tab filename: expected 0, got %s\n%s\n' "$interpreter" "$result" "$output"
+		status=1
+	else
+		printf 'PASS %s tab filename\n' "$interpreter"
+	fi
 	result=0
 	PATH="$temporary/shim:$PATH" "$interpreter" "$root/scripts/ci/hygiene.sh" || result=$?
 	if [[ $result != 23 ]]; then

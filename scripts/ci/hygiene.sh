@@ -35,23 +35,28 @@ stages+="|${boundary}K10${end}|phase[ -]?[ab]${end}|waiver|${boundary}ADR${end}|
 grep_rule stages -nIiE \
 	"$stages" -- . ':!scripts/ci/hygiene.sh' ':!internal/host/roots/mozilla.pem'
 
-inline_link='\]\([[:space:]]*(<[^>]+>|[^[:space:]()]+)' # Multiline links and filename parentheses are out of scope.
+# Out of scope: multiline links, filename parentheses, nested 4-backtick fences and unequal inline delimiter runs.
+inline_link='\]\([[:space:]]*(<[^>]+>|[^[:space:]()]+)'
 reference_link='^[[:space:]]*\[[^]]+\]:[[:space:]]*(<[^>]+>|[^[:space:]]+)'
-code_fence='^[[:space:]]*```'
+code_fence='^[[:space:]]*(```|~~~)'
 inline_code="\`+[^\`]*\`+"
-markdown_files=$(git ls-files -- '*.md')
-while IFS= read -r file; do
-	[[ -n "$file" ]] || continue
+markdown_files=$(mktemp)
+trap 'rm -f "$markdown_files"' EXIT
+git ls-files -z -- '*.md' >"$markdown_files"
+while IFS= read -r -d '' file; do
 	directory=$(dirname -- "$file")
 	line_number=0
-	in_fence=0
+	fence=
 	while IFS= read -r line || [[ -n "$line" ]]; do
 		line_number=$((line_number + 1))
 		if [[ $line =~ $code_fence ]]; then
-			in_fence=$((1 - in_fence))
+			case "$fence:${BASH_REMATCH[1]}" in
+			:*) fence=${BASH_REMATCH[1]} ;;
+			"$fence:$fence") fence= ;;
+			esac
 			continue
 		fi
-		[[ $in_fence == 0 ]] || continue
+		[[ -z "$fence" ]] || continue
 		while [[ $line =~ $inline_code ]]; do
 			line=${line/"${BASH_REMATCH[0]}"/}
 		done
@@ -75,5 +80,5 @@ while IFS= read -r file; do
 			status=1
 		done
 	done <"$file"
-done <<<"$markdown_files"
+done <"$markdown_files"
 exit "$status"
