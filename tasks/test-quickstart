@@ -12,7 +12,7 @@ if [[ $# == 1 && $1 == prepare ]]; then
 	trap 'rm -rf -- "$auth"' EXIT
 	printf '%s\n' '{"auths":{"unused.invalid":{}}}' >"$auth/config.json"
 	DOCKER_CONFIG="$auth" timeout 20m go -C "$root/e2e" run ./cmd/sbxr-e2e-image-cache \
-		--arch "$arch" --cache "$cache" --images quickstart/images.lock --wheels /dev/null
+		--arch "$arch" --cache "$cache" --images quickstart/images.lock
 	exit
 fi
 if [[ $# != 2 || ! $2 =~ ^[0-9a-f]{64}$ ]]; then

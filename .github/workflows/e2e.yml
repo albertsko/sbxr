@@ -100,7 +100,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/e2e/images
-          key: e2e-registry-linux-amd64-${{ hashFiles('e2e/images.lock', 'e2e/wheels.lock') }}
+          key: e2e-registry-linux-amd64-${{ hashFiles('e2e/images.lock') }}
       - run: mise run deps
       - run: mise run image:build --arch amd64
       - run: mise run build

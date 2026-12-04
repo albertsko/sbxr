@@ -67,7 +67,7 @@ Boot gates use the downloaded archives, not files rebuilt from the same commit.
 
 ### Required first-release receipts
 
-For every gate in [check-receipts.py](check-receipts.py), supply an object in `receipts.json` like the following partial example:
+For every receipt validation gate, supply an object in `receipts.json` like the following partial example:
 
 ```json
 {

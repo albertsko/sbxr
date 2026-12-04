@@ -30,6 +30,42 @@ grep_rule history -nE 'docs/decisions|docs/measurements|PROMPT\.md|mise\.lock|SB
 
 boundary='(^|[^[:alnum:]_])'
 end='([^[:alnum:]_]|$)'
+python_exclusions=(
+	':!scripts/ci/hygiene.sh'
+	':!packaging/promote.py'                    # Task 12 removes this exclusion.
+	':!packaging/check-receipts.py'             # Task 12 removes this exclusion.
+	':!.github/workflows/release.yml'           # Task 12 removes this exclusion.
+	':!.github/workflows/release-artifacts.yml' # Task 12 removes this exclusion.
+)
+tracked=$(git ls-files -- '*.py' "${python_exclusions[@]}")
+if [[ -n "$tracked" ]]; then
+	printf 'hygiene: python: %s\n' "$tracked" >&2
+	status=1
+fi
+python_pattern="python3|${boundary}uv (run|pip)|pipx|wheels\\.lock|\\.py${end}"
+grep_rule python -nE "$python_pattern" -- . "${python_exclusions[@]}" \
+	':!images/Dockerfile' ':!scripts/guest-kernel/install-builder.sh'
+docker_matches=$(git grep -nE "$python_pattern" -- \
+	images/Dockerfile scripts/guest-kernel/install-builder.sh) || result=$?
+[[ ${result:-0} -le 1 ]] || exit "$result"
+package_exclusion="^[[:space:]]*\\| grep -vE '\\^\\(python3\\)\\$' \\\\$"
+while IFS= read -r match; do
+	[[ -n "$match" ]] || continue
+	line=${match#*:}
+	line=${line#*:}
+	if [[ $match == images/Dockerfile:* ]]; then
+		[[ $line =~ $package_exclusion ]] && continue
+		bytecode_source="    source=\${directory%/*}/\${name%%.*}.py"
+		[[ $line == "$bytecode_source" ]] && continue # Guest package cleanup is not Python code.
+	fi
+	if [[ $match == scripts/guest-kernel/install-builder.sh:* ]]; then
+		pinned_packages=$'\tpython3=3.14.3-0ubuntu2 xz-utils=5.8.3-1ubuntu0.1 zstd=1.5.7+dfsg-3'
+		[[ $line == "$pinned_packages" ]] && continue # The pinned kernel builder contents must not change.
+	fi
+	printf 'hygiene: python: %s\n' "$match" >&2
+	status=1
+done <<<"$docker_matches"
+
 stages="${boundary}stage[ _-]?[1-6]${end}|stage[1-6]|${boundary}g4[_A-Z]|${boundary}G4${end}"
 stages+="|${boundary}K10${end}|phase[ -]?[ab]${end}|waiver|${boundary}ADR${end}|pre-stage|by this stage"
 grep_rule stages -nIiE \

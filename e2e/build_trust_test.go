@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,18 +22,9 @@ import (
 const (
 	curlRepository     = "curlimages/curl"
 	nodeRepository     = "library/node"
-	pythonRepository   = "library/python"
 	buildkitRepository = "moby/buildkit"
 	passthroughName    = "passthrough.e2e.sbxr.test"
 )
-
-var requestWheels = []string{
-	"requests-2.32.5-py3-none-any.whl",
-	"certifi-2025.11.12-py3-none-any.whl",
-	"idna-3.11-py3-none-any.whl",
-	"urllib3-2.5.0-py3-none-any.whl",
-	"charset_normalizer-3.4.4-py3-none-any.whl",
-}
 
 type buildTrustBuilder struct {
 	name    string
@@ -154,14 +146,6 @@ https.get(process.argv[2], (response) => {
   process.exit(1);
 });
 `),
-		"requests-check.py": []byte(`import sys
-import requests
-
-response = requests.get(sys.argv[1], timeout=10)
-response.raise_for_status()
-if "sbxr-e2e-https-ok" not in response.text:
-    raise SystemExit(1)
-`),
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(directory, name), content, 0o600); err != nil {
@@ -169,20 +153,12 @@ if "sbxr-e2e-https-ok" not in response.text:
 		}
 	}
 
-	wheelDirectory := filepath.Join(directory, "wheels")
-	if err := os.Mkdir(wheelDirectory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, name := range requestWheels {
-		content, err := os.ReadFile(filepath.Join(e2eSuite.imageCache, "wheels", name))
-		if err != nil {
-			t.Fatalf("read pinned Python wheel %s: %v", name, err)
-		}
-
-		if err := os.WriteFile(filepath.Join(wheelDirectory, name), content, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	result, err := e2eSuite.execute(t.Context(), e2eSuite.commandTimeout, nil,
+		"env", "CGO_ENABLED=0", "GOOS="+linuxOS, "GOARCH="+runtime.GOARCH,
+		"go", "-C", filepath.Join(e2eSuite.repoRoot, "e2e"), "build", "-trimpath",
+		"-o", filepath.Join(directory, "tls-client"), "./testdata/tls-client")
+	if err != nil {
+		t.Fatalf("build TLS client: %v\n%s", err, result.stderr)
 	}
 }
 
@@ -213,24 +189,22 @@ RUN --mount=type=secret,id=sbxr-ca,required=true \
     printf 'node-ok\n' >/tmp/node-proof
 RUN test ! -e /run/secrets/sbxr-ca && test ! -e /tmp/combined.pem
 
-FROM %s AS python-client
-COPY wheels /tmp/wheels
-RUN pip install --no-index --no-cache-dir --find-links=/tmp/wheels requests==2.32.5 && rm -rf /tmp/wheels
+FROM %s AS go-client
 COPY upstream-ca.pem /tmp/upstream-ca.pem
-COPY requests-check.py /tmp/requests-check.py
-RUN REQUESTS_CA_BUNDLE=/tmp/upstream-ca.pem python /tmp/requests-check.py https://%s/
-RUN ! REQUESTS_CA_BUNDLE=/tmp/upstream-ca.pem python /tmp/requests-check.py https://%s/
+COPY tls-client /tmp/tls-client
+RUN /tmp/tls-client /tmp/upstream-ca.pem https://%s/ /tmp/passthrough-proof
+RUN ! /tmp/tls-client /tmp/upstream-ca.pem https://%s/ /tmp/go-proof
+RUN test ! -e /tmp/go-proof
 RUN --mount=type=secret,id=sbxr-ca,required=true \
     cat /tmp/upstream-ca.pem /run/secrets/sbxr-ca >/tmp/combined.pem && \
-    REQUESTS_CA_BUNDLE=/tmp/combined.pem python /tmp/requests-check.py https://%s/ && \
-    rm -f /tmp/combined.pem && \
-    printf 'python-ok\n' >/tmp/python-proof
+    /tmp/tls-client /tmp/combined.pem https://%s/ /tmp/go-proof && \
+    rm -f /tmp/combined.pem
 RUN test ! -e /run/secrets/sbxr-ca && test ! -e /tmp/combined.pem
 
 FROM %s
 COPY --from=curl-client /tmp/curl-proof /proof/curl
 COPY --from=node-client /tmp/node-proof /proof/node
-COPY --from=python-client /tmp/python-proof /proof/python
+COPY --from=go-client /tmp/go-proof /proof/go
 `,
 		e2eSuite.images[curlRepository],
 		passthroughName,
@@ -240,7 +214,7 @@ COPY --from=python-client /tmp/python-proof /proof/python
 		passthroughName,
 		liveName,
 		liveName,
-		e2eSuite.images[pythonRepository],
+		e2eSuite.images[busyboxRepository],
 		passthroughName,
 		liveName,
 		liveName,
@@ -303,9 +277,9 @@ func runBuildTrustBuilder(
 		"cat",
 		"/proof/curl",
 		"/proof/node",
-		"/proof/python",
+		"/proof/go",
 	)
-	if got := strings.Fields(result.stdout); !slicesEqual(got, []string{"curl-ok", "node-ok", "python-ok"}) {
+	if got := strings.Fields(result.stdout); !slicesEqual(got, []string{"curl-ok", "node-ok", "go-ok"}) {
 		t.Fatalf("build proof = %q", result.stdout)
 	}
 

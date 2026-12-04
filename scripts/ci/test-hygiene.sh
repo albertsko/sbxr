@@ -132,5 +132,80 @@ for interpreter in /bin/bash bash; do
 		continue
 	fi
 	printf 'PASS %s enumeration\n' "$interpreter"
+	for fixture in stray uv_run uv_pip interpreter installer lock reference excluded_promote excluded_receipts \
+		excluded_release excluded_artifacts package package_extra domains kernel_package kernel_extra bytecode; do
+		path=check.txt
+		content=
+		expected=1
+		case "$fixture" in
+		stray) path=check.p'y' ;;
+		uv_run) content='u''v run tool' ;;
+		uv_pip) content='u''v pip install tool' ;;
+		interpreter) content='python''3 tool' ;;
+		installer) content='pip''x install tool' ;;
+		lock) content='wheels.''lock' ;;
+		reference) content='check.p''y' ;;
+		excluded_promote)
+			path=packaging/promote.p'y'
+			content='python''3'
+			expected=0
+			;;
+		excluded_receipts)
+			path=packaging/check-receipts.p'y'
+			content='python''3'
+			expected=0
+			;;
+		excluded_release)
+			path=.github/workflows/release.yml
+			content='pip''x'
+			expected=0
+			;;
+		excluded_artifacts)
+			path=.github/workflows/release-artifacts.yml
+			content='pip''x'
+			expected=0
+			;;
+		package)
+			path=images/Dockerfile
+			content="    | grep -vE '^(python""3)$' \\"
+			expected=0
+			;;
+		package_extra)
+			path=images/Dockerfile
+			content='RUN python''3 tool'
+			;;
+		domains)
+			content='pypi.org files.pythonhosted.org'
+			expected=0
+			;;
+		kernel_package)
+			path=scripts/guest-kernel/install-builder.sh
+			content=$'\tpython''3=3.14.3-0ubuntu2 xz-utils=5.8.3-1ubuntu0.1 zstd=1.5.7+dfsg-3'
+			expected=0
+			;;
+		kernel_extra)
+			path=scripts/guest-kernel/install-builder.sh
+			content='python''3 tool'
+			;;
+		bytecode)
+			path=images/Dockerfile
+			content="    source=\${directory%/*}/\${name%%.*}.p"'y'
+			expected=0
+			;;
+		esac
+		mkdir -p "$(dirname "$path")"
+		printf '%s\n' "$content" >"$path"
+		git add "$path"
+		result=0
+		output=$("$interpreter" "$root/scripts/ci/hygiene.sh" 2>&1) || result=$?
+		git rm -qf "$path"
+		if [[ $result != "$expected" || ($expected == 1 && $output != *'hygiene: python:'*) ||
+			($expected == 0 && -n "$output") ]]; then
+			printf 'FAIL %s %s: expected %s, got %s\n%s\n' "$interpreter" "$fixture" "$expected" "$result" "$output"
+			status=1
+			continue
+		fi
+		printf 'PASS %s %s\n' "$interpreter" "$fixture"
+	done
 done
 exit "$status"
