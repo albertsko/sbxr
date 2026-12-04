@@ -335,25 +335,17 @@ func (r *runner) command(ctx context.Context, check bool, args ...string) (resul
 	defer cancel()
 
 	cmd := r.process(args...)
-	stdout, stderr, err := communicate(ctx, cmd, commandOps{
-		start: (*exec.Cmd).Start, signal: signalGroup, wait: (*exec.Cmd).Wait,
+	out, err := communicate(ctx, cmd, commandOps{
+		start: (*exec.Cmd).Start, signal: signalGroup, wait4: syscall.Wait4,
 	})
 
-	out := result{stdout: normalizeNewlines(stdout), stderr: normalizeNewlines(stderr), code: 0}
+	out.stdout, out.stderr = normalizeNewlines(out.stdout), normalizeNewlines(out.stderr)
 	if ctx.Err() != nil {
 		return out, fmt.Errorf("command timeout or cancellation: %w", errors.Join(ctx.Err(), err))
 	}
 
 	if err != nil {
-		exitErr, ok := errors.AsType[*exec.ExitError](err)
-		if !ok {
-			return out, fmt.Errorf("run %s: %w", args[0], err)
-		}
-
-		out.code = exitErr.ExitCode()
-		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			out.code = -int(status.Signal())
-		}
+		return out, fmt.Errorf("run %s: %w", args[0], err)
 	}
 
 	r.transcript = append(r.transcript, fmt.Sprintf("%s: exit=%d stdout_bytes=%d stderr_bytes=%d",
@@ -362,7 +354,7 @@ func (r *runner) command(ctx context.Context, check bool, args ...string) (resul
 		return out, errors.New("credential leaked in command output")
 	}
 
-	if check && err != nil {
+	if check && out.code != 0 {
 		return out, fmt.Errorf("%s failed (%d): %s", args[0], out.code, tail(out.stderr, 2048))
 	}
 
@@ -372,31 +364,31 @@ func (r *runner) command(ctx context.Context, check bool, args ...string) (resul
 type commandOps struct {
 	start  func(*exec.Cmd) error
 	signal func(int, syscall.Signal) error
-	wait   func(*exec.Cmd) error
+	wait4  func(int, *syscall.WaitStatus, int, *syscall.Rusage) (int, error)
 }
 
-func communicate(ctx context.Context, cmd *exec.Cmd, ops commandOps) (stdout, stderr string, runErr error) {
+func communicate(ctx context.Context, cmd *exec.Cmd, ops commandOps) (out result, runErr error) {
 	if err := ctx.Err(); err != nil {
-		return "", "", fmt.Errorf("command canceled: %w", err)
+		return out, fmt.Errorf("command canceled: %w", err)
 	}
 
 	outRead, outWrite, err := os.Pipe()
 	if err != nil {
-		return "", "", fmt.Errorf("stdout pipe: %w", err)
+		return out, fmt.Errorf("stdout pipe: %w", err)
 	}
 
 	defer func() { runErr = errors.Join(runErr, closePipe(outRead), closePipe(outWrite)) }()
 
 	errRead, errWrite, err := os.Pipe()
 	if err != nil {
-		return "", "", fmt.Errorf("stderr pipe: %w", err)
+		return out, fmt.Errorf("stderr pipe: %w", err)
 	}
 
 	defer func() { runErr = errors.Join(runErr, closePipe(errRead), closePipe(errWrite)) }()
 
 	cmd.Stdout, cmd.Stderr = outWrite, errWrite
 	if err := ops.start(cmd); err != nil {
-		return "", "", fmt.Errorf("start command: %w", err)
+		return out, fmt.Errorf("start command: %w", err)
 	}
 
 	writeErr := errors.Join(closePipe(outWrite), closePipe(errWrite))
@@ -415,36 +407,86 @@ func communicate(ctx context.Context, cmd *exec.Cmd, ops commandOps) (stdout, st
 
 	var drainErr error
 
+	canceled := ctx.Done()
+
 	if writeErr != nil {
 		runErr = abort(writeErr)
+		canceled = nil
 	}
 
-	for remaining := 2; remaining > 0; remaining-- {
-		if runErr != nil {
-			err := <-drained
-			if !errors.Is(err, os.ErrClosed) {
+	for remaining := 2; remaining > 0; {
+		select {
+		case err := <-drained:
+			if runErr == nil || !errors.Is(err, os.ErrClosed) {
 				drainErr = errors.Join(drainErr, err)
 			}
 
+			remaining--
+		case <-canceled:
+			runErr = abort(ctx.Err())
+			canceled = nil
+		}
+	}
+
+	status, waitErr := waitCommand(ctx, cmd.Process.Pid, ops, runErr != nil)
+	releaseErr := cmd.Process.Release()
+
+	out = result{stdout: outBuffer.String(), stderr: errBuffer.String(), code: status.ExitStatus()}
+	if status.Signaled() {
+		out.code = -int(status.Signal())
+	}
+
+	return out, errors.Join(runErr, drainErr, waitErr, releaseErr)
+}
+
+func waitCommand(ctx context.Context, pid int, ops commandOps, aborted bool) (syscall.WaitStatus, error) {
+	if aborted {
+		return reapCommand(pid, ops)
+	}
+
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	var status syscall.WaitStatus
+	for {
+		reaped, err := ops.wait4(pid, &status, syscall.WNOHANG, nil)
+		if errors.Is(err, syscall.EINTR) {
 			continue
 		}
 
-		select {
-		case err := <-drained:
-			drainErr = errors.Join(drainErr, err)
-		case <-ctx.Done():
-			runErr = abort(ctx.Err())
+		if err != nil {
+			return status, fmt.Errorf("poll command: %w", err)
+		}
 
-			err := <-drained
-			if !errors.Is(err, os.ErrClosed) {
-				drainErr = errors.Join(drainErr, err)
-			}
+		if reaped == pid {
+			return status, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			killErr := ops.signal(pid, syscall.SIGKILL) // The leader is unreaped, so its group ID cannot be reused.
+			status, waitErr := reapCommand(pid, ops)
+
+			return status, errors.Join(ctx.Err(), killErr, waitErr)
+		case <-ticker.C:
 		}
 	}
+}
 
-	waitErr := ops.wait(cmd)
+func reapCommand(pid int, ops commandOps) (syscall.WaitStatus, error) {
+	var status syscall.WaitStatus
+	for {
+		_, err := ops.wait4(pid, &status, 0, nil)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
 
-	return outBuffer.String(), errBuffer.String(), errors.Join(runErr, drainErr, waitErr)
+		if err != nil {
+			return status, fmt.Errorf("reap command: %w", err)
+		}
+
+		return status, nil
+	}
 }
 
 func closePipe(file *os.File) error {

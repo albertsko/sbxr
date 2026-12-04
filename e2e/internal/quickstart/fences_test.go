@@ -19,7 +19,10 @@ import (
 	"time"
 )
 
-const processTestToken = "unique-test-token"
+const (
+	processTestToken = "unique-test-token"
+	eventReap        = "reap"
+)
 
 func document(t *testing.T) string {
 	t.Helper()
@@ -669,11 +672,10 @@ func TestForegroundKillsDescendant(t *testing.T) {
 			err := cmd.Start()
 			return errors.Join(err, liveWrite.Close(), controlRead.Close())
 		},
-		signal: signalGroup, wait: (*exec.Cmd).Wait,
+		signal: signalGroup, wait4: syscall.Wait4,
 	}
 	run, cancel := asyncCapture(t, func(ctx context.Context) (result, error) {
-		stdout, stderr, err := communicate(ctx, cmd, ops)
-		return result{stdout: stdout, stderr: stderr}, err
+		return communicate(ctx, cmd, ops)
 	})
 	awaitReady(t, liveRead)
 	cancel()
@@ -701,16 +703,24 @@ func TestSignalAndDeadlineEvidence(t *testing.T) {
 			r.vars["ACK"] = ack
 
 			run, cancel := asyncCapture(t, func(ctx context.Context) (result, error) {
+				if test.deadline {
+					deadlineCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+					defer stop()
+
+					return r.command(deadlineCtx, false, "sh", "-c", test.script)
+				}
+
 				return r.command(ctx, false, "sh", "-c", test.script)
 			})
+			defer cancel()
+
 			if test.deadline {
 				awaitMarker(t, ack)
-				cancel()
 			}
 
 			awaitCapture(t, run)
 
-			if test.deadline && !errors.Is(run.err, context.Canceled) {
+			if test.deadline && !errors.Is(run.err, context.DeadlineExceeded) {
 				t.Fatalf("error = %v", run.err)
 			}
 
@@ -793,31 +803,31 @@ func TestForegroundSignalOrder(t *testing.T) {
 
 					return signalGroup(pid, signal)
 				},
-				wait: func(cmd *exec.Cmd) error {
-					record("wait")
-
-					err := cmd.Wait()
-
-					mu.Lock()
-					waitFinished = true
-					mu.Unlock()
-
-					if err != nil {
-						return fmt.Errorf("wait order fixture: %w", err)
+				wait4: func(pid int, status *syscall.WaitStatus, options int, usage *syscall.Rusage) (int, error) {
+					reaped, err := syscall.Wait4(pid, status, options, usage)
+					if reaped == pid {
+						record(eventReap)
+						mu.Lock()
+						waitFinished = true
+						mu.Unlock()
 					}
 
-					return nil
+					if err != nil {
+						return reaped, fmt.Errorf("wait order fixture: %w", err)
+					}
+
+					return reaped, nil
 				},
 			}
 
-			_, _, err := communicate(ctx, cmd, ops)
+			_, err := communicate(ctx, cmd, ops)
 			if !cancellation && err != nil {
 				t.Fatal(err)
 			}
 
-			want := []string{"wait"}
+			want := []string{eventReap}
 			if cancellation {
-				want = []string{"kill", "wait"}
+				want = []string{"kill", eventReap}
 			}
 
 			mu.Lock()
@@ -851,11 +861,10 @@ func TestEscapedPipeHolderDeadline(t *testing.T) {
 
 			return errors.Join(cmd.Start(), liveWrite.Close(), controlRead.Close())
 		},
-		signal: signalGroup, wait: (*exec.Cmd).Wait,
+		signal: signalGroup, wait4: syscall.Wait4,
 	}
 	run, cancel := asyncCapture(t, func(ctx context.Context) (result, error) {
-		stdout, stderr, err := communicate(ctx, cmd, ops)
-		return result{stdout: stdout, stderr: stderr}, err
+		return communicate(ctx, cmd, ops)
 	})
 	t.Cleanup(func() {
 		closeFixture(t, controlWrite)
@@ -883,6 +892,166 @@ func TestEscapedPipeHolderDeadline(t *testing.T) {
 
 	closeFixture(t, controlWrite)
 	assertEOF(t, liveRead)
+}
+
+func TestClosedOutputLeaderCancellation(t *testing.T) {
+	t.Parallel()
+	liveRead, liveWrite := fixturePipe(t)
+	controlRead, controlWrite := fixturePipe(t)
+	r := runner{vars: map[string]string{"PATH": "/usr/bin:/bin"}}
+	cmd := r.process("sh", "-c", `exec 1>&- 2>&-; printf ready >&3; read line <&4 || :`)
+	cmd.ExtraFiles = []*os.File{liveWrite, controlRead}
+	waitStarted := make(chan struct{})
+
+	var (
+		started sync.Once
+		events  []string
+	)
+
+	ops := commandOps{
+		start: func(cmd *exec.Cmd) error {
+			return errors.Join(cmd.Start(), liveWrite.Close(), controlRead.Close())
+		},
+		signal: func(pid int, signal syscall.Signal) error {
+			events = append(events, "kill")
+			return signalGroup(pid, signal)
+		},
+		wait4: func(pid int, status *syscall.WaitStatus, options int, usage *syscall.Rusage) (int, error) {
+			reaped, err := syscall.Wait4(pid, status, options, usage)
+			if reaped == pid {
+				events = append(events, eventReap)
+			}
+
+			started.Do(func() { close(waitStarted) })
+
+			if err != nil {
+				return reaped, fmt.Errorf("wait closed-output fixture: %w", err)
+			}
+
+			return reaped, nil
+		},
+	}
+	run, cancel := asyncCapture(t, func(ctx context.Context) (result, error) {
+		return communicate(ctx, cmd, ops)
+	})
+	t.Cleanup(func() { closeFixture(t, controlWrite) })
+	awaitReady(t, liveRead)
+
+	select {
+	case <-waitStarted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("leader wait did not start after output EOF")
+	}
+
+	cancel()
+	awaitCapture(t, run)
+
+	if !errors.Is(run.err, context.Canceled) {
+		t.Fatalf("error = %v", run.err)
+	}
+
+	assertEOF(t, liveRead)
+
+	if !reflect.DeepEqual(events, []string{"kill", eventReap}) {
+		t.Fatalf("events = %v", events)
+	}
+}
+
+func TestCommandWaitRetriesInterruptedCalls(t *testing.T) {
+	t.Parallel()
+
+	for _, cancellation := range []bool{false, true} {
+		name := "poll"
+		if cancellation {
+			name = "blocking"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			r := runner{vars: map[string]string{"PATH": "/usr/bin:/bin"}}
+
+			body := "exit 7"
+			if cancellation {
+				body = "exec sleep 30"
+			}
+
+			cmd := r.process("sh", "-c", body)
+			calls := 0
+			ownedPID := 0
+			reaped := false
+
+			t.Cleanup(func() {
+				if ownedPID == 0 || reaped {
+					return
+				}
+
+				var status syscall.WaitStatus
+				for {
+					_, err := syscall.Wait4(ownedPID, &status, 0, nil)
+					if errors.Is(err, syscall.EINTR) {
+						continue
+					}
+
+					if err != nil {
+						t.Error(err)
+					}
+
+					return
+				}
+			})
+
+			ops := commandOps{
+				start: func(cmd *exec.Cmd) error {
+					err := cmd.Start()
+
+					if cancellation {
+						cancel()
+					}
+
+					if err != nil {
+						return fmt.Errorf("start interrupted-wait fixture: %w", err)
+					}
+
+					ownedPID = cmd.Process.Pid
+
+					return nil
+				},
+				signal: signalGroup,
+				wait4: func(pid int, status *syscall.WaitStatus, options int, usage *syscall.Rusage) (int, error) {
+					calls++
+					if calls == 1 {
+						return -1, syscall.EINTR
+					}
+
+					got, err := syscall.Wait4(pid, status, options, usage)
+
+					reaped = got == pid
+					if err != nil {
+						return got, fmt.Errorf("wait interrupted-wait fixture: %w", err)
+					}
+
+					return got, nil
+				},
+			}
+
+			out, err := communicate(ctx, cmd, ops)
+			if calls < 2 {
+				t.Fatalf("wait calls = %d, want retry: %v", calls, err)
+			}
+
+			if cancellation {
+				if !errors.Is(err, context.Canceled) || out.code != -int(syscall.SIGKILL) {
+					t.Fatalf("code=%d error=%v", out.code, err)
+				}
+			} else if err != nil || out.code != 7 {
+				t.Fatalf("code=%d error=%v", out.code, err)
+			}
+		})
+	}
 }
 
 type capturedCommand struct {
