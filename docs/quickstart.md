@@ -127,7 +127,7 @@ docker --context sbxr-dev run --rm "${CURL_IMAGE:-curlimages/curl}" --fail --max
 
 ## Resolve a file credential
 
-Use only a synthetic token for this example. `cred test` resolves the value without displaying it. Credential rules do not grant egress permission. See [Credentials and container trust](credentials.md) before using a real secret.
+Use only a synthetic token for this example. `cred test` resolves the value without displaying it and shows the header shape, here `Bearer <secret>`. Credential rules do not grant egress permission. See [Credentials and container trust](credentials.md) before using a real secret.
 
 <!-- quickstart: credential foreground -->
 
@@ -138,7 +138,7 @@ printf '%s\n' "${EXAMPLE_TOKEN:-replace-me}" >"$token_file"
 sbxr cred add example \
   --domain api.example.com \
   --header Authorization \
-  --template 'Bearer {{secret}}' \
+  --template 'Bearer {secret}' \
   --file "$token_file"
 sbxr cred test example
 rm "$token_file"

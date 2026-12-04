@@ -19,6 +19,11 @@ class FenceTests(unittest.TestCase):
             self.assertIn(f"```sh\n{body}```", self.doc)
         self.assertIn('eval "$(sbxr env dev)"\ndocker context show\ndocker run', steps["environment"])
 
+    def test_credential_uses_single_brace_marker(self):
+        credential = parse(self.doc)["credential"]
+        self.assertIn("--template 'Bearer {secret}'", credential)
+        self.assertNotIn("{{secret}}", credential)
+
     def test_invalid_selection(self):
         marker = "<!-- quickstart: init foreground -->"
         for doc in ("", self.doc.replace(marker, ""), self.doc.replace(marker, marker + "\n" + marker),

@@ -194,9 +194,10 @@ type CAStatus struct {
 
 // HostConfigStatus is one host VM's effective config state.
 type HostConfigStatus struct {
-	Name   string       `json:"name"`
-	Status ConfigStatus `json:"status"`
-	Error  string       `json:"error,omitempty"`
+	Name     string       `json:"name"`
+	Status   ConfigStatus `json:"status"`
+	Error    string       `json:"error,omitempty"`
+	Warnings []string     `json:"warnings,omitempty"`
 }
 
 // PublishedPort is one active physical-host loopback publication.

@@ -522,9 +522,10 @@ func (daemon *Daemon) configStatus() api.ConfigStatusResult {
 	for _, actor := range hosts {
 		status := actor.status()
 		result.Hosts = append(result.Hosts, api.HostConfigStatus{
-			Name:   status.Name,
-			Status: status.ConfigStatus,
-			Error:  status.ConfigError,
+			Name:     status.Name,
+			Status:   status.ConfigStatus,
+			Error:    status.ConfigError,
+			Warnings: actor.configWarnings(),
 		})
 	}
 
@@ -533,6 +534,30 @@ func (daemon *Daemon) configStatus() api.ConfigStatusResult {
 	})
 
 	return result
+}
+
+// configWarnings reports applied settings that load but probably do not do what the user meant.
+func (actor *host) configWarnings() []string {
+	actor.mu.Lock()
+	defer actor.mu.Unlock()
+
+	if actor.effective == nil {
+		return nil
+	}
+
+	var warnings []string
+
+	for _, credential := range actor.effective.Credentials.Value {
+		if config.HasBracedSecret(credential.Template) {
+			warnings = append(warnings, fmt.Sprintf(
+				"credential %q template %s; re-add the credential",
+				credential.Name,
+				config.BracedSecretMessage,
+			))
+		}
+	}
+
+	return warnings
 }
 
 func (daemon *Daemon) writeConfig(ctx context.Context, request api.ConfigWriteRequest) (api.ConfigWriteResult, error) {

@@ -136,7 +136,7 @@ Removes one host-file credential rule.
 
 ### `sbxr cred test <name> [--host <name>]`
 
-Resolves the source in the daemon without reading or filling the cache. Output contains only success and the source kind. Keychain failures use static reasons such as `locked`, `approval_required`, `helper_integrity`, `protocol_mismatch`, `launch_failure`, `missing`, `timeout`, and `unavailable`.
+Resolves the source in the daemon without reading or filling the cache. Output contains success, the source kind, the header name, and the rendered header value with the secret replaced by `<secret>`. Keychain failures use static reasons such as `locked`, `approval_required`, `helper_integrity`, `protocol_mismatch`, `launch_failure`, `missing`, `timeout`, and `unavailable`.
 
 See [Credentials and container trust](credentials.md) for protocol limits, safe source setup, and build examples.
 

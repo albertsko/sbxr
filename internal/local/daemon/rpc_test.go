@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -247,6 +248,73 @@ func TestExternalInvalidConfigIsRejected(t *testing.T) {
 	stopTestDaemon(t, service, done)
 }
 
+func TestStoredBracedSecretTemplateWarnsWithoutRejection(t *testing.T) {
+	t.Parallel()
+
+	service, done := startTestDaemon(t)
+
+	var create api.HostCreateResult
+	callRPC(t, service.SocketPath(), 1, api.MethodHostCreate, api.HostCreateRequest{Name: testReloadHost}, &create)
+
+	dirs := testDirs(t, service)
+
+	secretPath := filepath.Join(dirs.State, "credential")
+	if err := os.WriteFile(secretPath, []byte("test-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Configs written from the v0.1.2 docs use {{secret}} and must keep loading.
+	hostPath := filepath.Join(dirs.Config, "hosts", testReloadHost+".yaml")
+	if err := os.WriteFile(hostPath, []byte(`version: 1
+credentials:
+  - name: legacy
+    domain: api.example.test
+    header: Authorization
+    template: "Bearer {{secret}}"
+    source:
+      file:
+        path: `+secretPath+`
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		var result api.ConfigStatusResult
+		callRPC(t, service.SocketPath(), 2, api.MethodConfigStatus, api.ConfigStatusRequest{}, &result)
+
+		if len(result.Hosts) == 1 && result.Hosts[0].Status == api.ConfigStatusApplied && len(result.Hosts[0].Warnings) == 1 {
+			if !strings.Contains(result.Hosts[0].Warnings[0], `credential "legacy" template uses {{secret}}; write {secret} instead`) {
+				t.Fatalf("Config.Status warning = %q", result.Hosts[0].Warnings[0])
+			}
+
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("Config.Status did not warn about a stored {{secret}} template: %+v", result)
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	var tested api.CredTestResult
+	callRPC(t, service.SocketPath(), 3, api.MethodCredTest, api.CredTestRequest{
+		Host: testReloadHost,
+		Name: "legacy",
+	}, &tested)
+
+	if tested.Shape != "Bearer {<secret>}" {
+		t.Fatalf("Cred.Test shape = %q, want the stray braces visible", tested.Shape)
+	}
+
+	var remove api.HostRemoveResult
+	callRPC(t, service.SocketPath(), 4, api.MethodHostRemove, api.HostRemoveRequest{Name: testReloadHost}, &remove)
+
+	stopTestDaemon(t, service, done)
+}
+
 func TestCredentialAndCARPCsKeepLastGoodConfig(t *testing.T) {
 	t.Parallel()
 
@@ -274,7 +342,7 @@ func TestCredentialAndCARPCsKeepLastGoodConfig(t *testing.T) {
 		Name:     "example",
 		Domain:   "api.example.test",
 		Header:   "Authorization",
-		Template: "Bearer {{secret}}",
+		Template: "Bearer {secret}",
 		Source: api.CredentialRef{
 			Kind:     testFileKind,
 			Keychain: "",
@@ -311,8 +379,24 @@ func TestCredentialAndCARPCsKeepLastGoodConfig(t *testing.T) {
 		Name: rule.Name,
 	}, &tested)
 
-	if !tested.Success || tested.Source != testFileKind {
+	if !tested.Success || tested.Source != testFileKind ||
+		tested.Header != rule.Header || tested.Shape != "Bearer <secret>" {
 		t.Fatalf("Cred.Test result = %+v", tested)
+	}
+
+	braced := rule
+	braced.Name = "braced"
+	braced.Template = "Bearer {{secret}}"
+
+	for index, dryRun := range []bool{true, false} {
+		rpcErr := callRPCError(t, service.SocketPath(), jsonrpc.ID(40+index), api.MethodCredAdd, api.CredAddRequest{
+			Host:   testHostName,
+			Rule:   braced,
+			DryRun: dryRun,
+		})
+		if rpcErr.Code != jsonrpc.ErrorInvalidParams || !strings.Contains(rpcErr.Message, "template uses {{secret}}; write {secret} instead") {
+			t.Fatalf("Cred.Add braced template dry_run=%t error = %+v", dryRun, rpcErr)
+		}
 	}
 
 	actor, ok := service.host(testHostName)
@@ -341,7 +425,7 @@ credentials:
   - name: broken
     domain: api.example.test
     header: Authorization
-    template: "Bearer {{secret}}"
+    template: "Bearer {secret}"
     source:
       command:
         argv: [relative-command]

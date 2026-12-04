@@ -187,6 +187,87 @@ credentials:
 	}
 }
 
+const testBearerTemplate = "Bearer {secret}"
+
+func TestParseWarnsAboutBracedSecretTemplate(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		template string
+		warn     bool
+	}{
+		{template: `"Bearer {{secret}}"`, warn: true},
+		{template: `"Bearer {{secret}"`, warn: true},
+		{template: `"Bearer {secret}}"`, warn: true},
+		{template: testBearerTemplate, warn: false},
+		{template: `'{"token":"{secret}"}'`, warn: false},
+	} {
+		input := `version: 1
+credentials:
+  - name: test
+    domain: example.com
+    header: Authorization
+    template: ` + test.template + `
+    source:
+      file:
+        path: /Users/example/token
+`
+
+		document, err := ParseHost("hosts/braced.yaml", []byte(input))
+		if err != nil {
+			t.Errorf("ParseHost() with template %s: %v", test.template, err)
+			continue
+		}
+
+		if got := len(document.Warnings) == 1; got != test.warn {
+			t.Errorf("warnings for template %s = %#v, want warning %t", test.template, document.Warnings, test.warn)
+			continue
+		}
+
+		if test.warn && (document.Warnings[0].Position.Line != 6 ||
+			!strings.Contains(document.Warnings[0].Message, "template uses {{secret}}; write {secret} instead")) {
+			t.Errorf("warning for template %s = %#v", test.template, document.Warnings[0])
+		}
+	}
+}
+
+func TestParseIgnoresBracedSecretOutsideTemplates(t *testing.T) {
+	t.Parallel()
+
+	// Only credential templates render {secret}; other values may contain the text literally.
+	document, err := ParseHost("hosts/literal.yaml", []byte(`version: 1
+credentials:
+  - name: test
+    domain: example.com
+    header: Authorization
+    template: Bearer {secret}
+    source:
+      command:
+        argv: [/usr/local/bin/read-secret, "{{secret}}"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(document.Warnings) != 0 {
+		t.Fatalf("warnings = %#v, want none", document.Warnings)
+	}
+}
+
+func TestCredentialShape(t *testing.T) {
+	t.Parallel()
+
+	for template, want := range map[string]string{
+		testBearerTemplate:  "Bearer <secret>",
+		"Bearer {{secret}}": "Bearer {<secret>}",
+		"token={secret};":   "token=<secret>;",
+	} {
+		if got := CredentialShape(template); got != want {
+			t.Errorf("CredentialShape(%q) = %q, want %q", template, got, want)
+		}
+	}
+}
+
 func TestParseRejectsFutureVersion(t *testing.T) {
 	t.Parallel()
 

@@ -17,9 +17,11 @@ const maxConfigBytes = 1 << 20
 
 var (
 	yamlErrorLinePattern = regexp.MustCompile(`line ([0-9]+)(?::([0-9]+))?`)
-	yaml11BoolPattern    = regexp.MustCompile(`(?i)^(y|yes|n|no|on|off)$`)
-	yaml11NumberPattern  = regexp.MustCompile(`^[+-]?(0[0-9]+|[0-9]+\.[0-9]*0)$`)
-	tokenPrefixes        = []string{"sk-", "ghp_", "xoxb-"}
+	// credentialTemplatePath matches the YAML path of a credential rule template.
+	credentialTemplatePath = regexp.MustCompile(`(^|/)credentials/[0-9]+/template$`)
+	yaml11BoolPattern      = regexp.MustCompile(`(?i)^(y|yes|n|no|on|off)$`)
+	yaml11NumberPattern    = regexp.MustCompile(`^[+-]?(0[0-9]+|[0-9]+\.[0-9]*0)$`)
+	tokenPrefixes          = []string{"sk-", "ghp_", "xoxb-"}
 )
 
 // ParseGlobal parses and validates config.yaml.
@@ -147,7 +149,7 @@ func inspectNode(
 	}
 
 	if node.Kind == yaml.ScalarNode {
-		if err := inspectScalar(file, data, node, warnings); err != nil {
+		if err := inspectScalar(file, data, node, path, warnings); err != nil {
 			return err
 		}
 	}
@@ -239,12 +241,19 @@ func inspectMapping(
 	return nil
 }
 
-func inspectScalar(file string, data []byte, node *yaml.Node, warnings *[]Warning) error {
+func inspectScalar(file string, data []byte, node *yaml.Node, path string, warnings *[]Warning) error {
 	plain := node.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) == 0
 	if plain && (yaml11BoolPattern.MatchString(node.Value) || yaml11NumberPattern.MatchString(node.Value)) {
 		*warnings = append(*warnings, Warning{
 			Position: position(file, node),
 			Message:  fmt.Sprintf("plain value %q may be read differently by YAML 1.1 tools; quote it", node.Value),
+		})
+	}
+
+	if credentialTemplatePath.MatchString(path) && HasBracedSecret(node.Value) {
+		*warnings = append(*warnings, Warning{
+			Position: position(file, node),
+			Message:  "credential template " + BracedSecretMessage + "; re-add the credential",
 		})
 	}
 

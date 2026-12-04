@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	localcli "github.com/albertsko/sbxr/internal/local/cli"
+	"github.com/albertsko/sbxr/internal/local/config"
 	"github.com/albertsko/sbxr/internal/proto/api"
 )
 
@@ -120,7 +121,7 @@ func newCredAddCommand(deps *commandDeps, flags *globalFlags) *cobra.Command {
 	command.Flags().StringVar(&options.host, "host", "", "host VM name (defaults to default_host)")
 	command.Flags().StringVar(&options.domain, "domain", "", "exact HTTPS origin domain")
 	command.Flags().StringVar(&options.header, "header", "", "HTTP request header to inject")
-	command.Flags().StringVar(&options.template, "template", "", "header template containing {{secret}}")
+	command.Flags().StringVar(&options.template, "template", "", "header template containing {secret} once, such as 'Bearer {secret}'")
 	command.Flags().StringVar(&options.ttl, "ttl", "", "cache duration; 0 disables caching")
 	command.Flags().StringVar(&options.source, "source", "", "source kind: keychain, command, or file")
 	command.Flags().StringVar(&options.keychain, "keychain", "", "absolute macOS legacy keychain path")
@@ -140,6 +141,11 @@ func newCredAddCommand(deps *commandDeps, flags *globalFlags) *cobra.Command {
 }
 
 func (options credentialAddOptions) rule(name string) (api.CredentialRule, error) {
+	// The daemon checks this too; checking here also covers an older daemon still running after an upgrade.
+	if config.HasBracedSecret(options.template) {
+		return api.CredentialRule{}, errors.New("--template " + config.BracedSecretMessage)
+	}
+
 	if options.commandTimeout != "" && len(options.commandArgv) == 0 {
 		return api.CredentialRule{}, errors.New("--command-timeout requires --command-arg")
 	}
@@ -440,8 +446,8 @@ func newCredTestCommand(deps *commandDeps, flags *globalFlags) *cobra.Command {
 
 			return renderData(deps, flags, result, func(display localcli.Renderer) error {
 				return display.Table(
-					[]string{statusHeader, "SOURCE"},
-					[][]string{{strconv.FormatBool(result.Success), result.Source}},
+					[]string{statusHeader, "SOURCE", "HEADER", "VALUE"},
+					[][]string{{strconv.FormatBool(result.Success), result.Source, result.Header, result.Shape}},
 				)
 			})
 		},

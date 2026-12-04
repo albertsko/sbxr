@@ -251,6 +251,9 @@ def run(mirror, dns):
                 require(result.stdout.strip() == "sbxr-e2e-https-ok", "HTTPS retry missed fixture")
             elif name == "credential":
                 del env["EXAMPLE_TOKEN"]
+                # The documented template must render without stray braces around the secret.
+                require(re.search(r"\|\s*Authorization\s*\|\s*Bearer <secret>\s*\|", result.stdout),
+                        "cred test did not show the documented header shape")
                 logs = list((prefix / "s").rglob("*.log*"))
                 require(any(p.name == "audit.log" for p in logs), "missing audit evidence")
                 for path in logs:

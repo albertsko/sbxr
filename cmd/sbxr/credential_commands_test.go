@@ -58,7 +58,7 @@ func TestCredentialAddRuleSources(t *testing.T) {
 			options := testCase.options
 			options.domain = "api.example.com"
 			options.header = "Authorization"
-			options.template = "Bearer {{secret}}"
+			options.template = "Bearer {secret}"
 			options.ttl = "10m"
 
 			rule, err := options.rule("example")
@@ -74,6 +74,17 @@ func TestCredentialAddRuleSources(t *testing.T) {
 				t.Fatalf("TTL = %v, want 10m", rule.TTL)
 			}
 		})
+	}
+}
+
+func TestCredentialAddRuleRejectsBracedSecret(t *testing.T) {
+	t.Parallel()
+
+	options := credentialAddOptions{template: "Bearer {{secret}}"}
+
+	_, err := options.rule("example")
+	if err == nil || !strings.Contains(err.Error(), "uses {{secret}}; write {secret} instead") {
+		t.Fatalf("rule() error = %v, want the {{secret}} rejection", err)
 	}
 }
 

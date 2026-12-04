@@ -63,6 +63,10 @@ func (daemon *Daemon) addCredential(
 		return api.CredAddResult{}, invalidParams(err)
 	}
 
+	if config.HasBracedSecret(credential.Template) {
+		return api.CredAddResult{}, invalidParams(errors.New("credential template " + config.BracedSecretMessage))
+	}
+
 	repository := config.NewHosts(daemon.dirs.Config, daemon.dirs.State)
 
 	document, err := repository.Load(ctx, hostName)
@@ -227,11 +231,16 @@ func (daemon *Daemon) testCredential(
 	actor.mu.Lock()
 	manager := actor.credentialManager
 	source := ""
+	header := ""
+	shape := ""
 
 	if actor.effective != nil {
 		for _, credential := range actor.effective.Credentials.Value {
 			if string(credential.Name) == request.Name {
 				source = credentialSourceKind(credential.Source)
+				header = credential.Header
+				shape = config.CredentialShape(credential.Template)
+
 				break
 			}
 		}
@@ -246,7 +255,7 @@ func (daemon *Daemon) testCredential(
 		return api.CredTestResult{}, fmt.Errorf("test credential source: %w", err)
 	}
 
-	return api.CredTestResult{Success: true, Source: source}, nil
+	return api.CredTestResult{Success: true, Source: source, Header: header, Shape: shape}, nil
 }
 
 func configCredentialRule(rule api.CredentialRule) (config.Credential, error) {

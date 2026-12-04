@@ -244,10 +244,16 @@ func (d *integrationDaemon) handle(connection net.Conn) {
 		d.handleEgressDenied(connection, writer, request)
 	case api.MethodEgressAllowLast:
 		d.handleEgressAllowLast(writer, request)
+	case api.MethodCredTest:
+		_ = writer.WriteResult(request.ID, api.CredTestResult{
+			Success: true,
+			Source:  "file",
+			Header:  "Authorization",
+			Shape:   "Bearer {<secret>}",
+		})
 	case api.MethodCredAdd,
 		api.MethodCredList,
 		api.MethodCredRemove,
-		api.MethodCredTest,
 		api.MethodCARotate,
 		api.MethodCAExport,
 		api.MethodDoctorContainer:
@@ -801,6 +807,36 @@ func runIntegrationCLI(
 	})
 
 	return output.String(), errorOutput.String(), err
+}
+
+func TestCLIShowsBracedSecretTemplates(t *testing.T) {
+	t.Parallel()
+
+	daemon := startIntegrationDaemon(t)
+
+	hostPath := filepath.Join(daemon.dirs.Config, "hosts", testHostName+".yaml")
+	if err := os.MkdirAll(filepath.Dir(hostPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(hostPath, []byte(`version: 1
+credentials:
+  - name: legacy
+    domain: api.example.test
+    header: Authorization
+    template: "Bearer {{secret}}"
+    source:
+      file:
+        path: /Users/example/token
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	output, stderr, err := runIntegrationCLI(t, daemon, "", "config", "validate")
+	assertCLIResult(t, output, stderr, err, "warning: "+hostPath+":6:15: credential template uses {{secret}}; write {secret} instead")
+
+	output, stderr, err = runIntegrationCLI(t, daemon, "", "cred", "test", "legacy", "--host", testHostName)
+	assertCLIResult(t, output, stderr, err, "Bearer {<secret>}")
 }
 
 func TestCLIWithInProcessJSONRPCDaemon(t *testing.T) {

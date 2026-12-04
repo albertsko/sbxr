@@ -166,7 +166,23 @@ func newConfigValidateCommand(deps *commandDeps, flags *globalFlags) *cobra.Comm
 					rows = append(rows, []string{file, "valid"})
 				}
 
-				return display.Table([]string{"FILE", statusHeader}, rows)
+				if err := display.Table([]string{"FILE", statusHeader}, rows); err != nil {
+					return fmt.Errorf("render config validation: %w", err)
+				}
+
+				for _, warning := range result.Warnings {
+					if err := display.Line(fmt.Sprintf(
+						"warning: %s:%d:%d: %s",
+						warning.File,
+						warning.Line,
+						warning.Column,
+						warning.Message,
+					)); err != nil {
+						return fmt.Errorf("render config warning: %w", err)
+					}
+				}
+
+				return nil
 			})
 		},
 	}
@@ -425,7 +441,19 @@ func newConfigStatusCommand(deps *commandDeps, flags *globalFlags) *cobra.Comman
 					rows = append(rows, []string{host.Name, host.Status.String(), host.Error})
 				}
 
-				return display.Table([]string{"HOST", statusHeader, "ERROR"}, rows)
+				if err := display.Table([]string{"HOST", statusHeader, "ERROR"}, rows); err != nil {
+					return fmt.Errorf("render config status: %w", err)
+				}
+
+				for _, host := range result.Hosts {
+					for _, warning := range host.Warnings {
+						if err := display.Line("warning: host " + host.Name + ": " + warning); err != nil {
+							return fmt.Errorf("render config warning: %w", err)
+						}
+					}
+				}
+
+				return nil
 			})
 		},
 	}

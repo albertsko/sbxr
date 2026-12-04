@@ -245,6 +245,23 @@ func validateCredentialTemplate(value string) error {
 	return nil
 }
 
+// BracedSecretMessage explains how to fix a template that wraps the secret marker in extra braces.
+//
+// The message names the template marker and contains no credential.
+const BracedSecretMessage = "uses {{secret}}; write {secret} instead, because sbxr sends the extra braces around the secret" // #nosec G101
+
+// HasBracedSecret reports whether template wraps the {secret} marker in extra braces, as in {{secret}}.
+func HasBracedSecret(template string) bool {
+	prefix, suffix, found := strings.Cut(template, credentialSecretMarker)
+
+	return found && (strings.HasSuffix(prefix, "{") || strings.HasPrefix(suffix, "}"))
+}
+
+// CredentialShape returns template with the secret marker replaced by a placeholder.
+func CredentialShape(template string) string {
+	return strings.Replace(template, credentialSecretMarker, "<secret>", 1)
+}
+
 func validCredentialFieldValue(value string) bool {
 	if !utf8.ValidString(value) {
 		return false

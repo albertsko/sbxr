@@ -4,7 +4,9 @@
 
 ## Add a credential
 
-Each rule needs a name, exact domain, managed header, template containing `{{secret}}`, and one source.
+Each rule needs a name, exact domain, managed header, template containing `{secret}` exactly once, and one source.
+
+Write the marker with single braces. sbxr replaces `{secret}` and keeps every other character, so `Bearer {{secret}}` sends `Bearer {<token>}`. `cred add` rejects that form, and `config validate` and `config status` warn about rules that already use it. Re-add such a rule with `{secret}`.
 
 Use a mode-0600 file:
 
@@ -17,7 +19,7 @@ unset secret
 sbxr cred add example \
   --domain api.example.com \
   --header Authorization \
-  --template 'Bearer {{secret}}' \
+  --template 'Bearer {secret}' \
   --file "$HOME/.config/sbxr/example-token"
 ```
 
@@ -27,7 +29,7 @@ Use a noninteractive command. Repeat `--command-arg` for each argv element. `sbx
 sbxr cred add example \
   --domain api.example.com \
   --header Authorization \
-  --template 'Bearer {{secret}}' \
+  --template 'Bearer {secret}' \
   --command-arg /opt/example/bin/credential-read \
   --command-arg=--non-interactive \
   --command-arg services/example \
@@ -41,7 +43,7 @@ sbxr cred add example \
   --source keychain \
   --domain api.example.com \
   --header Authorization \
-  --template 'Bearer {{secret}}' \
+  --template 'Bearer {secret}' \
   --keychain "$HOME/Library/Keychains/login.keychain-db" \
   --keychain-service dev.example.api \
   --keychain-account "$USER"
@@ -66,7 +68,7 @@ sbxr cred remove example --dry-run
 sbxr cred remove example
 ```
 
-`cred list` never resolves a source. `cred test` bypasses the cache and prints only success and the source kind. Keychain failures use static safe reasons and never include provider output or secret values.
+`cred list` never resolves a source. `cred test` bypasses the cache and prints success, the source kind, the header name, and the header value with the secret replaced by `<secret>`, for example `Bearer <secret>`. Keychain failures use static safe reasons and never include provider output or secret values.
 
 ## Protocol limits
 
