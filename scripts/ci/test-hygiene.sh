@@ -76,8 +76,9 @@ exec "$REAL_GIT" "$@"
 EOF
 chmod +x "$temporary/shim/git"
 
-status=0
+overall_status=0
 for interpreter in /bin/bash bash; do
+	status=0
 	for fixture in fenced inline tilde tilde_closed tilde_content backtick_content \
 		tilde_space backtick_space tilde_long_close backtick_long_close \
 		tilde_short_close backtick_short_close missing existing plain; do
@@ -110,7 +111,6 @@ for interpreter in /bin/bash bash; do
 			status=1
 			continue
 		fi
-		printf 'PASS %s %s\n' "$interpreter" "$fixture"
 	done
 	tab_file=$'docs/tab\tname.md'
 	cp "$temporary/existing" "$tab_file"
@@ -121,17 +121,13 @@ for interpreter in /bin/bash bash; do
 	if [[ $result != 0 || -n "$output" ]]; then
 		printf 'FAIL %s tab filename: expected 0, got %s\n%s\n' "$interpreter" "$result" "$output"
 		status=1
-	else
-		printf 'PASS %s tab filename\n' "$interpreter"
 	fi
 	result=0
 	PATH="$temporary/shim:$PATH" "$interpreter" "$root/scripts/ci/hygiene.sh" || result=$?
 	if [[ $result != 23 ]]; then
 		printf 'FAIL %s enumeration: expected 23, got %s\n' "$interpreter" "$result"
 		status=1
-		continue
 	fi
-	printf 'PASS %s enumeration\n' "$interpreter"
 	for fixture in stray uv_run uv_pip interpreter installer lock reference excluded_promote excluded_receipts \
 		excluded_release excluded_artifacts package package_extra domains kernel_package kernel_extra bytecode env_result; do
 		path=check.txt
@@ -207,14 +203,17 @@ for interpreter in /bin/bash bash; do
 			status=1
 			continue
 		fi
-		printf 'PASS %s %s\n' "$interpreter" "$fixture"
 	done
-	for path in scripts/stray.go scripts/nested/stray.go scripts/allowed.sh \
+	for path in scripts/stray.go scripts/nested/stray.go scripts/allowed.sh scripts/nested/allowed.sh \
+		scripts/libkrun/unlisted/notes.txt scripts/guest-kernel/unlisted/notes.md \
+		scripts/libkrun/canary/unlisted/main.c scripts/guest-kernel/config/unlisted/arm64 \
 		scripts/libkrun/canary/main.c scripts/libkrun/packages.txt scripts/libkrun/bundle.mk \
 		scripts/guest-kernel/config/arm64 scripts/guest-kernel/README.md \
 		scripts/guest-kernel/Dockerfile scripts/guest-kernel/stable.gpg; do
 		expected=0
-		[[ $path != *.go ]] || expected=1
+		case "$path" in
+		*.go | */unlisted/*) expected=1 ;;
+		esac
 		mkdir -p "$(dirname "$path")"
 		touch "$path"
 		git add "$path"
@@ -227,7 +226,11 @@ for interpreter in /bin/bash bash; do
 			status=1
 			continue
 		fi
-		printf 'PASS %s %s\n' "$interpreter" "$path"
 	done
+	if [[ $status == 0 ]]; then
+		printf 'PASS %s hygiene fixtures\n' "$interpreter"
+	else
+		overall_status=1
+	fi
 done
-exit "$status"
+exit "$overall_status"

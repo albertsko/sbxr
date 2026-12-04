@@ -18,9 +18,11 @@ grep_rule() {
 cd "$(git rev-parse --show-toplevel)"
 
 status=0
-tracked=$(git ls-files 'scripts/**' ':!scripts/*.sh' ':!scripts/**/*.sh' ':!scripts/libkrun/canary/*' \
-	':!scripts/libkrun/*.txt' ':!scripts/libkrun/bundle.mk' ':!scripts/guest-kernel/config/*' \
-	':!scripts/guest-kernel/*.md' ':!scripts/guest-kernel/Dockerfile' ':!scripts/guest-kernel/stable.gpg')
+tracked=$(git ls-files ':(glob)scripts/**' ':(exclude,glob)scripts/**/*.sh' \
+	':(exclude,glob)scripts/libkrun/canary/*' ':(exclude,glob)scripts/libkrun/*.txt' \
+	':(exclude,glob)scripts/libkrun/bundle.mk' ':(exclude,glob)scripts/guest-kernel/config/*' \
+	':(exclude,glob)scripts/guest-kernel/*.md' ':(exclude,glob)scripts/guest-kernel/Dockerfile' \
+	':(exclude,glob)scripts/guest-kernel/stable.gpg')
 while IFS= read -r path; do
 	[[ -n "$path" ]] || continue
 	printf 'hygiene: scripts-bash-only: %s\n' "$path" >&2
