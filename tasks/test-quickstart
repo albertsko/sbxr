@@ -28,6 +28,7 @@ digest="$(shasum -a 256 "$prefix/input.tar.gz")"
 tar -xzf "$prefix/input.tar.gz" -C "$prefix"
 [[ -x $prefix/bin/sbxr && ! -L $prefix/bin/sbxr ]]
 export QUICKSTART_PREFIX="$prefix" QUICKSTART_CACHE="$cache"
+timeout 2m go -C "$root/e2e" test ./internal/quickstart
 printf 'Quickstart: %s/%s archive=%s sha256=%s\n' "$(uname -s)" "$arch" "$(basename -- "$1")" "$2"
 # Select one file, not the development suite's TestMain (which may rebuild sbxr).
 timeout 30m go -C "$root/e2e" test -v -count=1 -timeout=28m quickstart_test.go
