@@ -5,13 +5,15 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -657,62 +659,26 @@ func TestForegroundWaitsForOutputEOF(t *testing.T) {
 
 func TestForegroundKillsDescendant(t *testing.T) {
 	t.Parallel()
-
-	for _, holdPipe := range []bool{false, true} {
-		t.Run(strconv.FormatBool(holdPipe), func(t *testing.T) {
-			t.Parallel()
-
-			r := runner{vars: map[string]string{"PATH": "/usr/bin:/bin"}, token: processTestToken}
-
-			body := "sleep 30 >/dev/null 2>&1 & echo $!; exit 0"
-			if holdPipe {
-				body = "sleep 30 & echo $!; exit 0"
-			}
-
-			ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
-			defer cancel()
-
-			out, err := r.command(ctx, true, "sh", "-c", body)
-
-			pid, parseErr := strconv.Atoi(strings.TrimSpace(out.stdout))
-			if parseErr != nil {
-				t.Fatalf("child PID: %q: %v", out.stdout, parseErr)
-			}
-
-			gone := false
-
-			t.Cleanup(func() {
-				if gone {
-					return
-				}
-
-				if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-					t.Error(err)
-				}
-			})
-
-			if holdPipe && !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("error = %v, want deadline", err)
-			}
-
-			if !holdPipe && err != nil {
-				t.Error(err)
-			}
-
-			deadline := time.Now().Add(2 * time.Second)
-			for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-				if time.Now().After(deadline) {
-					t.Fatal("descendant survived command")
-				}
-
-				if err := pause(t.Context(), 10*time.Millisecond); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			gone = true
-		})
+	liveRead, liveWrite := fixturePipe(t)
+	controlRead, _ := fixturePipe(t)
+	r := runner{vars: map[string]string{"PATH": "/usr/bin:/bin"}}
+	cmd := r.process("sh", "-c", `sh -c 'printf ready >&3; read line <&4 || :' & exit 0`)
+	cmd.ExtraFiles = []*os.File{liveWrite, controlRead}
+	ops := commandOps{
+		start: func(cmd *exec.Cmd) error {
+			err := cmd.Start()
+			return errors.Join(err, liveWrite.Close(), controlRead.Close())
+		},
+		signal: signalGroup, wait: (*exec.Cmd).Wait,
 	}
+	run, cancel := asyncCapture(t, func(ctx context.Context) (result, error) {
+		stdout, stderr, err := communicate(ctx, cmd, ops)
+		return result{stdout: stdout, stderr: stderr}, err
+	})
+	awaitReady(t, liveRead)
+	cancel()
+	awaitCapture(t, run)
+	assertEOF(t, liveRead)
 }
 
 func TestSignalAndDeadlineEvidence(t *testing.T) {
@@ -723,7 +689,7 @@ func TestSignalAndDeadlineEvidence(t *testing.T) {
 		deadline           bool
 	}{
 		{"signal", "kill -TERM $$", "step=probe\nsh: exit=-15 stdout_bytes=0 stderr_bytes=0\n", false},
-		{"deadline", "printf partial; sleep 30", "step=probe\n", true},
+		{"deadline", `printf partial; : >"$ACK"; exec sleep 30`, "step=probe\n", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -731,22 +697,29 @@ func TestSignalAndDeadlineEvidence(t *testing.T) {
 				env: Env{ArtifactDir: t.TempDir()}, vars: map[string]string{"PATH": "/usr/bin:/bin"},
 				token: processTestToken, transcript: []string{"step=probe"},
 			}
-			ctx := t.Context()
+			ack := filepath.Join(t.TempDir(), "ack")
+			r.vars["ACK"] = ack
 
+			run, cancel := asyncCapture(t, func(ctx context.Context) (result, error) {
+				return r.command(ctx, false, "sh", "-c", test.script)
+			})
 			if test.deadline {
-				var cancel context.CancelFunc
-
-				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
-				defer cancel()
+				awaitMarker(t, ack)
+				cancel()
 			}
 
-			_, err := r.command(ctx, false, "sh", "-c", test.script)
-			if test.deadline && !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("error = %v", err)
+			awaitCapture(t, run)
+
+			if test.deadline && !errors.Is(run.err, context.Canceled) {
+				t.Fatalf("error = %v", run.err)
 			}
 
-			if !test.deadline && err != nil {
-				t.Fatal(err)
+			if test.deadline && run.out.stdout != "partial" {
+				t.Fatalf("partial output = %q", run.out.stdout)
+			}
+
+			if !test.deadline && run.err != nil {
+				t.Fatal(run.err)
 			}
 
 			if err := r.saveEvidence(); err != nil {
@@ -762,6 +735,256 @@ func TestSignalAndDeadlineEvidence(t *testing.T) {
 				t.Fatalf("got %q, want %q", data, test.want)
 			}
 		})
+	}
+}
+
+func TestForegroundSignalOrder(t *testing.T) {
+	t.Parallel()
+
+	for _, cancellation := range []bool{false, true} {
+		name := "success"
+		if cancellation {
+			name = "cancellation"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			var (
+				mu     sync.Mutex
+				events []string
+			)
+
+			waitFinished := false
+			record := func(event string) { mu.Lock(); defer mu.Unlock(); events = append(events, event) }
+			r := runner{vars: map[string]string{"PATH": "/usr/bin:/bin"}}
+
+			body := "exit 0"
+			if cancellation {
+				body = "exec sleep 30"
+			}
+
+			cmd := r.process("sh", "-c", body)
+			ops := commandOps{
+				start: func(cmd *exec.Cmd) error {
+					err := cmd.Start()
+
+					if cancellation {
+						cancel()
+					}
+
+					if err != nil {
+						return fmt.Errorf("start order fixture: %w", err)
+					}
+
+					return nil
+				},
+				signal: func(pid int, signal syscall.Signal) error {
+					record("kill")
+					mu.Lock()
+					defer mu.Unlock()
+
+					if waitFinished {
+						return nil
+					}
+
+					return signalGroup(pid, signal)
+				},
+				wait: func(cmd *exec.Cmd) error {
+					record("wait")
+
+					err := cmd.Wait()
+
+					mu.Lock()
+					waitFinished = true
+					mu.Unlock()
+
+					if err != nil {
+						return fmt.Errorf("wait order fixture: %w", err)
+					}
+
+					return nil
+				},
+			}
+
+			_, _, err := communicate(ctx, cmd, ops)
+			if !cancellation && err != nil {
+				t.Fatal(err)
+			}
+
+			want := []string{"wait"}
+			if cancellation {
+				want = []string{"kill", "wait"}
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			if !reflect.DeepEqual(events, want) {
+				t.Fatalf("events = %v, want %v", events, want)
+			}
+		})
+	}
+}
+
+func TestEscapedPipeHolderDeadline(t *testing.T) {
+	t.Parallel()
+	liveRead, liveWrite := fixturePipe(t)
+	controlRead, controlWrite := fixturePipe(t)
+	r := runner{vars: map[string]string{"PATH": "/usr/bin:/bin"}}
+	holder := r.process("sh", "-c", `printf ready >&3; read line <&4 || :`)
+	holder.ExtraFiles = []*os.File{liveWrite, controlRead}
+	cmd := r.process("sh", "-c", "exit 0")
+	ops := commandOps{
+		start: func(cmd *exec.Cmd) error {
+			if _, ok := cmd.Stdout.(*os.File); !ok {
+				return errors.New("runner does not own output pipe")
+			}
+
+			holder.Stdout, holder.Stderr = cmd.Stdout, cmd.Stderr
+			if err := holder.Start(); err != nil {
+				return fmt.Errorf("start escaped holder: %w", err)
+			}
+
+			return errors.Join(cmd.Start(), liveWrite.Close(), controlRead.Close())
+		},
+		signal: signalGroup, wait: (*exec.Cmd).Wait,
+	}
+	run, cancel := asyncCapture(t, func(ctx context.Context) (result, error) {
+		stdout, stderr, err := communicate(ctx, cmd, ops)
+		return result{stdout: stdout, stderr: stderr}, err
+	})
+	t.Cleanup(func() {
+		closeFixture(t, controlWrite)
+
+		if holder.Process != nil {
+			if err := holder.Wait(); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+
+	select {
+	case <-run.done:
+		t.Fatalf("capture ended before pipe holder started: %v", run.err)
+	default:
+	}
+
+	awaitReady(t, liveRead)
+	cancel()
+	awaitCapture(t, run)
+
+	if !errors.Is(run.err, context.Canceled) {
+		t.Fatalf("error = %v", run.err)
+	}
+
+	closeFixture(t, controlWrite)
+	assertEOF(t, liveRead)
+}
+
+type capturedCommand struct {
+	done chan struct{}
+	out  result
+	err  error
+}
+
+func asyncCapture(t *testing.T, fn func(context.Context) (result, error)) (*capturedCommand, context.CancelFunc) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+
+	run := &capturedCommand{done: make(chan struct{})}
+	go func() { defer close(run.done); run.out, run.err = fn(ctx) }()
+
+	t.Cleanup(func() { cancel(); awaitCapture(t, run) })
+
+	return run, cancel
+}
+
+func awaitCapture(t *testing.T, run *capturedCommand) {
+	t.Helper()
+
+	select {
+	case <-run.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("capture did not stop within teardown bound")
+	}
+}
+
+func fixturePipe(t *testing.T) (*os.File, *os.File) {
+	t.Helper()
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { closeFixture(t, reader); closeFixture(t, writer) })
+
+	return reader, writer
+}
+
+func closeFixture(t *testing.T, file *os.File) {
+	t.Helper()
+
+	if err := file.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		t.Error(err)
+	}
+}
+
+func awaitReady(t *testing.T, reader *os.File) {
+	t.Helper()
+
+	if err := reader.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	data := make([]byte, len("ready"))
+	if _, err := io.ReadFull(reader, data); err != nil {
+		t.Fatal(err)
+	}
+
+	if string(data) != "ready" {
+		t.Fatalf("acknowledgment = %q", data)
+	}
+}
+
+func assertEOF(t *testing.T, reader *os.File) {
+	t.Helper()
+
+	if err := reader.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	data := make([]byte, 1)
+
+	n, err := reader.Read(data)
+	if n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("liveness pipe: n=%d err=%v, want EOF", n, err)
+	}
+}
+
+func awaitMarker(t *testing.T, path string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	for {
+		_, err := os.Stat(path)
+		if err == nil {
+			return
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+
+		if err := pause(ctx, 10*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

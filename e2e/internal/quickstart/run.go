@@ -334,37 +334,14 @@ func (r *runner) command(ctx context.Context, check bool, args ...string) (resul
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 
-	var stdout, stderr bytes.Buffer
-
 	cmd := r.process(args...)
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	stdout, stderr, err := communicate(ctx, cmd, commandOps{
+		start: (*exec.Cmd).Start, signal: signalGroup, wait: (*exec.Cmd).Wait,
+	})
 
-	if err := ctx.Err(); err != nil {
-		return result{}, fmt.Errorf("command canceled: %w", err)
-	}
-
-	if err := cmd.Start(); err != nil {
-		return result{}, fmt.Errorf("start %s: %w", args[0], err)
-	}
-
-	killed := make(chan error, 1)
-	stop := context.AfterFunc(ctx, func() { killed <- signalGroup(cmd.Process.Pid, syscall.SIGKILL) })
-	err := cmd.Wait() // Wait for output EOF until the command deadline, even after the shell exits.
-
-	var cancelErr error
-	if !stop() {
-		cancelErr = <-killed
-	}
-
-	groupErr := errors.Join(cancelErr, signalGroup(cmd.Process.Pid, syscall.SIGKILL))
-
-	out := result{stdout: normalizeNewlines(stdout.String()), stderr: normalizeNewlines(stderr.String()), code: 0}
+	out := result{stdout: normalizeNewlines(stdout), stderr: normalizeNewlines(stderr), code: 0}
 	if ctx.Err() != nil {
-		return out, fmt.Errorf("command timeout or cancellation: %w", errors.Join(ctx.Err(), groupErr))
-	}
-
-	if groupErr != nil {
-		return out, groupErr
+		return out, fmt.Errorf("command timeout or cancellation: %w", errors.Join(ctx.Err(), err))
 	}
 
 	if err != nil {
@@ -390,6 +367,97 @@ func (r *runner) command(ctx context.Context, check bool, args ...string) (resul
 	}
 
 	return out, nil
+}
+
+type commandOps struct {
+	start  func(*exec.Cmd) error
+	signal func(int, syscall.Signal) error
+	wait   func(*exec.Cmd) error
+}
+
+func communicate(ctx context.Context, cmd *exec.Cmd, ops commandOps) (stdout, stderr string, runErr error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", fmt.Errorf("command canceled: %w", err)
+	}
+
+	outRead, outWrite, err := os.Pipe()
+	if err != nil {
+		return "", "", fmt.Errorf("stdout pipe: %w", err)
+	}
+
+	defer func() { runErr = errors.Join(runErr, closePipe(outRead), closePipe(outWrite)) }()
+
+	errRead, errWrite, err := os.Pipe()
+	if err != nil {
+		return "", "", fmt.Errorf("stderr pipe: %w", err)
+	}
+
+	defer func() { runErr = errors.Join(runErr, closePipe(errRead), closePipe(errWrite)) }()
+
+	cmd.Stdout, cmd.Stderr = outWrite, errWrite
+	if err := ops.start(cmd); err != nil {
+		return "", "", fmt.Errorf("start command: %w", err)
+	}
+
+	writeErr := errors.Join(closePipe(outWrite), closePipe(errWrite))
+
+	var outBuffer, errBuffer bytes.Buffer
+
+	drained := make(chan error, 2)
+
+	go func() { _, err := io.Copy(&outBuffer, outRead); drained <- err }()
+	go func() { _, err := io.Copy(&errBuffer, errRead); drained <- err }()
+
+	abort := func(cause error) error {
+		killErr := ops.signal(cmd.Process.Pid, syscall.SIGKILL) // The leader is unreaped, so its group ID cannot be reused.
+		return errors.Join(cause, killErr, closePipe(outRead), closePipe(errRead))
+	}
+
+	var drainErr error
+
+	if writeErr != nil {
+		runErr = abort(writeErr)
+	}
+
+	for remaining := 2; remaining > 0; remaining-- {
+		if runErr != nil {
+			err := <-drained
+			if !errors.Is(err, os.ErrClosed) {
+				drainErr = errors.Join(drainErr, err)
+			}
+
+			continue
+		}
+
+		select {
+		case err := <-drained:
+			drainErr = errors.Join(drainErr, err)
+		case <-ctx.Done():
+			runErr = abort(ctx.Err())
+
+			err := <-drained
+			if !errors.Is(err, os.ErrClosed) {
+				drainErr = errors.Join(drainErr, err)
+			}
+		}
+	}
+
+	waitErr := ops.wait(cmd)
+
+	return outBuffer.String(), errBuffer.String(), errors.Join(runErr, drainErr, waitErr)
+}
+
+func closePipe(file *os.File) error {
+	err := file.Close()
+	if errors.Is(err, os.ErrClosed) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("close command pipe: %w", err)
+	}
+
+	return nil
 }
 
 func tail(text string, count int) string {
