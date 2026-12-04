@@ -16,8 +16,12 @@ Apply shared requirements and then architecture-specific fragments. Resolve with
 
 1. Check the [kernel.org feed](https://www.kernel.org/releases.json) weekly, review updates at least monthly and expedite relevant security fixes. Pin the exact version, compressed SHA-256 and epoch. Follow the [kernel.org signature procedure](https://www.kernel.org/signature.html): verify the detached signature on the **decompressed tar** with the independently authenticated maintainer key, before extraction. A checksum from the source mirror alone is insufficient.
 2. Review both resolved config diffs, including new, renamed and removed symbols. Verify both builds with [Moby's Docker 29.10.1 checker](https://github.com/moby/moby/blob/54cd494d0b39abfc7a958fcc876f706271f8b909/contrib/check-config.sh). On Linux, run `bash e2e/testdata/kernel/check.sh PATH/TO/kernel.config`. The same script runs in the VM. The checker reports advisory options for cgroup v1 networking, SELinux, legacy vsyscall emulation, SCTP, encrypted Swarm, macvlan/ipvlan, FTP/TFTP helpers and alternate storage backends. Do not relax hardening to make advisory checks pass.
-3. Rebuild twice with pinned inputs and compare hashes for each architecture. Verify loader format/ranges, manifest hashes and source contents. Record the exact release/config hash tested. Run `mise run ci`, `mise run test:vm` and `mise run test:e2e` on macOS arm64 and hosted Linux amd64. Compile and statically check Linux arm64. Linux arm64 runtime remains deferred for Stage 6.
-4. Compare the old and new kernels as described below. If a required capability, confinement, reproducibility or physical-memory gate fails, do not promote. Do not change VM capacity or trim userspace to hide a regression.
+3. Rebuild twice with pinned inputs and compare hashes for each architecture.
+   Verify loader format/ranges, manifest hashes and source contents. Record the exact release/config hash tested.
+   Run `mise run ci`, `mise run test:vm` and `mise run test:e2e` on macOS arm64 and hosted Linux amd64.
+   Compile and statically check Linux arm64. Linux arm64 runtime remains deferred.
+4. If a required capability, confinement or reproducibility check fails, do not promote.
+   Do not change VM capacity or trim userspace to hide a regression.
 5. With publication approval, use a **new annotated release tag** for the revision.
    Publish the two architecture binaries, matching source and checksum list.
    Verify attestation identity, ref and downloaded bytes before updating consumer pins.

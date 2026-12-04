@@ -16,6 +16,6 @@ Open bugs in `v0.1.3`, found during the `v0.1.3` release and the showcase on mac
 
 ## Tests and measurements
 
-- **The memory gate counts other processes.** The gate metric uses system-wide counters (`e2e/stage5_measure_test.go`). When other processes decompress pages during the measurement window, measured growth goes up. On a Mac with heavy memory pressure, the `v0.1.3` median was 591.88 MiB. An estimate without that effect gives about 505 MiB, in line with `v0.1.1` and `v0.1.2`. Run the gate with other VMs stopped.
+- **The memory gate counts other processes.** The gate metric uses system-wide counters. When other processes decompress pages during the measurement window, measured growth goes up. On a Mac with heavy memory pressure, the `v0.1.3` median was 591.88 MiB. An estimate without that effect gives about 505 MiB, in line with `v0.1.1` and `v0.1.2`. Run the gate with other VMs stopped.
 - **The release quickstart fails intermittently at the preview step.** The failure `incorrect or mutating preview` appeared in runs 46484606818 and 47294034447. The cause is not known yet. The release workflow now uploads a sanitized failure log to capture the next occurrence.
 - **A build test failed once with a DNS timeout.** `TestE2E/docker_workflows/buildkit_ca_secret/docker-container` failed once on `f29ed05` while the VM suite ran at the same time. curl inside the builder could not resolve a test name within 5 seconds. The rerun passed.

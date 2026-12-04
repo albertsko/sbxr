@@ -17,7 +17,8 @@ libexec/sbxr/sbxr-keychain-helper (macOS)
 libexec/sbxr/libkrun.so.1          (Linux)
 ```
 
-Alternatively, install the `sbxr` formula from the prepared local Homebrew tap with `brew install <local-tap>/sbxr`. Homebrew maintains the same relative layout. No public tap is published by this stage.
+Alternatively, install the `sbxr` formula from the prepared local Homebrew tap with `brew install <local-tap>/sbxr`.
+Homebrew maintains the same relative layout. No public tap is published.
 
 ## Initialize and create the VM
 

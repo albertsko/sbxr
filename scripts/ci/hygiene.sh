@@ -33,5 +33,33 @@ end='([^[:alnum:]_]|$)'
 stages="${boundary}stage[ _-]?[1-6]${end}|stage[1-6]|${boundary}g4[_A-Z]|${boundary}G4${end}"
 stages+="|${boundary}K10${end}|phase[ -]?[ab]${end}|waiver|${boundary}ADR${end}|pre-stage|by this stage"
 grep_rule stages -nIiE \
-	"$stages" -- . ':!scripts/ci/hygiene.sh' ':!*.md' ':!internal/host/roots/mozilla.pem'
+	"$stages" -- . ':!scripts/ci/hygiene.sh' ':!internal/host/roots/mozilla.pem'
+
+inline_link='\]\([[:space:]]*(<[^>]+>|[^[:space:]()]+)'
+reference_link='^[[:space:]]*\[[^]]+\]:[[:space:]]*(<[^>]+>|[^[:space:]]+)'
+while IFS= read -r -d '' file; do
+	directory=$(dirname -- "$file")
+	line_number=0
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		line_number=$((line_number + 1))
+		targets=()
+		if [[ $line =~ $reference_link ]]; then
+			targets+=("${BASH_REMATCH[1]}")
+		fi
+		while [[ $line =~ $inline_link ]]; do
+			targets+=("${BASH_REMATCH[1]}")
+			line=${line#*"${BASH_REMATCH[0]}"}
+		done
+		for target in "${targets[@]}"; do
+			target=${target#<}
+			target=${target%>}
+			[[ $target =~ ^[[:alpha:]][[:alnum:]+.-]*: || $target == /* ]] && continue
+			target=${target%%[?#]*}
+			[[ -n "$target" ]] || continue
+			[[ -e "$directory/$target" ]] && continue
+			printf 'hygiene: links: %s:%s: %s\n' "$file" "$line_number" "$target" >&2
+			status=1
+		done
+	done <"$file"
+done < <(git ls-files -z -- '*.md')
 exit "$status"
