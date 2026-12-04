@@ -49,14 +49,15 @@ while IFS= read -r -d '' file; do
 	fence=
 	while IFS= read -r line || [[ -n "$line" ]]; do
 		line_number=$((line_number + 1))
-		if [[ $line =~ $code_fence ]]; then
-			case "$fence:${BASH_REMATCH[1]}" in
-			:*) fence=${BASH_REMATCH[1]} ;;
-			"$fence:$fence") fence= ;;
-			esac
+		if [[ -n "$fence" ]]; then
+			[[ $line =~ $closing_fence ]] && fence=
 			continue
 		fi
-		[[ -z "$fence" ]] || continue
+		if [[ $line =~ $code_fence ]]; then
+			fence=${BASH_REMATCH[1]}
+			closing_fence="^[[:space:]]*${fence}[[:space:]]*$"
+			continue
+		fi
 		while [[ $line =~ $inline_code ]]; do
 			line=${line/"${BASH_REMATCH[0]}"/}
 		done
