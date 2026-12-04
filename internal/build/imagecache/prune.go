@@ -3,6 +3,7 @@ package imagecache
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,16 +14,25 @@ import (
 
 // Prune retains the current build and recent completed builds.
 func Prune(cacheHome, keep string, now time.Time) error {
+	cacheHome, keep = filepath.Clean(cacheHome), filepath.Clean(keep)
 	root := filepath.Join(cacheHome, "sbxr", "deps", "image")
 
 	resolved, err := filepath.EvalSymlinks(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
 	if err != nil {
-		return nil //nolint:nilerr // Python treats an absent or inaccessible cache as outside the pruning boundary.
+		return fmt.Errorf("resolve image cache: %w", err)
 	}
 
 	home, err := filepath.EvalSymlinks(cacheHome)
-	if err != nil || resolved != filepath.Join(home, "sbxr", "deps", "image") || filepath.Dir(keep) != root {
-		return nil //nolint:nilerr // Failure to resolve the boundary must never authorize deletion.
+	if err != nil {
+		return fmt.Errorf("resolve cache home: %w", err)
+	}
+
+	if resolved != filepath.Join(home, "sbxr", "deps", "image") || filepath.Dir(keep) != root {
+		return nil
 	}
 
 	entries, err := os.ReadDir(root)
@@ -44,7 +54,12 @@ func Prune(cacheHome, keep string, now time.Time) error {
 			continue
 		}
 
-		if !complete(name) {
+		completedBuild, err := complete(name)
+		if err != nil {
+			return err
+		}
+
+		if !completedBuild {
 			continue
 		}
 
@@ -75,23 +90,35 @@ func Prune(cacheHome, keep string, now time.Time) error {
 	return nil
 }
 
-func complete(name string) bool {
+func complete(name string) (bool, error) {
 	builds, err := os.ReadDir(name)
-	if err != nil || len(builds) == 0 {
-		return false
+	if err != nil {
+		return false, fmt.Errorf("read image build directory: %w", err)
+	}
+
+	if len(builds) == 0 {
+		return false, nil
 	}
 
 	for _, build := range builds {
 		if (build.Name() != "linux-amd64" && build.Name() != "linux-arm64") ||
 			build.Type()&os.ModeSymlink != 0 {
-			return false
+			return false, nil
 		}
 
 		info, err := os.Stat(filepath.Join(name, build.Name(), "SHA256SUMS"))
-		if err != nil || !info.Mode().IsRegular() {
-			return false
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+
+		if err != nil {
+			return false, fmt.Errorf("stat image completion marker: %w", err)
+		}
+
+		if !info.Mode().IsRegular() {
+			return false, nil
 		}
 	}
 
-	return true
+	return true, nil
 }

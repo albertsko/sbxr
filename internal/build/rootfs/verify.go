@@ -99,8 +99,7 @@ func readMembers(name string) ([]*tar.Header, error) {
 }
 
 func debugfs(image, input string, args ...string) (string, error) {
-	// Only read-only stat and cat requests are passed to debugfs.
-	command := exec.CommandContext(context.Background(), "debugfs", append(args, image)...) //nolint:gosec // No shell.
+	command := exec.CommandContext(context.Background(), "debugfs", append(args, image)...) //nolint:gosec // Read-only.
 	command.Env = append(os.Environ(), "DEBUGFS_PAGER=__none__")
 	command.Stdin = strings.NewReader(input)
 

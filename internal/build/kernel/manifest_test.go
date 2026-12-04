@@ -1,3 +1,4 @@
+//nolint:goconst // Independent manifest fixtures keep environment keys and expected values literal.
 package kernel_test
 
 import (

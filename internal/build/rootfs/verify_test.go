@@ -150,8 +150,13 @@ func TestVerifyTarWithDebugfs(t *testing.T) {
 		}
 	}
 
-	writer.Close()
-	file.Close()
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := Verify(name, "unused.ext4"); err != nil {
 		t.Fatal(err)

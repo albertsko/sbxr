@@ -122,8 +122,7 @@ func unpackKernel(archive, stage string) error {
 }
 
 func extractKernelMember(reader io.Reader, name string) error {
-	// Published kernel artifacts retain Python's umask-based permissions.
-	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666) //nolint:gosec // No secret data.
+	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666) //nolint:gosec // Match Python's umask.
 	if err != nil {
 		return fmt.Errorf("create kernel member: %w", err)
 	}
@@ -287,11 +286,13 @@ func stageNotice(stage string) error {
 	source := "https://github.com/albertsko/sbxr/releases/download/" + os.Getenv("KERNEL_RELEASE_TAG") +
 		"/sbxr-kernel-v" + release + "-source.tar.gz"
 
-	text := strings.NewReplacer("{source}", source, "{sha256}", hash, "{release}", release).Replace(string(template))
+	newlines := strings.NewReplacer("\r\n", "\n", "\r", "\n")
+	templateText := newlines.Replace(string(template))
+	text := strings.NewReplacer("{source}", source, "{sha256}", hash, "{release}", release).Replace(templateText)
 
 	name := filepath.Join(stage, "kernel-NOTICE.txt")
 
-	content := []byte(text + "\n" + string(notice))
+	content := []byte(text + "\n" + newlines.Replace(string(notice)))
 	if err := os.WriteFile(name, content, 0o666); err != nil { //nolint:gosec // Private path, honoring caller umask.
 		return fmt.Errorf("write kernel notice: %w", err)
 	}

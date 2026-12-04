@@ -10,15 +10,6 @@ import (
 
 const mib = 1 << 20
 
-func armImage() []byte {
-	data := make([]byte, 128)
-	copy(data[56:], "ARM\x64")
-	binary.LittleEndian.PutUint64(data[16:], 4096)
-	binary.LittleEndian.PutUint64(data[24:], 2)
-
-	return data
-}
-
 func elfImage() []byte {
 	data := make([]byte, 192)
 	copy(data, "\x7fELF\x02\x01\x01")

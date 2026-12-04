@@ -1,28 +1,35 @@
 //nolint:goconst // Literal manifest keys and member names keep the independent fixture readable.
-package kernel
+package kernel_test
 
 import (
 	"archive/tar"
 	"compress/gzip"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/albertsko/sbxr/internal/build/kernel"
 )
 
-func stageFixture(t *testing.T) (map[string][]byte, map[string]any) {
+func stageFixture(t *testing.T, arches ...string) (map[string][]byte, map[string]any) {
 	t.Helper()
 	t.Chdir("../../..")
+
+	arch := "arm64"
+	if len(arches) != 0 {
+		arch = arches[0]
+	}
 
 	for key, value := range map[string]string{
 		"KERNEL_VERSION": "6.18.65", "KERNEL_REVISION": "sbxr.1",
 		"KERNEL_RELEASE_TAG": "guest-kernel-v6.18.65-sbxr.1", "KERNEL_EPOCH": "1",
 		"KERNEL_SOURCE_SHA256": strings.Repeat("a", 64), "KERNEL_SEED_COMMIT": strings.Repeat("b", 40),
 		"KERNEL_SEED_SHA256_ARM64":     strings.Repeat("c", 64),
+		"KERNEL_SEED_SHA256_AMD64":     strings.Repeat("c", 64),
 		"KERNEL_SOURCE_ARCHIVE_SHA256": strings.Repeat("d", 64),
 		"KERNEL_BUILDER_ARM64":         "sha256:" + strings.Repeat("1", 64),
 		"KERNEL_BUILDER_AMD64":         "sha256:" + strings.Repeat("2", 64),
@@ -37,14 +44,14 @@ func stageFixture(t *testing.T) (map[string][]byte, map[string]any) {
 		files[name] = []byte("fixture\n")
 	}
 
-	kernel := make([]byte, 128)
-	copy(kernel[56:], "ARM\x64")
-	binary.LittleEndian.PutUint64(kernel[16:], 4096)
-	binary.LittleEndian.PutUint64(kernel[24:], 2)
-	files["kernel"] = kernel
+	files["kernel"] = armImage()
+	if arch == "amd64" {
+		files["kernel"] = elfImage()
+	}
+
 	files["kernel.config"] = nil
 
-	for _, part := range []string{"common", "arm64"} {
+	for _, part := range []string{"common", arch} {
 		data, err := os.ReadFile("scripts/guest-kernel/config/" + part + ".config")
 		if err != nil {
 			t.Fatal(err)
@@ -54,9 +61,10 @@ func stageFixture(t *testing.T) (map[string][]byte, map[string]any) {
 	}
 
 	manifest := map[string]any{
-		"schema": 1, "arch": "arm64", "format": "raw", "release": "6.18.65-sbxr.1",
+		"schema": 1, "arch": arch, "format": map[string]string{"arm64": "raw", "amd64": "elf"}[arch],
+		"release": "6.18.65-sbxr.1",
 		"version": "6.18.65", "revision": "sbxr.1", "source_sha256": strings.Repeat("a", 64),
-		"builder":     "sbxr-kernel-builder@sha256:" + strings.Repeat("1", 64),
+		"builder":     "sbxr-kernel-builder@" + os.Getenv("KERNEL_BUILDER_"+strings.ToUpper(arch)),
 		"seed_commit": strings.Repeat("b", 40), "seed_sha256": strings.Repeat("c", 64), "epoch": 1,
 	}
 
@@ -90,7 +98,18 @@ func packStage(t *testing.T, files map[string][]byte, manifest map[string]any, e
 	gz := gzip.NewWriter(file)
 
 	tw := tar.NewWriter(gz)
+
 	for name, content := range files {
+		if extra != nil && extra.Name == name && extra.Typeflag != tar.TypeReg && extra.Typeflag != 0 {
+			if err := tw.WriteHeader(extra); err != nil {
+				t.Fatal(err)
+			}
+
+			extra = nil
+
+			continue
+		}
+
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}); err != nil {
 			t.Fatal(err)
 		}
@@ -104,7 +123,9 @@ func packStage(t *testing.T, files map[string][]byte, manifest map[string]any, e
 		t.Fatal(err)
 	}
 
-	tw.Write(data)
+	if _, err := tw.Write(data); err != nil {
+		t.Fatal(err)
+	}
 
 	if extra != nil {
 		if err := tw.WriteHeader(extra); err != nil {
@@ -112,9 +133,17 @@ func packStage(t *testing.T, files map[string][]byte, manifest map[string]any, e
 		}
 	}
 
-	tw.Close()
-	gz.Close()
-	file.Close()
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	content, err := os.ReadFile(archive)
 	if err != nil {
@@ -122,6 +151,7 @@ func packStage(t *testing.T, files map[string][]byte, manifest map[string]any, e
 	}
 
 	t.Setenv("KERNEL_ARCHIVE_SHA256_ARM64", fmt.Sprintf("%x", sha256.Sum256(content)))
+	t.Setenv("KERNEL_ARCHIVE_SHA256_AMD64", fmt.Sprintf("%x", sha256.Sum256(content)))
 
 	return archive
 }
@@ -131,7 +161,7 @@ func TestStage(t *testing.T) { //nolint:paralleltest // Fixture sets environment
 	archive := packStage(t, files, manifest, nil)
 
 	dest := filepath.Join(t.TempDir(), "stage")
-	if err := Stage(archive, dest, "arm64"); err != nil {
+	if err := kernel.Stage(archive, dest, "arm64"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -160,17 +190,20 @@ func TestStageRejectsMembers(t *testing.T) { //nolint:paralleltest // Fixture ch
 		{Name: "../outside"},
 		{Name: "/outside"},
 		{Name: "kernel"},
-		{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "kernel"},
-		{Name: "link", Typeflag: tar.TypeLink, Linkname: "kernel"},
-		{Name: "device", Typeflag: tar.TypeChar},
+		{Name: "kernel", Typeflag: tar.TypeSymlink, Linkname: "NOTICE"},
+		{Name: "kernel", Typeflag: tar.TypeLink, Linkname: "NOTICE"},
+		{Name: "kernel", Typeflag: tar.TypeChar},
+		{Name: "kernel", Typeflag: tar.TypeBlock},
 	} {
 		t.Run(fmt.Sprintf("%s-%d", extra.Name, extra.Typeflag), func(t *testing.T) {
 			files, manifest := stageFixture(t)
 			archive := packStage(t, files, manifest, extra)
 
 			dest := filepath.Join(t.TempDir(), "stage")
-			if err := Stage(archive, dest, "arm64"); err == nil {
-				t.Fatal("accepted unexpected archive member")
+
+			err := kernel.Stage(archive, dest, "arm64")
+			if err == nil || !strings.Contains(err.Error(), "unexpected archive member: "+extra.Name) {
+				t.Fatalf("did not reject unexpected archive member: %v", err)
 			}
 
 			if _, err := os.Stat(dest); !os.IsNotExist(err) {
@@ -225,7 +258,7 @@ func TestStageRejectsInvalidContent(t *testing.T) {
 			}
 
 			dest := filepath.Join(t.TempDir(), "stage")
-			if err := Stage(archive, dest, "arm64"); err == nil {
+			if err := kernel.Stage(archive, dest, "arm64"); err == nil {
 				t.Fatal("accepted invalid", problem)
 			}
 
@@ -236,20 +269,30 @@ func TestStageRejectsInvalidContent(t *testing.T) {
 	}
 }
 
-func TestNativeBuilderPairing(t *testing.T) {
-	stageFixture(t)
-	t.Setenv("KERNEL_SEED_SHA256_AMD64", strings.Repeat("e", 64))
+func TestNativeBuilderPairing(t *testing.T) { //nolint:paralleltest // Fixture changes process state.
+	for _, arch := range []string{"arm64", "amd64"} { //nolint:paralleltest // Subtests share process state.
+		t.Run(arch, func(t *testing.T) {
+			files, manifest := stageFixture(t, arch)
 
-	for _, arch := range []string{"arm64", "amd64"} {
-		identity, err := stageIdentity(arch)
-		if err != nil {
-			t.Fatal(err)
-		}
+			archive := packStage(t, files, manifest, nil)
+			if err := kernel.Stage(archive, filepath.Join(t.TempDir(), "native"), arch); err != nil {
+				t.Fatal(err)
+			}
 
-		want := "sbxr-kernel-builder@" + os.Getenv("KERNEL_BUILDER_"+strings.ToUpper(arch))
-		if identity["builder"] != want {
-			t.Fatalf("%s builder = %v, want %s", arch, identity["builder"], want)
-		}
+			other := map[string]string{"arm64": "amd64", "amd64": "arm64"}[arch]
+			manifest["builder"] = "sbxr-kernel-builder@" + os.Getenv("KERNEL_BUILDER_"+strings.ToUpper(other))
+			archive = packStage(t, files, manifest, nil)
+			dest := filepath.Join(t.TempDir(), "foreign")
+
+			err := kernel.Stage(archive, dest, arch)
+			if err == nil || !strings.Contains(err.Error(), "invalid kernel manifest builder") {
+				t.Fatalf("did not reject %s builder for %s: %v", other, arch, err)
+			}
+
+			if _, err := os.Stat(dest); !os.IsNotExist(err) {
+				t.Fatal("published rejected archive")
+			}
+		})
 	}
 }
 
@@ -263,8 +306,37 @@ func TestStageRejectsDigestBeforeParsing(t *testing.T) {
 
 	t.Setenv("KERNEL_ARCHIVE_SHA256_ARM64", strings.Repeat("0", 64))
 
-	err := Stage(archive, filepath.Join(t.TempDir(), "dest"), "arm64")
+	err := kernel.Stage(archive, filepath.Join(t.TempDir(), "dest"), "arm64")
 	if err == nil || !strings.Contains(err.Error(), "archive digest mismatch") {
 		t.Fatalf("parsed archive before validating its digest: %v", err)
+	}
+}
+
+func TestStageNormalizesNoticeNewlines(t *testing.T) { //nolint:paralleltest // Fixture changes process state.
+	for _, newline := range []string{"\r\n", "\r"} { //nolint:paralleltest // Subtests share process state.
+		t.Run(fmt.Sprintf("%q", newline), func(t *testing.T) {
+			files, manifest := stageFixture(t)
+			files["NOTICE"] = []byte("fixture" + newline)
+			archive := packStage(t, files, manifest, nil)
+
+			dest := filepath.Join(t.TempDir(), "stage")
+			if err := kernel.Stage(archive, dest, "arm64"); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := os.ReadFile(filepath.Join(dest, "kernel-NOTICE.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want, err := os.ReadFile("internal/build/kernel/testdata/stage-notice.golden")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if string(got) != string(want) {
+				t.Fatalf("notice newline %q differs from Python golden", newline)
+			}
+		})
 	}
 }
