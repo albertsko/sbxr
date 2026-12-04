@@ -69,7 +69,7 @@ printf '%s\n' 'Plain text without links.' >"$temporary/plain"
 cat >"$temporary/shim/git" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $1 == ls-files && $* == *'*.md'* ]]; then
+if [[ $1 == ls-files && $* == *"${FAIL_PATHSPEC:-*.md}"* ]]; then
 	exit 23
 fi
 exec "$REAL_GIT" "$@"
@@ -122,12 +122,15 @@ for interpreter in /bin/bash bash; do
 		printf 'FAIL %s tab filename: expected 0, got %s\n%s\n' "$interpreter" "$result" "$output"
 		status=1
 	fi
-	result=0
-	PATH="$temporary/shim:$PATH" "$interpreter" "$root/scripts/ci/hygiene.sh" || result=$?
-	if [[ $result != 23 ]]; then
-		printf 'FAIL %s enumeration: expected 23, got %s\n' "$interpreter" "$result"
-		status=1
-	fi
+	for pathspec in '*.md' ':(glob)scripts/**'; do
+		result=0
+		FAIL_PATHSPEC="$pathspec" PATH="$temporary/shim:$PATH" \
+			"$interpreter" "$root/scripts/ci/hygiene.sh" || result=$?
+		if [[ $result != 23 ]]; then
+			printf 'FAIL %s %s enumeration: expected 23, got %s\n' "$interpreter" "$pathspec" "$result"
+			status=1
+		fi
+	done
 	for fixture in stray uv_run uv_pip interpreter installer lock reference excluded_promote excluded_receipts \
 		excluded_release excluded_artifacts package package_extra domains kernel_package kernel_extra bytecode env_result; do
 		path=check.txt
@@ -205,6 +208,8 @@ for interpreter in /bin/bash bash; do
 		fi
 	done
 	for path in scripts/stray.go scripts/nested/stray.go scripts/allowed.sh scripts/nested/allowed.sh \
+		scripts/café.sh scripts/café.go $'scripts/tab\tname.sh' $'scripts/tab\tname.go' \
+		$'scripts/newline\nname.sh' $'scripts/newline\nname.go' \
 		scripts/libkrun/unlisted/notes.txt scripts/guest-kernel/unlisted/notes.md \
 		scripts/libkrun/canary/unlisted/main.c scripts/guest-kernel/config/unlisted/arm64 \
 		scripts/libkrun/canary/main.c scripts/libkrun/packages.txt scripts/libkrun/bundle.mk \
