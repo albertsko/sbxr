@@ -14,7 +14,8 @@ gh run view "$1" --repo albertsko/sbxr \
 	--json databaseId,workflowName,event,headBranch,headSha,status,conclusion,url >"$tmp/run.json"
 gh api "repos/albertsko/sbxr/actions/runs/$1" >"$tmp/api.json"
 jq -e --arg run "$1" --slurpfile api "$tmp/api.json" '
-	.databaseId == ($run | tonumber) and .status == "completed" and .conclusion == "success" and
+	.databaseId == ($run | tonumber) and
+	(.status == "waiting" or (.status == "completed" and .conclusion == "success")) and
 	.event == "push" and (.headBranch | startswith("v")) and
 	.url == ("https://github.com/albertsko/sbxr/actions/runs/" + $run) and
 	$api[0].repository.full_name == "albertsko/sbxr" and $api[0].path == ".github/workflows/release.yml" and
@@ -22,6 +23,20 @@ jq -e --arg run "$1" --slurpfile api "$tmp/api.json" '
 	$api[0].head_branch == .headBranch and $api[0].head_sha == .headSha
 ' "$tmp/run.json" >/dev/null || {
 	echo 'Rejecting release run identity or unsuccessful run.' >&2
+	exit 1
+}
+gh run view "$1" --repo albertsko/sbxr --json jobs >"$tmp/jobs.json"
+# Expand publish.needs from release.yml, including check.yml jobs and both payload matrix entries.
+jq -e '
+	.jobs as $jobs |
+	["check / lint", "check / test", "check / build", "check / keychain",
+	 "payload (amd64, ubuntu-24.04)", "payload (arm64, ubuntu-24.04-arm)",
+	 "assemble", "verify-darwin", "verify-linux"] |
+	all(.[]; . as $name |
+		[$jobs[] | select(.name == $name)] |
+		length == 1 and all(.[]; .conclusion == "success"))
+' "$tmp/jobs.json" >/dev/null || {
+	echo 'Rejecting release run with missing or unsuccessful prerequisite jobs.' >&2
 	exit 1
 }
 gh run download "$1" --repo albertsko/sbxr --name candidate --dir "$tmp/candidate"

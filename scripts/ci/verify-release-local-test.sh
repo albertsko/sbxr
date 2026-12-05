@@ -11,7 +11,13 @@ cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1 $2" in
-'run view') cat "$FIXTURE/run.json" ;;
+'run view')
+	if [[ ${@: -1} == jobs ]]; then
+		cat "$FIXTURE/jobs.json"
+	else
+		cat "$FIXTURE/run.json"
+	fi
+	;;
 'api repos/albertsko/sbxr/actions/runs/123') cat "$FIXTURE/api.json" ;;
 'run download')
 	[[ $3 == 123 ]] || exit 2
@@ -49,7 +55,9 @@ done
 chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$PATH"
 status=0
-for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo wrong-run wrong-tag; do
+for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo wrong-run wrong-tag \
+	waiting waiting-failed waiting-missing waiting-cancelled waiting-skipped completed-failed-job \
+	missing-matrix missing-check in_progress queued; do
 	export FIXTURE="$tmp/$scenario"
 	mkdir -p "$FIXTURE/candidate"
 	archives='{}'
@@ -71,6 +79,26 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 		'{version:"1.2.3",tag:"v1.2.3",archives:$archives,formula_sha256:$digest,
 		commit:$commit,run:"123",signer:"linux-rcodesign"}' >"$FIXTURE/candidate/record.json"
 	path=.github/workflows/release.yml event=push conclusion=success repo=albertsko/sbxr run=123 tag=v1.2.3
+	run_status=completed
+	case "$scenario" in
+	waiting*) run_status=waiting conclusion="" ;;
+	in_progress | queued) run_status=$scenario conclusion="" ;;
+	esac
+	jq -n '{jobs: (["check / lint", "check / test", "check / build", "check / keychain",
+		"payload (amd64, ubuntu-24.04)", "payload (arm64, ubuntu-24.04-arm)",
+		"assemble", "verify-darwin", "verify-linux"] | map({name:.,status:"completed",conclusion:"success"}))}' \
+		>"$FIXTURE/jobs.json"
+	filter='.'
+	case "$scenario" in
+	waiting-failed | completed-failed-job) filter='.jobs[-1].conclusion = "failure"' ;;
+	waiting-missing) filter='del(.jobs[-1])' ;;
+	waiting-cancelled) filter='.jobs[-1].conclusion = "cancelled"' ;;
+	waiting-skipped) filter='.jobs[-1].conclusion = "skipped"' ;;
+	missing-matrix) filter='del(.jobs[5])' ;;
+	missing-check) filter='del(.jobs[3])' ;;
+	esac
+	jq "$filter" "$FIXTURE/jobs.json" >"$FIXTURE/filtered.json"
+	mv "$FIXTURE/filtered.json" "$FIXTURE/jobs.json"
 	case "$scenario" in
 	wrong-workflow) path=.github/workflows/check.yml ;;
 	wrong-event) event=workflow_dispatch ;;
@@ -81,8 +109,8 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 	wrong-tag) tag=v1.2.4 ;;
 	esac
 	jq -n --arg event "$event" --arg commit "$commit" --arg conclusion "$conclusion" --arg tag "$tag" \
-		--argjson run "$run" --arg repo "$repo" \
-		'{databaseId:$run,event:$event,headBranch:$tag,headSha:$commit,status:"completed",conclusion:$conclusion,
+		--argjson run "$run" --arg repo "$repo" --arg status "$run_status" \
+		'{databaseId:$run,event:$event,headBranch:$tag,headSha:$commit,status:$status,conclusion:$conclusion,
 		workflowName:"Release",url:("https://github.com/"+$repo+"/actions/runs/"+($run|tostring))}' >"$FIXTURE/run.json"
 	jq -n --arg path "$path" --arg repo "$repo" --arg commit "$commit" --arg event "$event" \
 		--arg tag "$tag" --argjson run "$run" \
@@ -90,20 +118,23 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 		>"$FIXTURE/api.json"
 	result=0
 	"$BASH" "$root/scripts/ci/verify-release-local.sh" 123 >"$FIXTURE/log" 2>&1 || result=$?
-	if [[ $scenario == good && ($result != 0 || ! -f $FIXTURE/executed) ]] ||
-		[[ $scenario != good && ($result == 0 || -f $FIXTURE/executed) ]]; then
+	expected=1
+	[[ $scenario != good && $scenario != waiting ]] || expected=0
+	if [[ $expected == 0 && ($result != 0 || ! -f $FIXTURE/executed) ]] ||
+		[[ $expected == 1 && ($result == 0 || -f $FIXTURE/executed) ]]; then
 		echo "FAIL: local verifier $scenario (status $result)" >&2
 		cat "$FIXTURE/log" >&2
 		status=1
 	fi
 	case "$scenario" in
-	wrong-workflow | wrong-event | failed | wrong-repo | wrong-run)
+	wrong-workflow | wrong-event | failed | wrong-repo | wrong-run | waiting-* | completed-failed-job | \
+		missing-matrix | missing-check | in_progress | queued)
 		if [[ -f $FIXTURE/downloaded ]]; then
 			echo "FAIL: $scenario downloaded before run validation" >&2
 			status=1
 		fi
 		;;
-	good)
+	good | waiting)
 		if ! grep -q "Verifying tag v1.2.3, commit $commit, run https://github.com/albertsko/sbxr/actions/runs/123" \
 			"$FIXTURE/log"; then
 			echo 'FAIL: verified identity was not displayed' >&2
