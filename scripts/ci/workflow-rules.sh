@@ -30,8 +30,9 @@ function safe(value) {
 }
 function finish() {
 	if (save && !safe(condition)) fail("cache-save", stepLine)
+	if (mise && !cachePolicy) fail("mise-cache-policy", stepLine)
 	if (checkout && !credentials) fail("checkout-credentials", stepLine)
-	save = checkout = credentials = 0
+	save = checkout = credentials = mise = cachePolicy = 0
 	condition = ""
 }
 FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventIndent = -1 }
@@ -80,8 +81,11 @@ FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventInde
 		if (line !~ /uses:[[:space:]]+\.\// && (length(value) != 40 || value ~ /[^[:xdigit:]]/))
 			fail("action-pin", FNR)
 		if (line ~ /actions\/checkout@/) checkout = 1
-		if (line ~ /actions\/cache\/save@/) save = 1
+		if (line ~ /actions\/cache(\/save)?@/) save = 1
+		if (line ~ /jdx\/mise-action@/) mise = 1
 	}
+	if (line ~ /^[[:space:]]*cache:[[:space:]]*false[[:space:]]*$/) cachePolicy = 1
+	if (line ~ /^[[:space:]]*cache_save:/) cachePolicy = 1
 	if (line ~ /^[[:space:]]*persist-credentials:[[:space:]]*false[[:space:]]*$/) credentials = 1
 	if (line ~ /^[[:space:]]*cache_save:/ &&
 		line !~ /cache_save:[[:space:]]*false[[:space:]]*$/ && !safe(line)) fail("cache-save", FNR)

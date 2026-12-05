@@ -32,6 +32,10 @@ sed 's|jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78|./.github/action
 sed "s/github.ref == 'refs\\/heads\\/main'/startsWith(github.ref, 'refs\\/tags\\/')/g" \
 	"$temp/pass.yml" >"$temp/pass-tags.yml"
 sed 's/cache_save: .*/cache_save: false/' "$temp/pass.yml" >"$temp/pass-disabled.yml"
+sed 's|actions/cache/save@|actions/cache@|' "$temp/pass.yml" >"$temp/pass-combined.yml"
+sed '/if: github.event_name/d' "$temp/pass-combined.yml" >"$temp/cache-save-combined.yml"
+sed '/cache_save:/d' "$temp/pass.yml" >"$temp/mise-cache-policy.yml"
+sed 's/cache_save: .*/cache: false/' "$temp/pass.yml" >"$temp/pass-mise-no-cache.yml"
 sed 's/run: echo ok/run: |/' "$temp/pass.yml" >"$temp/multiline-run.yml"
 sed 's/on: pull_request/on: pull_request_target/' "$temp/pass.yml" >"$temp/unsafe-trigger.yml"
 sed 's/@3d3c42e5aac5ba805825da76410c181273ba90b1/@v7/' "$temp/pass.yml" >"$temp/action-pin.yml"
@@ -98,7 +102,7 @@ for fixture in "$temp/"*.yml; do
 	rule=$name
 	case "$name" in
 	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated | cache-save-next-step | \
-		cache-save-miss-or | cache-save-writer-or) rule=cache-save ;;
+		cache-save-miss-or | cache-save-writer-or | cache-save-combined) rule=cache-save ;;
 	unsafe-trigger-run | unsafe-trigger-list | unsafe-trigger-map | unsafe-trigger-block) rule=unsafe-trigger ;;
 	untrusted-run-event | untrusted-run-quoted) rule=untrusted-run ;;
 	multiline-run-folded | multiline-run-plain) rule=multiline-run ;;
