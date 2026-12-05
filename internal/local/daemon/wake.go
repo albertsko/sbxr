@@ -27,7 +27,8 @@ func (actor *host) wake(ctx context.Context, reason audit.LifecycleReason, autho
 
 	if actor.ready.Load() {
 		actor.mu.Lock()
-		valid := authority == actor.adminEpoch.Load() && actor.ready.Load() && actor.readyForReleaseLocked(actor.readiness)
+		valid := authority == actor.adminEpoch.Load() && actor.ready.Load() &&
+			actor.readyForReleaseLocked(actor.readiness)
 		actor.mu.Unlock()
 
 		if valid {
@@ -51,8 +52,7 @@ func (actor *host) wake(ctx context.Context, reason audit.LifecycleReason, autho
 
 	switch outcome.Outcome {
 	case idle.AttemptOutcomeReady:
-		// The leader linearized admission for all these waiters together.
-		return nil
+		return nil // The leader linearized admission for all these waiters together.
 	case idle.AttemptOutcomeTimedOut:
 		return errWakeTimeout
 	case idle.AttemptOutcomeFailed, idle.AttemptOutcomeNone:
@@ -80,7 +80,8 @@ func (actor *host) runWake(id idle.TransitionID, started time.Time, authority ui
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
-	if err == nil && (actor.adminEpoch.Load() != authority || stamp.runtime != epoch || !actor.readyForReleaseLocked(stamp)) {
+	if err == nil &&
+		(actor.adminEpoch.Load() != authority || stamp.runtime != epoch || !actor.readyForReleaseLocked(stamp)) {
 		err = errWakeFailed
 	}
 
@@ -100,7 +101,8 @@ func (actor *host) runWake(id idle.TransitionID, started time.Time, authority ui
 	input.Host, input.ConfigRevision = tracker.Snapshot(), actor.idleState.ConfigRevision
 	actor.idleEventLocked(input)
 
-	if err != nil && len(actor.vm.Processes) == 0 && actor.vm.Intent == state.IntentWake && actor.vm.TransitionID == uint64(id) {
+	if err != nil && len(actor.vm.Processes) == 0 && actor.vm.Intent == state.IntentWake &&
+		actor.vm.TransitionID == uint64(id) {
 		actor.vm.DesiredRunning = false
 		actor.vm.Intent = ""
 		actor.idleEventLocked(transitionEvent(idle.EventRuntimeOff, id, true))
@@ -146,7 +148,12 @@ func (actor *host) waitDrain(authority uint64) error {
 	}
 }
 
-func (actor *host) bootToReady(ctx context.Context, id idle.TransitionID, started time.Time, authority uint64) (readinessStamp, error) {
+func (actor *host) bootToReady(
+	ctx context.Context,
+	id idle.TransitionID,
+	started time.Time,
+	authority uint64,
+) (readinessStamp, error) {
 	actor.mu.Lock()
 	if actor.closed || actor.adminEpoch.Load() != authority || actor.lifecycle == api.HostStateStopping {
 		actor.mu.Unlock()
@@ -188,7 +195,13 @@ func (actor *host) bootToReady(ctx context.Context, id idle.TransitionID, starte
 
 			info, infoErr := client.Info(ctx)
 			if infoErr == nil && info.DockerReady && info.BootID != "" {
-				if err := actor.establishReadiness(ctx, generation, client, info.BootID); err != nil && ctx.Err() != nil {
+				if err := actor.establishReadiness(
+					ctx,
+					generation,
+					client,
+					info.BootID,
+				); err != nil &&
+					ctx.Err() != nil {
 					return readinessStamp{}, fmt.Errorf("refresh readiness: %w", ctx.Err())
 				}
 			}
@@ -209,7 +222,17 @@ func (actor *host) auditTransition(kind audit.LifecycleKind, id idle.TransitionI
 		return
 	}
 
-	if err := actor.daemon.audit.AppendLifecycle(audit.Lifecycle{Host: actor.name, Kind: kind, Attempt: uint64(id), RuntimeEpoch: uint64(epoch), Reason: reason, Outcome: outcome, Duration: duration}); err != nil {
+	if err := actor.daemon.audit.AppendLifecycle(
+		audit.Lifecycle{
+			Host:         actor.name,
+			Kind:         kind,
+			Attempt:      uint64(id),
+			RuntimeEpoch: uint64(epoch),
+			Reason:       reason,
+			Outcome:      outcome,
+			Duration:     duration,
+		},
+	); err != nil {
 		actor.logger.WarnContext(actor.ctx, "could not append lifecycle audit event")
 	}
 }

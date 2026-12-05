@@ -16,7 +16,11 @@ func TestContinuityDropsUnexpiredCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.MkdirTemp(home, ".sbxr-continuity-") //nolint:usetesting // Credential checks reject world-writable ancestors such as /tmp.
+	//nolint:usetesting // Credential checks reject world-writable ancestors such as /tmp.
+	root, err := os.MkdirTemp(
+		home,
+		".sbxr-continuity-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

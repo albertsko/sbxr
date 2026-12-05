@@ -59,7 +59,14 @@ func TestInvalidLifecycleDoesNotAppend(t *testing.T) {
 
 	log := openTestLog(t, t.TempDir(), Options{})
 
-	value := Lifecycle{Host: testHost, Kind: WakeFailed, Attempt: 1, RuntimeEpoch: 2, Outcome: Failed, Reason: "raw backend error"}
+	value := Lifecycle{
+		Host:         testHost,
+		Kind:         WakeFailed,
+		Attempt:      1,
+		RuntimeEpoch: 2,
+		Outcome:      Failed,
+		Reason:       "raw backend error",
+	}
 	if err := log.AppendLifecycle(value); !errors.Is(err, errInvalidEvent) {
 		t.Fatalf("free-form reason: %v", err)
 	}

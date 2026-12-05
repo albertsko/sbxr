@@ -44,7 +44,10 @@ func TestReplayRingRequiresOrderingAnchorAfterWrap(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(events.String()), "\n")
-	lines[1] = `{"Type":"container","Action":"create","scope":"local","Actor":{"ID":"` + strings.Repeat("a", 64) + `"},"timeNano":2}`
+	lines[1] = `{"Type":"container","Action":"create","scope":"local","Actor":{"ID":"` + strings.Repeat(
+		"a",
+		64,
+	) + `"},"timeNano":2}`
 
 	before, err := readReplayRing(strings.NewReader(strings.Join(lines[:replayCapacity], "\n")))
 	if err != nil {

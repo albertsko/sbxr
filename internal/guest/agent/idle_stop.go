@@ -39,7 +39,11 @@ func (s *Server) idleStop(ctx context.Context, conn net.Conn, req guestapi.Reque
 	return s.transitionIdle(ctx, req, p)
 }
 
-func (s *Server) transitionIdle(ctx context.Context, req guestapi.Request, p guestapi.IdleStopRequest) guestapi.Response {
+func (s *Server) transitionIdle(
+	ctx context.Context,
+	req guestapi.Request,
+	p guestapi.IdleStopRequest,
+) guestapi.Response {
 	budget := time.Second
 
 	switch string(req.Method) {
@@ -117,8 +121,7 @@ func (s *Server) transitionIdle(ctx context.Context, req guestapi.Request, p gue
 	proxy.Fence = fence.Fence
 
 	if req.Method == guestapi.MethodCommitIdleStop {
-		// An uncertain IPC result must never reopen the outgoing generation.
-		g.draining = true
+		g.draining = true // An uncertain IPC result must never reopen the outgoing generation.
 	}
 
 	accepted, err := s.proxyTransition(ctx, proxy)
@@ -161,11 +164,17 @@ func (s *Server) reserveIdle(ctx context.Context, fence *guestapi.IdleStopRespon
 		var nonce [32]byte
 		rand.Read(nonce[:])
 		fence.Fence = hex.EncodeToString(nonce[:])
-	} else if decoded, err := hex.DecodeString(fence.Fence); err != nil || len(decoded) != 32 || fence.Fence == s.idleGate.fence.Fence {
+	} else if decoded, err := hex.DecodeString(fence.Fence); err != nil ||
+		len(decoded) != 32 || fence.Fence == s.idleGate.fence.Fence {
 		return "invalid or reused prepare nonce"
 	}
 
-	proxy := guestapi.ProxyGateRequest{Method: guestapi.ProxyReserveIdle, Fence: fence.Fence, ObserverEpoch: 0, Sequence: 0}
+	proxy := guestapi.ProxyGateRequest{
+		Method:        guestapi.ProxyReserveIdle,
+		Fence:         fence.Fence,
+		ObserverEpoch: 0,
+		Sequence:      0,
+	}
 
 	ok, err := s.proxyTransition(ctx, proxy)
 	if err != nil {
@@ -182,7 +191,11 @@ func (s *Server) reserveIdle(ctx context.Context, fence *guestapi.IdleStopRespon
 	return ""
 }
 
-func (s *Server) proveIdle(ctx context.Context, req guestapi.ProxyGateRequest, id guestapi.IdleIdentity) (guestapi.GuestActivity, string) {
+func (s *Server) proveIdle(
+	ctx context.Context,
+	req guestapi.ProxyGateRequest,
+	id guestapi.IdleIdentity,
+) (guestapi.GuestActivity, string) {
 	a, raw, err := s.collectActivity(ctx, req)
 	if err != nil {
 		return raw, err.Error()

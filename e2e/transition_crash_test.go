@@ -57,7 +57,15 @@ func boundaryCrash(t *testing.T, boundary, host string) {
 		t.Fatalf("invalid initial boot ID %q", originalBoot)
 	}
 
-	out := e2eSuite.run(t, "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", "sbxr-"+host).stdout
+	out := e2eSuite.run(
+		t,
+		"docker",
+		"context",
+		"inspect",
+		"--format",
+		"{{.Endpoints.docker.Host}}",
+		"sbxr-"+host,
+	).stdout
 
 	endpoint, err := url.Parse(strings.TrimSpace(out))
 	if err != nil || endpoint.Scheme != "unix" || !filepath.IsAbs(endpoint.Path) {

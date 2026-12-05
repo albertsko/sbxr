@@ -19,7 +19,9 @@ func childProcessAttributes() *syscall.SysProcAttr {
 }
 
 func processResidentMemory(pid int) (uint64, error) {
-	output, err := exec.CommandContext(context.Background(), "/bin/ps", "-o", "rss=", "-p", strconv.Itoa(pid)).Output() //nolint:gosec // /bin/ps and the decimal PID are trusted.
+	//nolint:gosec // /bin/ps and the decimal PID are trusted.
+	output, err := exec.CommandContext(context.Background(), "/bin/ps", "-o", "rss=", "-p", strconv.Itoa(pid)).
+		Output()
 	if err != nil {
 		return 0, fmt.Errorf("read process resident memory: %w", err)
 	}

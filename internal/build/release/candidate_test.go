@@ -92,7 +92,10 @@ func candidateFixture(t *testing.T, dir, version string) map[string]any {
 	writeChecksumsFixture(t, dir, archives)
 
 	record := map[string]any{
-		"version": version, "tag": "v" + version, "archives": archives, "formula_sha256": fixtureDigest([]byte(formula)),
+		"version":        version,
+		"tag":            "v" + version,
+		"archives":       archives,
+		"formula_sha256": fixtureDigest([]byte(formula)),
 	}
 	writeJSON(t, filepath.Join(dir, "record.json"), record)
 
@@ -172,7 +175,11 @@ func TestCheckCandidate(t *testing.T) {
 				delete(archives, "sbxr_"+version+"_linux_amd64.tar.gz")
 				archives["../escape.tar.gz"] = "bad"
 			case "checksum-space":
-				writeFixture(t, checksumPath, []byte(strings.ReplaceAll(string(readFixture(t, checksumPath)), "  ", " ")))
+				writeFixture(
+					t,
+					checksumPath,
+					[]byte(strings.ReplaceAll(string(readFixture(t, checksumPath)), "  ", " ")),
+				)
 			case "checksum-duplicate", "checksum-blank":
 				extra := "\n"
 				if tt.name == "checksum-duplicate" {
@@ -215,7 +222,11 @@ func TestCheckCandidate(t *testing.T) {
 					separator = "\u2028"
 				}
 
-				writeFixture(t, checksumPath, []byte(strings.ReplaceAll(string(readFixture(t, checksumPath)), "\n", separator)))
+				writeFixture(
+					t,
+					checksumPath,
+					[]byte(strings.ReplaceAll(string(readFixture(t, checksumPath)), "\n", separator)),
+				)
 				formula := strings.ReplaceAll(string(readFixture(t, formulaPath)), "\n", separator)
 				writeFixture(t, formulaPath, []byte(formula))
 				record["formula_sha256"] = fixtureDigest([]byte(formula))

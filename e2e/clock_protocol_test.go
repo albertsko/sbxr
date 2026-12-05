@@ -25,7 +25,11 @@ type clockTranscript struct {
 }
 
 func newClockTranscript() *clockTranscript {
-	return &clockTranscript{tail: make([]byte, 0, clockTailLimit), ready: make(chan struct{}), sample: make(chan clockSample, 1)}
+	return &clockTranscript{
+		tail:   make([]byte, 0, clockTailLimit),
+		ready:  make(chan struct{}),
+		sample: make(chan clockSample, 1),
+	}
 }
 
 func (out *clockTranscript) Write(data []byte) (int, error) {
@@ -89,7 +93,8 @@ func TestClockTranscript(t *testing.T) {
 
 	select {
 	case sample := <-out.sample:
-		if sample.guest.UnixNano() != 1796003752123456789 || sample.received.Before(before) || sample.received.After(time.Now()) {
+		if sample.guest.UnixNano() != 1796003752123456789 || sample.received.Before(before) ||
+			sample.received.After(time.Now()) {
 			t.Fatalf("wrong completed timestamp: %+v", sample)
 		}
 	default:

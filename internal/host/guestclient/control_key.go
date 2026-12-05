@@ -24,7 +24,11 @@ func (c *Client) BindControl(ctx context.Context, bootID string, token [32]byte)
 }
 
 // BindControlCapabilities returns the transport capabilities of the verified guest boot.
-func (c *Client) BindControlCapabilities(ctx context.Context, bootID string, token [32]byte) (guestapi.BindControlResponse, error) {
+func (c *Client) BindControlCapabilities(
+	ctx context.Context,
+	bootID string,
+	token [32]byte,
+) (guestapi.BindControlResponse, error) {
 	response, err := c.bindControl(ctx, guestapi.MethodBindControlCapabilities, bootID, token)
 	if remote, ok := errors.AsType[*RemoteError](err); ok && remote.Code == "unknown_method" {
 		return c.bindControl(ctx, guestapi.MethodBindControl, bootID, token)
@@ -33,7 +37,12 @@ func (c *Client) BindControlCapabilities(ctx context.Context, bootID string, tok
 	return response, err
 }
 
-func (c *Client) bindControl(ctx context.Context, method guestapi.Method, bootID string, token [32]byte) (guestapi.BindControlResponse, error) {
+func (c *Client) bindControl(
+	ctx context.Context,
+	method guestapi.Method,
+	bootID string,
+	token [32]byte,
+) (guestapi.BindControlResponse, error) {
 	params := guestapi.BindControlRequest{BootID: bootID, Token: hex.EncodeToString(token[:])}
 
 	var response guestapi.BindControlResponse

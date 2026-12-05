@@ -322,7 +322,8 @@ func checkExecutableHeader(has func(int, string) bool, name, arch, library strin
 			return fmt.Errorf("not Mach-O arm64: %s", name)
 		}
 
-		if strings.HasSuffix(name, library) && !has(12, "\x08\x00\x00\x00") { // Deliberately require all 16 header bytes.
+		if strings.HasSuffix(name, library) &&
+			!has(12, "\x08\x00\x00\x00") { // Deliberately require all 16 header bytes.
 			return fmt.Errorf("not MH_BUNDLE: %s", name)
 		}
 
@@ -375,11 +376,14 @@ func checkImageManifest(path, arch string) error {
 		"/sbxr-kernel-v" + release + "-source.tar.gz"
 
 	expected := map[string]string{
-		"kernel_payload_sha256": kernelDigest, "kernel_release": release,
-		"kernel_version": os.Getenv("KERNEL_VERSION"), "kernel_revision": os.Getenv("KERNEL_REVISION"),
-		"kernel_archive_sha256":     os.Getenv("KERNEL_ARCHIVE_SHA256_" + strings.ToUpper(arch)),
-		"kernel_source_sha256":      os.Getenv("KERNEL_SOURCE_SHA256"),
-		"kernel_source_archive_url": sourceURL, "kernel_source_archive_sha256": os.Getenv("KERNEL_SOURCE_ARCHIVE_SHA256"),
+		"kernel_payload_sha256":        kernelDigest,
+		"kernel_release":               release,
+		"kernel_version":               os.Getenv("KERNEL_VERSION"),
+		"kernel_revision":              os.Getenv("KERNEL_REVISION"),
+		"kernel_archive_sha256":        os.Getenv("KERNEL_ARCHIVE_SHA256_" + strings.ToUpper(arch)),
+		"kernel_source_sha256":         os.Getenv("KERNEL_SOURCE_SHA256"),
+		"kernel_source_archive_url":    sourceURL,
+		"kernel_source_archive_sha256": os.Getenv("KERNEL_SOURCE_ARCHIVE_SHA256"),
 	}
 	for key, value := range expected {
 		if manifest[key] != value {

@@ -213,7 +213,14 @@ func TestKernelFormatForArchitecture(t *testing.T) {
 
 			got, ok := kernelFormatForArchitecture(tt.architecture)
 			if got != tt.want || ok != tt.wantOK {
-				t.Errorf("kernelFormatForArchitecture(%q) = (%d, %t), want (%d, %t)", tt.architecture, got, ok, tt.want, tt.wantOK)
+				t.Errorf(
+					"kernelFormatForArchitecture(%q) = (%d, %t), want (%d, %t)",
+					tt.architecture,
+					got,
+					ok,
+					tt.want,
+					tt.wantOK,
+				)
 			}
 		})
 	}

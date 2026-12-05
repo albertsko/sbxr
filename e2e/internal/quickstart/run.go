@@ -238,7 +238,10 @@ func (r *runner) setup(ctx context.Context) error {
 		r.vars[key] = path
 	}
 
-	if err := writeFile(filepath.Join(r.env.Prefix, "d", "config.json"), `{"auths":{"unused.invalid":{}}}`); err != nil {
+	if err := writeFile(
+		filepath.Join(r.env.Prefix, "d", "config.json"),
+		`{"auths":{"unused.invalid":{}}}`,
+	); err != nil {
 		return err
 	}
 
@@ -401,7 +404,11 @@ func communicate(ctx context.Context, cmd *exec.Cmd, ops commandOps) (out result
 	go func() { _, err := io.Copy(&errBuffer, errRead); drained <- err }()
 
 	abort := func(cause error) error {
-		killErr := ops.signal(cmd.Process.Pid, syscall.SIGKILL) // The leader is unreaped, so its group ID cannot be reused.
+		killErr := ops.signal(
+			cmd.Process.Pid,
+			syscall.SIGKILL,
+		) // The leader is unreaped, so its group ID cannot be reused.
+
 		return errors.Join(cause, killErr, closePipe(outRead), closePipe(errRead))
 	}
 
@@ -816,7 +823,10 @@ func (r *runner) checkPolicyAndRemoval(ctx context.Context, name string, out res
 	case "remove":
 		r.created = false
 		if _, err := os.Stat(r.host); !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("host configuration survived removal: %w", errors.Join(err, errors.New("host still present")))
+			return fmt.Errorf(
+				"host configuration survived removal: %w",
+				errors.Join(err, errors.New("host still present")),
+			)
 		}
 
 		contexts, err := r.command(ctx, true, "docker", "context", "ls", "--format", "{{.Name}}")
@@ -824,7 +834,10 @@ func (r *runner) checkPolicyAndRemoval(ctx context.Context, name string, out res
 			return err
 		}
 
-		return require(!slices.Contains(strings.Split(contexts.stdout, "\n"), "sbxr-dev"), "Docker context survived removal")
+		return require(
+			!slices.Contains(strings.Split(contexts.stdout, "\n"), "sbxr-dev"),
+			"Docker context survived removal",
+		)
 	}
 
 	return nil
@@ -1098,27 +1111,30 @@ func (r *runner) checkCleanup(ctx context.Context) error {
 	}
 
 	for _, tree := range []string{"h", "r"} {
-		err := filepath.WalkDir(filepath.Join(r.env.Prefix, tree), func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-
-			mode := entry.Type()
-			if mode&os.ModeSymlink != 0 {
-				info, err := os.Stat(path)
-				if errors.Is(err, os.ErrNotExist) {
-					return nil
-				}
-
+		err := filepath.WalkDir(
+			filepath.Join(r.env.Prefix, tree),
+			func(path string, entry fs.DirEntry, err error) error {
 				if err != nil {
-					return fmt.Errorf("stat private runtime link: %w", err)
+					return err
 				}
 
-				mode = info.Mode()
-			}
+				mode := entry.Type()
+				if mode&os.ModeSymlink != 0 {
+					info, err := os.Stat(path)
+					if errors.Is(err, os.ErrNotExist) {
+						return nil
+					}
 
-			return require(mode&os.ModeSocket == 0, "private runtime socket survived cleanup")
-		})
+					if err != nil {
+						return fmt.Errorf("stat private runtime link: %w", err)
+					}
+
+					mode = info.Mode()
+				}
+
+				return require(mode&os.ModeSocket == 0, "private runtime socket survived cleanup")
+			},
+		)
 		if err != nil {
 			return fmt.Errorf("check private sockets: %w", err)
 		}

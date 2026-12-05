@@ -15,10 +15,8 @@ import (
 )
 
 const (
-	// RootBlockID is the virtio-blk serial of the root image.
-	RootBlockID = "sbxr-root"
-	// DataBlockID is the virtio-blk serial of the persistent data image.
-	DataBlockID = "sbxr-data"
+	RootBlockID = "sbxr-root"       // RootBlockID is the virtio-blk serial of the root image.
+	DataBlockID = "sbxr-data"       // DataBlockID is the virtio-blk serial of the persistent data image.
 	GuestMAC    = guestapi.GuestMAC // GuestMAC is the fixed guest Ethernet address.
 
 	kernelFormatRaw = 0
@@ -221,14 +219,23 @@ func validateVsockPorts(ports []VsockPort) []error {
 	for i, port := range ports {
 		contract, ok := allowedVsockPorts[port.Port]
 		if !ok {
-			errs = append(errs, fmt.Errorf("vsock_ports[%d].port %d is not a supported guest service port", i, port.Port))
+			errs = append(
+				errs,
+				fmt.Errorf("vsock_ports[%d].port %d is not a supported guest service port", i, port.Port),
+			)
 		} else {
 			if port.Listen != contract.listen {
-				errs = append(errs, fmt.Errorf("vsock_ports[%d].listen must be %t for port %d", i, contract.listen, port.Port))
+				errs = append(
+					errs,
+					fmt.Errorf("vsock_ports[%d].listen must be %t for port %d", i, contract.listen, port.Port),
+				)
 			}
 
 			if filepath.Base(port.Path) != contract.socket {
-				errs = append(errs, fmt.Errorf("vsock_ports[%d].path must end in %s for port %d", i, contract.socket, port.Port))
+				errs = append(
+					errs,
+					fmt.Errorf("vsock_ports[%d].path must end in %s for port %d", i, contract.socket, port.Port),
+				)
 			}
 		}
 
@@ -240,7 +247,10 @@ func validateVsockPorts(ports []VsockPort) []error {
 
 		errs = appendAbsolutePath(errs, fmt.Sprintf("vsock_ports[%d].path", i), port.Path)
 		if limit := unixSocketPathLimit(runtime.GOOS); limit > 0 && len(port.Path)+1 > limit {
-			errs = append(errs, fmt.Errorf("vsock_ports[%d].path exceeds the %d-byte %s unix socket limit", i, limit, runtime.GOOS))
+			errs = append(
+				errs,
+				fmt.Errorf("vsock_ports[%d].path exceeds the %d-byte %s unix socket limit", i, limit, runtime.GOOS),
+			)
 		}
 	}
 

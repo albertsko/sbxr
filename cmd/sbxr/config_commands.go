@@ -333,7 +333,12 @@ func runConfigEdit(
 	}()
 
 	tempPath := filepath.Join(tempDir, filepath.Base(file.Path))
-	if err := os.WriteFile(tempPath, original, 0o600); err != nil { //nolint:gosec // tempPath is a basename inside a newly created private directory.
+	//nolint:gosec // tempPath is a basename inside a newly created private directory.
+	if err := os.WriteFile(
+		tempPath,
+		original,
+		0o600,
+	); err != nil {
 		return commandError(api.ErrorCodeAssertionFailure, "create private edit copy", err)
 	}
 

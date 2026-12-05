@@ -324,7 +324,10 @@ func TestEgressAllowSurvivesConcurrentReload(t *testing.T) {
 	allowDone := make(chan error, 1)
 
 	go func() {
-		_, err := service.allowEgress(t.Context(), api.EgressAllowRequest{Host: testHostName, Rule: testEgressRule, DryRun: false})
+		_, err := service.allowEgress(
+			t.Context(),
+			api.EgressAllowRequest{Host: testHostName, Rule: testEgressRule, DryRun: false},
+		)
 		allowDone <- err
 	}()
 

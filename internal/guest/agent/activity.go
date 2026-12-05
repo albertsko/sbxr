@@ -36,7 +36,10 @@ func (s *Server) activity(ctx context.Context, request guestapi.Request) guestap
 
 // Called exactly once per proof with the observation gate held. A fence
 // uses the same aggregate sequence owner as polling, but rereads live units.
-func (s *Server) collectActivity(ctx context.Context, req guestapi.ProxyGateRequest) (guestapi.GuestActivity, guestapi.GuestActivity, error) {
+func (s *Server) collectActivity(
+	ctx context.Context,
+	req guestapi.ProxyGateRequest,
+) (guestapi.GuestActivity, guestapi.GuestActivity, error) {
 	var empty guestapi.GuestActivity
 
 	boot, err := readBootID(s.config.BootIDPath)

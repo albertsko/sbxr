@@ -147,7 +147,12 @@ func writeInitramfs(args []string) error {
 		return fmt.Errorf("initramfs: %w", err)
 	}
 
-	if err := os.WriteFile(*out, archive.Bytes(), 0o666); err != nil { //nolint:gosec // Public output honors caller umask.
+	//nolint:gosec // Public output honors caller umask.
+	if err := os.WriteFile(
+		*out,
+		archive.Bytes(),
+		0o666,
+	); err != nil {
 		return fmt.Errorf("write initramfs: %w", err)
 	}
 

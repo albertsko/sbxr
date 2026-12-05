@@ -26,8 +26,8 @@ func readImageBaseline(ctx context.Context) (map[string][sha256.Size]byte, error
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// Exiting without unlocking discards this thread and its private mount namespace.
-		runtime.LockOSThread()
+
+		runtime.LockOSThread() // Exiting without unlocking discards this thread and its private mount namespace.
 
 		baseline, err = readPrivateUnitImage(ctx)
 	}()

@@ -16,7 +16,19 @@ func testLiveRPC(t *testing.T) {
 	)
 
 	host := e2eSuite.primaryHost
-	id := strings.TrimSpace(e2eSuite.docker(t, host, "run", "-d", "--name", name, e2eSuite.images[busyboxRepository], "sleep", "180").stdout)
+	id := strings.TrimSpace(
+		e2eSuite.docker(
+			t,
+			host,
+			"run",
+			"-d",
+			"--name",
+			name,
+			e2eSuite.images[busyboxRepository],
+			"sleep",
+			"180",
+		).stdout,
+	)
 	doctorContainerResult(t, host, id)
 	setSuiteIdleTimeout(t, timeout)
 	boot := idleBoot(t)
@@ -52,7 +64,18 @@ func testLiveRPC(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := e2eSuite.execute(t.Context(), 10*time.Second, nil, e2eSuite.binary, "doctor", "--container", id, "--host", host, "--json")
+		_, err := e2eSuite.execute(
+			t.Context(),
+			10*time.Second,
+			nil,
+			e2eSuite.binary,
+			"doctor",
+			"--container",
+			id,
+			"--host",
+			host,
+			"--json",
+		)
 		done <- err
 	}()
 

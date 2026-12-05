@@ -24,7 +24,11 @@ func TestForwardRequestAfterUnixWriteHalfClose(t *testing.T) {
 		t.Run(fmt.Sprintf("keepReading=%t", keepReading), func(t *testing.T) {
 			t.Parallel()
 
-			dir, err := os.MkdirTemp("", "sbxr-eof-") //nolint:usetesting // Keep the Unix socket name below the platform limit.
+			//nolint:usetesting // Keep the Unix socket name below the platform limit.
+			dir, err := os.MkdirTemp(
+				"",
+				"sbxr-eof-",
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -38,32 +42,46 @@ func TestForwardRequestAfterUnixWriteHalfClose(t *testing.T) {
 			started := make(chan struct{})
 			release := make(chan struct{})
 			result := make(chan error, 1)
-			engine := serveForwardTestSocket(t, filepath.Join(dir, "engine"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				close(started)
+			engine := serveForwardTestSocket(
+				t,
+				filepath.Join(dir, "engine"),
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					close(started)
 
-				select {
-				case <-release:
-					_, _ = io.WriteString(w, "pull complete")
+					select {
+					case <-release:
+						_, _ = io.WriteString(w, "pull complete")
 
-					result <- r.Context().Err()
-				case <-r.Context().Done():
-					result <- r.Context().Err()
-				case <-ctx.Done():
-				}
-			}))
+						result <- r.Context().Err()
+					case <-r.Context().Done():
+						result <- r.Context().Err()
+					case <-ctx.Done():
+					}
+				}),
+			)
 
-			proxy, err := New(Options{DockerSocket: engine.String(), HostClient: new(hostclient.Client), Logger: slog.New(slog.DiscardHandler)})
+			proxy, err := New(
+				Options{
+					DockerSocket: engine.String(),
+					HostClient:   new(hostclient.Client),
+					Logger:       slog.New(slog.DiscardHandler),
+				},
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
 
 			t.Cleanup(proxy.transport.CloseIdleConnections)
-			addr := serveForwardTestSocket(t, filepath.Join(dir, "proxy"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				stop := context.AfterFunc(r.Context(), func() { close(readEOF) })
-				defer stop()
+			addr := serveForwardTestSocket(
+				t,
+				filepath.Join(dir, "proxy"),
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					stop := context.AfterFunc(r.Context(), func() { close(readEOF) })
+					defer stop()
 
-				proxy.ServeHTTP(w, r)
-			}))
+					proxy.ServeHTTP(w, r)
+				}),
+			)
 
 			client, err := net.DialUnix(unixNetwork, nil, addr)
 			if err != nil {
@@ -76,7 +94,11 @@ func TestForwardRequestAfterUnixWriteHalfClose(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if _, err := io.WriteString(client, "POST /images/create?fromImage=image HTTP/1.1\r\nHost: docker\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); err != nil {
+			if _, err := io.WriteString(
+				client,
+				"POST /images/create?fromImage=image HTTP/1.1\r\nHost: docker\r\n"+
+					"Content-Length: 0\r\nConnection: close\r\n\r\n",
+			); err != nil {
 				t.Fatal(err)
 			}
 

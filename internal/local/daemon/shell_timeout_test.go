@@ -41,7 +41,8 @@ func TestShellAdmissionTimeout(t *testing.T) {
 			defer func() { _ = client.Close() }()
 
 			server := acceptShellConn(t, listener)
-			if err := jsonrpc.NewWriter(client).WriteRequest(1, api.MethodHostShell, api.HostShellRequest{Name: testHostName}); err != nil {
+			if err := jsonrpc.NewWriter(client).
+				WriteRequest(1, api.MethodHostShell, api.HostShellRequest{Name: testHostName}); err != nil {
 				t.Fatal(err)
 			}
 

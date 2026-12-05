@@ -328,7 +328,13 @@ func (proxy *Proxy) serveCreate(
 	proxy.createContainer(writer, request, version, body, unlock)
 }
 
-func (proxy *Proxy) createContainer(writer http.ResponseWriter, request *http.Request, version string, body []byte, unlock func()) {
+func (proxy *Proxy) createContainer(
+	writer http.ResponseWriter,
+	request *http.Request,
+	version string,
+	body []byte,
+	unlock func(),
+) {
 	body, trustToken, err := proxy.prepareTrust(request.Context(), body)
 	if err != nil {
 		writeTrustPrepareError(writer, err)
@@ -394,8 +400,7 @@ func (proxy *Proxy) createContainer(writer http.ResponseWriter, request *http.Re
 
 	response, err := proxy.roundTrip(request, rewritten)
 	if err != nil {
-		// Docker may have created the container before the response was lost.
-		trustAbort = false
+		trustAbort = false // Docker may have created the container before the response was lost.
 
 		writeDockerError(writer, http.StatusBadGateway, "forward ContainerCreate: "+err.Error())
 

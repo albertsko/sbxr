@@ -74,11 +74,9 @@ func Unreachable(msg message, details ...any) {
 func fail(msg message, details []any) {
 	report := format(msg, details)
 
-	// Hold the lock until exit, so a second failure cannot interleave output.
-	mu.Lock()
+	mu.Lock() // Hold the lock until exit, so a second failure cannot interleave output.
 
-	// The process exits next, so a failed diagnostic write changes nothing.
-	_, _ = os.Stderr.Write(report)
+	_, _ = os.Stderr.Write(report) // The process exits next, so a failed diagnostic write changes nothing.
 
 	if crash != nil {
 		_, _ = crash.Write(report)
@@ -105,8 +103,7 @@ func format(msg message, details []any) []byte {
 	record := slog.NewRecord(time.Time{}, slog.LevelError, string(msg), 0)
 	record.Add(details...)
 
-	// A text handler that writes to a bytes.Buffer cannot fail.
-	_ = handler.Handle(context.Background(), record)
+	_ = handler.Handle(context.Background(), record) // A text handler that writes to a bytes.Buffer cannot fail.
 
 	buf.Write(debug.Stack())
 

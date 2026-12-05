@@ -103,21 +103,26 @@ func TestTCPAndUDPForwardersUseRealSockets(t *testing.T) {
 
 	var tcp, udp atomic.Int32
 
-	fixture := newActivityFixture(t, []string{tcpEcho.address(), udpEcho.address()}, dns.resolver(), func(kind string) func() {
-		count := &tcp
+	fixture := newActivityFixture(
+		t,
+		[]string{tcpEcho.address(), udpEcho.address()},
+		dns.resolver(),
+		func(kind string) func() {
+			count := &tcp
 
-		switch kind {
-		case "egress_tcp":
-		case "egress_udp":
-			count = &udp
-		default:
-			t.Errorf("unexpected activity %q", kind)
-		}
+			switch kind {
+			case "egress_tcp":
+			case "egress_udp":
+				count = &udp
+			default:
+				t.Errorf("unexpected activity %q", kind)
+			}
 
-		count.Add(1)
+			count.Add(1)
 
-		return func() { count.Add(-1) }
-	})
+			return func() { count.Add(-1) }
+		},
+	)
 
 	tcpConn, err := gonet.DialContextTCP(
 		t.Context(),
@@ -579,7 +584,12 @@ func newFixture(t *testing.T, allowed []string, resolver networkstack.Resolver) 
 	return newActivityFixture(t, allowed, resolver, nil)
 }
 
-func newActivityFixture(t *testing.T, allowed []string, resolver networkstack.Resolver, acquire func(string) func()) *fixture {
+func newActivityFixture(
+	t *testing.T,
+	allowed []string,
+	resolver networkstack.Resolver,
+	acquire func(string) func(),
+) *fixture {
 	t.Helper()
 	hostFile, guestFile := socketPair(t)
 

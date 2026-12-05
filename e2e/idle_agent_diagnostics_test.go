@@ -62,7 +62,13 @@ func logIdleAgentDiagnostics(t *testing.T, status idleObservation) {
 		}
 	}
 
-	t.Logf("idle evidence timeout status: physical_docker_connections=%d cached_guest_docker_connections=%d supervised_processes=%v (not socket owners)", physical, cachedGuest, processes)
+	t.Logf(
+		"idle evidence timeout status: physical_docker_connections=%d cached_guest_docker_connections=%d "+
+			"supervised_processes=%v (not socket owners)",
+		physical,
+		cachedGuest,
+		processes,
+	)
 
 	for i := range 2 {
 		var observed idleConnectionEvidence
@@ -70,11 +76,26 @@ func logIdleAgentDiagnostics(t *testing.T, status idleObservation) {
 		for _, method := range []string{activityMethod, peerMethod, "Activity.ShellScopes", "Activity.Units"} {
 			start := time.Now()
 			value, err := readIdleAgentDiagnostic(ctx, path, method, &observed)
-			t.Logf("idle evidence sample=%d method=%s start=%s elapsed=%s result=%s error=%v", i+1, method, start.UTC().Format(time.RFC3339Nano), time.Since(start), value, err)
+			t.Logf(
+				"idle evidence sample=%d method=%s start=%s elapsed=%s result=%s error=%v",
+				i+1,
+				method,
+				start.UTC().Format(time.RFC3339Nano),
+				time.Since(start),
+				value,
+				err,
+			)
 		}
 
 		if observed.combined != nil && observed.direct != nil {
-			t.Logf("idle evidence sample=%d guest_combined=%d private_direct=%d difference=%d (sequential, not an atomic public count); holder=unknown", i+1, *observed.combined, *observed.direct, int64(*observed.combined)-int64(*observed.direct))
+			t.Logf(
+				"idle evidence sample=%d guest_combined=%d private_direct=%d difference=%d "+
+					"(sequential, not an atomic public count); holder=unknown",
+				i+1,
+				*observed.combined,
+				*observed.direct,
+				int64(*observed.combined)-int64(*observed.direct),
+			)
 		} else {
 			t.Logf("idle evidence sample=%d connection comparison unavailable; holder=unknown", i+1)
 		}
@@ -89,7 +110,11 @@ func logIdleAgentDiagnostics(t *testing.T, status idleObservation) {
 	}
 }
 
-func readIdleAgentDiagnostic(parent context.Context, path, method string, observed *idleConnectionEvidence) (string, error) {
+func readIdleAgentDiagnostic(
+	parent context.Context,
+	path, method string,
+	observed *idleConnectionEvidence,
+) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
 	defer cancel()
 
@@ -107,9 +132,11 @@ func readIdleAgentDiagnostic(parent context.Context, path, method string, observ
 	}
 
 	var frames bytes.Buffer
-	for _, payload := range []string{`{"version":1,"stream":"control"}`, `{"id":1,"method":"` + method + `","params":{}}`} {
-		// The four fixed requests are each smaller than 256 bytes.
-		frames.Write([]byte{0, 0, 0, byte(len(payload))})
+	for _, payload := range []string{
+		`{"version":1,"stream":"control"}`,
+		`{"id":1,"method":"` + method + `","params":{}}`,
+	} {
+		frames.Write([]byte{0, 0, 0, byte(len(payload))}) // The four fixed requests are each smaller than 256 bytes.
 		frames.WriteString(payload)
 	}
 
@@ -145,7 +172,11 @@ func readIdleAgentDiagnostic(parent context.Context, path, method string, observ
 	}
 
 	if response.Error != nil {
-		return "", fmt.Errorf("guest error %s: %s", diagnosticLabel(response.Error.Code), diagnosticLabel(response.Error.Message))
+		return "", fmt.Errorf(
+			"guest error %s: %s",
+			diagnosticLabel(response.Error.Code),
+			diagnosticLabel(response.Error.Message),
+		)
 	}
 
 	if method == activityMethod {
@@ -186,7 +217,16 @@ func formatIdleActivity(raw jsontext.Value, observed *idleConnectionEvidence) (s
 
 	observed.combined = new(activity.Counts["guest_docker_connections"])
 
-	return fmt.Sprintf("version=%d boot=%s epoch=%d seq=%d complete=%t reason=%q counts=%s", activity.Version, activity.Boot, activity.Epoch, activity.Sequence, activity.Complete, diagnosticLabel(activity.Reason), counts), nil
+	return fmt.Sprintf(
+		"version=%d boot=%s epoch=%d seq=%d complete=%t reason=%q counts=%s",
+		activity.Version,
+		activity.Boot,
+		activity.Epoch,
+		activity.Sequence,
+		activity.Complete,
+		diagnosticLabel(activity.Reason),
+		counts,
+	), nil
 }
 
 func diagnosticCounts(fields map[string]uint32, method string) (string, error) {
@@ -194,7 +234,15 @@ func diagnosticCounts(fields map[string]uint32, method string) (string, error) {
 
 	switch method {
 	case activityMethod:
-		keys = []string{"guest_docker_connections", "containers", "builds", "buildkit_sessions", "exec", "attach", "host_shell"}
+		keys = []string{
+			"guest_docker_connections",
+			"containers",
+			"builds",
+			"buildkit_sessions",
+			"exec",
+			"attach",
+			"host_shell",
+		}
 	case peerMethod:
 		keys = []string{"direct"}
 	case "Activity.ShellScopes":
@@ -221,11 +269,26 @@ func diagnosticCounts(fields map[string]uint32, method string) (string, error) {
 // Never echo unrecognized guest strings, remote error messages, or raw frames.
 func diagnosticLabel(value string) string {
 	switch value {
-	case "", "internal", "unknown_method", "invalid_request", "public_history_unavailable", "public_admission_unclassified", "event_feed_unavailable",
-		"engine_inventory_unavailable", "inventory_changed", "build_history_unavailable", "build_executor_inventory_unavailable",
-		"shell_scope_unavailable", "unit_observer_unavailable", "private_ingress_unavailable", "incomplete_observation",
-		"guest boot identity unavailable", "guest proxy observation unavailable", "guest unit observation unavailable",
-		"shell scope inventory is unavailable", "private engine peer inventory unavailable":
+	case "",
+		"internal",
+		"unknown_method",
+		"invalid_request",
+		"public_history_unavailable",
+		"public_admission_unclassified",
+		"event_feed_unavailable",
+		"engine_inventory_unavailable",
+		"inventory_changed",
+		"build_history_unavailable",
+		"build_executor_inventory_unavailable",
+		"shell_scope_unavailable",
+		"unit_observer_unavailable",
+		"private_ingress_unavailable",
+		"incomplete_observation",
+		"guest boot identity unavailable",
+		"guest proxy observation unavailable",
+		"guest unit observation unavailable",
+		"shell scope inventory is unavailable",
+		"private engine peer inventory unavailable":
 		return value
 	default:
 		return "unrecognized"

@@ -277,7 +277,9 @@ func inspectConfigPath(path string, allowMissing bool) (*pathState, error) {
 			if filepath.IsAbs(target) {
 				targetPath = filepath.Clean(target)
 			} else {
-				targetPath = filepath.Clean(filepath.Join(string(filepath.Separator), filepath.Join(resolved...), target))
+				targetPath = filepath.Clean(
+					filepath.Join(string(filepath.Separator), filepath.Join(resolved...), target),
+				)
 			}
 
 			pending = append(splitAbsolute(targetPath), pending...)
@@ -336,11 +338,20 @@ func validateDirectory(path string, info os.FileInfo) error {
 	}
 
 	if uid != 0 && int64(uid) != int64(os.Getuid()) {
-		return fmt.Errorf("config parent %s is owned by uid %d; move it under a directory owned by root or uid %d", path, uid, os.Getuid())
+		return fmt.Errorf(
+			"config parent %s is owned by uid %d; move it under a directory owned by root or uid %d",
+			path,
+			uid,
+			os.Getuid(),
+		)
 	}
 
 	if info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("config parent %s has unsafe mode %04o; remove group and other write permissions", path, info.Mode().Perm())
+		return fmt.Errorf(
+			"config parent %s has unsafe mode %04o; remove group and other write permissions",
+			path,
+			info.Mode().Perm(),
+		)
 	}
 
 	return nil
@@ -353,7 +364,12 @@ func validateSymlink(path string, info os.FileInfo) error {
 	}
 
 	if uid != 0 && int64(uid) != int64(os.Getuid()) {
-		return fmt.Errorf("config symlink %s is owned by uid %d; change its owner to root or uid %d", path, uid, os.Getuid())
+		return fmt.Errorf(
+			"config symlink %s is owned by uid %d; change its owner to root or uid %d",
+			path,
+			uid,
+			os.Getuid(),
+		)
 	}
 
 	return nil

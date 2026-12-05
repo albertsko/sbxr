@@ -54,10 +54,19 @@ func TestExecutionInventoryRejectsMissingEvidence(t *testing.T) {
 		{name: "empty", list: `[]`},
 		{name: "missing list", list: `null`, wantErr: true},
 		{name: "missing exec list", list: containers, container: `{"Id":"` + containerID + `"}`, wantErr: true},
-		{name: "empty exec list", list: containers, container: `{"Id":"` + containerID + `","ExecIDs":null}`, wantLive: 1},
+		{
+			name: "empty exec list", list: containers,
+			container: `{"Id":"` + containerID + `","ExecIDs":null}`, wantLive: 1,
+		},
 		{name: "unknown exec", list: containers, container: inspect, exec: execution + `}`, wantErr: true},
-		{name: "created exec", list: containers, container: inspect, exec: execution + `,"Running":false}`, wantLive: 1},
-		{name: "running exec", list: containers, container: inspect, exec: execution + `,"Running":true}`, wantLive: 1, wantExec: 1},
+		{
+			name: "created exec", list: containers, container: inspect,
+			exec: execution + `,"Running":false}`, wantLive: 1,
+		},
+		{
+			name: "running exec", list: containers, container: inspect,
+			exec: execution + `,"Running":true}`, wantLive: 1, wantExec: 1,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,7 +102,10 @@ func TestExecutionInventoryRequiresInactiveSwarm(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			proxy := observationTestProxy(t, map[string]string{auxInfoPath: tc.info, auxPluginsPath: `[]`, containerListPath: `[]`})
+			proxy := observationTestProxy(
+				t,
+				map[string]string{auxInfoPath: tc.info, auxPluginsPath: `[]`, containerListPath: `[]`},
+			)
 			if _, _, err := proxy.executionInventory(t.Context()); err == nil {
 				t.Fatal("swarm scheduler allowed empty inventory")
 			}
@@ -236,7 +248,10 @@ func TestBuildHistoryPreservesOtherCoverage(t *testing.T) {
 	observation.Reason = reasonEventFeedUnavailable
 	recordBuildHistory(&observation, 2, nil)
 
-	if got := o.finishInventory(observation); got.Complete || got.Counts.Builds != 2 || got.Reason != reasonEventFeedUnavailable {
+	if got := o.finishInventory(
+		observation,
+	); got.Complete || got.Counts.Builds != 2 ||
+		got.Reason != reasonEventFeedUnavailable {
 		t.Fatalf("successful history erased missing coverage: %+v", got)
 	}
 

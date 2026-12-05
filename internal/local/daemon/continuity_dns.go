@@ -38,8 +38,7 @@ func (d *effectiveDNS) SetOverride(servers []netip.AddrPort, overridden bool) {
 
 	d.override = slices.Clone(servers)
 	d.overridden = overridden
-	// Invalidate bindings before returning, not on the next client query.
-	_, _, _ = d.tracker.MarkUnavailable()
+	_, _, _ = d.tracker.MarkUnavailable() // Invalidate bindings before returning, not on the next client query.
 }
 
 func (d *effectiveDNS) selectUpstreams(ctx context.Context, name string) (resolver.Selection, error) {

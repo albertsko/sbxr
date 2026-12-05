@@ -22,10 +22,8 @@ const (
 	casePanic  = "panic"
 	caseAssert = "assert"
 
-	// exitReturned means the helper case returned instead of crashing.
-	exitReturned = 3
-	// exitPanic is the exit status of the Go runtime after an uncaught panic.
-	exitPanic = 2
+	exitReturned = 3 // exitReturned means the helper case returned instead of crashing.
+	exitPanic    = 2 // exitPanic is the exit status of the Go runtime after an uncaught panic.
 
 	panicMessage = "runtime crash test"
 )

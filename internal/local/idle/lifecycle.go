@@ -7,8 +7,7 @@ import (
 )
 
 const (
-	// GuestSnapshotTTL is the maximum age of a guest observation at a decision.
-	GuestSnapshotTTL = 3 * time.Second
+	GuestSnapshotTTL = 3 * time.Second // GuestSnapshotTTL is the maximum age of a guest observation at a decision.
 )
 
 var (
@@ -18,8 +17,7 @@ var (
 	ErrInvalidState = errors.New("invalid idle lifecycle state")
 	// ErrInvalidTimestamp means a lifecycle input has no explicit timestamp.
 	ErrInvalidTimestamp = errors.New("invalid idle lifecycle timestamp")
-	// ErrInvalidTimeout means an idle timeout is negative.
-	ErrInvalidTimeout = errors.New("invalid idle timeout")
+	ErrInvalidTimeout   = errors.New("invalid idle timeout") // ErrInvalidTimeout means an idle timeout is negative.
 )
 
 // NewLifecycleState returns an off lifecycle state with timeout.

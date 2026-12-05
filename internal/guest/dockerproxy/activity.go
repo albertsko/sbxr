@@ -40,8 +40,18 @@ func newObserver() *activityObserver {
 	rand.Read(id[:])
 
 	return &activityObserver{
-		gate: proxyGate{}, bootDir: "", provenance: "public_history_unavailable", mu: sync.Mutex{}, epoch: binary.BigEndian.Uint64(id[:]) | 1, sequence: 1,
-		clients: make(map[net.Conn]struct{}), feed: false, attach: 0, sessions: 0, requests: 0, unknown: 0,
+		gate:       proxyGate{},
+		bootDir:    "",
+		provenance: "public_history_unavailable",
+		mu:         sync.Mutex{},
+		epoch:      binary.BigEndian.Uint64(id[:]) | 1,
+		sequence:   1,
+		clients:    make(map[net.Conn]struct{}),
+		feed:       false,
+		attach:     0,
+		sessions:   0,
+		requests:   0,
+		unknown:    0,
 	}
 }
 
@@ -169,7 +179,8 @@ func (o *activityObserver) trackStream(request *http.Request) func() {
 	switch {
 	case route == "/session" || route == "/grpc":
 		count = &o.sessions
-	case strings.HasPrefix(route, "/containers/") && (strings.HasSuffix(route, "/attach") || strings.HasSuffix(route, "/attach/ws")):
+	case strings.HasPrefix(route, "/containers/") &&
+		(strings.HasSuffix(route, "/attach") || strings.HasSuffix(route, "/attach/ws")):
 		count = &o.attach
 	default:
 		return nil
@@ -295,7 +306,8 @@ func (proxy *Proxy) writeObservation(ctx context.Context, conn net.Conn) {
 	observation = proxy.replay.finishObservation(ctx, proxy.activity, observation)
 
 	if request.Method != "" {
-		if (request.Method != guestapi.ProxyInspectPrepare && request.Method != guestapi.ProxyInspectCommit) || !proxy.activity.recordProof(request, observation) {
+		if (request.Method != guestapi.ProxyInspectPrepare && request.Method != guestapi.ProxyInspectCommit) ||
+			!proxy.activity.recordProof(request, observation) {
 			if observation.Reason == "" && observation.Counts == (guestapi.GuestCounts{}) {
 				observation.Complete = false
 				observation.Reason = "reservation_changed"

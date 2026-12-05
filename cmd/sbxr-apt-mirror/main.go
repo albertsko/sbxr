@@ -143,7 +143,8 @@ func newClient() *http.Client {
 		Timeout: 90 * time.Second,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) < 4 && r.URL.Scheme == "https" && r.URL.User == nil &&
-				(r.URL.Host == via[0].URL.Host || (via[0].URL.Host == "launchpad.net" && r.URL.Host == "launchpadlibrarian.net")) {
+				(r.URL.Host == via[0].URL.Host ||
+					(via[0].URL.Host == "launchpad.net" && r.URL.Host == "launchpadlibrarian.net")) {
 				return nil
 			}
 
@@ -163,7 +164,11 @@ func (m *mirror) sources(rel string) []string {
 		archive = "https://ports.ubuntu.com/ubuntu-ports/"
 	}
 
-	sources := []string{snapshot, archive + rel, "https://launchpad.net/ubuntu/+archive/primary/+files/" + path.Base(rel)}
+	sources := []string{
+		snapshot,
+		archive + rel,
+		"https://launchpad.net/ubuntu/+archive/primary/+files/" + path.Base(rel),
+	}
 	if m.blockPool {
 		return sources[1:]
 	}

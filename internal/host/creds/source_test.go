@@ -285,7 +285,12 @@ func TestCommandSourceRejectsFailureWithoutOutput(t *testing.T) {
 
 	dir := physicalTempDir(t)
 	canary := "command-output-must-not-cross-the-boundary"
-	script := writeExecutable(t, dir, "failure", "#!/bin/sh\nprintf '%s' '"+canary+"'\nprintf '%s' '"+canary+"' >&2\nexit 17\n")
+	script := writeExecutable(
+		t,
+		dir,
+		"failure",
+		"#!/bin/sh\nprintf '%s' '"+canary+"'\nprintf '%s' '"+canary+"' >&2\nexit 17\n",
+	)
 
 	source, err := NewCommandSource([]string{script}, time.Second)
 	if err != nil {
@@ -665,7 +670,11 @@ func physicalTempDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	root, err := os.MkdirTemp(home, ".sbxr-creds-test-") //nolint:usetesting // Credential path checks reject world-writable ancestors such as /tmp.
+	//nolint:usetesting // Credential path checks reject world-writable ancestors such as /tmp.
+	root, err := os.MkdirTemp(
+		home,
+		".sbxr-creds-test-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

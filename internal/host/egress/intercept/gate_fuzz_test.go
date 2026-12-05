@@ -56,7 +56,11 @@ func FuzzH2FrameGate(f *testing.F) {
 			}
 
 			if len(validated.raw) > maxH2BufferedHeaderBytes(maxRequestHeaderBytes) {
-				t.Fatalf("released frame bytes = %d, limit = %d", len(validated.raw), maxH2BufferedHeaderBytes(maxRequestHeaderBytes))
+				t.Fatalf(
+					"released frame bytes = %d, limit = %d",
+					len(validated.raw),
+					maxH2BufferedHeaderBytes(maxRequestHeaderBytes),
+				)
 			}
 
 			if validated.request == nil {
@@ -227,7 +231,11 @@ func h2GateCorpus() []h2GateSeed {
 	seeds = append(seeds, h2GateSeed{name: "oversized header list", frames: oversized.bytes(), wantRequests: 0})
 
 	regularHost := newH2SeedBuilder()
-	regularHost.headers(1, true, append(validH2Fields("/host"), hpack.HeaderField{Name: "host", Value: "credential.test"}))
+	regularHost.headers(
+		1,
+		true,
+		append(validH2Fields("/host"), hpack.HeaderField{Name: "host", Value: "credential.test"}),
+	)
 	seeds = append(seeds, h2GateSeed{name: "regular Host", frames: regularHost.bytes(), wantRequests: 0})
 
 	missingAuthority := newH2SeedBuilder()

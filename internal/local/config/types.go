@@ -8,8 +8,7 @@ import (
 )
 
 const (
-	// CurrentVersion is the newest config file version supported by this build.
-	CurrentVersion Version = 1
+	CurrentVersion Version = 1 // CurrentVersion is the newest config file version supported by this build.
 )
 
 // Version identifies a config file format.
@@ -37,18 +36,15 @@ type Duration string
 type ShareMode string
 
 const (
-	// ShareReadOnly mounts a share read-only.
-	ShareReadOnly ShareMode = "ro"
-	// ShareReadWrite mounts a share read-write.
-	ShareReadWrite ShareMode = "rw"
+	ShareReadOnly  ShareMode = "ro" // ShareReadOnly mounts a share read-only.
+	ShareReadWrite ShareMode = "rw" // ShareReadWrite mounts a share read-write.
 )
 
 // CAKeyStore selects storage for a host VM's private CA key.
 type CAKeyStore string
 
 const (
-	// CAKeyStoreFile stores the private key in the sbxr state directory.
-	CAKeyStoreFile CAKeyStore = "file"
+	CAKeyStoreFile CAKeyStore = "file" // CAKeyStoreFile stores the private key in the sbxr state directory.
 	// CAKeyStoreKeychain stores the private key in the operating system's keychain.
 	CAKeyStoreKeychain CAKeyStore = "keychain"
 )
@@ -72,9 +68,14 @@ type GlobalConfig struct {
 
 // Defaults contains values inherited by host VM files.
 type Defaults struct {
-	CPUs            *CPUCount      `yaml:"cpus,omitempty" jsonschema:"minimum=1,maximum=255" jsonschema_extras:"x-sbxr-apply=restart"`
-	Memory          *ByteSize      `yaml:"memory,omitempty" jsonschema:"pattern=^[1-9][0-9]*(KiB|MiB|GiB|TiB)$" jsonschema_extras:"x-sbxr-apply=restart"`
-	DiskCap         *ByteSize      `yaml:"disk_cap,omitempty" jsonschema:"pattern=^[1-9][0-9]*(KiB|MiB|GiB|TiB)$" jsonschema_extras:"x-sbxr-apply=restart"`
+	CPUs *CPUCount `yaml:"cpus,omitempty" jsonschema:"minimum=1,maximum=255" jsonschema_extras:"x-sbxr-apply=restart"`
+
+	//nolint:lll // Go struct tags cannot be concatenated or contain newlines between keys.
+	Memory *ByteSize `yaml:"memory,omitempty" jsonschema:"pattern=^[1-9][0-9]*(KiB|MiB|GiB|TiB)$" jsonschema_extras:"x-sbxr-apply=restart"`
+
+	//nolint:lll // Go struct tags cannot be concatenated or contain newlines between keys.
+	DiskCap *ByteSize `yaml:"disk_cap,omitempty" jsonschema:"pattern=^[1-9][0-9]*(KiB|MiB|GiB|TiB)$" jsonschema_extras:"x-sbxr-apply=restart"`
+
 	IdleTimeout     *Duration      `yaml:"idle_timeout,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
 	RegistryMirrors []string       `yaml:"registry_mirrors,omitempty" jsonschema_extras:"x-sbxr-apply=restart"`
 	CATrust         *CATrustConfig `yaml:"ca_trust,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
@@ -82,19 +83,28 @@ type Defaults struct {
 
 // HostConfig is the typed representation of hosts/<name>.yaml.
 type HostConfig struct {
-	Version         Version        `yaml:"version" jsonschema:"required,enum=1" jsonschema_extras:"x-sbxr-apply=control"`
-	CPUs            *CPUCount      `yaml:"cpus,omitempty" jsonschema:"minimum=1,maximum=255" jsonschema_extras:"x-sbxr-apply=restart"`
-	Memory          *ByteSize      `yaml:"memory,omitempty" jsonschema:"pattern=^[1-9][0-9]*(KiB|MiB|GiB|TiB)$" jsonschema_extras:"x-sbxr-apply=restart"`
-	Disk            *ByteSize      `yaml:"disk,omitempty" jsonschema:"pattern=^[1-9][0-9]*(KiB|MiB|GiB|TiB)$" jsonschema_extras:"x-sbxr-apply=restart"`
-	IdleTimeout     *Duration      `yaml:"idle_timeout,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
-	Shares          []Share        `yaml:"shares,omitempty" jsonschema_extras:"x-sbxr-apply=restart"`
-	RegistryMirrors []string       `yaml:"registry_mirrors,omitempty" jsonschema_extras:"x-sbxr-apply=restart"`
-	Presets         []PresetName   `yaml:"presets,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
-	Egress          *EgressPolicy  `yaml:"egress,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
-	Ports           *PortPolicy    `yaml:"ports,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
-	Credentials     []Credential   `yaml:"credentials,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
-	CAKeyStore      *CAKeyStore    `yaml:"ca_key_store,omitempty" jsonschema:"enum=file,enum=keychain" jsonschema_extras:"x-sbxr-apply=restart"`
-	CATrust         *CATrustConfig `yaml:"ca_trust,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+	Version Version `yaml:"version" jsonschema:"required,enum=1" jsonschema_extras:"x-sbxr-apply=control"`
+
+	CPUs *CPUCount `yaml:"cpus,omitempty" jsonschema:"minimum=1,maximum=255" jsonschema_extras:"x-sbxr-apply=restart"`
+
+	//nolint:lll // Go struct tags cannot be concatenated or contain newlines between keys.
+	Memory *ByteSize `yaml:"memory,omitempty" jsonschema:"pattern=^[1-9][0-9]*(KiB|MiB|GiB|TiB)$" jsonschema_extras:"x-sbxr-apply=restart"`
+
+	//nolint:lll // Go struct tags cannot be concatenated or contain newlines between keys.
+	Disk *ByteSize `yaml:"disk,omitempty" jsonschema:"pattern=^[1-9][0-9]*(KiB|MiB|GiB|TiB)$" jsonschema_extras:"x-sbxr-apply=restart"`
+
+	IdleTimeout     *Duration     `yaml:"idle_timeout,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+	Shares          []Share       `yaml:"shares,omitempty" jsonschema_extras:"x-sbxr-apply=restart"`
+	RegistryMirrors []string      `yaml:"registry_mirrors,omitempty" jsonschema_extras:"x-sbxr-apply=restart"`
+	Presets         []PresetName  `yaml:"presets,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+	Egress          *EgressPolicy `yaml:"egress,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+	Ports           *PortPolicy   `yaml:"ports,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+	Credentials     []Credential  `yaml:"credentials,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+
+	//nolint:lll // Go struct tags cannot be concatenated or contain newlines between keys.
+	CAKeyStore *CAKeyStore `yaml:"ca_key_store,omitempty" jsonschema:"enum=file,enum=keychain" jsonschema_extras:"x-sbxr-apply=restart"`
+
+	CATrust *CATrustConfig `yaml:"ca_trust,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
 }
 
 // PresetConfig is the typed representation of presets/<name>.yaml.
@@ -128,19 +138,27 @@ type PortPolicy struct {
 
 // Credential defines an HTTP credential injection rule without storing a secret.
 type Credential struct {
-	Name     CredentialName   `yaml:"name" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
-	Domain   string           `yaml:"domain" jsonschema:"required,minLength=1,maxLength=254" jsonschema_extras:"x-sbxr-apply=live"`
-	Header   string           `yaml:"header" jsonschema:"required,minLength=1" jsonschema_extras:"x-sbxr-apply=live"`
-	Template string           `yaml:"template" jsonschema:"required,minLength=9,maxLength=16392" jsonschema_extras:"x-sbxr-apply=live"`
-	Source   CredentialSource `yaml:"source" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
-	TTL      *Duration        `yaml:"ttl,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
+	Name CredentialName `yaml:"name" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
+
+	Domain string `yaml:"domain" jsonschema:"required,minLength=1,maxLength=254" jsonschema_extras:"x-sbxr-apply=live"`
+	Header string `yaml:"header" jsonschema:"required,minLength=1" jsonschema_extras:"x-sbxr-apply=live"`
+
+	//nolint:lll // Go struct tags cannot be concatenated or contain newlines between keys.
+	Template string `yaml:"template" jsonschema:"required,minLength=9,maxLength=16392" jsonschema_extras:"x-sbxr-apply=live"`
+
+	Source CredentialSource `yaml:"source" jsonschema:"required" jsonschema_extras:"x-sbxr-apply=live"`
+	TTL    *Duration        `yaml:"ttl,omitempty" jsonschema_extras:"x-sbxr-apply=live"`
 }
 
 // CredentialSource selects exactly one secret source.
 type CredentialSource struct {
+	//nolint:lll // Go struct tags cannot be concatenated or contain newlines between keys.
 	Keychain *KeychainSource `yaml:"keychain,omitempty" jsonschema:"oneof_required=keychain" jsonschema_extras:"x-sbxr-apply=live"`
-	Command  *CommandSource  `yaml:"command,omitempty" jsonschema:"oneof_required=command" jsonschema_extras:"x-sbxr-apply=live"`
-	File     *FileSource     `yaml:"file,omitempty" jsonschema:"oneof_required=file" jsonschema_extras:"x-sbxr-apply=live"`
+
+	//nolint:lll // Go struct tags cannot be concatenated or contain newlines between keys.
+	Command *CommandSource `yaml:"command,omitempty" jsonschema:"oneof_required=command" jsonschema_extras:"x-sbxr-apply=live"`
+
+	File *FileSource `yaml:"file,omitempty" jsonschema:"oneof_required=file" jsonschema_extras:"x-sbxr-apply=live"`
 }
 
 // KeychainSource identifies an operating-system keychain item.

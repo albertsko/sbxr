@@ -62,7 +62,11 @@ func (c *Client) probeClock(
 	token [32]byte,
 ) (guestapi.ClockSampleResponse, continuity.ClockPlan, error) {
 	nonce := NewControlToken()
-	params := guestapi.ClockSampleRequest{BootID: bootID, Token: hex.EncodeToString(token[:]), Nonce: hex.EncodeToString(nonce[:])}
+	params := guestapi.ClockSampleRequest{
+		BootID: bootID,
+		Token:  hex.EncodeToString(token[:]),
+		Nonce:  hex.EncodeToString(nonce[:]),
+	}
 
 	var result guestapi.ClockSampleResponse
 
@@ -75,8 +79,11 @@ func (c *Client) probeClock(
 	received := time.Now()
 
 	var challenge [32]byte
-	if len(result.Challenge) != hex.EncodedLen(len(challenge)) || result.BootID != bootID || result.Nonce != params.Nonce {
-		return guestapi.ClockSampleResponse{}, continuity.ClockPlan{}, errors.New("guest clock sample identity mismatch")
+	if len(result.Challenge) != hex.EncodedLen(len(challenge)) || result.BootID != bootID ||
+		result.Nonce != params.Nonce {
+		return guestapi.ClockSampleResponse{}, continuity.ClockPlan{}, errors.New(
+			"guest clock sample identity mismatch",
+		)
 	}
 
 	if _, err := hex.Decode(challenge[:], []byte(result.Challenge)); err != nil {
@@ -91,7 +98,10 @@ func (c *Client) probeClock(
 		TargetTolerance: continuity.ClockTargetTolerance,
 	})
 	if err != nil {
-		return guestapi.ClockSampleResponse{}, continuity.ClockPlan{}, fmt.Errorf("validate guest clock sample: %w", err)
+		return guestapi.ClockSampleResponse{}, continuity.ClockPlan{}, fmt.Errorf(
+			"validate guest clock sample: %w",
+			err,
+		)
 	}
 
 	return result, plan, nil

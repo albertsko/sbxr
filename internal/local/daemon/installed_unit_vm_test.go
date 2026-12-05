@@ -38,7 +38,11 @@ const (
 )
 
 // TestInstalledUnitRecovery checks that the native user unit restarts and adopts a real host VM.
-func TestInstalledUnitRecovery(t *testing.T) { //nolint:paralleltest // The installed user unit and VM are process-global resources.
+//
+//nolint:paralleltest // The installed user unit and VM are process-global resources.
+func TestInstalledUnitRecovery(
+	t *testing.T,
+) {
 	if socket := os.Getenv("SBXR_TEST_RESIZE_PEER_SOCKET"); socket != "" {
 		requireResizeRejected(t, socket, os.Getenv("SBXR_TEST_RESIZE_CAPABILITY"))
 		return

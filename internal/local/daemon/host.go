@@ -142,20 +142,32 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 	}
 
 	actor := &host{
-		daemon:    daemon,
-		name:      name,
-		logger:    logging.ForHost(daemon.logger, name),
-		paths:     hostPaths,
-		ctx:       hostCtx,
-		cancel:    cancel,
-		trustMu:   sync.Mutex{},
-		admission: admission{}, control: bootControl{}, readiness: readinessStamp{}, dockerInputFrames: false, idleState: idle.LifecycleState{}, idleStopStarted: time.Time{}, idleCommitting: false,
-		reconcileAfter: time.Time{}, unknownSpawn: false, wakes: idle.WakeGroup{}, ready: atomic.Bool{}, adminEpoch: atomic.Uint64{}, transition: atomic.Uint64{}, power: hostPower{},
-		mu:           sync.Mutex{},
-		lifecycle:    api.HostStateStopped,
-		configStatus: api.ConfigStatusRejected,
-		configError:  "effective config has not been validated",
-		failure:      "",
+		daemon:            daemon,
+		name:              name,
+		logger:            logging.ForHost(daemon.logger, name),
+		paths:             hostPaths,
+		ctx:               hostCtx,
+		cancel:            cancel,
+		trustMu:           sync.Mutex{},
+		admission:         admission{},
+		control:           bootControl{},
+		readiness:         readinessStamp{},
+		dockerInputFrames: false,
+		idleState:         idle.LifecycleState{},
+		idleStopStarted:   time.Time{},
+		idleCommitting:    false,
+		reconcileAfter:    time.Time{},
+		unknownSpawn:      false,
+		wakes:             idle.WakeGroup{},
+		ready:             atomic.Bool{},
+		adminEpoch:        atomic.Uint64{},
+		transition:        atomic.Uint64{},
+		power:             hostPower{},
+		mu:                sync.Mutex{},
+		lifecycle:         api.HostStateStopped,
+		configStatus:      api.ConfigStatusRejected,
+		configError:       "effective config has not been validated",
+		failure:           "",
 		vm: state.VM{
 			HostID:                "",
 			CAProvisionPending:    false,
@@ -347,7 +359,10 @@ func (actor *host) applyConfig(effective config.EffectiveHost) (resultErr error)
 	if actor.network != nil {
 		oldLinkState = actor.network.endpoint.State()
 
-		if err := actor.network.publisher.SetPolicy(effective.Ports.Allow.Value, effective.Ports.Deny.Value); err != nil {
+		if err := actor.network.publisher.SetPolicy(
+			effective.Ports.Allow.Value,
+			effective.Ports.Deny.Value,
+		); err != nil {
 			return fmt.Errorf("apply published port policy: %w", err)
 		}
 
@@ -721,7 +736,13 @@ func socketPair() (*os.File, *os.File, error) {
 }
 
 func (actor *host) spawnNetkeep(networkFile *os.File) (state.ProcessIdentity, error) {
-	command := exec.Command(actor.daemon.executable, "__netkeep", actor.keeperSocket(), "3") //nolint:noctx,gosec // The trusted child must survive daemon cancellation.
+	//nolint:noctx,gosec // The trusted child must survive daemon cancellation.
+	command := exec.Command(
+		actor.daemon.executable,
+		"__netkeep",
+		actor.keeperSocket(),
+		"3",
+	)
 	command.ExtraFiles = []*os.File{networkFile}
 	command.SysProcAttr = childProcessAttributes()
 	command.Stdout = io.Discard
@@ -760,7 +781,12 @@ func (actor *host) spawnVM(networkFile *os.File) (state.ProcessIdentity, error) 
 		return state.ProcessIdentity{}, err
 	}
 
-	command := exec.Command(actor.daemon.executable, "__vm", configPath) //nolint:noctx,gosec // The trusted child must survive daemon cancellation.
+	//nolint:noctx,gosec // The trusted child must survive daemon cancellation.
+	command := exec.Command(
+		actor.daemon.executable,
+		"__vm",
+		configPath,
+	)
 	command.ExtraFiles = []*os.File{networkFile}
 	command.SysProcAttr = childProcessAttributes()
 	command.Stdout = io.Discard
@@ -789,7 +815,12 @@ func (actor *host) reap(command *exec.Cmd, kind state.ProcessKind) {
 	go func() {
 		err := command.Wait()
 		if err != nil {
-			actor.logger.WarnContext(actor.ctx, "host VM child exited", slog.String(logging.KeyComponent, string(kind)), logging.Err(err))
+			actor.logger.WarnContext(
+				actor.ctx,
+				"host VM child exited",
+				slog.String(logging.KeyComponent, string(kind)),
+				logging.Err(err),
+			)
 		}
 	}()
 }
@@ -1454,7 +1485,8 @@ func (actor *host) dialDocker(ctx context.Context, authority uint64, tracker *id
 
 	actor.mu.Lock()
 	stamp := actor.readiness
-	valid := actor.adminEpoch.Load() == authority && actor.admission.tracker() == tracker && actor.readyForReleaseLocked(stamp)
+	valid := actor.adminEpoch.Load() == authority && actor.admission.tracker() == tracker &&
+		actor.readyForReleaseLocked(stamp)
 	actor.mu.Unlock()
 
 	if !valid {
@@ -1468,7 +1500,8 @@ func (actor *host) dialDocker(ctx context.Context, authority uint64, tracker *id
 
 	// A stop or continuity event may have invalidated the shared wake result during the dial.
 	actor.mu.Lock()
-	valid = actor.adminEpoch.Load() == authority && actor.admission.tracker() == tracker && actor.readyForReleaseLocked(stamp)
+	valid = actor.adminEpoch.Load() == authority && actor.admission.tracker() == tracker &&
+		actor.readyForReleaseLocked(stamp)
 	framed := actor.dockerInputFrames
 	actor.mu.Unlock()
 

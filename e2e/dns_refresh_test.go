@@ -147,7 +147,12 @@ func testDNSRefresh(t *testing.T) {
 	}
 }
 
-func waitForFreshDNS(ctx context.Context, t *testing.T, host, container, name, want string, arrived, deadline time.Time) {
+func waitForFreshDNS(
+	ctx context.Context,
+	t *testing.T,
+	host, container, name, want string,
+	arrived, deadline time.Time,
+) {
 	t.Helper()
 
 	ctx, cancel := context.WithDeadline(ctx, deadline)
@@ -191,7 +196,10 @@ exit "$status"`
 
 func hasDNSAnswer(output, want string) bool {
 	for line := range strings.SplitSeq(output, "\n") {
-		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "Address:" && fields[len(fields)-1] == want {
+		if fields := strings.Fields(
+			line,
+		); len(fields) >= 2 && fields[0] == "Address:" &&
+			fields[len(fields)-1] == want {
 			return true
 		}
 	}

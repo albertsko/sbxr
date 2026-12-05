@@ -22,7 +22,12 @@ func TestSlowPrepareCannotSealSupersededHostCandidate(t *testing.T) {
 	tracker.SetComplete(1, true, idle.ReasonNone)
 
 	binding := bootControl{BootID: "test-boot", Token: [32]byte{1}}
-	candidate := idle.PrepareRequest{RuntimeEpoch: 1, TransitionID: 2, BootID: binding.BootID, HostSequence: tracker.Snapshot().Sequence}
+	candidate := idle.PrepareRequest{
+		RuntimeEpoch: 1,
+		TransitionID: 2,
+		BootID:       binding.BootID,
+		HostSequence: tracker.Snapshot().Sequence,
+	}
 	actor := &host{control: binding, lifecycle: api.HostStateRunning}
 	actor.ready.Store(true)
 	actor.admission.demand = tracker
@@ -52,8 +57,17 @@ func TestCommitWindowRequiresFreshMatchingEvidence(t *testing.T) {
 
 	candidate := idle.PrepareRequest{RuntimeEpoch: 1, BootID: "prepared-boot", ObserverEpoch: 2, GuestSequence: 3}
 
-	g := idle.ActivitySnapshot{RuntimeEpoch: 1, BootID: candidate.BootID, ObserverEpoch: 2, Sequence: 3, Complete: true, Reason: idle.ReasonNone, ReceivedAt: start}
-	if !validCommitWindow(g, candidate, deadline, received) || validCommitWindow(g, candidate, deadline, start.Add(idle.GuestSnapshotTTL+1)) {
+	g := idle.ActivitySnapshot{
+		RuntimeEpoch:  1,
+		BootID:        candidate.BootID,
+		ObserverEpoch: 2,
+		Sequence:      3,
+		Complete:      true,
+		Reason:        idle.ReasonNone,
+		ReceivedAt:    start,
+	}
+	if !validCommitWindow(g, candidate, deadline, received) ||
+		validCommitWindow(g, candidate, deadline, start.Add(idle.GuestSnapshotTTL+1)) {
 		t.Fatal("receipt changed the freshness of the guest observation")
 	}
 
@@ -71,7 +85,10 @@ func TestCommitWindowRequiresFreshMatchingEvidence(t *testing.T) {
 func TestFiveSecondPrepareRequiresUnbrokenEvidence(t *testing.T) {
 	t.Parallel()
 
-	for _, change := range []string{"stable", "failed poll then good poll", "guest busy", "guest sequence", "different boot", "observer", "host sequence", "stale at send", "late consumption", "empty proof"} {
+	for _, change := range []string{
+		"stable", "failed poll then good poll", "guest busy", "guest sequence", "different boot",
+		"observer", "host sequence", "stale at send", "late consumption", "empty proof",
+	} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 
@@ -86,13 +103,28 @@ func TestFiveSecondPrepareRequiresUnbrokenEvidence(t *testing.T) {
 			start := received.Add(-5 * time.Second)
 			h := tracker.Snapshot()
 			b := bootControl{BootID: "five-second-boot", Token: [32]byte{1}}
-			g := idle.ActivitySnapshot{Complete: true, Reason: idle.ReasonNone, BootID: b.BootID, RuntimeEpoch: h.RuntimeEpoch, Sequence: 3, ObserverEpoch: 2, ReceivedAt: start}
+			g := idle.ActivitySnapshot{
+				Complete:      true,
+				Reason:        idle.ReasonNone,
+				BootID:        b.BootID,
+				RuntimeEpoch:  h.RuntimeEpoch,
+				Sequence:      3,
+				ObserverEpoch: 2,
+				ReceivedAt:    start,
+			}
 			actor := &host{control: b, lifecycle: api.HostStateRunning}
 			actor.ready.Store(true)
 			actor.admission.demand = tracker
 			actor.idleState = idle.LifecycleState{
-				Lifecycle: idle.LifecycleRunning, Phase: idle.PhaseCountdown, Reason: idle.ReasonNone, RuntimeEpoch: h.RuntimeEpoch,
-				Guest: g, Host: h, Timeout: time.Second, QuietSince: start.Add(-time.Second), Deadline: start,
+				Lifecycle:    idle.LifecycleRunning,
+				Phase:        idle.PhaseCountdown,
+				Reason:       idle.ReasonNone,
+				RuntimeEpoch: h.RuntimeEpoch,
+				Guest:        g,
+				Host:         h,
+				Timeout:      time.Second,
+				QuietSince:   start.Add(-time.Second),
+				Deadline:     start,
 			}
 			timer := newIdleEvent(idle.EventTimerFired)
 			timer.At = start
@@ -104,15 +136,24 @@ func TestFiveSecondPrepareRequiresUnbrokenEvidence(t *testing.T) {
 
 			actor.idleState = prep.State
 			candidate := prep.Prepare
-			// No new guest poll is required to manufacture freshness while Prepare runs.
-			actor.pollIdleHostLocked(h)
+
+			actor.pollIdleHostLocked(h) // No new guest poll is required to manufacture freshness while Prepare runs.
 
 			timer.At, timer.TimerEpoch = received, prep.State.TimerEpoch
-			if next := actor.idleEventLocked(timer); next.Effect != idle.EffectNone || next.State.Candidate != candidate || next.State.Guest.ReceivedAt != start {
+			if next := actor.idleEventLocked(
+				timer,
+			); next.Effect != idle.EffectNone || next.State.Candidate != candidate ||
+				next.State.Guest.ReceivedAt != start {
 				t.Fatal("timer or unchanged host snapshot lost, replaced or refreshed the candidate")
 			}
 
-			wire := guestapi.IdleStopResponse{Version: guestapi.ActivityVersion, BootID: b.BootID, ObserverEpoch: 2, Sequence: 3, Fence: "verified-nonce"}
+			wire := guestapi.IdleStopResponse{
+				Version:       guestapi.ActivityVersion,
+				BootID:        b.BootID,
+				ObserverEpoch: 2,
+				Sequence:      3,
+				Fence:         "verified-nonce",
+			}
 			poll := newIdleEvent(idle.EventGuestSnapshot)
 			poll.At, poll.Guest = received, g
 			now := received
@@ -156,20 +197,31 @@ func TestFiveSecondPrepareRequiresUnbrokenEvidence(t *testing.T) {
 			}
 
 			f := idle.Fence{
-				Token: wire.Fence, TransitionID: candidate.TransitionID, RuntimeEpoch: h.RuntimeEpoch,
-				BootID: b.BootID, ObserverEpoch: g.ObserverEpoch, GuestSequence: g.Sequence, Deadline: idleCommitDeadline(received),
+				Token:         wire.Fence,
+				TransitionID:  candidate.TransitionID,
+				RuntimeEpoch:  h.RuntimeEpoch,
+				BootID:        b.BootID,
+				ObserverEpoch: g.ObserverEpoch,
+				GuestSequence: g.Sequence,
+				Deadline:      idleCommitDeadline(received),
 			}
 			input := transitionEvent(idle.EventFencePrepared, candidate.TransitionID, ok)
 
 			input.At, input.Host, input.Fence = now, tracker.Snapshot(), f
-			if next := actor.idleEventLocked(input); next.Effect != idle.EffectPersistIdleStop || next.State.Guest.ReceivedAt != received {
+			if next := actor.idleEventLocked(
+				input,
+			); next.Effect != idle.EffectPersistIdleStop ||
+				next.State.Guest.ReceivedAt != received {
 				t.Fatal("affirmative five-second prepare did not yield a persistable exact fence")
 			}
 
 			input = transitionEvent(idle.EventStopIntentPersisted, candidate.TransitionID, true)
 
 			input.At = now
-			if next := actor.idleEventLocked(input); next.Effect != idle.EffectCommitIdleStop || !validCommitWindow(next.State.Guest, candidate, f.Deadline, now) {
+			if next := actor.idleEventLocked(
+				input,
+			); next.Effect != idle.EffectCommitIdleStop ||
+				!validCommitWindow(next.State.Guest, candidate, f.Deadline, now) {
 				t.Fatal("slow valid prepare was not eligible for commit")
 			}
 		})
@@ -204,7 +256,13 @@ func TestAdoptConditionalStopPreservesLiveProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pending := state.VM{Generation: 1, GuestBootID: "boot-1", Processes: []state.ProcessIdentity{vm}, Intent: state.IntentIdleStop, TransitionID: 8}
+	pending := state.VM{
+		Generation:   1,
+		GuestBootID:  "boot-1",
+		Processes:    []state.ProcessIdentity{vm},
+		Intent:       state.IntentIdleStop,
+		TransitionID: 8,
+	}
 	if err := service.vms.Write(t.Context(), testHostName, pending); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +292,8 @@ func TestAdoptConditionalStopPreservesLiveProcess(t *testing.T) {
 	actor.checkProcesses()
 
 	saved, err = service.vms.Load(t.Context(), testHostName)
-	if err != nil || saved.Intent != "" || saved.DesiredRunning || len(saved.Processes) != 0 || saved.TransitionID != 8 {
+	if err != nil || saved.Intent != "" || saved.DesiredRunning || len(saved.Processes) != 0 ||
+		saved.TransitionID != 8 {
 		t.Fatal("normal child exit did not persist an off host")
 	}
 }

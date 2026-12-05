@@ -116,7 +116,9 @@ func requireResumeBuild(t *testing.T) {
 	t.Fatal("refusing to signal a binary without the e2e-only resume build tag")
 }
 
-var bootPattern = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$`)
+var bootPattern = regexp.MustCompile(
+	`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$`,
+)
 
 // The production CLI reads its initial window size from stdin, not from LINES or COLUMNS.
 func shellCommand(ctx context.Context, host string) *exec.Cmd {
@@ -134,7 +136,12 @@ func scriptShellCommand(ctx context.Context, host, launch string) *exec.Cmd {
 
 	cmd := exec.CommandContext(ctx, "/usr/bin/script", args...)
 	cmd.Dir = e2eSuite.repoRoot
-	cmd.Env = append(slices.Clone(e2eSuite.env), "SHELL=/bin/sh", "SBXR_TEST_SHELL_BINARY="+e2eSuite.binary, "SBXR_TEST_SHELL_HOST="+host)
+	cmd.Env = append(
+		slices.Clone(e2eSuite.env),
+		"SHELL=/bin/sh",
+		"SBXR_TEST_SHELL_BINARY="+e2eSuite.binary,
+		"SBXR_TEST_SHELL_HOST="+host,
+	)
 	cmd.WaitDelay = time.Second
 
 	return cmd
@@ -195,7 +202,10 @@ func guestClockOnStart(t *testing.T, boot string, offset time.Duration, started 
 		started()
 	}
 	// The echoed command contains backslash escapes, never the literal RS/US output delimiters.
-	check := fmt.Sprintf("test \"$(cat /proc/sys/kernel/random/boot_id)\" = '%s' && printf '\\036SBXR_READY\\037\\n' || exit 1\n", boot)
+	check := fmt.Sprintf(
+		"test \"$(cat /proc/sys/kernel/random/boot_id)\" = '%s' && printf '\\036SBXR_READY\\037\\n' || exit 1\n",
+		boot,
+	)
 	if _, err := io.WriteString(input, check); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +295,9 @@ func testQueuedResume(t *testing.T) {
 
 	sample := guestClockOnStart(t, boot, 0, func() {
 		deadline := time.Now().Add(3 * time.Second)
-		for !slices.ContainsFunc(wakeEvents(t, after), func(e transitionEvent) bool { return e.Kind == "wake_started" }) {
+		for !slices.ContainsFunc(wakeEvents(t, after), func(e transitionEvent) bool {
+			return e.Kind == "wake_started"
+		}) {
 			if time.Now().After(deadline) {
 				t.Fatal("shell did not join readiness while the VM was frozen")
 			}
@@ -311,7 +323,15 @@ func testResume(t *testing.T) {
 	e2eSuite.docker(t, host, "pull", e2eSuite.images[clientRepository])
 	boot := guestBootID(t, host)
 	nameservers := func() string {
-		return e2eSuite.docker(t, host, "run", "--rm", e2eSuite.images[busyboxRepository], "cat", "/etc/resolv.conf").stdout
+		return e2eSuite.docker(
+			t,
+			host,
+			"run",
+			"--rm",
+			e2eSuite.images[busyboxRepository],
+			"cat",
+			"/etc/resolv.conf",
+		).stdout
 	}
 	before := nameservers()
 
@@ -366,7 +386,16 @@ func testResume(t *testing.T) {
 			t.Fatal("resume changed the guest boot or resolver configuration")
 		}
 
-		probe := runClient(t, host, clientInvocation{mode: testclient.ModeHTTPS, address: fixtureAddress(t, e2eSuite.testNetwork.Addresses.HTTPS, allowedName), name: allowedName, host: allowedName})
+		probe := runClient(
+			t,
+			host,
+			clientInvocation{
+				mode:    testclient.ModeHTTPS,
+				address: fixtureAddress(t, e2eSuite.testNetwork.Addresses.HTTPS, allowedName),
+				name:    allowedName,
+				host:    allowedName,
+			},
+		)
 		if probe.Status != 200 {
 			t.Fatalf("post-resume DNS/TLS request returned %d", probe.Status)
 		}

@@ -190,7 +190,8 @@ func resolvedTempDir(t *testing.T) string {
 func setACL(t *testing.T, path string) {
 	t.Helper()
 
-	output, err := exec.CommandContext(t.Context(), "/bin/chmod", "+a", "everyone allow add_file", path).CombinedOutput()
+	output, err := exec.CommandContext(t.Context(), "/bin/chmod", "+a", "everyone allow add_file", path).
+		CombinedOutput()
 	if err != nil {
 		t.Fatalf("chmod +a %s: %v: %s", path, err, output)
 	}

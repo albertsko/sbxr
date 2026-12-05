@@ -639,7 +639,8 @@ func (f *archiveFixture) write(t *testing.T) {
 				data = nil
 			}
 
-			if name == "bin/sbxr" || strings.Contains(name, "libkrun") || strings.HasSuffix(name, "sbxr-keychain-helper") {
+			if name == "bin/sbxr" || strings.Contains(name, "libkrun") ||
+				strings.HasSuffix(name, "sbxr-keychain-helper") {
 				mode = 0o755
 			}
 
@@ -816,7 +817,10 @@ func TestCheckArchives(t *testing.T) {
 				}
 			case "artifact-extra-fields", "artifact-missing-type", "artifact-nonmatching-platform":
 				var artifacts []map[string]any
-				if err := json.Unmarshal(readFixture(t, filepath.Join(f.dist, "artifacts.json")), &artifacts); err != nil {
+				if err := json.Unmarshal(
+					readFixture(t, filepath.Join(f.dist, "artifacts.json")),
+					&artifacts,
+				); err != nil {
 					t.Fatal(err)
 				}
 

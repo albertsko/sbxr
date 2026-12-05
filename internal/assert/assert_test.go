@@ -22,8 +22,7 @@ const (
 	envCase      = "SBXR_ASSERT_TEST_CASE"
 	envCrashFile = "SBXR_ASSERT_TEST_CRASH_FILE"
 
-	// exitReturned means the helper case returned instead of exiting.
-	exitReturned = 3
+	exitReturned = 3 // exitReturned means the helper case returned instead of exiting.
 )
 
 const (

@@ -44,7 +44,11 @@ systemctl start sbxr-existing.service`)
 	until := time.Now().Add(20 * time.Second)
 
 	for {
-		result := runGuestCommand(t, vm, `id=$(`+invocation+`); test -n "$id" && test "$id" != "$(cat /tmp/a2-agent-invocation)"`)
+		result := runGuestCommand(
+			t,
+			vm,
+			`id=$(`+invocation+`); test -n "$id" && test "$id" != "$(cat /tmp/a2-agent-invocation)"`,
+		)
 
 		if result.err == nil && result.status == 0 {
 			break

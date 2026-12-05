@@ -284,8 +284,12 @@ credentials:
 		var result api.ConfigStatusResult
 		callRPC(t, service.SocketPath(), 2, api.MethodConfigStatus, api.ConfigStatusRequest{}, &result)
 
-		if len(result.Hosts) == 1 && result.Hosts[0].Status == api.ConfigStatusApplied && len(result.Hosts[0].Warnings) == 1 {
-			if !strings.Contains(result.Hosts[0].Warnings[0], `credential "legacy" template uses {{secret}}; write {secret} instead`) {
+		if len(result.Hosts) == 1 && result.Hosts[0].Status == api.ConfigStatusApplied &&
+			len(result.Hosts[0].Warnings) == 1 {
+			if !strings.Contains(
+				result.Hosts[0].Warnings[0],
+				`credential "legacy" template uses {{secret}}; write {secret} instead`,
+			) {
 				t.Fatalf("Config.Status warning = %q", result.Hosts[0].Warnings[0])
 			}
 
@@ -394,7 +398,8 @@ func TestCredentialAndCARPCsKeepLastGoodConfig(t *testing.T) {
 			Rule:   braced,
 			DryRun: dryRun,
 		})
-		if rpcErr.Code != jsonrpc.ErrorInvalidParams || !strings.Contains(rpcErr.Message, "template uses {{secret}}; write {secret} instead") {
+		if rpcErr.Code != jsonrpc.ErrorInvalidParams ||
+			!strings.Contains(rpcErr.Message, "template uses {{secret}}; write {secret} instead") {
 			t.Fatalf("Cred.Add braced template dry_run=%t error = %+v", dryRun, rpcErr)
 		}
 	}
@@ -541,7 +546,11 @@ func startTestDaemonWithReload(t *testing.T, reloadInterval time.Duration) (*Dae
 		t.Fatal(err)
 	}
 
-	root, err := os.MkdirTemp(home, ".sbxr-daemon-test-") //nolint:usetesting // t.TempDir may be below world-writable /tmp.
+	//nolint:usetesting // t.TempDir may be below world-writable /tmp.
+	root, err := os.MkdirTemp(
+		home,
+		".sbxr-daemon-test-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

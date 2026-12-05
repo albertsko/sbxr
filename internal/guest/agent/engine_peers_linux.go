@@ -52,7 +52,8 @@ func enginePeerCount(ctx context.Context, systemctl string) (uint32, error) {
 }
 
 func proxyMainPID(ctx context.Context, systemctl string) (string, error) {
-	raw, err := exec.CommandContext(ctx, systemctl, "show", "--value", "-p", "MainPID", "sbxr-docker-proxy.service").Output()
+	raw, err := exec.CommandContext(ctx, systemctl, "show", "--value", "-p", "MainPID", "sbxr-docker-proxy.service").
+		Output()
 	if err != nil {
 		return "", fmt.Errorf("read proxy main PID: %w", err)
 	}
@@ -110,7 +111,12 @@ func unixEnginePeers(ctx context.Context) ([]uint32, error) {
 	}
 	defer func() { _ = unix.Close(fd) }()
 
-	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 1, Usec: 0}); err != nil {
+	if err := unix.SetsockoptTimeval(
+		fd,
+		unix.SOL_SOCKET,
+		unix.SO_RCVTIMEO,
+		&unix.Timeval{Sec: 1, Usec: 0},
+	); err != nil {
 		return nil, fmt.Errorf("set socket diagnostic timeout: %w", err)
 	}
 

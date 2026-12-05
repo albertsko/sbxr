@@ -19,13 +19,18 @@ import (
 var (
 	namePattern     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 	byteSizePattern = regexp.MustCompile(`^[1-9][0-9]*(KiB|MiB|GiB|TiB)$`)
-	domainPattern   = regexp.MustCompile(`^(\*\.)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	domainPattern   = regexp.MustCompile(
+		`^(\*\.)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`,
+	)
 )
 
 // ParseHostName validates and returns a host VM name.
 func ParseHostName(value string) (HostName, error) {
 	if !namePattern.MatchString(value) {
-		return "", fmt.Errorf("invalid host name %q: use 1-63 lowercase letters, digits, and hyphens, starting with a letter", value)
+		return "", fmt.Errorf(
+			"invalid host name %q: use 1-63 lowercase letters, digits, and hyphens, starting with a letter",
+			value,
+		)
 	}
 
 	return HostName(value), nil
@@ -34,7 +39,10 @@ func ParseHostName(value string) (HostName, error) {
 // ParsePresetName validates and returns a preset name.
 func ParsePresetName(value string) (PresetName, error) {
 	if !namePattern.MatchString(value) {
-		return "", fmt.Errorf("invalid preset name %q: use 1-63 lowercase letters, digits, and hyphens, starting with a letter", value)
+		return "", fmt.Errorf(
+			"invalid preset name %q: use 1-63 lowercase letters, digits, and hyphens, starting with a letter",
+			value,
+		)
 	}
 
 	return PresetName(value), nil
@@ -43,7 +51,9 @@ func ParsePresetName(value string) (PresetName, error) {
 // ParseCredentialName validates and returns a credential name.
 func ParseCredentialName(value string) (CredentialName, error) {
 	if !namePattern.MatchString(value) {
-		return "", errors.New("invalid credential name: use 1-63 lowercase letters, digits, and hyphens, starting with a letter")
+		return "", errors.New(
+			"invalid credential name: use 1-63 lowercase letters, digits, and hyphens, starting with a letter",
+		)
 	}
 
 	return CredentialName(value), nil
@@ -90,7 +100,10 @@ func ValidateHost(value *HostConfig) error {
 
 	errs = append(errs, validateCredentials(value.Credentials))
 	if value.CAKeyStore != nil && *value.CAKeyStore != CAKeyStoreFile && *value.CAKeyStore != CAKeyStoreKeychain {
-		errs = append(errs, fmt.Errorf("ca_key_store %q must be %q or %q", *value.CAKeyStore, CAKeyStoreFile, CAKeyStoreKeychain))
+		errs = append(
+			errs,
+			fmt.Errorf("ca_key_store %q must be %q or %q", *value.CAKeyStore, CAKeyStoreFile, CAKeyStoreKeychain),
+		)
 	}
 
 	return errors.Join(errs...)
@@ -192,13 +205,19 @@ func validateShares(shares []Share) error {
 		case share.Path == "":
 			errs = append(errs, errors.New("share path must not be empty"))
 		case strings.Contains(share.Path, "$"):
-			errs = append(errs, fmt.Errorf("share path %q must not contain environment variables; only ~ is expanded", share.Path))
+			errs = append(
+				errs,
+				fmt.Errorf("share path %q must not contain environment variables; only ~ is expanded", share.Path),
+			)
 		case share.Path != "~" && !strings.HasPrefix(share.Path, "~/") && !filepath.IsAbs(share.Path):
 			errs = append(errs, fmt.Errorf("share path %q must be absolute or start with ~/", share.Path))
 		}
 
 		if share.Mode != ShareReadOnly && share.Mode != ShareReadWrite {
-			errs = append(errs, fmt.Errorf("share %q mode %q must be %q or %q", share.Path, share.Mode, ShareReadOnly, ShareReadWrite))
+			errs = append(
+				errs,
+				fmt.Errorf("share %q mode %q must be %q or %q", share.Path, share.Mode, ShareReadOnly, ShareReadWrite),
+			)
 		}
 
 		if _, ok := seen[share.Path]; ok {
@@ -244,7 +263,11 @@ func ValidateShareExclusions(shares []Share, protected ...string) error {
 		for _, sharePath := range sharePaths {
 			for _, protectedPath := range protectedPaths {
 				if pathsOverlap(sharePath, protectedPath) {
-					return fmt.Errorf("share %q overlaps protected sbxr path %q; choose a project directory outside config and state", share.Path, protectedPath)
+					return fmt.Errorf(
+						"share %q overlaps protected sbxr path %q; choose a project directory outside config and state",
+						share.Path,
+						protectedPath,
+					)
 				}
 			}
 		}
@@ -300,7 +323,8 @@ func validateRegistryMirrors(mirrors []string) error {
 
 func invalidRegistryMirror(mirror string) error {
 	return fmt.Errorf(
-		"registry mirror %q must be an https URL or an http URL with a non-loopback IP address and explicit port, without user information",
+		"registry mirror %q must be an https URL or an http URL with a non-loopback IP address "+
+			"and explicit port, without user information",
 		mirror,
 	)
 }
@@ -343,7 +367,10 @@ func validateEgress(policy *EgressPolicy) error {
 		}
 
 		if !domainPattern.MatchString(strings.ToLower(value)) {
-			errs = append(errs, fmt.Errorf("egress rule %q must be a domain, wildcard domain, IP address, or CIDR prefix", value))
+			errs = append(
+				errs,
+				fmt.Errorf("egress rule %q must be a domain, wildcard domain, IP address, or CIDR prefix", value),
+			)
 		}
 	}
 
@@ -372,7 +399,10 @@ func validatePorts(policy *PortPolicy) error {
 
 		last, err := strconv.ParseUint(parts[1], 10, 16)
 		if err != nil || last == 0 || last < first {
-			errs = append(errs, fmt.Errorf("port range %q must be ordered and contain ports from 1 through 65535", portRange))
+			errs = append(
+				errs,
+				fmt.Errorf("port range %q must be ordered and contain ports from 1 through 65535", portRange),
+			)
 		}
 	}
 

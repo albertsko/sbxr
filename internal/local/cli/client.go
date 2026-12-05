@@ -164,7 +164,11 @@ func (c *Client) connect(ctx context.Context) (net.Conn, error) {
 
 		select {
 		case <-waitCtx.Done():
-			return nil, WrapError(api.ErrorCodeDaemonUnreachable, "wait for daemon socket", errors.Join(waitCtx.Err(), dialErr))
+			return nil, WrapError(
+				api.ErrorCodeDaemonUnreachable,
+				"wait for daemon socket",
+				errors.Join(waitCtx.Err(), dialErr),
+			)
 		case <-ticker.C:
 		}
 	}
@@ -218,11 +222,17 @@ func (c *Client) startDaemon(ctx context.Context) (err error) {
 		err = errors.Join(err, nullFile.Close())
 	}()
 
-	command := exec.CommandContext(ctx, c.options.Executable, "__daemon") //nolint:gosec // The executable is os.Executable or an explicit test binary.
+	//nolint:gosec // The executable is os.Executable or an explicit test binary.
+	command := exec.CommandContext(
+		ctx,
+		c.options.Executable,
+		"__daemon",
+	)
 	command.Stdin = nullFile
 	command.Stdout = logFile
 	command.Stderr = logFile
-	command.SysProcAttr = &syscall.SysProcAttr{ //nolint:exhaustruct_v5 // Setsid is the only nonzero process attribute needed.
+	//nolint:exhaustruct_v5 // Setsid is the only nonzero process attribute needed.
+	command.SysProcAttr = &syscall.SysProcAttr{
 		Setsid: true,
 	}
 

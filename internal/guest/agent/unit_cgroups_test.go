@@ -68,7 +68,12 @@ func TestPopulatedUnits(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := map[string]bool{"work.service": true, "session-2.scope": true, "sbxrshell-123.scope": true, "_job.service": true}
+	want := map[string]bool{
+		"work.service":        true,
+		"session-2.scope":     true,
+		"sbxrshell-123.scope": true,
+		"_job.service":        true,
+	}
 	if !maps.Equal(got, want) {
 		t.Errorf("populated units = %v, want %v", got, want)
 	}
@@ -87,7 +92,9 @@ func TestPopulatedUnitsUnavailable(t *testing.T) {
 		"bad population":           {systemSlice: "populated 10\n"},
 		"repeated population":      {systemSlice: "populated 0\npopulated 1\n"},
 		"oversize events":          {systemSlice: live + strings.Repeat("x", 4096)},
-		"duplicate owner":          {systemSlice: live, jobScope: live, "user.slice": live, "user.slice/job.scope": live},
+		"duplicate owner": {
+			systemSlice: live, jobScope: live, "user.slice": live, "user.slice/job.scope": live,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

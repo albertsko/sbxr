@@ -82,7 +82,14 @@ func openTestShell(t *testing.T) (*shellSession, *net.UnixListener, guestapi.Hel
 
 	_, stream := shellRPCPair(t, shellListener(t, filepath.Join(service.dirs.Runtime, "rpc.sock")))
 
-	session, err := actor.openShell(t.Context(), actor.adminEpoch.Load(), actor.admission.tracker(), peer, guestapi.ShellResize{Rows: 24, Columns: 80}, stream)
+	session, err := actor.openShell(
+		t.Context(),
+		actor.adminEpoch.Load(),
+		actor.admission.tracker(),
+		peer,
+		guestapi.ShellResize{Rows: 24, Columns: 80},
+		stream,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +123,10 @@ func TestShellDisconnectDuringResume(t *testing.T) {
 	guest := shellListener(t, actor.agentSocket())
 
 	for _, client := range []*net.UnixConn{lost, survivor} {
-		if err := jsonrpc.NewWriter(client).WriteRequest(1, api.MethodHostShell, api.HostShellRequest{Name: testHostName, Rows: 24, Columns: 80}); err != nil {
+		if err := jsonrpc.NewWriter(client).
+			WriteRequest(
+				1, api.MethodHostShell, api.HostShellRequest{Name: testHostName, Rows: 24, Columns: 80},
+			); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -217,8 +227,10 @@ func TestShellResizeTeardown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if hello.Stream != guestapi.StreamShellResize || hello.Shell == nil || hello.Shell.SessionID != primary.Shell.SessionID ||
-		size.Rows != params.Rows || size.Columns != params.Columns {
+	if hello.Stream != guestapi.StreamShellResize || hello.Shell == nil ||
+		hello.Shell.SessionID != primary.Shell.SessionID ||
+		size.Rows != params.Rows ||
+		size.Columns != params.Columns {
 		t.Fatal("resize was not bound to the original guest session and requested dimensions")
 	}
 
@@ -228,7 +240,12 @@ func TestShellResizeTeardown(t *testing.T) {
 		t.Fatalf("in-flight resize on teardown: %v", err)
 	}
 
-	if err := service.resizeShell(t.Context(), session.peer, params); !errors.Is(err, errShellExpired) || len(service.shells) != 0 {
+	if err := service.resizeShell(
+		t.Context(),
+		session.peer,
+		params,
+	); !errors.Is(err, errShellExpired) ||
+		len(service.shells) != 0 {
 		t.Fatalf("resize after teardown: %v", err)
 	}
 }
@@ -318,8 +335,7 @@ func TestShellRejoinsClockBarrierOnlyOnReservedRuntime(t *testing.T) {
 		t.Fatal("old shell authority survived a stop")
 	}
 
-	// Even before the shell pins a boot, a replacement worker cannot inherit the demand lease.
-	actor.admission.retire()
+	actor.admission.retire() // Even before the shell pins a boot, a replacement worker cannot inherit the demand lease.
 	actor.vm.Generation++
 	actor.vm.GuestBootID, actor.control.BootID = "replacement", "replacement"
 	actor.power.blocked = false
@@ -329,7 +345,12 @@ func TestShellRejoinsClockBarrierOnlyOnReservedRuntime(t *testing.T) {
 		t.Fatal("replacement worker has no valid readiness stamp")
 	}
 
-	if current, ready := actor.shellAdmissionLocked(actor.adminEpoch.Load(), tracker, shellRuntime{}); current != (shellRuntime{}) || ready {
+	if current, ready := actor.shellAdmissionLocked(
+		actor.adminEpoch.Load(),
+		tracker,
+		shellRuntime{},
+	); current != (shellRuntime{}) ||
+		ready {
 		t.Fatal("retired shell reservation admitted to a ready replacement")
 	}
 }

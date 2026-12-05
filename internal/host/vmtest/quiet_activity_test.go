@@ -38,5 +38,12 @@ func TestSettledGuestAccounting(t *testing.T) { //nolint:paralleltest // One VM 
 	units, unitErr := vm.client.UnitActivity(t.Context())
 	transients := requireGuestCommand(t, vm,
 		`journalctl -b -u sbxr-guest.service --no-pager -o cat | grep 'unit classification' | tail -15`)
-	t.Fatalf("idle observation did not settle: %+v, %v; units %+v, %v; per-unit reasons: %s", latest, err, units, unitErr, transients)
+	t.Fatalf(
+		"idle observation did not settle: %+v, %v; units %+v, %v; per-unit reasons: %s",
+		latest,
+		err,
+		units,
+		unitErr,
+		transients,
+	)
 }

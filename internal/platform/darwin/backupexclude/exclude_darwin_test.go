@@ -20,7 +20,11 @@ func TestExcludeRealTimeMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.MkdirTemp(home, ".sbxr-backup-test-") //nolint:usetesting // System temporary directories can inherit a Time Machine exclusion.
+	//nolint:usetesting // System temporary directories can inherit a Time Machine exclusion.
+	root, err := os.MkdirTemp(
+		home,
+		".sbxr-backup-test-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -48,7 +48,11 @@ func (actor *host) shellRuntimeLocked() shellRuntime {
 }
 
 // A nonempty runtime with ready=false can rejoin a new clock barrier before sending the guest hello.
-func (actor *host) shellAdmissionLocked(authority uint64, tracker *idle.Tracker, pinned shellRuntime) (shellRuntime, bool) {
+func (actor *host) shellAdmissionLocked(
+	authority uint64,
+	tracker *idle.Tracker,
+	pinned shellRuntime,
+) (shellRuntime, bool) {
 	current := actor.shellRuntimeLocked()
 	if actor.adminEpoch.Load() != authority || current == (shellRuntime{}) || actor.admission.tracker() != tracker ||
 		(pinned != (shellRuntime{}) && current != pinned) {
@@ -96,7 +100,14 @@ func watchShellPeer(ctx context.Context, conn *net.UnixConn, cancel context.Canc
 	}
 }
 
-func (actor *host) openShell(ctx context.Context, authority uint64, tracker *idle.Tracker, peer shellPeer, size guestapi.ShellResize, conn *net.UnixConn) (*shellSession, error) {
+func (actor *host) openShell(
+	ctx context.Context,
+	authority uint64,
+	tracker *idle.Tracker,
+	peer shellPeer,
+	size guestapi.ShellResize,
+	conn *net.UnixConn,
+) (*shellSession, error) {
 	waitCtx, stopWaiting := context.WithTimeoutCause(ctx, actor.daemon.stopTimeout+bootToReadyTimeout, errWakeTimeout)
 	defer stopWaiting()
 

@@ -561,7 +561,8 @@ func (actor *host) admitLiveRPCLocked(ctx context.Context) (func(), error) {
 		return nil, fmt.Errorf("wait for live host VM admission: %w", err)
 	}
 
-	if actor.adminEpoch.Load() != authority || actor.vm.Generation != generation || !actor.readyForReleaseLocked(actor.readiness) {
+	if actor.adminEpoch.Load() != authority || actor.vm.Generation != generation ||
+		!actor.readyForReleaseLocked(actor.readiness) {
 		release()
 		return nil, errWakeFailed
 	}

@@ -79,7 +79,11 @@ func TestTrustDispatchUsesGuestControlSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.MkdirTemp(home, ".sbxr-agent-trust-test-") //nolint:usetesting // Unix socket paths must stay below the platform limit.
+	//nolint:usetesting // Unix socket paths must stay below the platform limit.
+	root, err := os.MkdirTemp(
+		home,
+		".sbxr-agent-trust-test-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

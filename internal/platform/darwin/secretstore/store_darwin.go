@@ -625,13 +625,16 @@ func failureMessage(code string) string {
 	case failureLocked:
 		return "The selected keychain is locked. Unlock it outside sbxr, then retry."
 	case failureApprovalRequired:
-		return "The keychain did not authorize the installed sbxr helper. Check the item's access policy outside sbxr, or choose a file source. sbxr will not request approval."
+		return "The keychain did not authorize the installed sbxr helper. " +
+			"Check the item's access policy outside sbxr, or choose a file source. sbxr will not request approval."
 	case failureHelperIntegrity:
-		return "The installed keychain helper is missing or differs from the expected artifact. Reinstall a verified supported package."
+		return "The installed keychain helper is missing or differs from the expected artifact. " +
+			"Reinstall a verified supported package."
 	case failureProtocolMismatch:
 		return "The installed keychain helper uses an unsupported protocol. Reinstall a verified supported package."
 	case failureLaunch:
-		return "The installed keychain helper could not be launched. Check platform policy and reinstall a verified supported package."
+		return "The installed keychain helper could not be launched. " +
+			"Check platform policy and reinstall a verified supported package."
 	case failureMissing:
 		return "The selected keychain item is missing."
 	case failureTimeout:

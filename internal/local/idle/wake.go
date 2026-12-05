@@ -11,8 +11,7 @@ import (
 )
 
 const (
-	// WakeFailureCooldown prevents queued followers from creating a retry storm.
-	WakeFailureCooldown = time.Second
+	WakeFailureCooldown = time.Second // WakeFailureCooldown prevents queued followers from creating a retry storm.
 )
 
 var (

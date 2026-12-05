@@ -122,7 +122,13 @@ func newH2GateConn(conn net.Conn, flow Flow, maxHeader int, timeout time.Duratio
 	return gate
 }
 
-func newH2Gate(reader *bufio.Reader, flow Flow, maxHeader int, timeout time.Duration, onReject func(error)) *h2GateConn {
+func newH2Gate(
+	reader *bufio.Reader,
+	flow Flow,
+	maxHeader int,
+	timeout time.Duration,
+	onReject func(error),
+) *h2GateConn {
 	gate := &h2GateConn{
 		Conn:      nil,
 		reader:    reader,

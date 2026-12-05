@@ -142,21 +142,25 @@ func newSpikeH2Conn(t *testing.T) *spikeH2Conn {
 	go func() {
 		defer close(serverDone)
 
-		server.ServeConn(serverConn, &http2.ServeConnOpts{ //nolint:staticcheck // The spike must test ServeConn wire behavior.
-			Context: testContext,
-			Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				_, bodyErr := io.Copy(io.Discard, req.Body)
-				seen <- spikeObservation{
-					host:    req.Host,
-					scheme:  req.URL.Scheme,
-					header:  req.Header.Clone(),
-					trailer: req.Trailer.Clone(),
-					bodyErr: bodyErr,
-				}
+		//nolint:staticcheck // The spike must test ServeConn wire behavior.
+		server.ServeConn(
+			serverConn,
+			&http2.ServeConnOpts{
+				Context: testContext,
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					_, bodyErr := io.Copy(io.Discard, req.Body)
+					seen <- spikeObservation{
+						host:    req.Host,
+						scheme:  req.URL.Scheme,
+						header:  req.Header.Clone(),
+						trailer: req.Trailer.Clone(),
+						bodyErr: bodyErr,
+					}
 
-				w.WriteHeader(http.StatusNoContent)
-			}),
-		})
+					w.WriteHeader(http.StatusNoContent)
+				}),
+			},
+		)
 	}()
 
 	t.Cleanup(func() {

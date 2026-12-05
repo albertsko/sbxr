@@ -52,7 +52,11 @@ func TestCheckConfig(t *testing.T) {
 					name string
 					text string
 					want []string
-				}{name, strings.ReplaceAll(config, "CONFIG_"+name+"=y\n", ""), []string{"CONFIG_" + name + ": expected y"}})
+				}{
+					name,
+					strings.ReplaceAll(config, "CONFIG_"+name+"=y\n", ""),
+					[]string{"CONFIG_" + name + ": expected y"},
+				})
 			}
 
 			diagnostics := strings.ReplaceAll(config, "# CONFIG_BASE_SMALL is not set", "CONFIG_BASE_SMALL=y")
@@ -68,7 +72,11 @@ func TestCheckConfig(t *testing.T) {
 				name string
 				text string
 				want []string
-			}{"diagnostics", strings.ReplaceAll(diagnostics, "CONFIG_LOG_BUF_SHIFT=16", "CONFIG_LOG_BUF_SHIFT=14"), want})
+			}{
+				"diagnostics",
+				strings.ReplaceAll(diagnostics, "CONFIG_LOG_BUF_SHIFT=16", "CONFIG_LOG_BUF_SHIFT=14"),
+				want,
+			})
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
 					t.Parallel()

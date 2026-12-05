@@ -9,7 +9,10 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
-func TestPinnedReplayCatchesTransientGapWork(t *testing.T) { //nolint:paralleltest // One VM owns the virtualization resources.
+//nolint:paralleltest // One VM owns the virtualization resources.
+func TestPinnedReplayCatchesTransientGapWork(
+	t *testing.T,
+) {
 	dir := shortVMTempDir(t)
 	host := filepath.Join(dir, guestapi.HostSocketName)
 	startTrustVMHost(t, host)

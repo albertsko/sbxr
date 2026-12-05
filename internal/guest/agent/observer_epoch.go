@@ -29,7 +29,12 @@ type observerEpochs struct {
 }
 
 func newObserverEpochs(dir string) *observerEpochs {
-	return &observerEpochs{dir: filepath.Join(dir, "observer-epoch"), gate: make(chan struct{}, 1), current: 0, sources: observerSources{}}
+	return &observerEpochs{
+		dir:     filepath.Join(dir, "observer-epoch"),
+		gate:    make(chan struct{}, 1),
+		current: 0,
+		sources: observerSources{},
+	}
 }
 
 func (e *observerEpochs) begin(ctx context.Context) error {

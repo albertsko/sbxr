@@ -8,11 +8,9 @@ import (
 )
 
 const (
-	// Version is the JSON-RPC protocol version written on every message.
-	Version = "2.0"
+	Version = "2.0" // Version is the JSON-RPC protocol version written on every message.
 
-	// MaxLineSize is the maximum JSON object size, excluding its newline.
-	MaxLineSize = 1 << 20
+	MaxLineSize = 1 << 20 // MaxLineSize is the maximum JSON object size, excluding its newline.
 )
 
 // ID correlates one request and response.

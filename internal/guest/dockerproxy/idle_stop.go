@@ -27,7 +27,15 @@ func (o *activityObserver) reserve(fence string) bool {
 		return false
 	}
 
-	o.gate = proxyGate{fence: fence, epoch: o.epoch, sequence: o.sequence, expires: time.Now().Add(guestapi.IdlePrepareTimeout), committed: false, preparing: true, proof: ""}
+	o.gate = proxyGate{
+		fence:     fence,
+		epoch:     o.epoch,
+		sequence:  o.sequence,
+		expires:   time.Now().Add(guestapi.IdlePrepareTimeout),
+		committed: false,
+		preparing: true,
+		proof:     "",
+	}
 
 	return true
 }
@@ -37,8 +45,12 @@ func (o *activityObserver) recordProof(req guestapi.ProxyGateRequest, a guestapi
 	defer o.mu.Unlock()
 
 	g := &o.gate
-	if g.fence != req.Fence || g.committed || !time.Now().Before(g.expires) || !a.Complete || a.Counts != (guestapi.GuestCounts{}) ||
-		g.epoch != a.ObserverEpoch || g.sequence != a.Sequence || o.epoch != g.epoch || o.sequence != g.sequence ||
+	if g.fence != req.Fence || g.committed || !time.Now().Before(g.expires) || !a.Complete ||
+		a.Counts != (guestapi.GuestCounts{}) ||
+		g.epoch != a.ObserverEpoch ||
+		g.sequence != a.Sequence ||
+		o.epoch != g.epoch ||
+		o.sequence != g.sequence ||
 		g.preparing != (req.Method == guestapi.ProxyInspectPrepare) {
 		return false
 	}
@@ -84,7 +96,8 @@ func (o *activityObserver) transition(req guestapi.ProxyGateRequest, observed gu
 		o.gate.preparing = false
 		o.gate.proof = ""
 	case guestapi.MethodCommitIdleStop:
-		if o.gate.fence != req.Fence || o.gate.epoch != o.epoch || o.gate.sequence != o.sequence || o.gate.preparing || o.gate.proof != guestapi.ProxyInspectCommit {
+		if o.gate.fence != req.Fence || o.gate.epoch != o.epoch || o.gate.sequence != o.sequence || o.gate.preparing ||
+			o.gate.proof != guestapi.ProxyInspectCommit {
 			return false
 		}
 

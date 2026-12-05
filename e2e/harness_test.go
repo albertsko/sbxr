@@ -302,7 +302,11 @@ func (s *suite) makeEnvironment() error {
 
 	longestSocket := filepath.Join(directories["XDG_RUNTIME_DIR"], "sbxr", "hosts", s.secondaryHost, "docker.sock")
 	if len(longestSocket)+1 > 104 {
-		return fmt.Errorf("isolated runtime socket path has %d bytes, limit is 104: %s", len(longestSocket)+1, longestSocket)
+		return fmt.Errorf(
+			"isolated runtime socket path has %d bytes, limit is 104: %s",
+			len(longestSocket)+1,
+			longestSocket,
+		)
 	}
 
 	return nil
@@ -439,7 +443,17 @@ func (s *suite) configureFixtureLaunchd(ctx context.Context) error {
 			return fmt.Errorf("missing fixture setting %s", key)
 		}
 
-		if _, err := executePlain(ctx, s.env, s.repoRoot, "/usr/bin/plutil", "-insert", "EnvironmentVariables."+key, "-string", value, path); err != nil {
+		if _, err := executePlain(
+			ctx,
+			s.env,
+			s.repoRoot,
+			"/usr/bin/plutil",
+			"-insert",
+			"EnvironmentVariables."+key,
+			"-string",
+			value,
+			path,
+		); err != nil {
 			return fmt.Errorf("configure fixture launchd %s: %w", key, err)
 		}
 	}
@@ -950,7 +964,14 @@ func (s *suite) run(t *testing.T, executable string, args ...string) commandResu
 
 	result, err := s.execute(t.Context(), s.commandTimeout, nil, executable, args...)
 	if err != nil {
-		t.Fatalf("%s %s failed: %v\nstdout:\n%s\nstderr:\n%s", executable, strings.Join(args, " "), err, result.stdout, result.stderr)
+		t.Fatalf(
+			"%s %s failed: %v\nstdout:\n%s\nstderr:\n%s",
+			executable,
+			strings.Join(args, " "),
+			err,
+			result.stdout,
+			result.stderr,
+		)
 	}
 
 	return result
@@ -961,7 +982,13 @@ func (s *suite) runFailure(t *testing.T, executable string, args ...string) comm
 
 	result, err := s.execute(t.Context(), s.commandTimeout, nil, executable, args...)
 	if err == nil {
-		t.Fatalf("%s %s unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s", executable, strings.Join(args, " "), result.stdout, result.stderr)
+		t.Fatalf(
+			"%s %s unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s",
+			executable,
+			strings.Join(args, " "),
+			result.stdout,
+			result.stderr,
+		)
 	}
 
 	return result
@@ -1171,7 +1198,11 @@ func (s *suite) collectArtifacts() error {
 		data, err := json.MarshalIndent(s.testNetwork.Addresses, "", "  ")
 		if err != nil {
 			collectionErr = errors.Join(collectionErr, err)
-		} else if err := os.WriteFile(filepath.Join(s.artifactDir, "test-network.json"), append(data, '\n'), 0o600); err != nil {
+		} else if err := os.WriteFile(
+			filepath.Join(s.artifactDir, "test-network.json"),
+			append(data, '\n'),
+			0o600,
+		); err != nil {
 			collectionErr = errors.Join(collectionErr, err)
 		}
 	}
@@ -1207,7 +1238,11 @@ func (s *suite) collectHostArtifacts(host string) error {
 	var collectionErr error
 
 	result, err := s.execute(context.Background(), cleanupTimeout, nil, s.binary, "host", "status", host, "--json")
-	if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-status.log"), result, err); writeErr != nil {
+	if writeErr := writeCommandArtifact(
+		filepath.Join(s.artifactDir, host+"-status.log"),
+		result,
+		err,
+	); writeErr != nil {
 		collectionErr = errors.Join(collectionErr, writeErr)
 	}
 
@@ -1220,7 +1255,11 @@ func (s *suite) collectHostArtifacts(host string) error {
 		"shell",
 		host,
 	)
-	if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-journal.log"), result, err); writeErr != nil {
+	if writeErr := writeCommandArtifact(
+		filepath.Join(s.artifactDir, host+"-journal.log"),
+		result,
+		err,
+	); writeErr != nil {
 		collectionErr = errors.Join(collectionErr, writeErr)
 	}
 
@@ -1268,7 +1307,8 @@ func copyDiagnosticFiles(sourceRoot, destinationRoot string) error {
 		}
 
 		name := strings.ToLower(entry.Name())
-		if !strings.Contains(name, "log") && !strings.Contains(name, "console") && !strings.Contains(name, "journal") && !strings.Contains(name, "audit") {
+		if !strings.Contains(name, "log") && !strings.Contains(name, "console") && !strings.Contains(name, "journal") &&
+			!strings.Contains(name, "audit") {
 			return nil
 		}
 
@@ -1334,10 +1374,17 @@ func (s *suite) cleanup() error {
 
 	for _, process := range processes {
 		if strings.Contains(process.command, "__vm") || strings.Contains(process.command, "__netkeep") {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("host process survived removal: %d %s", process.pid, process.command))
+			cleanupErr = errors.Join(
+				cleanupErr,
+				fmt.Errorf("host process survived removal: %d %s", process.pid, process.command),
+			)
 		}
 
-		if signalErr := syscall.Kill(process.pid, syscall.SIGTERM); signalErr != nil && !errors.Is(signalErr, syscall.ESRCH) {
+		if signalErr := syscall.Kill(
+			process.pid,
+			syscall.SIGTERM,
+		); signalErr != nil &&
+			!errors.Is(signalErr, syscall.ESRCH) {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("stop sbxr process %d: %w", process.pid, signalErr))
 		}
 	}

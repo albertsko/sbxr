@@ -426,7 +426,10 @@ func (manager *Manager) LockContainerLifecycle(ctx context.Context) (func(), err
 }
 
 // Reconcile locks before obtaining the engine inventory, not just before applying it.
-func (manager *Manager) Reconcile(ctx context.Context, inventory func(context.Context) (map[string][]string, error)) error {
+func (manager *Manager) Reconcile(
+	ctx context.Context,
+	inventory func(context.Context) (map[string][]string, error),
+) error {
 	unlock, err := manager.LockContainerLifecycle(ctx)
 	if err != nil {
 		return err
@@ -632,7 +635,12 @@ func writeGeneration(bundlePath string, roots []byte, snapshot Snapshot) error {
 	}
 
 	// generationPath contains only a decimal generation under a manager-generated token.
-	if err := os.WriteFile(filepath.Join(generationPath, "ca-bundle.pem"), bundle, 0o444); err != nil { // #nosec G306,G703
+	// #nosec G306,G703
+	if err := os.WriteFile(
+		filepath.Join(generationPath, "ca-bundle.pem"),
+		bundle,
+		0o444,
+	); err != nil {
 		return fmt.Errorf("write container CA bundle: %w", err)
 	}
 

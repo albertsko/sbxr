@@ -234,7 +234,11 @@ func (s *Server) liveUnits(ctx context.Context) (guestapi.UnitActivity, bool) {
 	return obs, err == nil
 }
 
-func (s *Server) classifyUnits(ctx context.Context, records []unitRecord, baseline map[string][sha256.Size]byte) (guestapi.UnitActivity, error) {
+func (s *Server) classifyUnits(
+	ctx context.Context,
+	records []unitRecord,
+	baseline map[string][sha256.Size]byte,
+) (guestapi.UnitActivity, error) {
 	population, err := populatedUnits(ctx, "/sys/fs/cgroup")
 	if err != nil {
 		return guestapi.UnitActivity{}, err

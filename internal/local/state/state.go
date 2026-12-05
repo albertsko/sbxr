@@ -25,8 +25,7 @@ const (
 )
 
 var (
-	// ErrNotFound means a host VM has no persisted state.
-	ErrNotFound = errors.New("host VM state not found")
+	ErrNotFound = errors.New("host VM state not found") // ErrNotFound means a host VM has no persisted state.
 	// ErrProcessChanged means a persisted process identity no longer names the same process.
 	ErrProcessChanged = errors.New("host VM process identity changed")
 )
@@ -35,10 +34,8 @@ var (
 type ProcessKind string
 
 const (
-	// ProcessVM is the libkrun worker.
-	ProcessVM ProcessKind = "vm"
-	// ProcessNetkeep is the network descriptor custodian.
-	ProcessNetkeep ProcessKind = "netkeep"
+	ProcessVM      ProcessKind = "vm"      // ProcessVM is the libkrun worker.
+	ProcessNetkeep ProcessKind = "netkeep" // ProcessNetkeep is the network descriptor custodian.
 )
 
 // ProcessIdentity identifies one process without trusting its PID alone.
@@ -362,7 +359,13 @@ func VerifyProcess(identity ProcessIdentity) error {
 	}
 
 	if executable != identity.Executable {
-		return fmt.Errorf("%w: PID %d executable changed from %q to %q", ErrProcessChanged, identity.PID, identity.Executable, executable)
+		return fmt.Errorf(
+			"%w: PID %d executable changed from %q to %q",
+			ErrProcessChanged,
+			identity.PID,
+			identity.Executable,
+			executable,
+		)
 	}
 
 	if bootSession != identity.BootSession {
@@ -415,7 +418,12 @@ func validateVM(vm VM) error {
 		}
 
 		if process.Generation != vm.Generation {
-			return fmt.Errorf("process %d generation %d does not match VM generation %d", index, process.Generation, vm.Generation)
+			return fmt.Errorf(
+				"process %d generation %d does not match VM generation %d",
+				index,
+				process.Generation,
+				vm.Generation,
+			)
 		}
 
 		if _, ok := seen[process.Kind]; ok {

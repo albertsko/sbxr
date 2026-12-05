@@ -90,10 +90,8 @@ type CredTestRequest struct {
 type CredTestResult struct {
 	Success bool   `json:"success"`
 	Source  string `json:"source"`
-	// Header is the injected request header name.
-	Header string `json:"header"`
-	// Shape is the rendered header value with the secret replaced by <secret>.
-	Shape string `json:"shape"`
+	Header  string `json:"header"` // Header is the injected request header name.
+	Shape   string `json:"shape"`  // Shape is the rendered header value with the secret replaced by <secret>.
 }
 
 // CARotateRequest rotates one host VM CA.

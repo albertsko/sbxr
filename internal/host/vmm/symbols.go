@@ -27,19 +27,35 @@ import (
 )
 
 type symbols struct {
-	CreateCtx                       func() int32                                                                                   `symbol:"krun_create_ctx" os:"darwin,linux"`
-	FreeCtx                         func(ctxID uint32) int32                                                                       `symbol:"krun_free_ctx" os:"darwin,linux"`
-	SetVMConfig                     func(ctxID uint32, cpus uint8, memoryMiB uint32) int32                                         `symbol:"krun_set_vm_config" os:"darwin,linux"`
-	SetKernel                       func(ctxID uint32, path string, format uint32, initramfs unsafe.Pointer, cmdline string) int32 `symbol:"krun_set_kernel" os:"darwin,linux"`
-	AddDisk                         func(ctxID uint32, blockID, path string, readOnly bool) int32                                  `symbol:"krun_add_disk" os:"darwin,linux"`
-	AddNetUnixgram                  func(ctxID uint32, path unsafe.Pointer, fd int32, mac *byte, features, flags uint32) int32     `symbol:"krun_add_net_unixgram" os:"darwin,linux"`
-	DisableImplicitVsock            func(ctxID uint32) int32                                                                       `symbol:"krun_disable_implicit_vsock" os:"darwin,linux"`
-	AddVsock                        func(ctxID uint32, tsiFeatures uint32) int32                                                   `symbol:"krun_add_vsock" os:"darwin,linux"`
-	AddVsockPort                    func(ctxID, port uint32, path string, listen bool) int32                                       `symbol:"krun_add_vsock_port2" os:"darwin,linux"`
-	SetConsoleOutput                func(ctxID uint32, path string) int32                                                          `symbol:"krun_set_console_output" os:"darwin,linux"`
-	SetBalloonFreePageReportingMode func(ctxID, mode uint32) int32                                                                 `symbol:"krun_set_balloon_free_page_reporting_mode" os:"darwin,linux"`
-	GetShutdownEventFD              func(ctxID uint32) int32                                                                       `symbol:"krun_get_shutdown_eventfd" os:"darwin"`
-	StartEnter                      func(ctxID uint32) int32                                                                       `symbol:"krun_start_enter" os:"darwin,linux"`
+	CreateCtx   func() int32             `symbol:"krun_create_ctx" os:"darwin,linux"`
+	FreeCtx     func(ctxID uint32) int32 `symbol:"krun_free_ctx" os:"darwin,linux"`
+	SetVMConfig func(
+		ctxID uint32, cpus uint8, memoryMiB uint32,
+	) int32 `symbol:"krun_set_vm_config" os:"darwin,linux"`
+	SetKernel func(
+		ctxID uint32, path string, format uint32, initramfs unsafe.Pointer, cmdline string,
+	) int32 `symbol:"krun_set_kernel" os:"darwin,linux"`
+	AddDisk func(
+		ctxID uint32, blockID, path string, readOnly bool,
+	) int32 `symbol:"krun_add_disk" os:"darwin,linux"`
+	AddNetUnixgram func(
+		ctxID uint32, path unsafe.Pointer, fd int32, mac *byte, features, flags uint32,
+	) int32 `symbol:"krun_add_net_unixgram" os:"darwin,linux"`
+	DisableImplicitVsock func(
+		ctxID uint32,
+	) int32 `symbol:"krun_disable_implicit_vsock" os:"darwin,linux"`
+	AddVsock     func(ctxID uint32, tsiFeatures uint32) int32 `symbol:"krun_add_vsock" os:"darwin,linux"`
+	AddVsockPort func(
+		ctxID, port uint32, path string, listen bool,
+	) int32 `symbol:"krun_add_vsock_port2" os:"darwin,linux"`
+	SetConsoleOutput func(
+		ctxID uint32, path string,
+	) int32 `symbol:"krun_set_console_output" os:"darwin,linux"`
+	SetBalloonFreePageReportingMode func(
+		ctxID, mode uint32,
+	) int32 `symbol:"krun_set_balloon_free_page_reporting_mode" os:"darwin,linux"`
+	GetShutdownEventFD func(ctxID uint32) int32 `symbol:"krun_get_shutdown_eventfd" os:"darwin"`
+	StartEnter         func(ctxID uint32) int32 `symbol:"krun_start_enter" os:"darwin,linux"`
 }
 
 type symbolField struct {

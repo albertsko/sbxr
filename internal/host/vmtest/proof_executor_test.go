@@ -10,7 +10,10 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
-func TestInternalFrontendExecutorAfterClientExit(t *testing.T) { //nolint:paralleltest // One VM owns the virtualization resources.
+//nolint:paralleltest // One VM owns the virtualization resources.
+func TestInternalFrontendExecutorAfterClientExit(
+	t *testing.T,
+) {
 	dir := shortVMTempDir(t)
 	vm := startVM(t, loadEnvironment(t), vmOptions{
 		name: "proof-executor", cmdline: dataInitCmdline, dataPath: createDataDisk(t, dir, "data.ext4"),
@@ -19,7 +22,8 @@ func TestInternalFrontendExecutorAfterClientExit(t *testing.T) { //nolint:parall
 	waitForGuest(t, vm)
 	defer shutdownVM(t, vm)
 
-	// Buildx v0.39.1 marks --call solves Internal. The gateway validates image capability labels before executing the entrypoint.
+	// Buildx v0.39.1 marks --call solves Internal.
+	// The gateway validates image capability labels before executing the entrypoint.
 	requireGuestCommand(t, vm, `set -eu
 export DOCKER_HOST=unix:///run/sbxr/dockerd.sock
 work=$(mktemp -d)
@@ -48,7 +52,8 @@ cat >config.json <<EOF
 {"architecture":"$arch","os":"linux","rootfs":{"type":"layers","diff_ids":["$layer"]},
 "config":{"Entrypoint":["/executor-proof","await-release"],"Labels":{
 "moby.buildkit.frontend.network.none":"true",
-"moby.buildkit.frontend.caps":"moby.buildkit.frontend.contexts,moby.buildkit.frontend.subrequests,moby.buildkit.frontend.inputs"}}}
+"moby.buildkit.frontend.caps":"moby.buildkit.frontend.contexts,`+
+		`moby.buildkit.frontend.subrequests,moby.buildkit.frontend.inputs"}}}
 EOF
 config=$(blob config.json)
 printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":%s,"layers":[%s]}' \

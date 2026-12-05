@@ -43,7 +43,10 @@ type containerTrustResult struct {
 	Skipped    map[string]string `json:"skipped"`
 }
 
-func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns process-wide state and deliberately runs serially.
+//nolint:paralleltest // The real-VM suite owns process-wide state and deliberately runs serially.
+func TestE2E(
+	t *testing.T,
+) {
 	executedTest.Add(1)
 
 	runners := map[string]func(*testing.T){
@@ -373,7 +376,12 @@ func testInitialize(t *testing.T) {
 	result = e2eSuite.cli(t, "host", "use", e2eSuite.primaryHost, "--json")
 	requireJSON(t, result.stdout)
 
-	e2eSuite.docker(t, e2eSuite.primaryHost, "pull", e2eSuite.images[busyboxRepository]) // Every shard uses --pull=never.
+	e2eSuite.docker(
+		t,
+		e2eSuite.primaryHost,
+		"pull",
+		e2eSuite.images[busyboxRepository],
+	) // Every shard uses --pull=never.
 }
 
 func testGoldenPath(t *testing.T) {
@@ -529,7 +537,11 @@ func testCompose(t *testing.T) {
 	t.Helper()
 
 	// Bake grants file reads beneath Docker's working directory, not beneath --file.
-	projectDirectory, err := os.MkdirTemp(e2eSuite.repoRoot, ".sbxr-compose-") //nolint:usetesting // t.TempDir is outside the Bake working directory.
+	//nolint:usetesting // t.TempDir is outside the Bake working directory.
+	projectDirectory, err := os.MkdirTemp(
+		e2eSuite.repoRoot,
+		".sbxr-compose-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +598,8 @@ RUN test ! -e /run/secrets/sbxr-ca
       context: ./build
       secrets:
         - sbxr-ca
-    command: ["sh", "-c", "test \"$(cat /proof)\" = compose-build-ok && trap 'exit 0' TERM INT; while :; do sleep 1; done"]
+    command: ["sh", "-c", "test \"$(cat /proof)\" = compose-build-ok && `+
+		`trap 'exit 0' TERM INT; while :; do sleep 1; done"]
 secrets:
   sbxr-ca:
     file: ./compose-build-ca.pem
@@ -927,7 +940,8 @@ func testPortOutsideAllow(t *testing.T) {
 	)
 
 	combined := strings.ToLower(result.stderr + result.stdout)
-	if !strings.Contains(combined, "allow") && !strings.Contains(combined, "denied") && !strings.Contains(combined, "policy") {
+	if !strings.Contains(combined, "allow") && !strings.Contains(combined, "denied") &&
+		!strings.Contains(combined, "policy") {
 		t.Fatalf("port policy error is not actionable: %s", combined)
 	}
 

@@ -109,7 +109,10 @@ func (actor *host) loadCA(
 
 			return errors.Join(
 				fmt.Errorf("load host VM CA from credential store that predates encrypted CA keys: %w", err),
-				fmt.Errorf("provision host VM CA for credential store that predates encrypted CA keys: %w", provisionErr),
+				fmt.Errorf(
+					"provision host VM CA for credential store that predates encrypted CA keys: %w",
+					provisionErr,
+				),
 			)
 		}
 	}
@@ -243,13 +246,16 @@ func caFix(reason string) string {
 	case "locked":
 		return "The selected keychain is locked. Unlock it outside sbxr, then retry."
 	case "approval_required":
-		return "The keychain did not authorize the installed sbxr helper. Check the item's access policy outside sbxr, or choose a file source. sbxr will not request approval."
+		return "The keychain did not authorize the installed sbxr helper. " +
+			"Check the item's access policy outside sbxr, or choose a file source. sbxr will not request approval."
 	case "helper_integrity":
-		return "The installed keychain helper is missing or differs from the expected artifact. Reinstall a verified supported package."
+		return "The installed keychain helper is missing or differs from the expected artifact. " +
+			"Reinstall a verified supported package."
 	case "protocol_mismatch":
 		return "The installed keychain helper uses an unsupported protocol. Reinstall a verified supported package."
 	case "launch_failure":
-		return "The installed keychain helper could not be launched. Check platform policy and reinstall a verified supported package."
+		return "The installed keychain helper could not be launched. " +
+			"Check platform policy and reinstall a verified supported package."
 	case "missing":
 		return "Restore the existing CA or explicitly rotate it."
 	case "timeout":

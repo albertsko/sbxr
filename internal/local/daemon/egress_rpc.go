@@ -352,7 +352,8 @@ func (daemon *Daemon) allowLastEgress(
 
 	if event.Kind == auditKindCredential {
 		return api.EgressAllowLastResult{}, fmt.Errorf(
-			"%w: the last denial is a credential safety failure; fix the credential or request instead of adding an egress rule",
+			"%w: the last denial is a credential safety failure; "+
+				"fix the credential or request instead of adding an egress rule",
 			errPolicyDeny,
 		)
 	}
@@ -378,7 +379,8 @@ func (daemon *Daemon) allowLastEgress(
 		flows.ReasonCredentialUnbound,
 		flows.ReasonCredentialTLS:
 		return api.EgressAllowLastResult{}, fmt.Errorf(
-			"%w: the last denial is a credential safety failure; fix the credential or request instead of adding an egress rule",
+			"%w: the last denial is a credential safety failure; "+
+				"fix the credential or request instead of adding an egress rule",
 			errPolicyDeny,
 		)
 	}

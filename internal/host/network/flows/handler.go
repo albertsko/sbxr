@@ -1018,7 +1018,8 @@ func (h *Handler) forbidHTTP(
 	)
 	if isCredentialReason(decision.Reason.String()) {
 		body = fmt.Sprintf(
-			"sbxr denied credential request from host %s to %s: %s\nFix the credential or request protocol; an egress allow rule cannot bypass this check.\n",
+			"sbxr denied credential request from host %s to %s: %s\n"+
+				"Fix the credential or request protocol; an egress allow rule cannot bypass this check.\n",
 			h.host,
 			dst,
 			decision.Reason.String(),
@@ -1026,7 +1027,8 @@ func (h *Handler) forbidHTTP(
 	}
 
 	response := fmt.Sprintf(
-		"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\n"+
+			"Content-Length: %d\r\nConnection: close\r\n\r\n%s",
 		len(body),
 		body,
 	)

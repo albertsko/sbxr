@@ -67,9 +67,17 @@ printf 'FROM scratch\nCOPY probe /probe\nENTRYPOINT ["/probe"]\n' >Dockerfile
 docker build --network=none -t activity:gate . >/dev/null
 docker run -d --name gate-main --network=none activity:gate listen 127.0.0.1:34000
 docker exec -d gate-main /probe await-release`)
-	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Containers == 1 && a.Counts.Exec == 1 })
+	waitForActivity(
+		t,
+		vm,
+		func(a guestapi.GuestActivity) bool { return a.Counts.Containers == 1 && a.Counts.Exec == 1 },
+	)
 	requireGuestCommand(t, vm, `docker exec gate-main /probe release`)
-	waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Containers == 1 && a.Counts.Exec == 0 })
+	waitForActivity(
+		t,
+		vm,
+		func(a guestapi.GuestActivity) bool { return a.Counts.Containers == 1 && a.Counts.Exec == 0 },
+	)
 
 	requireGuestCommand(t, vm, `set -eu
 work=$(mktemp -d)
@@ -147,8 +155,16 @@ func waitForActivity(t *testing.T, vm *runningVM, accept func(guestapi.GuestActi
 		}
 
 		if time.Now().After(until) {
-			t.Fatalf("activity never matched: %+v, %v; build history diagnostics: %s", result, err,
-				requireGuestCommand(t, vm, `docker buildx history ls --format '{{.Status}}'; cat /tmp/solve-log 2>/dev/null || true`))
+			t.Fatalf(
+				"activity never matched: %+v, %v; build history diagnostics: %s",
+				result,
+				err,
+				requireGuestCommand(
+					t,
+					vm,
+					`docker buildx history ls --format '{{.Status}}'; cat /tmp/solve-log 2>/dev/null || true`,
+				),
+			)
 		}
 
 		time.Sleep(50 * time.Millisecond)

@@ -122,7 +122,12 @@ func unpackKernel(archive, stage string) error {
 }
 
 func extractKernelMember(reader io.Reader, name string) error {
-	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666) //nolint:gosec // Respect the caller's umask.
+	//nolint:gosec // Respect the caller's umask.
+	file, err := os.OpenFile(
+		name,
+		os.O_WRONLY|os.O_CREATE|os.O_EXCL,
+		0o666,
+	)
 	if err != nil {
 		return fmt.Errorf("create kernel member: %w", err)
 	}
@@ -224,8 +229,12 @@ func stageIdentity(arch string) (map[string]any, error) {
 	}
 
 	expected := map[string]any{
-		"schema": json.Number("1"), "arch": arch, "format": map[string]string{archARM64: "raw", archAMD64: "elf"}[arch],
-		"release": release, "epoch": json.Number(strconv.FormatInt(epoch, 10)), "builder": "sbxr-kernel-builder@" + builder,
+		"schema":  json.Number("1"),
+		"arch":    arch,
+		"format":  map[string]string{archARM64: "raw", archAMD64: "elf"}[arch],
+		"release": release,
+		"epoch":   json.Number(strconv.FormatInt(epoch, 10)),
+		"builder": "sbxr-kernel-builder@" + builder,
 	}
 	for key, variable := range map[string]string{
 		"version": "KERNEL_VERSION", "revision": "KERNEL_REVISION", "source_sha256": "KERNEL_SOURCE_SHA256",

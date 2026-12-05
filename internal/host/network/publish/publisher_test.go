@@ -327,7 +327,10 @@ func TestRealListenerConflictAndPublisherConflict(t *testing.T) {
 	assertAdmissionError(t, err, publish.ErrorConflict, "port is already allocated")
 }
 
-func TestPrivilegedPortPolicyAndHostError(t *testing.T) { //nolint:paralleltest // The test intentionally competes for host port 80.
+//nolint:paralleltest // The test intentionally competes for host port 80.
+func TestPrivilegedPortPolicyAndHostError(
+	t *testing.T,
+) {
 	echo := startTCPEcho(t)
 	dialGuest := (&realGuestDialer{tcpAddress: echo.address()}).dial
 

@@ -16,7 +16,10 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
-func TestConditionalShutdownFailsClosed(t *testing.T) { //nolint:paralleltest // One VM owns the virtualization resources.
+//nolint:paralleltest // One VM owns the virtualization resources.
+func TestConditionalShutdownFailsClosed(
+	t *testing.T,
+) {
 	env := loadEnvironment(t)
 	vm := startVM(t, env, vmOptions{
 		name: "idle-fence", dataPath: createDataDisk(t, shortVMTempDir(t), "data.ext4"), cmdline: dataInitCmdline,
@@ -30,7 +33,11 @@ func TestConditionalShutdownFailsClosed(t *testing.T) { //nolint:paralleltest //
 		t.Fatal(err)
 	}
 
-	requireGuestCommand(t, vm, `nohup setsid docker events </dev/null >/dev/null 2>&1 & echo "$!" >/tmp/fence-events-pid`)
+	requireGuestCommand(
+		t,
+		vm,
+		`nohup setsid docker events </dev/null >/dev/null 2>&1 & echo "$!" >/tmp/fence-events-pid`,
+	)
 	a := waitForActivity(t, vm, func(a guestapi.GuestActivity) bool { return a.Counts.Connections > 0 })
 
 	id := fenceIdentity(a)
@@ -54,7 +61,10 @@ func TestConditionalShutdownFailsClosed(t *testing.T) { //nolint:paralleltest //
 	t.Log(requireGuestCommand(t, vm, `docker version --format '{{.Server.Version}}'`))
 }
 
-func TestConditionalShutdownFromCompleteIdle(t *testing.T) { //nolint:paralleltest // One VM owns the virtualization resources.
+//nolint:paralleltest // One VM owns the virtualization resources.
+func TestConditionalShutdownFromCompleteIdle(
+	t *testing.T,
+) {
 	dir := shortVMTempDir(t)
 	host := filepath.Join(dir, guestapi.HostSocketName)
 	docker := filepath.Join(dir, guestapi.DockerSocketName)
@@ -82,7 +92,9 @@ func TestConditionalShutdownFromCompleteIdle(t *testing.T) { //nolint:parallelte
 
 	// A bounded event stream is a real request even if it closes between snapshots.
 	// A metadata probe such as GET /version must not invalidate the fence.
-	publicArrival := func() { restartRequest(t, client, http.MethodGet, "/v1.52/events?since=1&until=2", http.StatusOK, nil) }
+	publicArrival := func() {
+		restartRequest(t, client, http.MethodGet, "/v1.52/events?since=1&until=2", http.StatusOK, nil)
+	}
 	prepare := func() (guestapi.IdleStopResponse, time.Time) {
 		t.Helper()
 
@@ -121,7 +133,12 @@ func TestConditionalShutdownFromCompleteIdle(t *testing.T) { //nolint:parallelte
 
 	a, err := vm.client.Activity(t.Context())
 	if err != nil || !a.Complete || a.Counts != (guestapi.GuestCounts{}) || fenceIdentity(a) != expired.IdleIdentity {
-		t.Fatalf("lost quiet identity during expiry test: fence %+v, activity %+v, err %v", expired.IdleIdentity, a, err)
+		t.Fatalf(
+			"lost quiet identity during expiry test: fence %+v, activity %+v, err %v",
+			expired.IdleIdentity,
+			a,
+			err,
+		)
 	}
 
 	requireFenceRejection(t, vm.client.CommitIdleStop(t.Context(), expired, token), "idle_unavailable")
@@ -152,12 +169,16 @@ func TestConditionalShutdownFromCompleteIdle(t *testing.T) { //nolint:parallelte
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
-	// Only conditional commit may terminate this VM. Do not request administrative shutdown.
-	waitForVMExit(ctx, t, vm)
+	waitForVMExit(ctx, t, vm) // Only conditional commit may terminate this VM. Do not request administrative shutdown.
 }
 
 func fenceIdentity(a guestapi.GuestActivity) guestapi.IdleIdentity {
-	return guestapi.IdleIdentity{Version: a.Version, BootID: a.BootID, ObserverEpoch: a.ObserverEpoch, Sequence: a.Sequence}
+	return guestapi.IdleIdentity{
+		Version:       a.Version,
+		BootID:        a.BootID,
+		ObserverEpoch: a.ObserverEpoch,
+		Sequence:      a.Sequence,
+	}
 }
 
 func requireFenceRejection(t *testing.T, err error, code string) {

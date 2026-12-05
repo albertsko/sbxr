@@ -23,7 +23,8 @@ func (c *Client) Activity(ctx context.Context) (guestapi.GuestActivity, error) {
 		return guestapi.GuestActivity{}, err
 	}
 
-	if result.Version != guestapi.ActivityVersion || result.BootID == "" || result.ObserverEpoch == 0 || result.Sequence == 0 {
+	if result.Version != guestapi.ActivityVersion || result.BootID == "" || result.ObserverEpoch == 0 ||
+		result.Sequence == 0 {
 		return guestapi.GuestActivity{}, fmt.Errorf("invalid guest activity identity or version %d", result.Version)
 	}
 

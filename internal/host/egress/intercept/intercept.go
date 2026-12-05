@@ -227,7 +227,8 @@ func (p *Proxy) Close() error {
 }
 
 func normalizeOptions(opts Options) (Options, error) {
-	if opts.Leaf == nil || opts.Resolve == nil || opts.Dial == nil || opts.UpstreamTLS == nil || opts.BeginForward == nil {
+	if opts.Leaf == nil || opts.Resolve == nil || opts.Dial == nil || opts.UpstreamTLS == nil ||
+		opts.BeginForward == nil {
 		return Options{}, errors.New("interceptor options require every host boundary")
 	}
 

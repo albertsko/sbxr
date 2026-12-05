@@ -24,13 +24,31 @@ func TestCreateRoute(t *testing.T) {
 		want        bool
 	}{
 		{name: "unversioned", method: http.MethodPost, path: "/containers/create", wantVersion: "", want: true},
-		{name: "versioned", method: http.MethodPost, path: "/v1.51/containers/create", wantVersion: "/v1.51", want: true},
-		{name: "large minor", method: http.MethodPost, path: "/v1.999/containers/create", wantVersion: "/v1.999", want: true},
+		{
+			name:        "versioned",
+			method:      http.MethodPost,
+			path:        "/v1.51/containers/create",
+			wantVersion: "/v1.51",
+			want:        true,
+		},
+		{
+			name:        "large minor",
+			method:      http.MethodPost,
+			path:        "/v1.999/containers/create",
+			wantVersion: "/v1.999",
+			want:        true,
+		},
 		{name: "wrong method", method: http.MethodGet, path: "/v1.51/containers/create", wantVersion: "", want: false},
 		{name: "wrong major", method: http.MethodPost, path: "/v2.0/containers/create", wantVersion: "", want: false},
 		{name: "invalid minor", method: http.MethodPost, path: "/v1.x/containers/create", wantVersion: "", want: false},
 		{name: "missing minor", method: http.MethodPost, path: "/v1./containers/create", wantVersion: "", want: false},
-		{name: "extra segment", method: http.MethodPost, path: "/v1.51/containers/create/more", wantVersion: "", want: false},
+		{
+			name:        "extra segment",
+			method:      http.MethodPost,
+			path:        "/v1.51/containers/create/more",
+			wantVersion: "",
+			want:        false,
+		},
 	}
 
 	for _, test := range tests {
@@ -254,7 +272,10 @@ func TestRejectAmbiguousOrInvalidBindings(t *testing.T) {
 	}{
 		{name: "duplicate HostConfig", body: `{"HostConfig":{},"HostConfig":{}}`},
 		{name: "duplicate PortBindings", body: `{"HostConfig":{"PortBindings":{},"PortBindings":{}}}`},
-		{name: "duplicate HostIp", body: `{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"","HostIp":"127.0.0.1"}]}}}`},
+		{
+			name: "duplicate HostIp",
+			body: `{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"","HostIp":"127.0.0.1"}]}}}`,
+		},
 		{name: "host name is not an IP", body: `{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"localhost"}]}}}`},
 		{name: "invalid host port", body: `{"HostConfig":{"PortBindings":{"80/tcp":[{"HostPort":"70000"}]}}}`},
 		{name: "invalid container port", body: `{"HostConfig":{"PortBindings":{"0/tcp":[{}]}}}`},

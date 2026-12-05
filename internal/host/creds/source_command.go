@@ -73,7 +73,11 @@ func (s *commandSource) Resolve(ctx context.Context) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	command := exec.CommandContext(ctx, s.argv[0], s.argv[1:]...) //nolint:gosec // Validated argv runs directly without a shell.
+	//nolint:gosec // Validated argv runs directly without a shell.
+	command := exec.CommandContext(
+		ctx,
+		s.argv[0],
+		s.argv[1:]...)
 	command.Stdin = nil
 	command.Stderr = io.Discard
 	command.Env = commandEnvironment()

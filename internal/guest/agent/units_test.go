@@ -15,7 +15,9 @@ func TestWorkUnitTypes(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"init.scope", "etc.mount", "docker0.device", "work.swap", "work.target", "work.slice", "work.automount"} {
+	for _, name := range []string{
+		"init.scope", "etc.mount", "docker0.device", "work.swap", "work.target", "work.slice", "work.automount",
+	} {
 		if isWorkUnit(name) {
 			t.Errorf("%s is not independent user work", name)
 		}

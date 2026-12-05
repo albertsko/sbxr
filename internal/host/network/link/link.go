@@ -43,10 +43,8 @@ var (
 type State uint8
 
 const (
-	// StateClosed drains and drops guest frames and drops stack output.
-	StateClosed State = iota
-	// StateActive passes frames between the descriptor and the network stack.
-	StateActive
+	StateClosed State = iota // StateClosed drains and drops guest frames and drops stack output.
+	StateActive              // StateActive passes frames between the descriptor and the network stack.
 )
 
 // Options configures an Endpoint.

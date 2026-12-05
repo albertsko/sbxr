@@ -206,7 +206,11 @@ func installReleaseArchive(t *testing.T, directory string, version string, helpe
 	installTestHelper(t, helperSource, libexec)
 
 	for _, name := range []string{"libkrun.1.dylib", "kernel", "initramfs.cpio", "root.ext4"} {
-		if err := os.WriteFile(filepath.Join(libexec, name), []byte("not used by this stopped-host gate\n"), 0o600); err != nil {
+		if err := os.WriteFile(
+			filepath.Join(libexec, name),
+			[]byte("not used by this stopped-host gate\n"),
+			0o600,
+		); err != nil {
 			t.Fatal(err)
 		}
 	}

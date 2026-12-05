@@ -353,7 +353,16 @@ printf 'old'
 
 	waitForLineCount(t, startedPath, 1)
 
-	newRule := commandRule(t, testCredentialName, testDomain, "authorization", testBearerTemplate, "r2", time.Minute, "new")
+	newRule := commandRule(
+		t,
+		testCredentialName,
+		testDomain,
+		"authorization",
+		testBearerTemplate,
+		"r2",
+		time.Minute,
+		"new",
+	)
 	if err := manager.Replace(2, []Rule{newRule}); err != nil {
 		t.Fatal(err)
 	}

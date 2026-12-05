@@ -79,7 +79,13 @@ func TestProxyH1KeepAliveReplacesManagedHeaders(t *testing.T) {
 
 		response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet})
 		if err != nil {
-			t.Fatalf("read response %d: %v (upstream requests %d, events %v)", requestNumber, err, fixture.upstreamCount.Load(), drainEvents(fixture.events))
+			t.Fatalf(
+				"read response %d: %v (upstream requests %d, events %v)",
+				requestNumber,
+				err,
+				fixture.upstreamCount.Load(),
+				drainEvents(fixture.events),
+			)
 		}
 
 		if response.StatusCode != http.StatusOK {
@@ -133,7 +139,12 @@ func TestProxyH2MultiplexChecksEveryRequest(t *testing.T) {
 		wg.Go(func() {
 			<-start
 
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://credential.test/multiplex", nil)
+			req, err := http.NewRequestWithContext(
+				t.Context(),
+				http.MethodGet,
+				"https://credential.test/multiplex",
+				nil,
+			)
 			if err != nil {
 				t.Error(err)
 				return
@@ -218,7 +229,12 @@ func TestProxySourceFailureReturns403WithoutUpstreamRequest(t *testing.T) {
 	fixture.setSourceError(errors.New("source unavailable with secret detail"))
 	client := fixture.client(t)
 
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://credential.test/source-failure", nil)
+	request, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodGet,
+		"https://credential.test/source-failure",
+		nil,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +277,12 @@ func TestProxyRejectsUnsafeManagedHeaders(t *testing.T) {
 			fixture.setManaged(tt.managed)
 			client := fixture.client(t)
 
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://credential.test/managed", nil)
+			request, err := http.NewRequestWithContext(
+				t.Context(),
+				http.MethodGet,
+				"https://credential.test/managed",
+				nil,
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -325,7 +346,12 @@ func TestProxyRejectsUnsafeUpstreamTLS(t *testing.T) {
 			})
 			client := fixture.client(t)
 
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://credential.test/upstream-tls", nil)
+			request, err := http.NewRequestWithContext(
+				t.Context(),
+				http.MethodGet,
+				"https://credential.test/upstream-tls",
+				nil,
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -414,15 +440,17 @@ func TestProxyLeafCacheKeyIncludesVMGenerationAndName(t *testing.T) {
 
 	var mu sync.Mutex
 
-	proxy, err := New(validTestOptions(ca, func(_ context.Context, name string, generation uint64) (tls.Certificate, error) {
-		key := leafKey{name: name, generation: generation}
+	proxy, err := New(
+		validTestOptions(ca, func(_ context.Context, name string, generation uint64) (tls.Certificate, error) {
+			key := leafKey{name: name, generation: generation}
 
-		mu.Lock()
-		calls[key]++
-		mu.Unlock()
+			mu.Lock()
+			calls[key]++
+			mu.Unlock()
 
-		return ca.leaf(t, name), nil
-	}))
+			return ca.leaf(t, name), nil
+		}),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -966,7 +994,9 @@ func (ca *testCertificateAuthority) leaf(t *testing.T, name string) tls.Certific
 	return tls.Certificate{Certificate: [][]byte{der, ca.cert.Raw}, PrivateKey: key}
 }
 
-func (ca *testCertificateAuthority) leafFunc(t *testing.T) func(context.Context, string, uint64) (tls.Certificate, error) {
+func (ca *testCertificateAuthority) leafFunc(
+	t *testing.T,
+) func(context.Context, string, uint64) (tls.Certificate, error) {
 	t.Helper()
 
 	return func(_ context.Context, name string, _ uint64) (tls.Certificate, error) {
@@ -987,7 +1017,10 @@ func randomSerial(t *testing.T) *big.Int {
 	return serial
 }
 
-func validTestOptions(ca *testCertificateAuthority, leaf func(context.Context, string, uint64) (tls.Certificate, error)) Options {
+func validTestOptions(
+	ca *testCertificateAuthority,
+	leaf func(context.Context, string, uint64) (tls.Certificate, error),
+) Options {
 	return Options{
 		Leaf: leaf,
 		Resolve: func(context.Context, string, uint64) (map[string]string, error) {

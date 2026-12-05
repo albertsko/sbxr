@@ -91,7 +91,12 @@ func EnsureRuntime(path string) error {
 	}
 
 	if int64(stat.Uid) != int64(os.Getuid()) {
-		return fmt.Errorf("runtime directory %s is owned by uid %d; change its owner to uid %d", path, stat.Uid, os.Getuid())
+		return fmt.Errorf(
+			"runtime directory %s is owned by uid %d; change its owner to uid %d",
+			path,
+			stat.Uid,
+			os.Getuid(),
+		)
 	}
 
 	return nil
@@ -177,7 +182,12 @@ func checkSocketPath(goos, path string) error {
 
 	used := len([]byte(path)) + 1
 	if used > limit {
-		return fmt.Errorf("unix socket path uses %d bytes including NUL, but %s permits %d; shorten the sbxr runtime path", used, goos, limit)
+		return fmt.Errorf(
+			"unix socket path uses %d bytes including NUL, but %s permits %d; shorten the sbxr runtime path",
+			used,
+			goos,
+			limit,
+		)
 	}
 
 	return nil

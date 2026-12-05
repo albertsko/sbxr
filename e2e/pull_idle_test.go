@@ -187,7 +187,14 @@ func runGatedPull(t *testing.T, ref string, size int64, gate *registry.BlobTrans
 
 	active, written := gate.Stats()
 	if active != 0 || (kill && written != prefix) || (!kill && written != size) {
-		t.Fatalf("unexpected final registry transfer: active=%d written=%d prefix=%d size=%d killed=%t", active, written, prefix, size, kill)
+		t.Fatalf(
+			"unexpected final registry transfer: active=%d written=%d prefix=%d size=%d killed=%t",
+			active,
+			written,
+			prefix,
+			size,
+			kill,
+		)
 	}
 }
 

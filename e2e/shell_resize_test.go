@@ -19,7 +19,8 @@ func testShellResize(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 
-	const launch = `stty rows 33 cols 95 -echo && ln -s "$(tty)" "$SBXR_TEST_TTY" && exec "$SBXR_TEST_SHELL_BINARY" host shell "$SBXR_TEST_SHELL_HOST"`
+	const launch = `stty rows 33 cols 95 -echo && ln -s "$(tty)" "$SBXR_TEST_TTY"` +
+		` && exec "$SBXR_TEST_SHELL_BINARY" host shell "$SBXR_TEST_SHELL_HOST"`
 
 	cmd := scriptShellCommand(ctx, e2eSuite.primaryHost, launch)
 	tty := filepath.Join(t.TempDir(), "tty")

@@ -20,12 +20,9 @@ import (
 type CheckStatus string
 
 const (
-	// CheckPass means the requirement is satisfied.
-	CheckPass CheckStatus = "pass"
-	// CheckFail means the requirement is not satisfied.
-	CheckFail CheckStatus = "fail"
-	// CheckSkipped means the requirement does not apply on this platform.
-	CheckSkipped CheckStatus = "skipped"
+	CheckPass    CheckStatus = "pass"    // CheckPass means the requirement is satisfied.
+	CheckFail    CheckStatus = "fail"    // CheckFail means the requirement is not satisfied.
+	CheckSkipped CheckStatus = "skipped" // CheckSkipped means the requirement does not apply on this platform.
 )
 
 // DoctorCheck is one physical-host diagnostic.

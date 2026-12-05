@@ -27,8 +27,7 @@ type Dial func(context.Context) (net.Conn, error)
 
 // Options configures an [Endpoint].
 type Options struct {
-	// Reserve captures demand and authority at accept, before the asynchronous dial.
-	Reserve    func() (Dial, func())
+	Reserve    func() (Dial, func()) // Reserve captures demand and authority at accept, before the asynchronous dial.
 	SocketPath string
 	Logger     *slog.Logger
 }

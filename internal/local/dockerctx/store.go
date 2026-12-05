@@ -310,7 +310,10 @@ func readMetadata(path string) (metadataFile, bool, error) {
 	}
 
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return metadataFile{}, false, fmt.Errorf("docker context metadata %s must be a regular file, not a symlink", path)
+		return metadataFile{}, false, fmt.Errorf(
+			"docker context metadata %s must be a regular file, not a symlink",
+			path,
+		)
 	}
 
 	data, err := os.ReadFile(path)

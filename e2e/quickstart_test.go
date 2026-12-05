@@ -141,7 +141,9 @@ func quickstartCALayer(t *testing.T, ca []byte) v1.Layer {
 	writer := tar.NewWriter(&archive)
 
 	// The curl image runs as an unprivileged user.
-	if err := writer.WriteHeader(&tar.Header{Name: "quickstart-ca.pem", Mode: 0o444, Size: int64(len(ca))}); err != nil {
+	if err := writer.WriteHeader(
+		&tar.Header{Name: "quickstart-ca.pem", Mode: 0o444, Size: int64(len(ca))},
+	); err != nil {
 		t.Fatal(err)
 	}
 

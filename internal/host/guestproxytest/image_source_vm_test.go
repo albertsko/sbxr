@@ -12,8 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/albertsko/sbxr/internal/guest/dockerproxy"       //nolint:depguard // This real-VM component gate exercises the guest Docker proxy.
-	"github.com/albertsko/sbxr/internal/guest/dockerproxy/trust" //nolint:depguard // This real-VM component gate exercises the guest Docker proxy.
+	//nolint:depguard // This real-VM component gate exercises the guest Docker proxy.
+	"github.com/albertsko/sbxr/internal/guest/dockerproxy"
+	//nolint:depguard // This real-VM component gate exercises the guest Docker proxy.
+	"github.com/albertsko/sbxr/internal/guest/dockerproxy/trust"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 

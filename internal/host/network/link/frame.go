@@ -9,10 +9,8 @@ import (
 )
 
 const (
-	// IPMTU is the maximum IPv4 or IPv6 packet size carried by the link.
-	IPMTU = guestapi.NetworkMTU
-	// MaxFrameSize is the IP MTU plus an untagged Ethernet header.
-	MaxFrameSize = IPMTU + ethernetHeaderSize
+	IPMTU        = guestapi.NetworkMTU        // IPMTU is the maximum IPv4 or IPv6 packet size carried by the link.
+	MaxFrameSize = IPMTU + ethernetHeaderSize // MaxFrameSize is the IP MTU plus an untagged Ethernet header.
 
 	ethernetHeaderSize = 14
 	etherTypeIPv4      = 0x0800

@@ -34,8 +34,7 @@ import (
 )
 
 const (
-	// Zone is the authoritative suffix served by Network.
-	Zone = "e2e.sbxr.test."
+	Zone = "e2e.sbxr.test." // Zone is the authoritative suffix served by Network.
 
 	HTTPSName = "https." + Zone
 	DoHName   = "doh." + Zone
@@ -466,7 +465,12 @@ func (network *Network) Probe(ctx context.Context) error {
 		}
 
 		if response.Rcode != dns.RcodeSuccess || len(response.Answer) != 1 {
-			return fmt.Errorf("probe authoritative DNS over %s returned %s with %d answers", networkType, dns.RcodeToString[response.Rcode], len(response.Answer))
+			return fmt.Errorf(
+				"probe authoritative DNS over %s returned %s with %d answers",
+				networkType,
+				dns.RcodeToString[response.Rcode],
+				len(response.Answer),
+			)
 		}
 	}
 
@@ -537,7 +541,8 @@ func (network *Network) startHTTP(
 		listener = tls.NewListener(listener, tlsConfig.Clone())
 	}
 
-	server := &http.Server{ //nolint:exhaustruct_v5 // HTTP defaults are intentional except for bounded fixture timeouts.
+	//nolint:exhaustruct_v5 // HTTP defaults are intentional except for bounded fixture timeouts.
+	server := &http.Server{
 		Handler:           handler,
 		ReadTimeout:       10 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -573,7 +578,8 @@ func (network *Network) startDoT(
 	}
 
 	tlsListener := tls.NewListener(listener, tlsConfig.Clone())
-	server := &dns.Server{ //nolint:exhaustruct_v5 // The fixture supplies an activated TLS listener and bounded timeouts.
+	//nolint:exhaustruct_v5 // The fixture supplies an activated TLS listener and bounded timeouts.
+	server := &dns.Server{
 		Listener:     tlsListener,
 		Handler:      handler,
 		ReadTimeout:  10 * time.Second,
@@ -895,7 +901,9 @@ func listenTCPPort(ctx context.Context, hostIP, port string) (net.Listener, erro
 	if err != nil {
 		if runtime.GOOS == "linux" && privilegedPort && errors.Is(err, syscall.EACCES) {
 			return nil, fmt.Errorf(
-				"listen on physical host address %s: %w (Linux requires net.ipv4.ip_unprivileged_port_start=%s or lower, for example sudo sysctl -w net.ipv4.ip_unprivileged_port_start=%s)",
+				"listen on physical host address %s: %w "+
+					"(Linux requires net.ipv4.ip_unprivileged_port_start=%s or lower, "+
+					"for example sudo sysctl -w net.ipv4.ip_unprivileged_port_start=%s)",
 				requestedAddress,
 				err,
 				port,
@@ -977,9 +985,13 @@ func generateCertificate(hostIP net.IP) (tls.Certificate, []byte, error) {
 	}
 
 	now := time.Now()
-	caTemplate := &x509.Certificate{ //nolint:exhaustruct_v5 // Certificate templates intentionally set only issuance fields.
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "sbxr e2e test CA"}, //nolint:exhaustruct_v5 // The fixture needs only a common name.
+	//nolint:exhaustruct_v5 // Certificate templates intentionally set only issuance fields.
+	caTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		//nolint:exhaustruct_v5 // The fixture needs only a common name.
+		Subject: pkix.Name{
+			CommonName: "sbxr e2e test CA",
+		},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
@@ -1002,9 +1014,13 @@ func generateCertificate(hostIP net.IP) (tls.Certificate, []byte, error) {
 		return tls.Certificate{}, nil, fmt.Errorf("generate test server key: %w", err)
 	}
 
-	leafTemplate := &x509.Certificate{ //nolint:exhaustruct_v5 // Certificate templates intentionally set only issuance fields.
+	//nolint:exhaustruct_v5 // Certificate templates intentionally set only issuance fields.
+	leafTemplate := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: strings.TrimSuffix(HTTPSName, ".")}, //nolint:exhaustruct_v5 // The fixture needs only a common name.
+		//nolint:exhaustruct_v5 // The fixture needs only a common name.
+		Subject: pkix.Name{
+			CommonName: strings.TrimSuffix(HTTPSName, "."),
+		},
 		DNSNames: []string{
 			strings.TrimSuffix(HTTPSName, "."),
 			strings.TrimSuffix(DoHName, "."),

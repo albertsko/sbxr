@@ -35,7 +35,12 @@ func (g *replayGuard) lock(ctx context.Context) error {
 
 func (g *replayGuard) unlock() { <-g.access }
 
-func (g *replayGuard) activate(ctx context.Context, session *replaySession, cancel context.CancelFunc, observer *activityObserver) error {
+func (g *replayGuard) activate(
+	ctx context.Context,
+	session *replaySession,
+	cancel context.CancelFunc,
+	observer *activityObserver,
+) error {
 	if err := g.lock(ctx); err != nil {
 		return err
 	}
@@ -48,8 +53,8 @@ func (g *replayGuard) activate(ctx context.Context, session *replaySession, canc
 
 	g.session = session
 	g.cancel = cancel
-	// This opens retrospective inventory checks; headers are not evidence of live delivery.
-	observer.feedState(true)
+
+	observer.feedState(true) // This opens retrospective inventory checks; headers are not evidence of live delivery.
 	observer.replayMutations(changes)
 
 	return nil
@@ -115,7 +120,11 @@ func (g *replayGuard) beginObservation(ctx context.Context, observer *activityOb
 	return observation
 }
 
-func (g *replayGuard) finishObservation(ctx context.Context, observer *activityObserver, observation guestapi.GuestActivity) guestapi.GuestActivity {
+func (g *replayGuard) finishObservation(
+	ctx context.Context,
+	observer *activityObserver,
+	observation guestapi.GuestActivity,
+) guestapi.GuestActivity {
 	if err := g.check(ctx, observer); err != nil {
 		observation.Reason = reasonEventFeedUnavailable
 	}

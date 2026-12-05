@@ -53,7 +53,13 @@ func idleStatus(t *testing.T) idleObservation {
 func idleBoot(t *testing.T) string {
 	t.Helper()
 
-	path := filepath.Join(environmentValue(e2eSuite.env, "XDG_STATE_HOME"), "sbxr", "hosts", e2eSuite.primaryHost, "vm.json")
+	path := filepath.Join(
+		environmentValue(e2eSuite.env, "XDG_STATE_HOME"),
+		"sbxr",
+		"hosts",
+		e2eSuite.primaryHost,
+		"vm.json",
+	)
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -72,7 +78,15 @@ func idleBoot(t *testing.T) string {
 
 func dockerSocketPath(t *testing.T) string {
 	t.Helper()
-	out := e2eSuite.run(t, "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", "sbxr-"+e2eSuite.primaryHost).stdout
+	out := e2eSuite.run(
+		t,
+		"docker",
+		"context",
+		"inspect",
+		"--format",
+		"{{.Endpoints.docker.Host}}",
+		"sbxr-"+e2eSuite.primaryHost,
+	).stdout
 
 	endpoint, err := url.Parse(strings.TrimSpace(out))
 	if err != nil || endpoint.Scheme != "unix" || !filepath.IsAbs(endpoint.Path) {
@@ -90,7 +104,12 @@ func shortenIdleTimeout(t *testing.T) {
 func setSuiteIdleTimeout(t *testing.T, timeout time.Duration) {
 	t.Helper()
 
-	path := filepath.Join(environmentValue(e2eSuite.env, "XDG_CONFIG_HOME"), "sbxr", "hosts", e2eSuite.primaryHost+".yaml")
+	path := filepath.Join(
+		environmentValue(e2eSuite.env, "XDG_CONFIG_HOME"),
+		"sbxr",
+		"hosts",
+		e2eSuite.primaryHost+".yaml",
+	)
 
 	original, err := os.ReadFile(path)
 	if err != nil {
@@ -107,7 +126,10 @@ func setSuiteIdleTimeout(t *testing.T, timeout time.Duration) {
 		}
 	})
 
-	if err := writeAtomicTestFile(path, bytes.Replace(original, []byte("idle_timeout: 1h"), []byte("idle_timeout: "+timeout.String()), 1)); err != nil {
+	if err := writeAtomicTestFile(
+		path,
+		bytes.Replace(original, []byte("idle_timeout: 1h"), []byte("idle_timeout: "+timeout.String()), 1),
+	); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -291,8 +313,27 @@ func testNetworkActivity(t *testing.T) {
 	publish := address + ":8080"
 
 	const name = "sbxr-relays"
-	e2eSuite.docker(t, host, "run", "-d", "--name", name, "-p", publish+"/tcp", "-p", publish+"/udp", e2eSuite.images[clientRepository],
-		"-mode", testclient.ModeIdleFlows, "-address", e2eSuite.testNetwork.Addresses.HTTP, "-name", e2eSuite.testNetwork.Addresses.DNS, "-timeout", "180s")
+	e2eSuite.docker(
+		t,
+		host,
+		"run",
+		"-d",
+		"--name",
+		name,
+		"-p",
+		publish+"/tcp",
+		"-p",
+		publish+"/udp",
+		e2eSuite.images[clientRepository],
+		"-mode",
+		testclient.ModeIdleFlows,
+		"-address",
+		e2eSuite.testNetwork.Addresses.HTTP,
+		"-name",
+		e2eSuite.testNetwork.Addresses.DNS,
+		"-timeout",
+		"180s",
+	)
 	requireHeldActivity(t, "egress_tcp", "egress_udp", "dns_queries")
 
 	var dialer net.Dialer
@@ -333,7 +374,12 @@ func testDockerStreams(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := e2eSuite.execute(ctx, e2eSuite.commandTimeout, nil, "docker", dockerCommand(host, "attach", "--no-stdin", name)...)
+		_, err := e2eSuite.execute(
+			ctx,
+			e2eSuite.commandTimeout,
+			nil,
+			"docker",
+			dockerCommand(host, "attach", "--no-stdin", name)...)
 		done <- err
 	}()
 
@@ -365,7 +411,12 @@ func testBuild(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := e2eSuite.execute(ctx, e2eSuite.commandTimeout, nil, "docker", dockerCommand(e2eSuite.primaryHost, "buildx", "build", "--no-cache", dir)...)
+		_, err := e2eSuite.execute(
+			ctx,
+			e2eSuite.commandTimeout,
+			nil,
+			"docker",
+			dockerCommand(e2eSuite.primaryHost, "buildx", "build", "--no-cache", dir)...)
 		done <- err
 	}()
 

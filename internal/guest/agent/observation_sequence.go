@@ -39,7 +39,11 @@ func (s *observationSequence) publish(epoch uint64, next observationSample) (uin
 	// Preserve event-driven mutations even if a workload starts and finishes
 	// between samples. Inventoried counts can also change without any event.
 	value := s.value
-	for _, delta := range [...]uint64{next.proxy - s.last.proxy, next.units - s.last.units, next.shells - s.last.shells} {
+	for _, delta := range [...]uint64{
+		next.proxy - s.last.proxy,
+		next.units - s.last.units,
+		next.shells - s.last.shells,
+	} {
 		sum, carry := bits.Add64(value, delta, 0)
 		if carry != 0 {
 			s.invalid = true

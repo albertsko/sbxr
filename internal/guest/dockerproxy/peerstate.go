@@ -16,8 +16,7 @@ const unixNetwork = "unix"
 func tunnelClientFullyClosed(conn net.Conn) (bool, error) {
 	address := conn.LocalAddr()
 	if address == nil || address.Network() != unixNetwork {
-		// The relay handles framed stdin EOF separately. Native EOF on libkrun vsock is a full close.
-		return true, nil
+		return true, nil // The relay handles framed stdin EOF separately. Native EOF on libkrun vsock is a full close.
 	}
 
 	return peerReaderClosed(conn)
@@ -49,7 +48,8 @@ func peerReaderClosed(conn net.Conn) (bool, error) {
 		return false, fmt.Errorf("inspect upgraded Docker client: %w", err)
 	}
 
-	if errors.Is(sendErr, syscall.EPIPE) || errors.Is(sendErr, syscall.ECONNRESET) || errors.Is(sendErr, syscall.ENOTCONN) {
+	if errors.Is(sendErr, syscall.EPIPE) || errors.Is(sendErr, syscall.ECONNRESET) ||
+		errors.Is(sendErr, syscall.ENOTCONN) {
 		return true, nil
 	}
 

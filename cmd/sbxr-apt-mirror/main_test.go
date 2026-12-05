@@ -30,7 +30,13 @@ func testMirror(t *testing.T) *mirror {
 
 	t.Cleanup(func() { _ = root.Close() })
 
-	return &mirror{logger: slog.New(slog.NewTextHandler(t.Output(), nil)), snapshot: "20261115T000000Z", arch: "amd64", cache: root, client: newClient()}
+	return &mirror{
+		logger:   slog.New(slog.NewTextHandler(t.Output(), nil)),
+		snapshot: "20261115T000000Z",
+		arch:     "amd64",
+		cache:    root,
+		client:   newClient(),
+	}
 }
 
 func TestInvalidPaths(t *testing.T) {
@@ -228,8 +234,7 @@ func TestIndexCache(t *testing.T) {
 
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/ubuntu/"+m.snapshot+"/"+rel {
-			// A truncated response must never appear at the final cache path.
-			w.Header().Set("Content-Length", "100")
+			w.Header().Set("Content-Length", "100") // A truncated response must never appear at the final cache path.
 		}
 
 		_, _ = io.WriteString(w, content)
@@ -261,8 +266,8 @@ func TestIndexCache(t *testing.T) {
 		if w.Code != http.StatusOK || w.Body.String() != content {
 			t.Fatalf("mirror returned %d: %q", w.Code, w.Body.Bytes())
 		}
-		// The second request must work without the upstream service.
-		upstream.Close()
+
+		upstream.Close() // The second request must work without the upstream service.
 	}
 
 	raw, err := m.cache.ReadFile(rel)

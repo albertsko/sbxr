@@ -38,7 +38,10 @@ func checkARM(data []byte, ram, initrd uint64) error {
 	}
 
 	if flags&7 != 2 {
-		return errors.New("Image must be little-endian with 4 KiB pages") //nolint:staticcheck // Keep published diagnostics.
+		//nolint:staticcheck // Keep published diagnostics.
+		return errors.New(
+			"Image must be little-endian with 4 KiB pages",
+		)
 	}
 
 	if uint64(len(data)) > size {

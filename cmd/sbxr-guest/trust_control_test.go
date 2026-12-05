@@ -82,7 +82,11 @@ func TestTrustControlUpdateAndShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runtimeDir, err := os.MkdirTemp(home, ".sbxr-trust-test-") //nolint:usetesting // Unix socket paths must stay below the platform limit.
+	//nolint:usetesting // Unix socket paths must stay below the platform limit.
+	runtimeDir, err := os.MkdirTemp(
+		home,
+		".sbxr-trust-test-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

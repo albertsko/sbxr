@@ -214,7 +214,8 @@ func knownRequestTransport(r *http.Request, route string) bool {
 	case r.Method == http.MethodPost && strings.HasPrefix(route, "/containers/") && strings.HasSuffix(route, "/attach"),
 		r.Method == http.MethodPost && strings.HasPrefix(route, "/exec/") && strings.HasSuffix(route, "/start"):
 		return strings.EqualFold(upgrade, "tcp")
-	case r.Method == http.MethodGet && strings.HasPrefix(route, "/containers/") && strings.HasSuffix(route, "/attach/ws"):
+	case r.Method == http.MethodGet &&
+		strings.HasPrefix(route, "/containers/") && strings.HasSuffix(route, "/attach/ws"):
 		return strings.EqualFold(upgrade, "websocket")
 	default:
 		return false

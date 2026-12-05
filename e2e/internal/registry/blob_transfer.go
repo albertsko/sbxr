@@ -26,7 +26,13 @@ type BlobTransfer struct {
 
 // HoldBlob installs a one-use prefix barrier. Keep it armed through idle shutdown to catch retries.
 func (s *Server) HoldBlob(digest string) (*BlobTransfer, func(), error) {
-	gate := &BlobTransfer{digest: digest, begun: make(chan struct{}), release: make(chan struct{}), aborted: make(chan struct{})} //nolint:exhaustruct_v5 // Synchronization primitives start at zero.
+	//nolint:exhaustruct_v5 // Synchronization primitives start at zero.
+	gate := &BlobTransfer{
+		digest:  digest,
+		begun:   make(chan struct{}),
+		release: make(chan struct{}),
+		aborted: make(chan struct{}),
+	}
 	if !s.transfer.CompareAndSwap(nil, gate) {
 		return nil, nil, errors.New("registry transfer gate already armed")
 	}

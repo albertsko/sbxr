@@ -296,7 +296,10 @@ func TestCommandEvidence(t *testing.T) {
 		name, script, secret, want string
 		check, fails               bool
 	}{
-		{"success", "printf hello; printf warning >&2", "secret", "sh: exit=0 stdout_bytes=5 stderr_bytes=7", true, false},
+		{
+			"success", "printf hello; printf warning >&2", "secret",
+			"sh: exit=0 stdout_bytes=5 stderr_bytes=7", true, false,
+		},
 		{"unchecked_exit", "exit 7", "secret", "sh: exit=7 stdout_bytes=0 stderr_bytes=0", false, false},
 		{"checked_exit", "exit 7", "secret", "sh: exit=7 stdout_bytes=0 stderr_bytes=0", true, true},
 		{"stdout_secret", "printf secret", "secret", "sh: exit=0 stdout_bytes=6 stderr_bytes=0", false, true},
@@ -437,7 +440,8 @@ func TestPolicyChecks(t *testing.T) {
 		},
 		{
 			"suffix", "denied",
-			`[{"host":"dev","name":"https.e2e.sbxr.test.localdomain","reason":"default_deny","name_source":"dns"}]`, 0, true,
+			`[{"host":"dev","name":"https.e2e.sbxr.test.localdomain","reason":"default_deny","name_source":"dns"}]`,
+			0, true,
 		},
 		{
 			"wrong_reason", "denied",

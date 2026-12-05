@@ -140,7 +140,18 @@ func auxInfoReason(body []byte) string {
 	if len(authorization) > 0 ||
 		!builtinDrivers(p.Volume, "local") ||
 		!builtinDrivers(p.Network, "bridge", "host", "ipvlan", "macvlan", "null", "overlay") ||
-		!builtinDrivers(p.Log, "awslogs", "fluentd", "gcplogs", "gelf", "journald", "json-file", "local", "splunk", "syslog") {
+		!builtinDrivers(
+			p.Log,
+			"awslogs",
+			"fluentd",
+			"gcplogs",
+			"gelf",
+			"journald",
+			"json-file",
+			"local",
+			"splunk",
+			"syslog",
+		) {
 		return auxExternal
 	}
 

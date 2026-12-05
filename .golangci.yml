@@ -67,6 +67,7 @@ linters:
     - gomoddirectives
     - goprintffuncname
     - iface
+    - lll
     - mirror
     - misspell
     - modernize
@@ -82,6 +83,9 @@ linters:
     - wsl_v5
 
   settings:
+    lll:
+      line-length: 120
+      tab-width: 4
     # Package boundaries. Each rule applies to every
     # file that matches its globs, including test files and nested packages.
     # internal/lintcheck proves each rule with failing fixtures.
@@ -254,3 +258,12 @@ formatters:
   enable:
     - goimports
     - gofumpt
+    - golines
+  settings:
+    golines:
+      max-len: 120
+      reformat-tags: false
+  exclusions:
+    generated: strict
+    paths:
+      - (^|/)testdata/

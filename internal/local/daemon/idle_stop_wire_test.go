@@ -44,7 +44,13 @@ func TestSlowPrepareWireAuditAndSupersededAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	candidate := idle.PrepareRequest{TransitionID: 7, RuntimeEpoch: 5, BootID: "wire-boot", ObserverEpoch: 2, GuestSequence: 3}
+	candidate := idle.PrepareRequest{
+		TransitionID:  7,
+		RuntimeEpoch:  5,
+		BootID:        "wire-boot",
+		ObserverEpoch: 2,
+		GuestSequence: 3,
+	}
 	binding := bootControl{BootID: candidate.BootID, Token: guestclient.NewControlToken()}
 
 	done := make(chan struct{})
@@ -110,8 +116,11 @@ func TestSlowPrepareWireAuditAndSupersededAttempt(t *testing.T) {
 		t.Fatalf("read prepare/abort audit: count=%d err=%v", len(events), err)
 	}
 
-	if events[0].Kind != string(audit.IdleStopStarted) || events[0].DurationMS < 1000 || events[1].Kind != string(audit.IdleStopFailed) ||
-		events[0].Attempt != uint64(candidate.TransitionID) || events[1].Attempt != events[0].Attempt || actor.vm.TransitionID != 0 {
+	if events[0].Kind != string(audit.IdleStopStarted) || events[0].DurationMS < 1000 ||
+		events[1].Kind != string(audit.IdleStopFailed) ||
+		events[0].Attempt != uint64(candidate.TransitionID) ||
+		events[1].Attempt != events[0].Attempt ||
+		actor.vm.TransitionID != 0 {
 		t.Fatal("wrong audit duration, attempt ordering or stale stop intent")
 	}
 }

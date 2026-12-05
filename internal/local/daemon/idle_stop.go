@@ -18,10 +18,20 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 	client := guestclient.New(actor.agentSocket())
 	started := time.Now()
 	wire, received, err := client.PrepareIdleStopTimed(actor.ctx, guestapi.IdleIdentity{
-		Version: guestapi.ActivityVersion, BootID: candidate.BootID, ObserverEpoch: uint64(candidate.ObserverEpoch), Sequence: uint64(candidate.GuestSequence),
+		Version:       guestapi.ActivityVersion,
+		BootID:        candidate.BootID,
+		ObserverEpoch: uint64(candidate.ObserverEpoch),
+		Sequence:      uint64(candidate.GuestSequence),
 	}, binding.Token)
 	elapsed := received.Sub(started)
-	actor.auditTransition(audit.IdleStopStarted, candidate.TransitionID, candidate.RuntimeEpoch, audit.IdleTimeout, audit.Started, elapsed)
+	actor.auditTransition(
+		audit.IdleStopStarted,
+		candidate.TransitionID,
+		candidate.RuntimeEpoch,
+		audit.IdleTimeout,
+		audit.Started,
+		elapsed,
+	)
 
 	if err != nil {
 		actor.mu.Lock()
@@ -29,7 +39,14 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 		input.Reason = idle.ReasonFenceRejected
 		actor.idleEventLocked(input)
 		actor.mu.Unlock()
-		actor.auditTransition(audit.IdleStopFailed, candidate.TransitionID, candidate.RuntimeEpoch, audit.IdleTimeout, audit.Failed, elapsed)
+		actor.auditTransition(
+			audit.IdleStopFailed,
+			candidate.TransitionID,
+			candidate.RuntimeEpoch,
+			audit.IdleTimeout,
+			audit.Failed,
+			elapsed,
+		)
 
 		return
 	}
@@ -39,8 +56,13 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 
 	// Reserve one commit RPC budget for transit. The guest still checks its own issuance deadline.
 	fence := idle.Fence{
-		Token: wire.Fence, TransitionID: candidate.TransitionID, RuntimeEpoch: candidate.RuntimeEpoch,
-		BootID: wire.BootID, ObserverEpoch: idle.ObserverEpoch(wire.ObserverEpoch), GuestSequence: idle.MutationSequence(wire.Sequence), Deadline: idleCommitDeadline(received),
+		Token:         wire.Fence,
+		TransitionID:  candidate.TransitionID,
+		RuntimeEpoch:  candidate.RuntimeEpoch,
+		BootID:        wire.BootID,
+		ObserverEpoch: idle.ObserverEpoch(wire.ObserverEpoch),
+		GuestSequence: idle.MutationSequence(wire.Sequence),
+		Deadline:      idleCommitDeadline(received),
 	}
 
 	actor.mu.Lock()
@@ -96,7 +118,14 @@ func (actor *host) prepareStop(candidate idle.PrepareRequest, binding bootContro
 		input.Host = tracker.Snapshot()
 		actor.idleEventLocked(input)
 		actor.mu.Unlock()
-		actor.auditTransition(audit.IdleStopFailed, candidate.TransitionID, candidate.RuntimeEpoch, audit.IdleTimeout, audit.Failed, time.Since(started))
+		actor.auditTransition(
+			audit.IdleStopFailed,
+			candidate.TransitionID,
+			candidate.RuntimeEpoch,
+			audit.IdleTimeout,
+			audit.Failed,
+			time.Since(started),
+		)
 
 		return
 	}
@@ -163,8 +192,13 @@ func (actor *host) acceptPrepareLocked(candidate idle.PrepareRequest, binding bo
 
 	if g.ReceivedAt.Before(received) {
 		actor.idleState.Guest = guestObservation(guestapi.GuestActivity{
-			Version: wire.Version, BootID: wire.BootID, ObserverEpoch: wire.ObserverEpoch, Sequence: wire.Sequence, Complete: true,
-			Counts: guestapi.GuestCounts{}, Reason: "",
+			Version:       wire.Version,
+			BootID:        wire.BootID,
+			ObserverEpoch: wire.ObserverEpoch,
+			Sequence:      wire.Sequence,
+			Complete:      true,
+			Counts:        guestapi.GuestCounts{},
+			Reason:        "",
 		}, binding.BootID, candidate.RuntimeEpoch, received)
 	}
 
@@ -191,7 +225,8 @@ func validCommitWindow(g idle.ActivitySnapshot, candidate idle.PrepareRequest, d
 
 func matchesStopObservation(g idle.ActivitySnapshot, candidate idle.PrepareRequest) bool {
 	return g.Complete && g.Reason == idle.ReasonNone && g.Counts.Empty() && g.RuntimeEpoch == candidate.RuntimeEpoch &&
-		g.BootID == candidate.BootID && g.ObserverEpoch == candidate.ObserverEpoch && g.Sequence == candidate.GuestSequence
+		g.BootID == candidate.BootID && g.ObserverEpoch == candidate.ObserverEpoch &&
+		g.Sequence == candidate.GuestSequence
 }
 
 // An expired uncommitted fence and a committed, draining boot both have a
@@ -205,7 +240,8 @@ func (actor *host) reconcileLiveIdleStop(ctx context.Context, binding bootContro
 	client := guestclient.New(actor.agentSocket())
 
 	activity, err := client.Activity(ctx)
-	if err != nil || !activity.Complete || activity.BootID != binding.BootID || activity.Counts != (guestapi.GuestCounts{}) {
+	if err != nil || !activity.Complete || activity.BootID != binding.BootID ||
+		activity.Counts != (guestapi.GuestCounts{}) {
 		return
 	}
 
@@ -260,7 +296,14 @@ func (actor *host) reconcileLiveIdleStop(ctx context.Context, binding bootContro
 
 	actor.control = bootControl{}
 	if !actor.idleStopStarted.IsZero() {
-		actor.auditTransition(audit.IdleStopFailed, idle.TransitionID(id), actor.idleState.RuntimeEpoch, audit.IdleTimeout, audit.Failed, time.Since(actor.idleStopStarted))
+		actor.auditTransition(
+			audit.IdleStopFailed,
+			idle.TransitionID(id),
+			actor.idleState.RuntimeEpoch,
+			audit.IdleTimeout,
+			audit.Failed,
+			time.Since(actor.idleStopStarted),
+		)
 		actor.idleStopStarted = time.Time{}
 	}
 
@@ -320,7 +363,14 @@ func (actor *host) completeIdleExitLocked(ctx context.Context) bool {
 	actor.idleEventLocked(transitionEvent(idle.EventStopFinished, id, true))
 
 	if !actor.idleStopStarted.IsZero() {
-		actor.auditTransition(audit.IdleStopCompleted, id, epoch, audit.IdleTimeout, audit.Completed, time.Since(actor.idleStopStarted))
+		actor.auditTransition(
+			audit.IdleStopCompleted,
+			id,
+			epoch,
+			audit.IdleTimeout,
+			audit.Completed,
+			time.Since(actor.idleStopStarted),
+		)
 		actor.idleStopStarted = time.Time{}
 	}
 
