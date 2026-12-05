@@ -17,7 +17,7 @@ mise run image:check-repro           # build twice in fresh BuildKit instances a
 
 The task needs `docker` with `buildx` and any Docker context. It creates a `docker-container` builder named `sbxr-image` that runs the pinned `BUILDKIT_IMAGE`. To use another builder, for example a standalone `buildkitd` added with `docker buildx create --driver remote`, set `BUILDX_BUILDER`. A foreign architecture builds under the builder's binfmt emulation.
 
-Outputs go to `$XDG_CACHE_HOME/sbxr/deps/image/<key>/linux-<arch>/` (default `~/.cache`). `<key>` is the first 32 hex digits of a SHA-256 over local build inputs and pins: the files in `images/`, `tasks/image/build`, build tools, the pins, the guest files (see below), and the architecture. It does not identify the live Ubuntu package selection. A cached directory is reused only when its `SHA256SUMS` still verifies. `--no-cache` ignores both the output cache and the BuildKit cache.
+Outputs go to `$XDG_CACHE_HOME/sbxr/deps/image/<key>/linux-<arch>/` (default `~/.cache`). `<key>` is the first 32 hex digits of a SHA-256 over local build inputs and pins: the files in `images/`, `tasks/image/build`, build tools, the pins, the guest files (see below), and the architecture. It does not identify the live Ubuntu package selection. A cached directory is reused only when its `SHA256SUMS` still verifies. `--no-cache` uses a fresh builder and ignores the output cache. It rejects `BUILDX_BUILDER` so all exports reuse one package selection within the fresh builder.
 
 Each output directory holds:
 

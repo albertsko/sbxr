@@ -40,6 +40,8 @@ while [[ $# -gt 0 ]]; do
 	shift
 done
 
+[[ "$no_cache" != true || -z "${BUILDX_BUILDER:-}" ]] || die "--no-cache cannot be combined with BUILDX_BUILDER"
+
 case "$arch" in
 all) arches=(arm64 amd64) ;;
 arm64 | amd64) arches=("$arch") ;;
@@ -170,11 +172,9 @@ go build -o "$build_tools/sbxr-build" ./cmd/sbxr-build
 export SBXR_BUILD="$build_tools/sbxr-build"
 
 # A fresh builder per --no-cache run makes the build independent of any earlier BuildKit state.
-# A builder in BUILDX_BUILDER (for example a standalone buildkitd) is used as is, with --no-cache.
-builder_args=()
+# A builder in BUILDX_BUILDER is used only when layer reuse is allowed.
 if [[ -n "${BUILDX_BUILDER:-}" ]]; then
 	builder="$BUILDX_BUILDER"
-	[[ "$no_cache" == false ]] || builder_args=(--no-cache)
 elif [[ "$no_cache" == true ]]; then
 	temp_builder="sbxr-image-nocache-$$"
 	builder="$temp_builder"
@@ -222,7 +222,7 @@ build_arch() {
 		-o "$work/build-tools/sbxr-build" ./cmd/sbxr-build
 
 	build=(
-		docker buildx build "${builder_args[@]}"
+		docker buildx build
 		--builder "$builder"
 		--platform "linux/$target_arch"
 		--file images/Dockerfile
