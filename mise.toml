@@ -69,7 +69,9 @@ KERNEL_VERSION = "6.18.65"
 KERNEL_REVISION = "sbxr.2"
 KERNEL_RELEASE_TAG = "guest-kernel-v{{env.KERNEL_VERSION}}-{{env.KERNEL_REVISION}}"
 KERNEL_EPOCH = "1795419529"
-KERNEL_SOURCE_URL = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-{{env.KERNEL_VERSION}}.tar.xz"
+KERNEL_SOURCE_URL = """\
+https://cdn.kernel.org/pub/linux/kernel/v{{env.KERNEL_VERSION | split(pat=".") | first}}.x/\
+linux-{{env.KERNEL_VERSION}}.tar.xz"""
 KERNEL_SOURCE_SHA256 = "c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d"
 KERNEL_SIGNER = "647F28654894E3BD457199BE38DBBDC86092693E"
 KERNEL_SEED_COMMIT = "216959180aca9b7c56125d48a121ae91f0b77d03"
