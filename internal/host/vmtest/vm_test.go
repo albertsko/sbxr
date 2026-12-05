@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -90,6 +91,13 @@ func TestGuestPoweroffExitsVM(
 	info := waitForGuest(t, vm)
 	assertGuestInfo(t, info)
 
+	hookCheck := "test ! -e /usr/lib/systemd/system-shutdown/sbxr-poweroff-reset"
+	if runtime.GOARCH == "amd64" {
+		hookCheck = "test -x /usr/lib/systemd/system-shutdown/sbxr-poweroff-reset"
+	}
+
+	requireGuestCommand(t, vm, "set -eu\n"+hookCheck+"\ntest ! -e /run/initramfs/shutdown")
+
 	result := runGuestCommand(t, vm, "poweroff")
 	// Shutdown may terminate the shell's poweroff command before the guest finishes exiting.
 	// waitForVMExit below still requires the VMM itself to exit successfully.
@@ -105,6 +113,7 @@ func TestGuestPoweroffExitsVM(
 	console := readConsole(t, vm)
 	assertConsole(t, console, "SBXR_SYSTEMD_BOOT", "SBXR_ROOT_RO", "SBXR_DATA_WRITTEN")
 	assertCleanShutdown(t, console)
+	t.Logf("guest poweroff: arch=%s, compatibility hook checked, no exitrd, worker exited successfully", runtime.GOARCH)
 }
 
 type testEnvironment struct {

@@ -111,7 +111,24 @@ Boot steps in [`internal/guest/boot`](../internal/guest/boot):
 
 On any error the initramfs prints `guest init: <reason>` on the console and stops the VM. AMD64 reboots through i8042 because libkrun does not expose an ACPI power-off device. Other architectures power off.
 
-The AMD64 guest root also installs `sbxr-poweroff-reset` as a systemd shutdown hook. After systemd completes a clean power-off transaction and unmounts the filesystems, the hook converts the unsupported platform power-off into an i8042 reboot so the host VMM process exits.
+The AMD64 compatibility exception is `/usr/lib/systemd/system-shutdown/sbxr-poweroff-reset`,
+installed only on amd64 by `tasks/image/build`. The hook converts systemd's final power-off
+into an i8042 reboot so the host VMM process exits. Arm64 uses native power-off.
+No `/run/initramfs/shutdown` exitrd is installed alongside the hook.
+
+The exitrd replacement remains unproven until Linux amd64 KVM testing establishes that PID 1
+entered `/shutdown`, the worker exited normally without a second boot, and the disposable data
+disk was clean before another boot could repair it. A hardlink and successful worker exit alone
+are not sufficient. If the exitrd cannot leave the data disk unmounted or cleanly read-only,
+retain this hook rather than ship both mechanisms.
+
+`TestGuestPoweroffExitsVM` checks the hook's presence on amd64 and absence on arm64,
+rejects an installed exitrd, issues guest `poweroff`, and requires normal worker exit within
+30 seconds. The `VM` workflow's `linux-amd64 KVM (./internal/host/vmtest)` job runs this test
+and the persistent-data tests. Its `vm-linux-amd64-<job-index>-<sha>` artifact retains
+`test.log` and `guest-poweroff-serial.log` on success and failure.
+The `E2E` workflow's `linux-amd64 KVM (<shard>)` jobs supply the full end-to-end gates.
+These jobs currently verify the retained hook, not the proposed exitrd or pre-repair disk cleanliness.
 
 Data disk layout (version 1):
 
