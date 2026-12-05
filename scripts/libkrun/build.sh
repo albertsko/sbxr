@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds the pinned libkrun for this host, checks it, and packages it.
+# Builds the pinned libkrun, checks it, and packages it.
 #
-#   scripts/libkrun/build.sh [--src <libkrun checkout>] [--out <dir>]
+#   scripts/libkrun/build.sh [--target <target>] [--src <libkrun checkout>] [--out <dir>]
 #
 # Without --src it fetches tag v$LIBKRUN_VERSION and verifies $LIBKRUN_COMMIT.
 # With --src it builds the HEAD commit of a local checkout as version
-# local-<commit>. On Linux, run it inside the pinned builder (container.sh).
+# local-<commit>. Linux targets require a Linux host.
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
@@ -14,11 +14,18 @@ source scripts/_lib.sh
 # shellcheck disable=SC1091
 source scripts/libkrun/_lib.sh
 
-usage="usage: scripts/libkrun/build.sh [--src <libkrun checkout>] [--out <dir>]"
+usage="usage: scripts/libkrun/build.sh [--target <target>] [--src <libkrun checkout>] [--out <dir>]"
 src_override=""
 out="dist/libkrun"
+host="$(host_target)"
+target="$host"
 while (($# > 0)); do
 	case "$1" in
+	--target)
+		[[ $# -ge 2 && -n "$2" ]] || die "$usage"
+		target="$2"
+		shift 2
+		;;
 	--src)
 		[[ $# -ge 2 ]] || die "$usage"
 		src_override="$(cd -- "$2" && pwd)"
@@ -33,9 +40,18 @@ while (($# > 0)); do
 	esac
 done
 
+case "$target" in
+darwin-arm64) [[ "$host" == darwin-arm64 ]] || die "darwin-arm64 requires a Darwin arm64 host" ;;
+linux-amd64 | linux-arm64) [[ "$host" == linux-* ]] || die "$target requires a Linux host" ;;
+*) die "unsupported target: $target" ;;
+esac
+triple=""
+case "$target" in
+linux-amd64) triple=x86_64-unknown-linux-gnu ;;
+linux-arm64) triple=aarch64-unknown-linux-gnu ;;
+esac
 require_env LIBKRUN_VERSION LIBKRUN_REVISION LIBKRUN_COMMIT LIBKRUN_RUST_VERSION LIBKRUN_MACOS_MIN LIBKRUN_GLIBC_FLOOR
 repo="$(pwd)"
-target="$(host_target)"
 work="${LIBKRUN_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/libkrun-build}/$target"
 src="$work/src"
 mkdir -p "$work" "$out"
@@ -64,12 +80,16 @@ printf '    %s\n' "${patch##*/}"
 printf '==> Installing Rust %s\n' "$LIBKRUN_RUST_VERSION"
 command -v rustup >/dev/null || die "rustup is required"
 rustup toolchain install "$LIBKRUN_RUST_VERSION" --profile minimal --no-self-update >/dev/null
+if [[ -n "$triple" ]]; then
+	rustup target add --toolchain "$LIBKRUN_RUST_VERSION" "$triple"
+fi
 # Call the toolchain binaries directly so no rustup or mise shim picks another version.
 toolchain_bin="$(dirname -- "$(rustup which --toolchain "$LIBKRUN_RUST_VERSION" cargo)")"
 export PATH="$toolchain_bin:$PATH"
 export RUSTUP_TOOLCHAIN="$LIBKRUN_RUST_VERSION"
 export CARGO_HOME="$work/cargo"
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER CARGO_BUILD_TARGET CARGO_TARGET_DIR
+unset ZSTD_SYS_USE_PKG_CONFIG
 [[ "$(rustc --version)" == "rustc $LIBKRUN_RUST_VERSION "* ]] || die "rustc is $(rustc --version), want $LIBKRUN_RUST_VERSION"
 
 printf '==> Building libkrun %s for %s\n' "$version" "$target"
@@ -81,7 +101,8 @@ darwin-*)
 		--no-default-features --features blk,net --crate-type staticlib)
 	;;
 linux-*)
-	CARGO_NET_OFFLINE=true make -C "$src" NET=1 BLK=1
+	(cd "$src" && BZIP2_NO_PKG_CONFIG=1 cargo zigbuild --offline --locked --release -p libkrun \
+		--no-default-features --features blk,net --target "$triple.$LIBKRUN_GLIBC_FLOOR")
 	;;
 esac
 git -C "$src" diff --quiet -- Cargo.lock || die "the build changed Cargo.lock"
@@ -99,7 +120,7 @@ darwin-*)
 	;;
 linux-*)
 	lib="libkrun.so.1"
-	cp "$src/target/release/libkrun.so.$LIBKRUN_VERSION" "$stage/$lib"
+	cp "$src/target/$triple/release/libkrun.so" "$stage/$lib"
 	;;
 esac
 cp "$src/LICENSE" "$src/include/libkrun.h" "$stage/"

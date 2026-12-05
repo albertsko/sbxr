@@ -16,6 +16,8 @@ description = "Build one guest architecture twice and verify reproducibility"
 run = "scripts/guest-kernel/release.sh"
 
 [tools]
+zig = { version = "0.14.1", os = ["linux"] }
+"github:rust-cross/cargo-zigbuild" = { version = "0.24.1", os = ["linux"] }
 go = "1.27.4"
 "github:golangci/golangci-lint" = "2.15.0"
 "github:goreleaser/goreleaser" = "2.20.3"
@@ -47,15 +49,10 @@ LIBKRUN_REVISION = "sbxr.5"
 LIBKRUN_COMMIT = "c4d283c233bc0ae1993c289ec2a1b4da2242f1f8"
 LIBKRUN_RUST_VERSION = "1.100.0"
 LIBKRUN_MACOS_MIN = "14.0"
-LIBKRUN_GLIBC_FLOOR = "2.35"
+LIBKRUN_GLIBC_FLOOR = "2.34"
 LIBKRUN_SHA256_DARWIN_ARM64 = "b8ecf357c08b03e937e9fde9ec259261e2995e8d6e2f61b2d590392428edfc12"
 LIBKRUN_SHA256_LINUX_AMD64 = "0b9248cc3bdc5c15f0ed6c6927a21d3e70464bccbce96d640350f901b5d68a7e"
 LIBKRUN_SHA256_LINUX_ARM64 = "9dce9ede2f9243c8f77cf3812bb8a2d7b2c2a7a95aa0136b818111f9595ad189"
-LIBKRUN_LINUX_BUILDER = "docker.io/library/ubuntu:jammy-20261110@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde"
-LIBKRUN_LINUX_APT_SNAPSHOT = "20261115T000000Z"
-LIBKRUN_RUSTUP_VERSION = "1.29.3"
-LIBKRUN_RUSTUP_SHA256_LINUX_AMD64 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
-LIBKRUN_RUSTUP_SHA256_LINUX_ARM64 = "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"
 # end libkrun
 # Guest kernel source, configuration and published release pins.
 KERNEL_VERSION = "6.18.65"

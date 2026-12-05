@@ -16,9 +16,14 @@ source scripts/libkrun/_lib.sh
 
 [[ $# -eq 2 ]] || die "usage: scripts/libkrun/check.sh <target> <library>"
 target="$1"
+host="$(host_target)"
+case "$target" in
+darwin-arm64) [[ "$host" == darwin-arm64 ]] || die "darwin-arm64 requires a Darwin arm64 host" ;;
+linux-amd64 | linux-arm64) [[ "$host" == linux-* ]] || die "$target requires a Linux host" ;;
+*) die "unsupported target: $target" ;;
+esac
 lib="$(cd -- "$(dirname -- "$2")" && pwd)/$(basename -- "$2")"
 [[ -f "$lib" ]] || die "$lib does not exist"
-[[ "$target" == "$(host_target)" ]] || die "check $target on a $target host, not $(host_target)"
 require_env LIBKRUN_MACOS_MIN LIBKRUN_GLIBC_FLOOR
 
 pass() {
@@ -129,6 +134,6 @@ case "$target" in
 darwin-*) check_darwin ;;
 linux-*) check_linux ;;
 esac
-[[ "$target" == linux-* && "$target" == "$(host_target)" ]] || exit 0
+[[ "$target" == linux-* && "$target" == "$host" ]] || exit 0
 scripts/libkrun/check-context.sh "$lib"
 pass "context creation has no implicit firmware lookup"

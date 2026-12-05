@@ -85,7 +85,7 @@ func TestRuntimeDynamicTable(t *testing.T) {
 		"dynamic-offset", "dynamic-unmapped", "dynamic-ambiguous", "strings-ambiguous", "strings-oversized",
 	} {
 		t.Run(mutation, func(t *testing.T) {
-			t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.35")
+			t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.34")
 
 			data := elfFixture("amd64", true, "")
 			offset := binary.LittleEndian.Uint64(data[128:])
@@ -222,7 +222,7 @@ func TestPartialLoadOverlap(t *testing.T) {
 	for _, table := range []string{"dynamic", "string"} {
 		for _, side := range []string{"start", "end"} {
 			t.Run(table+"-"+side, func(t *testing.T) {
-				t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.35")
+				t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.34")
 
 				data := elfFixture("amd64", true, "")
 				offset := binary.LittleEndian.Uint64(data[128:])
@@ -270,7 +270,7 @@ func TestLoadRangeFileOffset(t *testing.T) {
 }
 
 func TestRepeatedRuntimeReferences(t *testing.T) {
-	t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.35")
+	t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.34")
 
 	data := elfFixture("amd64", true, "")
 	offset := binary.LittleEndian.Uint64(data[128:])
@@ -361,9 +361,9 @@ func elfFixture(arch string, library bool, mutation string) []byte {
 		loader = "/wrong"
 	}
 
-	strtab := []byte("\x00libc.so.6\x00libkrun.so.1\x00GLIBC_2.35\x00symbol\x00evil.so\x00")
+	strtab := []byte("\x00libc.so.6\x00libkrun.so.1\x00GLIBC_2.34\x00symbol\x00evil.so\x00")
 	if mutation == "glibc" {
-		strtab = bytes.ReplaceAll(strtab, []byte("GLIBC_2.35"), []byte("GLIBC_9.99"))
+		strtab = bytes.ReplaceAll(strtab, []byte("GLIBC_2.34"), []byte("GLIBC_2.35"))
 	}
 
 	var dynamic []byte
@@ -526,7 +526,7 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 		"KERNEL_VERSION": "6.18", "KERNEL_REVISION": "sbxr.2", "KERNEL_RELEASE_TAG": "guest-kernel-test",
 		"KERNEL_ARCHIVE_SHA256_ARM64": "arm-archive", "KERNEL_ARCHIVE_SHA256_AMD64": "amd-archive",
 		"KERNEL_SOURCE_SHA256": "source", "KERNEL_SOURCE_ARCHIVE_SHA256": "source-archive",
-		"UBUNTU_IMAGE": "ubuntu", "UBUNTU_SNAPSHOT": "snapshot", "LIBKRUN_GLIBC_FLOOR": "2.35",
+		"UBUNTU_IMAGE": "ubuntu", "UBUNTU_SNAPSHOT": "snapshot", "LIBKRUN_GLIBC_FLOOR": "2.34",
 	} {
 		t.Setenv(key, value)
 	}

@@ -2,7 +2,6 @@
 set -euo pipefail
 
 case "$SUITE" in
-jammy) pin=LIBKRUN_LINUX_APT_SNAPSHOT ;;
 resolute) pin=UBUNTU_SNAPSHOT ;;
 *) exit 1 ;;
 esac
