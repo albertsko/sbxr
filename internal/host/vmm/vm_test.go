@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -96,13 +95,12 @@ func bootVM(
 	consolePath := filepath.Join(runDir, "console.log")
 	agentSocket := filepath.Join(runDir, guestapi.AgentSocketName)
 	cfg := Config{
-		LibDir:       libDir,
-		Kernel:       filepath.Join(imageDir, "kernel"),
-		KernelFormat: imageKernelFormat(),
-		Initramfs:    filepath.Join(imageDir, "initramfs.cpio"),
-		Cmdline:      cmdline,
-		CPUs:         2,
-		MemoryMiB:    2048,
+		LibDir:    libDir,
+		Kernel:    filepath.Join(imageDir, "kernel"),
+		Initramfs: filepath.Join(imageDir, "initramfs.cpio"),
+		Cmdline:   cmdline,
+		CPUs:      2,
+		MemoryMiB: 2048,
 		Disks: []Disk{
 			{ID: RootBlockID, Path: filepath.Join(imageDir, "root.ext4"), ReadOnly: true},
 			{ID: DataBlockID, Path: dataPath, ReadOnly: false},
@@ -240,14 +238,6 @@ func inspectVM(
 	}
 
 	return info, nil
-}
-
-func imageKernelFormat() int {
-	if runtime.GOARCH == "arm64" {
-		return kernelFormatRaw
-	}
-
-	return kernelFormatELF
 }
 
 func requiredEnvironment(t *testing.T, name string) string {

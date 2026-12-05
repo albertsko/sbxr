@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -388,13 +387,12 @@ func startVM(t *testing.T, env testEnvironment, opts vmOptions) *runningVM {
 	}
 
 	cfg := vmm.Config{
-		LibDir:       env.libDir,
-		Kernel:       filepath.Join(env.imageDir, "kernel"),
-		KernelFormat: imageKernelFormat(),
-		Initramfs:    filepath.Join(env.imageDir, "initramfs.cpio"),
-		Cmdline:      opts.cmdline,
-		CPUs:         2,
-		MemoryMiB:    2048,
+		LibDir:    env.libDir,
+		Kernel:    filepath.Join(env.imageDir, "kernel"),
+		Initramfs: filepath.Join(env.imageDir, "initramfs.cpio"),
+		Cmdline:   opts.cmdline,
+		CPUs:      2,
+		MemoryMiB: 2048,
 		Disks: []vmm.Disk{
 			{ID: vmm.RootBlockID, Path: filepath.Join(env.imageDir, "root.ext4"), ReadOnly: true},
 			{ID: vmm.DataBlockID, Path: opts.dataPath, ReadOnly: false},
@@ -737,14 +735,6 @@ func shortVMTempDir(t *testing.T) string {
 	})
 
 	return dir
-}
-
-func imageKernelFormat() int {
-	if runtime.GOARCH == "arm64" {
-		return 0
-	}
-
-	return 1
 }
 
 func readConsole(t *testing.T, vm *runningVM) string {

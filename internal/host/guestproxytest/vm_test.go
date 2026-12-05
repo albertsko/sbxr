@@ -198,13 +198,12 @@ func startProxyVM(
 	dataPath := createVMDataDisk(t, workDir)
 
 	config := vmm.Config{
-		LibDir:       environment.libDir,
-		Kernel:       filepath.Join(environment.imageDir, "kernel"),
-		KernelFormat: vmKernelFormat(),
-		Initramfs:    filepath.Join(environment.imageDir, "initramfs.cpio"),
-		Cmdline:      "sbxr.data_init=blank",
-		CPUs:         2,
-		MemoryMiB:    2048,
+		LibDir:    environment.libDir,
+		Kernel:    filepath.Join(environment.imageDir, "kernel"),
+		Initramfs: filepath.Join(environment.imageDir, "initramfs.cpio"),
+		Cmdline:   "sbxr.data_init=blank",
+		CPUs:      2,
+		MemoryMiB: 2048,
 		Disks: []vmm.Disk{
 			{ID: vmm.RootBlockID, Path: filepath.Join(environment.imageDir, "root.ext4"), ReadOnly: true},
 			{ID: vmm.DataBlockID, Path: dataPath, ReadOnly: false},
@@ -840,14 +839,6 @@ func requiredExecutable(t *testing.T, name string) string {
 	}
 
 	return path
-}
-
-func vmKernelFormat() int {
-	if runtime.GOARCH == "arm64" {
-		return 0
-	}
-
-	return 1
 }
 
 func markerValue(t *testing.T, output, marker string) string {

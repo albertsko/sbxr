@@ -502,13 +502,12 @@ func startDockerVM(t *testing.T, environment vmEnvironment, workDir string) *doc
 	})
 
 	config := vmm.Config{
-		LibDir:       environment.libDir,
-		Kernel:       filepath.Join(environment.imageDir, "kernel"),
-		KernelFormat: vmKernelFormat(),
-		Initramfs:    filepath.Join(environment.imageDir, "initramfs.cpio"),
-		Cmdline:      vmDataInit,
-		CPUs:         2,
-		MemoryMiB:    2048,
+		LibDir:    environment.libDir,
+		Kernel:    filepath.Join(environment.imageDir, "kernel"),
+		Initramfs: filepath.Join(environment.imageDir, "initramfs.cpio"),
+		Cmdline:   vmDataInit,
+		CPUs:      2,
+		MemoryMiB: 2048,
 		Disks: []vmm.Disk{
 			{ID: vmm.RootBlockID, Path: filepath.Join(environment.imageDir, "root.ext4"), ReadOnly: true},
 			{ID: vmm.DataBlockID, Path: dataPath, ReadOnly: false},
@@ -980,14 +979,6 @@ func shortVMWorkDir(t *testing.T) string {
 	})
 
 	return dir
-}
-
-func vmKernelFormat() int {
-	if runtime.GOARCH == "arm64" {
-		return 0
-	}
-
-	return 1
 }
 
 func readVMConsole(t *testing.T, vm *dockerVM) string {

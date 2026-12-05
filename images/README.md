@@ -28,7 +28,7 @@ Each output directory holds:
 | `root.ext4`         | Read-only ext4 root image without a journal, label `sbxr-root`.                                       |
 | `packages.tsv`      | Package, version, and architecture of every installed package.                                        |
 | `kernel-NOTICE.txt` | Kernel license and historical corresponding-source attribution.                                       |
-| `manifest.json`     | Kernel release and format, pins, `SOURCE_DATE_EPOCH`, rootfs tar hash, OCI image digest.              |
+| `manifest.json`     | Kernel release, pins, `SOURCE_DATE_EPOCH`, rootfs tar hash, OCI image digest.                         |
 | `SHA256SUMS`        | Hashes of the files above.                                                                            |
 
 ## Pins
@@ -70,7 +70,11 @@ The installed `kmod` package remains, but guest acceptance does not depend on mo
 Read `/proc/config.gz` to inspect the running kernel. `packages.tsv` describes installed packages only.
 The image output keeps `kernel-NOTICE.txt` and does not export a `kernel.modules.builtin` sidecar.
 
-`manifest.json` keeps `kernel_release`, `kernel_format` and the existing image fields. It adds `kernel_version`, `kernel_revision`, `kernel_source_sha256` (upstream source), `kernel_archive_sha256` (target binary archive), `kernel_payload_sha256` (the installed `kernel`), `kernel_config_sha256` (resolved config), and `kernel_source_archive_url` and `kernel_source_archive_sha256` (complete corresponding source). Digests are lowercase SHA-256 hex with no prefix.
+`manifest.json` keeps `kernel_release` and the existing image fields. It adds `kernel_version`, `kernel_revision`, `kernel_source_sha256` (upstream source), `kernel_archive_sha256` (target binary archive), `kernel_payload_sha256` (the installed `kernel`), `kernel_config_sha256` (resolved config), and `kernel_source_archive_url` and `kernel_source_archive_sha256` (complete corresponding source). Digests are lowercase SHA-256 hex with no prefix.
+
+The VMM selects the kernel loader from the host architecture: raw (0) for arm64, ELF (1) for amd64.
+Worker configuration and newly written manifests contain no loader format.
+Older kernel archives may retain the `format` key. The archive validator ignores it and still checks the kernel bytes.
 
 ## Boot contract
 

@@ -231,7 +231,6 @@ func stageIdentity(arch string) (map[string]any, error) {
 	expected := map[string]any{
 		"schema":  json.Number("1"),
 		"arch":    arch,
-		"format":  map[string]string{archARM64: "raw", archAMD64: "elf"}[arch],
 		"release": release,
 		"epoch":   json.Number(strconv.FormatInt(epoch, 10)),
 		"builder": "sbxr-kernel-builder@" + builder,

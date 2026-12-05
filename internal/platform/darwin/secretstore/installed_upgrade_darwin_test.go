@@ -217,7 +217,7 @@ func installReleaseArchive(t *testing.T, directory string, version string, helpe
 
 	if err := os.WriteFile(
 		filepath.Join(libexec, "manifest.json"),
-		[]byte("{\"kernel_format\":\"raw\"}\n"),
+		[]byte("{}\n"),
 		0o600,
 	); err != nil {
 		t.Fatal(err)

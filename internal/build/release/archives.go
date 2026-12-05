@@ -359,12 +359,7 @@ func checkImageManifest(path, arch string) error {
 		return err
 	}
 
-	format := "raw"
-	if arch == archAMD64 {
-		format = "elf"
-	}
-
-	if manifest["arch"] != arch || manifest["kernel_format"] != format {
+	if manifest["arch"] != arch {
 		return fmt.Errorf("image target")
 	}
 

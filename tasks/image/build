@@ -263,9 +263,6 @@ build_arch() {
 	"${build[@]}" --target root-ext4 --build-context "rootfs-tar=$work/rootfs" \
 		--output "type=local,dest=$work/ext4" images >&2
 
-	local kernel_format=raw
-	[[ "$target_arch" == arm64 ]] || kernel_format=elf
-
 	mv "$work/boot/kernel" "$work/boot/initramfs.cpio" "$work/boot/packages.tsv" "$dest/"
 	mv "$work/boot/kernel-NOTICE.txt" "$dest/"
 	mv "$work/ext4/root.ext4" "$dest/"
@@ -273,7 +270,6 @@ build_arch() {
 		{
 		  "arch": "$target_arch",
 		  "kernel_release": "$kernel_release",
-		  "kernel_format": "$kernel_format",
 		  "kernel_version": "$KERNEL_VERSION",
 		  "kernel_revision": "$KERNEL_REVISION",
 		  "kernel_source_sha256": "$KERNEL_SOURCE_SHA256",

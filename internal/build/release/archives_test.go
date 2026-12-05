@@ -554,14 +554,12 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 		}
 
 		kernel := make([]byte, 64)
-		format := "raw"
 
 		if arch == "arm64" {
 			copy(kernel[56:], "ARM\x64")
 		} else {
 			copy(kernel, "\x7fELF")
 			kernel[18] = 62
-			format = "elf"
 		}
 
 		rootfs := make([]byte, 1082)
@@ -570,7 +568,7 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 		sourceURL := "https://github.com/albertsko/sbxr/releases/download/guest-kernel-test/" +
 			"sbxr-kernel-v6.18-sbxr.2-source.tar.gz"
 		manifest := map[string]string{
-			"arch": arch, "kernel_format": format, "kernel_payload_sha256": fixtureDigest(kernel),
+			"arch": arch, "kernel_payload_sha256": fixtureDigest(kernel),
 			"kernel_release": "6.18-sbxr.2", "kernel_version": "6.18", "kernel_revision": "sbxr.2",
 			"kernel_archive_sha256": os.Getenv("KERNEL_ARCHIVE_SHA256_" + strings.ToUpper(arch)),
 			"kernel_source_sha256":  "source", "kernel_source_archive_url": sourceURL,
@@ -729,7 +727,6 @@ func TestCheckArchives(t *testing.T) {
 		{"staged-symlink", "payload digest"},
 		{"helper-pin", "helper pin"},
 		{"arch", "image target"},
-		{"kernel_format", "image target"},
 		{"kernel_payload_sha256", "kernel provenance"},
 		{"kernel_release", "kernel provenance"},
 		{"kernel_version", "kernel provenance"},

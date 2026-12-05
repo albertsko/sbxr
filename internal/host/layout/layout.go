@@ -2,7 +2,6 @@
 package layout
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,20 +9,14 @@ import (
 	"runtime"
 )
 
-const (
-	KernelFormatRaw = iota
-	KernelFormatELF
-)
-
 // Paths contains the absolute paths to an sbxr installation's VM payloads.
 type Paths struct {
-	LibDir       string
-	Libkrun      string
-	Kernel       string
-	KernelFormat int
-	Initramfs    string
-	RootImage    string
-	Manifest     string
+	LibDir    string
+	Libkrun   string
+	Kernel    string
+	Initramfs string
+	RootImage string
+	Manifest  string
 }
 
 // Find resolves the running executable before locating and validating its payloads.
@@ -55,13 +48,12 @@ func findFromExecutable(executable, goos string) (Paths, error) {
 	libDir := filepath.Clean(filepath.Join(filepath.Dir(resolved), "..", "libexec", "sbxr"))
 
 	paths := Paths{
-		LibDir:       libDir,
-		Libkrun:      filepath.Join(libDir, libName),
-		Kernel:       filepath.Join(libDir, "kernel"),
-		KernelFormat: 0,
-		Initramfs:    filepath.Join(libDir, "initramfs.cpio"),
-		RootImage:    filepath.Join(libDir, "root.ext4"),
-		Manifest:     filepath.Join(libDir, "manifest.json"),
+		LibDir:    libDir,
+		Libkrun:   filepath.Join(libDir, libName),
+		Kernel:    filepath.Join(libDir, "kernel"),
+		Initramfs: filepath.Join(libDir, "initramfs.cpio"),
+		RootImage: filepath.Join(libDir, "root.ext4"),
+		Manifest:  filepath.Join(libDir, "manifest.json"),
 	}
 	for name, path := range map[string]string{
 		"libkrun":    paths.Libkrun,
@@ -74,13 +66,6 @@ func findFromExecutable(executable, goos string) (Paths, error) {
 			return Paths{}, err
 		}
 	}
-
-	format, err := readKernelFormat(paths.Manifest)
-	if err != nil {
-		return Paths{}, err
-	}
-
-	paths.KernelFormat = format
 
 	return paths, nil
 }
@@ -107,27 +92,4 @@ func requireFile(name, path string) error {
 	}
 
 	return nil
-}
-
-func readKernelFormat(path string) (int, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, fmt.Errorf("read image manifest %q: %w", path, err)
-	}
-
-	var manifest struct {
-		KernelFormat string `json:"kernel_format"`
-	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return 0, fmt.Errorf("parse image manifest %q: %w", path, err)
-	}
-
-	switch manifest.KernelFormat {
-	case "raw":
-		return KernelFormatRaw, nil
-	case "elf":
-		return KernelFormatELF, nil
-	default:
-		return 0, fmt.Errorf("parse image manifest %q: unknown kernel format %q", path, manifest.KernelFormat)
-	}
 }
