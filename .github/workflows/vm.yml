@@ -32,7 +32,8 @@ jobs:
         env:
           SUITE: resolute
         run: scripts/ci/apt-index.sh
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.apt.outputs.dir }}
           key: apt-index-v2-resolute-amd64-${{ steps.apt.outputs.stamp }}
@@ -49,12 +50,12 @@ jobs:
         run: scripts/ci/image.sh build
       - if: steps.image-cache.outputs.cache-hit != 'true'
         run: scripts/ci/image.sh vm
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.image-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/deps/image
           key: ${{ steps.image-cache.outputs.cache-primary-key }}
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.apt.outputs.dir }}

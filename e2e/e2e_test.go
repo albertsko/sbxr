@@ -46,55 +46,47 @@ type containerTrustResult struct {
 func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns process-wide state and deliberately runs serially.
 	executedTest.Add(1)
 
-	const (
-		core      = "core"
-		egress    = "egress"
-		lifecycle = "lifecycle"
-		recovery  = "recovery"
-	)
-
-	type step struct {
-		name  string
-		shard string
-		run   func(*testing.T)
+	runners := map[string]func(*testing.T){
+		"initialize":               testInitialize,
+		"shell_resize":             testShellResize,
+		"golden_path":              testGoldenPath,
+		"container_trust_rotation": testContainerTrustRotation,
+		"credentials":              testCredentials,
+		"egress_golden_path":       testEgressGoldenPath,
+		"egress_bypass_security":   testEgressBypassSecurity,
+		"docker_workflows":         testDockerWorkflows,
+		"port_policy":              testPortPolicy,
+		"stopped_host_wakes":       testStoppedHostWakes,
+		"dns_refresh":              testDNSRefresh,
+		"resume":                   testResume,
+		"queued_resume":            testQueuedResume,
+		"live_rpc":                 testLiveRPC,
+		"pull_idle":                testPullIdle,
+		"idle_activity":            testIdleActivity,
+		"shared_wake":              testSharedWake,
+		"failed_wake":              testFailedWake,
+		"crash_after_idle":         testCrashAfterIdle,
+		"crash_boundaries":         testCrashBoundaries,
+		"remove_leaves_nothing":    testRemoveLeavesNothing,
 	}
 
-	steps := []step{
-		{name: "initialize", run: testInitialize},
-		{name: "shell_resize", shard: core, run: testShellResize},
-		{name: "golden_path", shard: core, run: testGoldenPath},
-		{name: "container_trust_rotation", shard: core, run: testContainerTrustRotation},
-		{name: "credentials", shard: core, run: testCredentials},
-		{name: "egress_golden_path", shard: egress, run: testEgressGoldenPath},
-		{name: "egress_bypass_security", shard: egress, run: testEgressBypassSecurity},
-		{name: "docker_workflows", shard: core, run: testDockerWorkflows},
-		{name: "port_policy", shard: egress, run: testPortPolicy},
-		{name: "stopped_host_wakes", shard: lifecycle, run: testStoppedHostWakes},
-		{name: "dns_refresh", shard: egress, run: testDNSRefresh},
-		{name: "resume", shard: lifecycle, run: testResume},
-		{name: "queued_resume", shard: lifecycle, run: testQueuedResume},
-		{name: "live_rpc", shard: lifecycle, run: testLiveRPC},
-		{name: "pull_idle", shard: lifecycle, run: testPullIdle},
-		{name: "idle_activity", shard: lifecycle, run: testIdleActivity},
-		{name: "shared_wake", shard: recovery, run: testSharedWake},
-		{name: "failed_wake", shard: recovery, run: testFailedWake},
-		{name: "crash_after_idle", shard: recovery, run: testCrashAfterIdle},
-		{name: "crash_boundaries", shard: recovery, run: testCrashBoundaries},
-		{name: "remove_leaves_nothing", run: testRemoveLeavesNothing},
-	}
-
-	steps, err := shards.Select(steps, func(s step) string { return s.shard },
-		func(s step) string { return s.name }, os.Getenv("SBXR_E2E_SHARD"))
+	steps, err := shards.Select(shards.Registry(), func(s shards.Step) string { return s.Shard },
+		func(s shards.Step) string { return s.Name }, os.Getenv("SBXR_E2E_SHARD"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	for _, step := range steps {
-		if !t.Run(step.name, step.run) {
+		run, ok := runners[step.Name]
+		if !ok {
+			t.Fatalf("step %q has no runner", step.Name)
+		}
+
+		if !t.Run(step.Name, run) {
 			t.FailNow()
 		}
 		// The remaining idle, RPC and crash tests do not contact the HTTPS fixture.
-		if step.name == "resume" && os.Getenv("SBXR_E2E_HTTPS_LOCK") == "1" {
+		if step.Name == "resume" && os.Getenv("SBXR_E2E_HTTPS_LOCK") == "1" {
 			if err := e2eSuite.testNetwork.ReleaseHTTPS(t.Context()); err != nil {
 				t.Fatal(err)
 			}

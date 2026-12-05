@@ -63,6 +63,16 @@ github.ref == 'refs\\/heads\\/main' \\&\\& github.event_name == 'push'/g" \
 	"$temp/pass.yml" >"$temp/pass-reversed.yml"
 sed "s/github.ref == 'refs\\/heads\\/main'/startsWith(github.ref, 'refs\\/tags\\/')/g" \
 	"$temp/pass-reversed.yml" >"$temp/pass-tags-reversed.yml"
+for order in pass pass-reversed; do
+	sed "/if: /s/$/ \\&\\& steps.image-cache.outputs.cache-hit != 'true'/" \
+		"$temp/$order.yml" >"$temp/$order-cache-miss.yml"
+	sed "/if: /s/$/ \\&\\& matrix.shard == 'helpers'/" \
+		"$temp/$order-cache-miss.yml" >"$temp/$order-registry-writer.yml"
+done
+sed "s/ \\&\\& steps.image-cache/ || steps.image-cache/" \
+	"$temp/pass-cache-miss.yml" >"$temp/cache-save-miss-or.yml"
+sed "s/ \\&\\& matrix.shard/ || matrix.shard/" \
+	"$temp/pass-registry-writer.yml" >"$temp/cache-save-writer-or.yml"
 sed 's/on: pull_request/on: [pull_request, workflow_run]/' "$temp/pass.yml" >"$temp/unsafe-trigger-list.yml"
 sed 's/on: pull_request/on: {pull_request_target: {}}/' "$temp/pass.yml" >"$temp/unsafe-trigger-map.yml"
 sed 's/on: pull_request/on:\
@@ -85,7 +95,8 @@ for fixture in "$temp/"*.yml; do
 	[[ "$name" != pass* ]] || continue
 	rule=$name
 	case "$name" in
-	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated | cache-save-next-step) rule=cache-save ;;
+	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated | cache-save-next-step | \
+		cache-save-miss-or | cache-save-writer-or) rule=cache-save ;;
 	unsafe-trigger-run | unsafe-trigger-list | unsafe-trigger-map | unsafe-trigger-block) rule=unsafe-trigger ;;
 	untrusted-run-event | untrusted-run-quoted) rule=untrusted-run ;;
 	multiline-run-folded | multiline-run-plain) rule=multiline-run ;;

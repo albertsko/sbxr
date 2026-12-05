@@ -11,16 +11,11 @@ if [[ "${1:-}" == coverage ]]; then
 	done
 	diff <(sort "$work/all") <(sort "$work/shards")
 	go -C e2e test ./internal/suite
+	printf 'shards=%s\n' "$(go -C e2e run ./cmd/sbxr-e2e-shards matrix)" >>"$GITHUB_OUTPUT"
 	exit 0
 fi
 
-case "${SBXR_E2E_SHARD:-}" in
-core | egress | lifecycle | recovery | helpers) ;;
-*)
-	printf 'unknown e2e shard: %s\n' "${SBXR_E2E_SHARD:-}" >&2
-	exit 1
-	;;
-esac
+tasks/test-e2e --list-packages >/dev/null # The task runs the shared Go preflight before any host setup.
 
 sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
 mise run deps

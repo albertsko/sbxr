@@ -19,6 +19,7 @@ jobs:
     outputs:
       key: ${{ steps.image.outputs.key }}
       hit: ${{ steps.image-cache.outputs.cache-hit }}
+      shards: ${{ steps.coverage.outputs.shards }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -29,12 +30,14 @@ jobs:
         with:
           minimum_release_age: 7d
           cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - run: scripts/ci/e2e.sh coverage
+      - id: coverage
+        run: scripts/ci/e2e.sh coverage
       - id: apt
         env:
           SUITE: resolute
         run: scripts/ci/apt-index.sh
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.apt.outputs.dir }}
           key: apt-index-v2-resolute-amd64-${{ steps.apt.outputs.stamp }}
@@ -47,12 +50,12 @@ jobs:
           key: ${{ steps.image.outputs.key }}
       - if: steps.image-cache.outputs.cache-hit != 'true'
         run: scripts/ci/image.sh build
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.image-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/deps/image
           key: ${{ steps.image.outputs.key }}
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.apt.outputs.dir }}
@@ -72,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [core, egress, lifecycle, recovery, helpers]
+        shard: ${{ fromJSON(needs.image.outputs.shards) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -96,14 +99,15 @@ jobs:
           path: ${{ runner.temp }}
       - if: needs.image.outputs.hit != 'true'
         run: scripts/ci/image.sh unpack
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: registry-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/e2e/images
           key: >-
             e2e-registry-linux-amd64-${{
             hashFiles('e2e/images.lock', 'e2e/**/*.go', 'e2e/go.*', 'tasks/test-e2e-images') }}
       - run: scripts/ci/e2e.sh
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-cache.outputs.cache-hit != 'true' && matrix.shard == 'helpers'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/e2e/images

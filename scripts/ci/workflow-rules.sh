@@ -21,7 +21,8 @@ function safe(value) {
 	sub(/^\$\{\{[[:space:]]*/, "", value)
 	sub(/[[:space:]]*\}\}[[:space:]]*$/, "", value)
 	sub(/[[:space:]]*$/, "", value)
-	sub(/ && steps\.go-cache\.outputs\.cache-hit != \047true\047$/, "", value)
+	sub(/ && matrix\.shard == \047helpers\047$/, "", value)
+	sub(/ && steps\.[[:alnum:]_-]+\.outputs\.cache-hit != \047true\047$/, "", value)
 	return value ~ /^github\.event_name == \047push\047 && github\.ref == \047refs\/heads\/main\047$/ ||
 		value ~ /^github\.ref == \047refs\/heads\/main\047 && github\.event_name == \047push\047$/ ||
 		value ~ /^github\.event_name == \047push\047 && startsWith\(github\.ref, \047refs\/tags\/\047\)$/ ||

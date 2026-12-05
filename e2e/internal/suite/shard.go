@@ -11,8 +11,7 @@ import (
 func Select[T any](steps []T, shardOf func(T) string, nameOf func(T) string, shard string) ([]T, error) {
 	var first, selected, last []T
 
-	var known []string
-
+	known := Shards()
 	seen := make(map[string]bool)
 
 	for _, step := range steps {
@@ -38,7 +37,7 @@ func Select[T any](steps []T, shardOf func(T) string, nameOf func(T) string, sha
 		}
 
 		if !slices.Contains(known, group) {
-			known = append(known, group)
+			return nil, fmt.Errorf("step %q has unknown shard %q", name, group)
 		}
 
 		if shard == "" || shard == group {
@@ -50,6 +49,14 @@ func Select[T any](steps []T, shardOf func(T) string, nameOf func(T) string, sha
 		slices.Sort(known)
 
 		return nil, fmt.Errorf("unknown shard %q (known shards: %s)", shard, strings.Join(known, ", "))
+	}
+
+	if len(first) == 0 {
+		return nil, fmt.Errorf("missing initialize step")
+	}
+
+	if len(last) == 0 {
+		return nil, fmt.Errorf("missing remove_leaves_nothing step")
 	}
 
 	return append(append(first, selected...), last...), nil

@@ -6,16 +6,8 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 packages=(./...)
-group="${SBXR_E2E_GROUP:-all}"
-case "${SBXR_E2E_SHARD:-}" in
-"") ;;
-core | egress | lifecycle | recovery) group=suite ;;
-helpers) group=helpers ;;
-*)
-	printf 'unknown e2e shard: %s\n' "$SBXR_E2E_SHARD" >&2
-	exit 1
-	;;
-esac
+group="$(go -C e2e run ./cmd/sbxr-e2e-shards)"
+[[ "$group" != all ]] || group="${SBXR_E2E_GROUP:-all}"
 case "$group" in
 all) ;;
 suite) packages=(.) ;;

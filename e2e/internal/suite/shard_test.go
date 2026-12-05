@@ -14,20 +14,22 @@ type step struct {
 }
 
 const (
-	core        = "core"
-	egress      = "egress"
-	shellResize = "shell_resize"
+	initialize          = "initialize"
+	removeLeavesNothing = "remove_leaves_nothing"
+	core                = "core"
+	egress              = "egress"
+	shellResize         = "shell_resize"
 )
 
 func TestSelect(t *testing.T) {
 	t.Parallel()
 
 	steps := []step{
-		{"initialize", ""},
+		{initialize, ""},
 		{shellResize, core},
 		{"egress_golden_path", egress},
 		{"golden_path", core},
-		{"remove_leaves_nothing", ""},
+		{removeLeavesNothing, ""},
 	}
 	for _, tc := range []struct {
 		name string
@@ -74,7 +76,10 @@ func TestEveryStepBelongsToExactlyOneShard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			if _, err := suite.Select(tc.steps, shardOf, nameOf, ""); err == nil {
+			steps := append([]step{{initialize, ""}}, tc.steps...)
+			steps = append(steps, step{removeLeavesNothing, ""})
+
+			if _, err := suite.Select(steps, shardOf, nameOf, ""); err == nil {
 				t.Fatal("invalid step assignment accepted")
 			}
 		})
@@ -84,7 +89,7 @@ func TestEveryStepBelongsToExactlyOneShard(t *testing.T) {
 func TestSelectOrdersBoundarySteps(t *testing.T) {
 	t.Parallel()
 
-	steps := []step{{"remove_leaves_nothing", ""}, {"a", core}, {"initialize", ""}}
+	steps := []step{{removeLeavesNothing, ""}, {"a", core}, {initialize, ""}}
 
 	got, err := suite.Select(steps, shardOf, nameOf, core)
 	if err != nil {
