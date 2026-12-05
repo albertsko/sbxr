@@ -5,28 +5,72 @@ The custom kernel replaces the Ubuntu kernel and loadable modules, not the host'
 
 ## Source and configuration
 
-The kernel version, source hashes and starting config pins are in `mise.toml`.
-Do not import fork patches or ship libkrunfw.
+[`source-pin.sh`](../scripts/guest-kernel/source-pin.sh) pins the native producer's Linux 6.18.y version and
+compressed SHA-256. All `KERNEL_*` pins in [`mise.toml`](../mise.toml) remain read-only legacy image/archive inputs.
+Do not update those pins to identify a new compiler's output. Do not import fork patches or ship libkrunfw.
 The [interface inventory](../scripts/guest-kernel/INTERFACES.md) records required kernel interfaces.
-`mise.toml` also pins `KERNEL_BUILDER_ARM64` and `KERNEL_BUILDER_AMD64` for the native OCI builders.
 
-Apply shared requirements and then architecture-specific fragments. Resolve with `olddefconfig` and inspect the resulting config, not just the fragments. Preserve other seed choices unless the change has a reviewed reason. Required Docker, filesystem, virtio, confinement and firewall support must be builtin. Check `modules.builtin` and `modules.builtin.modinfo` against kmod lookups. Do not ship `.ko` files or enable TSI. Use the raw `Image` on arm64 and linked ELF `vmlinux` on amd64.
+The [native builder](../scripts/guest-kernel/build.sh) resolves the captured target config with `olddefconfig`,
+checks the resolved config and builds once with distro LLVM from `/usr/bin`.
+It validates the final stripped amd64 ELF or raw arm64 `Image`, then publishes a new candidate directory.
+It never writes a package or reuses a builder image.
+The [build instructions](../scripts/guest-kernel/README.md) list dependencies and output files.
+Required Docker, filesystem, virtio, confinement and firewall support must be builtin.
+The guest checker tests running features without module indexes or `/boot` metadata.
 
 ## Update a 6.18.y security release
 
-1. Check the [kernel.org feed](https://www.kernel.org/releases.json) weekly, review updates at least monthly and expedite relevant security fixes. Pin the exact version, compressed SHA-256 and epoch. Follow the [kernel.org signature procedure](https://www.kernel.org/signature.html): verify the detached signature on the **decompressed tar** with the independently authenticated maintainer key, before extraction. A checksum from the source mirror alone is insufficient.
-2. Review both resolved config diffs, including new, renamed and removed symbols. Verify both builds with [Moby's Docker 29.10.1 checker](https://github.com/moby/moby/blob/54cd494d0b39abfc7a958fcc876f706271f8b909/contrib/check-config.sh). On Linux, run `bash e2e/testdata/kernel/check.sh PATH/TO/kernel.config`. The same script runs in the VM. The checker reports advisory options for cgroup v1 networking, SELinux, legacy vsyscall emulation, SCTP, encrypted Swarm, macvlan/ipvlan, FTP/TFTP helpers and alternate storage backends. Do not relax hardening to make advisory checks pass.
-3. Rebuild twice with pinned inputs and compare hashes for each architecture.
-   Verify loader format/ranges, manifest hashes and source contents. Record the exact release/config hash tested.
-   Run `mise run ci`, `mise run test:vm` and `mise run test:e2e` on macOS arm64 and hosted Linux amd64.
-   Compile and statically check Linux arm64. Linux arm64 runtime remains deferred.
-4. If a required capability, confinement or reproducibility check fails, do not promote.
+Use one PR for authentication, source pins, config review and both exact-candidate boot results:
+
+1. Check the [kernel.org feed](https://www.kernel.org/releases.json) weekly, review updates at least monthly
+   and expedite relevant security fixes. For a normal bump, change only the version and compressed SHA-256
+   assignments in `source-pin.sh`. Authenticate that source once before accepting its hash:
+
+   ```bash
+   work=$(mktemp -d)
+   mise exec -- scripts/guest-kernel/stage.sh "$work/verified" --verify-signature
+   ```
+
+   Record the signer fingerprint and successful result in the PR.
+   Follow the [trust policy](../scripts/guest-kernel/TRUST.md). A mirror checksum alone is not authentication.
+
+2. Build both architectures on native Linux into fresh directories with `mise run guest-kernel:build`.
+   Review both resolved config diffs, including new, renamed and removed symbols.
+   The build runs the shared config validator and [guest checker](../e2e/testdata/kernel/check.sh).
+   Do not relax hardening to satisfy Moby's advisory options.
+3. Boot both exact candidates with `SBXR_VM_KERNEL_DIR=/absolute/candidate mise run test:vm`.
+   Require a non-skipped `TestKernelAcceptance` pass, the candidate SHA-256 log and matching guest release.
+   The amd64 Actions job enables KVM and user systemd. Build arm64 inside Lima `sbxr-linux` on a shared
+   checkout path and boot it on a physical Apple Silicon Mac. Hosted arm64 build/format checks are separate
+   from this physical boot gate. Hosted macOS is not a substitute.
+4. Run `mise run ci`. If a required capability, confinement, format or boot check fails, do not accept the bump.
    Do not change VM capacity or trim userspace to hide a regression.
-5. With publication approval, use a **new annotated release tag** for the revision.
-   Publish the two architecture binaries, matching source and checksum list.
-   Verify attestation identity, ref and downloaded bytes before updating consumer pins.
-   Never replace a published asset. Run exact-archive acceptance for the downstream product.
+   This candidate workflow does not publish binaries, tags or source offers.
+
+## Inputs for later cache keys
+
+No producer cache key is implemented here. A normal build's hashable inputs include:
+
+- Version and compressed source hash, target architecture, build/stage scripts and target full config.
+- Shared config assertions, guest checker and its vendored checker, validator sources,
+  `cmd/sbxr-build`, `internal/build`, `go.mod`, `go.sum`, Go version and relevant Go build settings.
+- Runner distro and architecture, actual LLVM/Clang/LLD/llvm-strip versions, make, assembler, linker,
+  libc headers, binutils, bc, bison, flex, libelf, OpenSSL, pkg-config, tar, xz, curl and hash utilities.
+- Actual Kbuild environment and settings, including `ARCH`, `LLVM`, flags, local version and build metadata.
+  Builds do not set a reproducibility epoch or promise byte identity.
+
+Signature-bump verification additionally depends on `stable.gpg`, the reviewed signer policy in `stage.sh`,
+the detached signature, `gpgv` and decompression tools. These authenticate admission of a new source hash,
+not a repeated signature fetch in every normal build.
 
 ## Corresponding source
 
-The binary distributor must provide equivalent access to the exact corresponding source under [GPLv2 section 3](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html#section3). For revision `sbxr.2` the prescribed source asset is `sbxr-kernel-v6.18.65-sbxr.2-source.tar.gz` beside the binary assets under `guest-kernel-v6.18.65-sbxr.2`. It contains the complete Linux source, licenses and notices, all applied patches, seeds, fragments, resolved configs, pin metadata, and build and installation scripts/instructions. Record the durable source URL, revision and digest in downstream binary notices, including Homebrew. Retain the source while matching binaries are available, including the superseded `sbxr.1` release. An expiring CI artifact or a link to the current upstream tree does not satisfy this release policy.
+The binary distributor must provide equivalent access to the exact corresponding source under
+[GPLv2 section 3](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html#section3).
+For revision `sbxr.2` the prescribed source asset is `sbxr-kernel-v6.18.65-sbxr.2-source.tar.gz` beside the
+binary assets under `guest-kernel-v6.18.65-sbxr.2`. It contains the complete Linux source, licenses and notices,
+all applied patches, seeds, fragments, resolved configs, pin metadata, and build and installation scripts/instructions.
+Use the [historical retrieval and attestation instructions](../scripts/guest-kernel/README.md#corresponding-source).
+Record the durable source URL, revision and digest in downstream binary notices, including Homebrew.
+Retain the source while matching binaries are available, including the superseded `sbxr.1` release.
+An expiring CI artifact or a link to the current upstream tree does not satisfy this release policy.

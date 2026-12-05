@@ -30,7 +30,7 @@ trap 'rm -f "$tracked_files"' EXIT
 git ls-files -z -- ':(glob)scripts/**' >"$tracked_files"
 while IFS= read -r -d '' path; do
 	case "$path" in
-	*.sh | scripts/libkrun/README.md | scripts/guest-kernel/Dockerfile | scripts/guest-kernel/stable.gpg) continue ;;
+	*.sh | scripts/libkrun/README.md | scripts/guest-kernel/stable.gpg) continue ;;
 	esac
 	directory=${path%/*}
 	name=${path##*/}
@@ -49,6 +49,7 @@ for path in docs/decisions docs/measurements PROMPT.md mise.lock tasks/measure; 
 	status=1
 done
 
+grep_rule ubuntu-archive -nIiE 'snapshot[.]ubuntu[.]com' -- .
 grep_rule history -nE 'docs/decisions|docs/measurements|PROMPT\.md|mise\.lock|SBXR_MEASURE_' \
 	-- . ':!scripts/ci/hygiene.sh'
 
@@ -61,10 +62,10 @@ if [[ -n "$tracked" ]]; then
 fi
 python_pattern="python""3|${boundary}uv (run|pip)|pip""x|wheels\\.lock|\\.p""y${end}"
 grep_rule python -nE "$python_pattern" -- . \
-	':!images/Dockerfile' ':!scripts/guest-kernel/install-builder.sh'
+	':!images/Dockerfile'
 result=0
 docker_matches=$(git grep -nE "$python_pattern" -- \
-	images/Dockerfile scripts/guest-kernel/install-builder.sh) || result=$?
+	images/Dockerfile) || result=$?
 [[ $result -le 1 ]] || exit "$result"
 package_exclusion="^[[:space:]]*\\| grep -vE '\\^\\(python""3\\)\\$' \\\\$"
 while IFS= read -r match; do
@@ -75,10 +76,6 @@ while IFS= read -r match; do
 		[[ $line =~ $package_exclusion ]] && continue
 		bytecode_source="    source=\${directory%/*}/\${name%%.*}.p""y"
 		[[ $line == "$bytecode_source" ]] && continue # Guest package cleanup is not Python code.
-	fi
-	if [[ $match == scripts/guest-kernel/install-builder.sh:* ]]; then
-		pinned_packages=$'\tpython''3=3.14.3-0ubuntu2 xz-utils=5.8.3-1ubuntu0.1 zstd=1.5.7+dfsg-3'
-		[[ $line == "$pinned_packages" ]] && continue # The pinned kernel builder contents must not change.
 	fi
 	printf 'hygiene: python: %s\n' "$match" >&2
 	status=1

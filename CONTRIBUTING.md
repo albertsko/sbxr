@@ -35,7 +35,8 @@ Run end-to-end tests separately. Set `SBXR_E2E_SHARD` to select a shard from `e2
 mise run test:e2e
 ```
 
-Check image reproducibility manually:
+Compare image builds manually. This is not an acceptance test of today's live Ubuntu archives.
+Package selection can change between builds, so different package sets need not produce identical bytes:
 
 ```bash
 mise run image:check-repro

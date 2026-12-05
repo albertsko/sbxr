@@ -3,6 +3,11 @@
 #MISE alias="test:vm"
 set -euo pipefail
 
+[[ ${SBXR_VM_PREPARE_ONLY:-0} != 1 || -z ${SBXR_VM_KERNEL_DIR:-} ]] || {
+	echo 'SBXR_VM_PREPARE_ONLY=1 cannot be combined with SBXR_VM_KERNEL_DIR' >&2
+	exit 1
+}
+
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 case "$(uname -m)" in
@@ -144,6 +149,34 @@ export SBXR_GUEST_UNITS="sbxr-vm-test.service"
 timeout 45m mise run image:build --arch "$arch"
 image_dir="$(mise run image:build --arch "$arch" --print-dir)"
 [[ "${SBXR_VM_PREPARE_ONLY:-0}" != 1 ]] || exit 0 # Warm the test image in the image job, without starting a VM.
+prepare_candidate() {
+	[[ -n ${SBXR_VM_KERNEL_DIR:-} ]] || return 0
+	local candidate_dir release name
+	[[ $SBXR_VM_KERNEL_DIR == /* ]] || {
+		echo 'SBXR_VM_KERNEL_DIR must be absolute' >&2
+		exit 1
+	}
+	candidate_dir="$work/candidate-image"
+	mkdir "$candidate_dir"
+	cp "$SBXR_VM_KERNEL_DIR/kernel" "$candidate_dir/kernel"
+	go run ./cmd/sbxr-build kernel-format "$arch" "$candidate_dir/kernel"
+	release=$(cat "$SBXR_VM_KERNEL_DIR/kernel.release")
+	[[ $release =~ ^[[:alnum:]._+-]+$ ]] || {
+		echo 'invalid candidate kernel release' >&2
+		exit 1
+	}
+	kernel_sha=$(shasum -a 256 "$candidate_dir/kernel" | cut -d ' ' -f 1)
+	for name in root.ext4 initramfs.cpio; do
+		ln -s "$image_dir/$name" "$candidate_dir/$name"
+	done
+	jq --arg release "$release" --arg sha "$kernel_sha" \
+		'{kernel_format, kernel_release: $release, kernel_payload_sha256: $sha}' \
+		"$image_dir/manifest.json" >"$candidate_dir/manifest.json"
+	image_dir=$candidate_dir
+	printf 'Candidate kernel SHA-256: %s (release %s)\n' "$kernel_sha" "$release" |
+		tee "$artifact_dir/candidate-kernel.log"
+}
+prepare_candidate
 exec 7>&-
 
 CGO_ENABLED=0 go build -o "$work/sbxr" ./cmd/sbxr
@@ -182,3 +215,7 @@ SBXR_VM_BINARY="$work/sbxr" \
 	env -u BUILDX_BUILDER timeout "$test_shell_timeout" go test -timeout "$test_timeout" -tags=vm \
 	-p=2 -count=1 -run "${SBXR_VM_TEST_RUN:-$vm_pattern}" -v "${vm_packages[@]}" \
 	2>&1 | tee "$artifact_dir/test.log"
+if [[ -n ${SBXR_VM_KERNEL_DIR:-} ]]; then
+	grep -Eq '^--- PASS: TestKernelAcceptance ' "$artifact_dir/test.log"
+	printf '%s  %s\n' "$kernel_sha" "$image_dir/kernel" | shasum -a 256 -c -
+fi

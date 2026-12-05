@@ -1,69 +1,97 @@
 # sbxr guest kernels
 
 The [interface inventory](INTERFACES.md) defines the required kernel interfaces.
-Each target builds on native Linux. [`mise.toml`](../../mise.toml) records the reviewed native OCI manifest digests
-in `KERNEL_BUILDER_AMD64` and `KERNEL_BUILDER_ARM64`.
-The kernel manifest uses `sbxr-kernel-builder@sha256:...` as an identity, not a registry address.
-
-## Build without publishing
-
-For a first pin or a recipe change, launch the [guest kernel workflow](../../.github/workflows/guest-kernel.yml) on the candidate branch with `builder_only` enabled. Each native runner compares two no-cache builds, including the complete OCI tar bytes. It reports the manifest and archive SHA-256 values and uploads `builder-review-<arch>`. This read-only dispatch neither requires nor changes a pin. It does not compile a kernel, assemble a release, attest or publish. The dispatchable workflow must already exist on the default branch for GitHub to accept a dispatch against another ref.
-
-Before the workflow exists on the default branch, a coordinator push to `guest-kernel-builder-review/<name>` runs the same read-only builder comparison. These branches cannot compile or publish a kernel. Use the resulting evidence for first-pin review, never as an automatic pin update.
-
-For the same comparison locally, use the pinned BuildKit, Dockerfile and inputs from CI. For example, on native Linux amd64, run:
+Build a candidate on native Linux with distro LLVM:
 
 ```bash
-mise run guest-kernel:build amd64 evidence builder-only
-(cd evidence && sha256sum --check SHA256SUMS)
-cat evidence/manifest.digest
+mise run guest-kernel:build arm64 /absolute/new-candidate
 ```
 
-Review the recipe diff, pinned inputs, package inventory and matching manifest digests.
-Submit the reviewed per-target values in a separate pin review before tagging.
-CI prints candidate digests, but never writes pins or uses an unpinned candidate to build kernels.
-A cache miss does not skip either run.
-The [shared apt relay](../../cmd/sbxr-apt-mirror/main.go) uses the cached repository indexes when available.
-Apt still authenticates them. `SBXR_APT_BLOCK_SNAPSHOT_POOL=1` exercises the package fallback.
+Use `amd64` on native x86_64 Linux. Darwin and cross builds are rejected.
+Install `build-essential clang lld llvm bc bison flex libelf-dev libssl-dev pkg-config xz-utils gpgv curl`
+from the live distro archives. LLVM comes from `/usr/bin`, not a runner tool cache.
+The output directory must be new. It becomes visible only after validation succeeds and contains:
 
-With an admitted pin, run from the root of a clean checkout, once per native Linux host. Use Docker with OCI import enabled, the pinned BuildKit, `mise`, Go, `jq`, Git and the [staging tools](stage.sh):
+- `kernel`: raw arm64 `Image` or stripped amd64 ELF, checked by `kernel-format`.
+- `kernel.config`: the resolved config, checked by `kernel-config` and the guest feature checker.
+- `kernel.release`: one literal line from `make kernelrelease`.
+- `linux.tar.xz`: the authenticated complete upstream source for later release-source assembly.
+
+The [workflow](../../.github/workflows/guest-kernel.yml) builds both architectures on native Ubuntu runners
+for every PR, `main` push and manual dispatch. The amd64 job checks stripping, checks defconfig completeness
+with Ubuntu 26.04 LLVM 21, and boots its exact candidate with KVM.
+The hosted arm64 job checks build and format only. A physical Apple Silicon Mac boots the arm64 candidate
+built inside Lima `sbxr-linux` on a shared path:
 
 ```bash
-arch=$(dpkg --print-architecture)
-mkdir -p builds
-mise run guest-kernel:build "$arch" "builds/$arch"
+SBXR_VM_KERNEL_DIR=/absolute/new-candidate SBXR_VM_TEST_RUN='^TestKernelAcceptance$' \
+  SBXR_VM_PACKAGES=./internal/host/guestproxytest mise run test:vm
 ```
 
-Collect both `builds/<arch>/` directories in the same clean checkout, then run:
+This creates a private test fixture, logs the copied kernel's SHA-256, requires a non-skipped acceptance pass
+and rechecks the bytes after boot. It never rewrites the cached image or its attribution.
+There is no kernel packaging or publication task. Published assets and all legacy `KERNEL_*` consumer pins
+in [`mise.toml`](../../mise.toml) remain unchanged. Producer pins live only in [`source-pin.sh`](source-pin.sh).
+See the [one-PR bump procedure](../../docs/guest-kernel.md#update-a-618y-security-release).
 
-```bash
-mise exec -- scripts/guest-kernel/stage.sh "$PWD/verified-inputs"
-mise exec -- scripts/guest-kernel/source.sh "$PWD/verified-inputs" builds assets
-```
+## Maintained configuration
 
-Use new output directories. [`release.sh`](release.sh) compares both builder manifests and complete OCI tar files. Normal builds reject a missing or different target pin before loading the first OCI archive with [`build-builder.sh load`](build-builder.sh). They run two isolated, network-disabled kernel builds and reject different binary archives or resolved configs. The `review/` directory next to each binary archive contains the resolved config and normalization report. [`source.sh`](source.sh) packages the producer tree at `HEAD`.
+[`config/amd64.defconfig`](config/amd64.defconfig) and [`config/arm64.defconfig`](config/arm64.defconfig)
+are the only build seeds. The builder copies the target defconfig to `.config`, runs `olddefconfig`,
+then checks the resolved result against the shared interface assertions and the guest feature checker.
+The assertion files are postconditions, not extra seed inputs. No distro or third-party config is used by the build.
+
+The defconfigs start from `savedefconfig` of the captured baseline resolved with distro LLVM 21.
+Choices are grouped by consumer. Keep explicit ext4, ACL, security-xattr and script support and the
+module exclusion even when Kconfig defaults omit them from `savedefconfig`.
+Keep FUSE for BuildKit, but explicitly disable unused virtio-fs in candidates.
+The historical archive assertions do not require virtio-fs to be disabled.
+
+The guest has no Android Binder, CAN, graphical/input-device or nested-hypervisor consumer.
+Those drivers and their selected helpers are removed. Persistent-memory/DAX and virtio-mem are not the
+virtio-blk root/data or balloon-reporting interfaces. Legacy partition parsers and VFAT are not used by
+the raw ext4 images. Arm64 also drops dynamic device-tree overlays, compressed device firmware and the
+inherited Fedora build salt. Serial consoles, virtio transports, CPU mitigations, executable formats,
+initramfs decoders, Docker networking, LSM selection and loader layout remain checked.
+
+At each kernel bump, resolve the old full baseline and the new defconfig with the same tools.
+Review `scripts/diffconfig` by consumer, not line count. Run `savedefconfig` and preserve every nondefault
+choice in the maintained seed. The native amd64 CI check rejects missing assignments from that output.
+Build and boot both final candidates. For the full VM suite, omit the focused test/package selectors
+from the command above.
+
+## Historical shipped configuration baseline
+
+Commit [`6ad3a3c`](https://github.com/albertsko/sbxr/commit/6ad3a3c) preserves
+`config/amd64.full.config` and `config/arm64.full.config`,
+byte-for-byte copies of `kernel.config` from release
+[`guest-kernel-v6.18.65-sbxr.2`](https://github.com/albertsko/sbxr/releases/tag/guest-kernel-v6.18.65-sbxr.2):
+
+- `sbxr-kernel-v6.18.65-sbxr.2-linux-amd64.tar.gz`
+- `sbxr-kernel-v6.18.65-sbxr.2-linux-arm64.tar.gz`
+
+Each archive was authenticated against its `KERNEL_ARCHIVE_SHA256_AMD64` or `KERNEL_ARCHIVE_SHA256_ARM64`
+consumer pin in [`mise.toml`](../../mise.toml), then extracted with `tar -xOzf ARCHIVE kernel.config`.
+Both imports were checked with `cmp` against a fresh extraction. They were not regenerated from seeds or a host's `/boot`.
+The full files now live in that commit, not in the build inputs.
+For Kconfig equivalence, resolve each baseline with upstream Linux 6.18.65 and its recorded
+`Ubuntu clang version 21.1.8 (6ubuntu1)` compiler and LLD 21.1.8 on native Linux for that architecture.
+Run `olddefconfig` in a fresh object directory and require `scripts/diffconfig` to report no symbol/value changes.
+Do not filter compiler capability symbols or treat import identity alone as Kconfig equivalence.
 
 ## Corresponding source
 
-`sbxr-kernel-v<version>-<revision>-source.tar.gz` accompanies both binary archives at [the matching sbxr release](https://github.com/albertsko/sbxr/releases). Linux is distributed under GPL-2.0-only with the Linux syscall note where applicable. See `COPYING`, `LICENSES/` and individual source files for terms.
+`sbxr-kernel-v<version>-<revision>-source.tar.gz` accompanies both binary archives at [the matching sbxr release](https://github.com/albertsko/sbxr/releases).
+Linux is distributed under GPL-2.0-only with the Linux syscall note where applicable.
+See `COPYING`, `LICENSES/` and individual source files for terms.
 
-Inside the source companion:
+Inside the historical source companion:
 
-- `upstream/linux.tar.xz` is the exact complete upstream source. `upstream/linux.tar.sign` signs the uncompressed tar. Revision `sbxr.1` applies no Linux patches.
+- `upstream/linux.tar.xz` is the exact complete upstream source. `upstream/linux.tar.sign` signs the uncompressed tar.
 - `seeds/` contains the exact libkrunfw input configs. `configs/` contains the resolved config for each shipped binary.
-- `sbxr/` contains the tagged producer tree. Use `sbxr/mise.toml` for locks, `sbxr/scripts/guest-kernel/` for verification, fragments and compilation, and `sbxr/images/` and `sbxr/tasks/image/` for image installation. `sbxr-commit` identifies the producer commit.
+- `sbxr/` contains the tagged producer tree, including its original verification and build instructions. `sbxr-commit` identifies that commit.
 
-To reproduce from a companion without downloading Linux or the seeds again, start in the extracted source directory. Use the checksums, detached-signature procedure, keyring and allowed fingerprint from the enclosed `sbxr/scripts/guest-kernel/stage.sh` to verify the enclosed inputs before extracting. Place the upstream source root at `inputs/src` (strip the top-level tar directory), copy `seeds/*.seed` and `upstream/linux.tar.*` into `inputs/`, and create an empty output directory. Run the Docker invocation in `sbxr/scripts/guest-kernel/release.sh` under `mise exec` from `sbxr/`, with `repo` set to the absolute `sbxr/` path, `inputs` set to the prepared directory, and `/out` mounted at the empty directory. Compare `review/kernel.config` with the enclosed config for the target.
-
-## Release and pin admission
-
-Require pin and workflow review and protect the `guest-kernel-v*` tag namespace with a GitHub tag ruleset.
-Only the [guest kernel workflow](../../.github/workflows/guest-kernel.yml) on a push of the protected annotated tag
-matching the build inputs may attest and create a release. The tagged commit must be reachable from `main`.
-Pull requests, branch builds and manual dispatch cannot publish. Do not replace, delete or re-upload an existing revision.
-A failed post-publication check blocks pin admission.
-
-Before committing release hashes, download both kernel archives, the matching source, both `.oci.tar` builders and `SHA256SUMS` into an empty directory. Set `tag` to the reviewed annotated tag and `commit` to its independently reviewed commit. Run:
+Retrieve historical source and verification evidence with the reviewed annotated `tag` and independently reviewed `commit`:
 
 ```bash
 repo=albertsko/sbxr
@@ -74,7 +102,11 @@ for archive in *.tar.gz *.oci.tar SHA256SUMS; do
     --signer-workflow "$repo/.github/workflows/guest-kernel.yml" \
     --source-ref "refs/tags/$tag" --source-digest "$commit"
 done
-sha256sum *.tar.gz *.oci.tar
 ```
 
-Compare the kernel and source hashes with the reviewed build results and record the admitted consumer hashes in `mise.toml`. For a builder, check the release archive checksum for transport integrity and compare the enclosed OCI manifest digest to the reviewed target pin. These two hashes identify different objects. On the matching native Docker host, run `scripts/guest-kernel/build-builder.sh load "$arch" "$archive" "$reviewed_manifest_digest"` to import and verify the builder without a registry. `SHA256SUMS` alone does not establish trust. Publishing a producer release does not switch the guest image or satisfy the platform acceptance gates. For downstream binaries, preserve the matching source archive, tag, hash, durable source URL and GPL notice for as long as those binaries are available, including Homebrew bottles. Do not use an Actions artifact as the source offer.
+`SHA256SUMS` alone does not establish trust. The historical `KERNEL_BUILDER_AMD64` and `KERNEL_BUILDER_ARM64`
+pins identify OCI manifests, not registry addresses or complete archive hashes.
+Use the matching source companion for historical producer details, not the current candidate workflow.
+Never replace, delete or re-upload a published revision.
+Preserve the matching source archive, tag, hash, durable source URL and GPL notice while downstream binaries remain available,
+including Homebrew bottles. An expiring Actions artifact is not a source offer.

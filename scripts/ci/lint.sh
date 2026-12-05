@@ -17,6 +17,7 @@ scripts/ci/shards-test.sh
 scripts/ci/release-publish-test.sh
 scripts/ci/hygiene.sh
 scripts/ci/test-hygiene.sh
+bash scripts/ci/image-build-test.sh
 scripts/ci/build-lint-test.sh
 scripts/ci/release-snapshot-version-test.sh
 scripts/ci/verify-release-local-test.sh

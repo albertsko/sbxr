@@ -20,11 +20,20 @@ status=0
 for producer in guest-kernel libkrun; do
 	patterns=$(awk '/paths: &paths/ { active=1; next } /pull_request:/ { active=0 }
 		active && $1 == "-" { print $2 }' ".github/workflows/$producer.yml")
+	# The kernel workflow is intentionally unfiltered, including candidate boot inputs.
+	if [[ $producer == guest-kernel ]] && ! grep -Eq '^[[:space:]]+paths(-ignore)?:' \
+		.github/workflows/guest-kernel.yml; then
+		patterns='*'
+	fi
 	inputs="scripts/ci/$producer-fixture.sh internal/host/vmm/symbols.go go.mod go.sum cmd/sbxr/main.go"
-	[[ $producer != guest-kernel ]] || inputs="scripts/ci/$producer-fixture.sh
-scripts/ci/apt-index.sh cmd/sbxr-build/main.go
-internal/build/kernel/fixture.go internal/build/oci/fixture.go cmd/sbxr-apt-mirror/main.go
-.github/actions/apt-index-cache/action.yml"
+	[[ $producer != guest-kernel ]] || inputs="mise.toml go.mod go.sum cmd/sbxr-build/main.go
+internal/build/kernel/fixture.go internal/build/oci/fixture.go scripts/guest-kernel/config/common.config
+scripts/guest-kernel/source-pin.sh scripts/guest-kernel/build.sh scripts/guest-kernel/stage.sh
+scripts/guest-kernel/stable.gpg scripts/guest-kernel/config/amd64.defconfig scripts/guest-kernel/config/arm64.defconfig
+scripts/ci/guest-kernel-parity.sh scripts/ci/guest-kernel-sections.sh scripts/ci/guest-kernel-install.sh
+scripts/ci/enable-kvm.sh scripts/ci/start-user-systemd.sh
+tasks/test-vm tasks/image/build images/Dockerfile internal/host/guestproxytest/kernel_vm_test.go
+e2e/testdata/kernel/check.sh e2e/testdata/kernel/accept.sh"
 	for input in $inputs; do
 		matched=false
 		while IFS= read -r pattern; do

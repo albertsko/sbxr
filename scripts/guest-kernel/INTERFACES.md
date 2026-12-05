@@ -1,5 +1,10 @@
 # Guest kernel interface inventory
 
+The per-architecture `config/*.defconfig` files are the only configuration seeds.
+The common and architecture `.config` assertion files below are requirements on the resolved result, not merged inputs.
+Candidates explicitly exclude virtio-fs. FUSE remains builtin for BuildKit, and historical archive checks
+do not require the new exclusion.
+
 `build.sh` resolves the config and `sbxr-build kernel-config` checks every entry in `config/common.config` and the guest architecture fragment against the final Kconfig result. A userspace tool being installed does not prove its kernel protocol handler is available. Check this inventory when guest code, systemd, Docker or initramfs changes.
 
 | Guest interface                         | Kernel requirements and consumer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -29,3 +34,19 @@ VXLAN/IPVS compatibility is required. This does not claim a Swarm routing test.
 
 libkrun virtio device configuration requires `VIRTIO_BALLOON` and `PAGE_REPORTING`.
 Runtime probes must separately verify the guest negotiated the feature.
+
+## Running-kernel acceptance
+
+[`check.sh`](../../e2e/testdata/kernel/check.sh) checks a resolved config on Linux.
+It retains Moby's generally necessary checks and advisory optional features, requires the guest's
+selected features to be builtin (`=y`), requires `CONFIG_MODULES` disabled and rejects every `=m` assignment.
+This includes ext4 with ACLs and security xattrs, `IKCONFIG_PROC` and `BINFMT_SCRIPT`.
+
+[`TestKernelAcceptance`](../../internal/host/guestproxytest/kernel_vm_test.go) runs
+[`accept.sh`](../../e2e/testdata/kernel/accept.sh) against the booted guest.
+The test reads `/proc/config.gz`, not `/boot` metadata or a module inventory.
+Runtime evidence covers a read-only ext4 root, overlay `/etc`, persistent ext4 data, `hvc0`,
+the negotiated balloon reporting bit, live firewall operations, seccomp and AppArmor denial,
+cgroup limits, foreign binaries and executable script entrypoints.
+Nested Docker must build and run a container, reach it over a bridge and reach its published port.
+Success emits `KERNEL_ACCEPTANCE=$(uname -r)`. No kmod operation is required.
