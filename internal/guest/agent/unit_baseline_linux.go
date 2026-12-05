@@ -80,5 +80,5 @@ func readPrivateUnitImage(ctx context.Context) (map[string][sha256.Size]byte, er
 		return nil, fmt.Errorf("query image unit paths: %w", err)
 	}
 
-	return imageBaseline(ctx, image.FS(), strings.Split(strings.TrimSpace(string(dirs)), "\n"))
+	return imageBaseline(ctx, pristineUnitFS(image.FS()), strings.Split(strings.TrimSpace(string(dirs)), "\n"))
 }

@@ -124,26 +124,19 @@ func imageCommand(command string, args []string) error {
 func writeInitramfs(args []string) error {
 	flags := flag.NewFlagSet("initramfs", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	busybox := flags.String("busybox", "", "static BusyBox")
-	init := flags.String("init", "", "init script")
-	epochText := flags.String("epoch", "", "archive timestamp")
+	init := flags.String("init", "", "static 64-bit init ELF")
 
 	out := flags.String("out", "", "output archive")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 
-	if flags.NArg() != 0 || *busybox == "" || *init == "" || *out == "" || *epochText == "" {
+	if flags.NArg() != 0 || *init == "" || *out == "" {
 		return errUsage
 	}
 
-	epoch, err := strconv.ParseInt(*epochText, 10, 64)
-	if err != nil {
-		return fmt.Errorf("%w: epoch: %w", errUsage, err)
-	}
-
 	var archive bytes.Buffer
-	if err := initramfs.Write(&archive, *busybox, *init, epoch); err != nil {
+	if err := initramfs.Write(&archive, *init); err != nil {
 		return fmt.Errorf("initramfs: %w", err)
 	}
 

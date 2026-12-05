@@ -3,7 +3,7 @@
 This directory builds the three files a host VM boots, for `linux/arm64` and `linux/amd64`:
 
 - `kernel`: the external kernel loaded by `krun_set_kernel`, built from a pinned kernel.org release.
-- `initramfs.cpio`: a small BusyBox initramfs that mounts the disks and starts systemd.
+- `initramfs.cpio`: the host-built static Go PID 1 that mounts the disks and starts systemd.
 - `root.ext4`: the read-only root image.
 
 ## Build
@@ -11,13 +11,13 @@ This directory builds the three files a host VM boots, for `linux/arm64` and `li
 ```sh
 mise run image:build                 # both architectures
 mise run image:build --arch arm64    # one architecture
-mise run image:build --print-dir     # print the output directories without building
+mise run image:build --print-dir     # package the host archive and resolve the image cache directory
 mise run image:check-repro           # build twice in fresh BuildKit instances and compare hashes
 ```
 
 The task needs `docker` with `buildx` and any Docker context. It creates a `docker-container` builder named `sbxr-image` that runs the pinned `BUILDKIT_IMAGE`. To use another builder, for example a standalone `buildkitd` added with `docker buildx create --driver remote`, set `BUILDX_BUILDER`. A foreign architecture builds under the builder's binfmt emulation.
 
-Outputs go to `$XDG_CACHE_HOME/sbxr/deps/image/<key>/linux-<arch>/` (default `~/.cache`). `<key>` is the first 32 hex digits of a SHA-256 over local build inputs and pins: the files in `images/`, `tasks/image/build`, build tools, the pins, the guest files (see below), and the architecture. It does not identify the live Ubuntu package selection. A cached directory is reused only when its `SHA256SUMS` still verifies. `--no-cache` uses a fresh builder and ignores the output cache. It rejects `BUILDX_BUILDER` so all exports reuse one package selection within the fresh builder.
+Outputs go to `$XDG_CACHE_HOME/sbxr/deps/image/<key>/linux-<arch>/` (default `~/.cache`). `<key>` is the first 32 hex digits of a SHA-256 over local build inputs and pins: the files in `images/`, `tasks/image/build`, build tools, the pins, the host cpio digest, any test overlay and enabled test units, and the architecture. Both build and `--print-dir` package the same host archive. The key does not identify the live Ubuntu package selection. A cached directory is reused only when its `SHA256SUMS` still verifies. `--no-cache` uses a fresh builder and ignores the output cache. It rejects `BUILDX_BUILDER` so all exports reuse one package selection within the fresh builder.
 
 Each output directory holds:
 
@@ -50,10 +50,11 @@ Ubuntu packages, including the build-only `e2fsprogs`, come from live signed arc
   so foreign-architecture containers work in any mount namespace.
   The build fails if an emulator is dynamic or a registration lacks `F`.
 - In the same step, removes apt lists and caches, apt and dpkg logs, `/usr/sbin/policy-rc.d`, the official image's `/etc/apt/apt.conf.d/docker-*`, `/var/lib/dbus/machine-id`, and leaves `/etc/machine-id` empty.
-- Sets `multi-user.target` as the default and creates the `/sbxr/data` mount point.
+- Sets `multi-user.target` as the default and creates `/sbxr/data`, `/dev`, `/proc`, `/sys`, `/run`, and the two `/var/lib/{docker,containerd}` bind targets.
+- Exports empty regular `/etc/hostname` and `/etc/resolv.conf` bind targets using COPY layers, outside BuildKit's special mounts.
 - Moves `/root` to `/var/roothome` and `/home` to `/var/home` and leaves symlinks, as Fedora CoreOS does, so home directories are writable and persistent. `/etc/tmpfiles.d/home.conf` replaces systemd's `Q /home` entry, which fails on the symlink.
 
-The task exports the stage with the BuildKit `tar` exporter, which sets every file time to `SOURCE_DATE_EPOCH`. It also exports the same stage as an OCI layout with `rewrite-timestamp=true` and records its digest in `manifest.json`. The stage `root-ext4` then converts the tar inside a Linux build container: `mke2fs -d rootfs.tar` from `e2fsprogs` with `libarchive13t64`, with fixed `-U`, `-E hash_seed=`, and `E2FSPROGS_FAKE_TIME`. `sbxr-build rootfs-verify /run/sbxr-in/rootfs.tar /out/root.ext4` then compares every tar entry with the ext4 image (type, mode with setuid bits, owner, size, mtime, device numbers, xattrs, and hardlinks). It also requires an empty `/etc/machine-id` and `/etc/hostname` set to `sbxr`, a name without a dot, so Go resolvers in the guest derive no DNS search domain. `e2fsck -fn` checks the file system.
+The task exports the stage with the BuildKit `tar` exporter, which sets every file time to `SOURCE_DATE_EPOCH`. It also exports the same stage as an OCI layout with `rewrite-timestamp=true` and records its digest in `manifest.json`. The stage `root-ext4` then converts the tar inside a Linux build container: `mke2fs -d rootfs.tar` from `e2fsprogs` with `libarchive13t64`, with fixed `-U`, `-E hash_seed=`, and `E2FSPROGS_FAKE_TIME`. `sbxr-build rootfs-verify /run/sbxr-in/rootfs.tar /out/root.ext4` then compares every tar entry with the ext4 image (type, mode with setuid bits, owner, size, mtime, device numbers, xattrs, and hardlinks). It also requires empty regular `/etc/machine-id`, `/etc/hostname`, and `/etc/resolv.conf` files. PID 1 binds the runtime hostname `sbxr` and resolver configuration over the lower placeholders. `e2fsck -fn` checks the file system.
 
 `mke2fs -d <tar>` imports only the `security.capability` and `gnu.translator` xattrs (`misc/create_inode_libarchive.c`, `set_inode_xattr_tar`, unchanged from 1.47.2 to 1.47.4). It drops POSIX ACLs and every other xattr. The only other xattrs in the image are the ACLs on `/var/log/journal`. The build removes them, and `systemd-tmpfiles` sets them again at boot on the writable `/var` overlay. If a future package adds another xattr, `sbxr-build rootfs-verify` fails the build.
 
@@ -97,7 +98,7 @@ console=hvc0 rdinit=/init panic=-1 [reboot=k] [sbxr.root=<serial>] [sbxr.data=<s
 - `sbxr.root`, `sbxr.data`: override the default serials.
 - `sbxr.data_init=blank`: allows formatting the data disk. The host passes it only when the creation marker matches the current data disk file. The host clears the marker at first readiness. The initramfs formats the disk only when this parameter is set, the disk has no ext2/3/4 superblock magic, and its first and last MiB are all zero bytes. These checks do not inspect all disk contents.
 
-Boot steps in `images/initramfs/init`:
+Boot steps in [`internal/guest/boot`](../internal/guest/boot):
 
 1. Mount `/proc`, `/sys`, and `devtmpfs`. The guest kernel needs no initramfs modules.
 2. Mount the root disk read-only at `/sysroot`.
@@ -105,9 +106,10 @@ Boot steps in `images/initramfs/init`:
 4. Mount the data disk at `/sbxr/data` and check `layout` (current version `1`; a different version stops the boot).
 5. Mount overlays on `/etc` and `/var`, with the root image as the lower layer and `upper` and `work` directories on the data disk. The options are `index=off,metacopy=off,xino=off,redirect_dir=nofollow`, so an upper layer stays valid when an upgrade replaces the root image.
 6. Bind `/sbxr/data/docker` to `/var/lib/docker` and `/sbxr/data/containerd` to `/var/lib/containerd`, so both stores are on ext4 and not on the overlay.
-7. Move `/dev`, `/proc`, and `/sys` into the new root and `switch_root` to `/sbin/init` (systemd).
+7. Mount executable tmpfs on `/run`, copy `/init` to `/run/sbxr/sbxr-guest`, install the embedded runtime units and network configuration, and bind the runtime hostname and resolver files.
+8. Move `/dev`, `/proc`, and `/sys` into the new root, unlink the old `/init`, move the root mount, chroot, and exec `/sbin/init` (systemd).
 
-On any error the initramfs prints `sbxr-init: error: <reason>` on the console and stops the VM. AMD64 reboots through i8042 because libkrun does not expose an ACPI power-off device. Other architectures power off.
+On any error the initramfs prints `guest init: <reason>` on the console and stops the VM. AMD64 reboots through i8042 because libkrun does not expose an ACPI power-off device. Other architectures power off.
 
 The AMD64 guest root also installs `sbxr-poweroff-reset` as a systemd shutdown hook. After systemd completes a clean power-off transaction and unmounts the filesystems, the hook converts the unsupported platform power-off into an i8042 reboot so the host VMM process exits.
 
@@ -123,13 +125,18 @@ Data disk layout (version 1):
 
 systemd generates `/etc/machine-id` on the first boot and keeps it in the `/etc` upper layer, so each data disk gets its own ID and keeps it across root image upgrades.
 
-## Guest agent hook
+## Host boot archive
 
-The guest agent and its units are not built here yet. To add files to the root image, set `SBXR_GUEST_ROOT` to a directory. The build copies its tree onto `/` as `root:root`, keeping file modes, for example:
+`guest:build` cross-compiles both static guest executables and packages each with the host build tool:
 
-```text
-$SBXR_GUEST_ROOT/usr/libexec/sbxr/sbxr-guest
-$SBXR_GUEST_ROOT/usr/lib/systemd/system/sbxr-guest.service
+```sh
+mise run guest:build --arch all --out bin/guest
+# bin/guest/linux-{arm64,amd64}/initramfs.cpio
+sbxr-build initramfs --init /path/to/static/guest-ELF --out /path/to/initramfs.cpio
 ```
 
-Set `SBXR_GUEST_UNITS` to a space-separated list of units to enable with `systemctl enable`. Both variables change the cache key.
+Each uncompressed newc archive contains exactly one regular `init`, mode `0100755`, uid/gid 0 and mtime 0, followed by the terminator. No Docker, applet execution, or runtime packaging is involved. Installation keeps the archive at `libexec/sbxr/initramfs.cpio`.
+
+The production root contains no guest executable, host units, masks or sbxr tmpfiles rule. The transitional amd64-only shutdown hook remains. PID 1 installs pristine host units under `/run/systemd`, including wants links for both the agent and proxy in all guests.
+
+`tasks/test-vm` uses `SBXR_GUEST_ROOT` only for test probes, scripts and units. `SBXR_GUEST_UNITS` enables the test service, with no production default. The image key hashes this test overlay separately from the host cpio. It never replaces or disables production agents.

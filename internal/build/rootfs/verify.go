@@ -61,13 +61,10 @@ func Verify(tarPath, imagePath string) error {
 		failures = append(failures, errors.New("/etc/machine-id: must be an empty regular file"))
 	}
 
-	hostname, err := debugfs(imagePath, "", "-R", `cat "/etc/hostname"`)
-	if err != nil {
-		return err
-	}
-
-	if stats["/etc/hostname"]["type"] != regular || hostname != "sbxr\n" {
-		failures = append(failures, errors.New("/etc/hostname: must contain the dot-free name sbxr"))
+	for _, name := range []string{"/etc/hostname", "/etc/resolv.conf"} {
+		if stats[name]["type"] != regular || stats[name]["size"] != "0" {
+			failures = append(failures, fmt.Errorf("%s: must be an empty regular file", name))
+		}
 	}
 
 	return errors.Join(failures...)
