@@ -117,9 +117,21 @@ func TestCreateDataDiskIsSparseAndExclusive(t *testing.T) {
 
 	repository := NewVMs(t.TempDir())
 
-	path, err := repository.CreateDataDisk(t.Context(), "disk", capBytes)
+	identity, err := repository.CreateDataDisk(t.Context(), "disk", capBytes)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	paths, err := repository.Paths("disk")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := paths.DataDisk
+
+	want, err := DataDiskIdentityOf(path)
+	if err != nil || identity != want {
+		t.Fatalf("created identity = %+v, want %+v (%v)", identity, want, err)
 	}
 
 	info, err := os.Stat(path)
@@ -140,10 +152,17 @@ func TestDataDiskIdentityIsStableAndChangesOnReplace(t *testing.T) {
 	t.Parallel()
 	repository := NewVMs(t.TempDir())
 
-	path, err := repository.CreateDataDisk(t.Context(), "disk", 1<<20)
+	_, err := repository.CreateDataDisk(t.Context(), "disk", 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	paths, err := repository.Paths("disk")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := paths.DataDisk
 
 	first, err := DataDiskIdentityOf(path)
 	if err != nil {

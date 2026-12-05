@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,8 @@ import (
 	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
+
+const dataInitBootID = "data-init-boot"
 
 func TestGuestKernelCmdlineFormatPermission(t *testing.T) {
 	t.Parallel()
@@ -73,15 +77,104 @@ func TestDataFormatAllowed(t *testing.T) {
 	}
 }
 
-func TestMarkGuestReadyClearsFormatPermission(t *testing.T) {
+func TestGuestReadyStateClearsFormatPermission(t *testing.T) {
 	t.Parallel()
 	actor := newReadinessHost(t)
 	actor.vm.DataDiskInit = &state.DataDiskIdentity{Device: 1, Inode: 2}
 	actor.vm.Intent = state.IntentWake
 
-	actor.markGuestReadyLocked("boot-1")
+	actor.vm = guestReadyState(actor.vm, dataInitBootID)
 
-	if actor.vm.DataDiskInit != nil || actor.vm.GuestBootID != "boot-1" || actor.vm.Intent != "" {
+	if actor.vm.DataDiskInit != nil || actor.vm.GuestBootID != dataInitBootID || actor.vm.Intent != "" {
 		t.Fatalf("vm after ready = %+v", actor.vm)
+	}
+}
+
+func TestDataFormatPermissionReadinessPersistence(t *testing.T) {
+	t.Parallel()
+
+	actor := newDataInitHost(t)
+	assertDataFormatCmdline(t, actor, true)
+	before := actor.vm
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := actor.persistGuestReadyLocked(ctx, dataInitBootID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("failed readiness write = %v, want context.Canceled", err)
+	}
+
+	if actor.vm.DataDiskInit != before.DataDiskInit || actor.vm.GuestBootID != before.GuestBootID ||
+		actor.vm.Intent != before.Intent {
+		t.Fatalf("failed readiness changed live state: %+v", actor.vm)
+	}
+
+	assertDataFormatCmdline(t, actor, true)
+
+	if err := actor.persistGuestReadyLocked(t.Context(), dataInitBootID); err != nil {
+		t.Fatal(err)
+	}
+
+	if actor.vm.DataDiskInit != nil || actor.vm.GuestBootID != dataInitBootID || actor.vm.Intent != "" {
+		t.Fatalf("live ready state = %+v", actor.vm)
+	}
+
+	saved, err := actor.daemon.vms.Load(t.Context(), actor.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if saved.DataDiskInit != nil || saved.GuestBootID != dataInitBootID || saved.Intent != "" {
+		t.Fatalf("saved ready state = %+v", saved)
+	}
+
+	actor.vm = saved
+	assertDataFormatCmdline(t, actor, false)
+}
+
+func TestDataFormatPermissionMissingDiskConfig(t *testing.T) {
+	t.Parallel()
+
+	actor := newDataInitHost(t)
+	if err := os.Remove(actor.paths.DataDisk); err != nil {
+		t.Fatal(err)
+	}
+
+	assertDataFormatCmdline(t, actor, false)
+}
+
+func newDataInitHost(t *testing.T) *host {
+	t.Helper()
+
+	actor := newReadinessHost(t)
+	actor.daemon = newUnservedTestDaemon(t)
+	actor.name = testHostName
+
+	identity, err := actor.daemon.vms.CreateDataDisk(t.Context(), actor.name, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	actor.paths, err = actor.daemon.vms.Paths(actor.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	actor.vm.DataDiskInit = &identity
+	actor.vm.Intent = state.IntentWake
+	actor.effective.Memory.Value = "1GiB"
+
+	return actor
+}
+
+func assertDataFormatCmdline(t *testing.T, actor *host, want bool) {
+	t.Helper()
+
+	cfg, err := actor.vmmConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.Contains(cfg.Cmdline, "sbxr.data_init=blank"); got != want {
+		t.Fatalf("cmdline = %q, want format permission %v", cfg.Cmdline, want)
 	}
 }

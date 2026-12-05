@@ -156,54 +156,73 @@ func DataDiskIdentityOf(path string) (DataDiskIdentity, error) {
 		return DataDiskIdentity{}, fmt.Errorf("stat data disk %q: %w", path, err)
 	}
 
+	return identityOf(info)
+}
+
+func identityOf(info os.FileInfo) (DataDiskIdentity, error) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return DataDiskIdentity{}, fmt.Errorf("read data disk identity %q: unsupported file metadata", path)
+		return DataDiskIdentity{}, errors.New("read data disk identity: unsupported file metadata")
 	}
 
 	return DataDiskIdentity{Device: dataDiskDevice(stat.Dev), Inode: stat.Ino}, nil
 }
 
 // CreateDataDisk creates a sparse data disk whose virtual size is capBytes.
-func (repository VMs) CreateDataDisk(ctx context.Context, name string, capBytes int64) (string, error) {
+func (repository VMs) CreateDataDisk(ctx context.Context, name string, capBytes int64) (DataDiskIdentity, error) {
 	if capBytes <= 0 || capBytes > maxDataDiskBytes {
-		return "", fmt.Errorf("data disk cap must be between 1 and %d bytes, got %d", maxDataDiskBytes, capBytes)
+		return DataDiskIdentity{}, fmt.Errorf(
+			"data disk cap must be between 1 and %d bytes, got %d",
+			maxDataDiskBytes,
+			capBytes,
+		)
 	}
 
 	paths, err := repository.EnsureHost(ctx, name)
 	if err != nil {
-		return "", err
+		return DataDiskIdentity{}, err
 	}
 
 	file, err := os.OpenFile(paths.DataDisk, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
-		return "", fmt.Errorf("create data disk for host VM %q: %w", name, err)
+		return DataDiskIdentity{}, fmt.Errorf("create data disk for host VM %q: %w", name, err)
 	}
 
 	if err := file.Truncate(capBytes); err != nil {
 		closeErr := file.Close()
-		removeErr := os.Remove(paths.DataDisk)
 
-		return "", errors.Join(fmt.Errorf("set data disk cap for host VM %q: %w", name, err), closeErr, removeErr)
+		return DataDiskIdentity{}, errors.Join(fmt.Errorf("set data disk cap for host VM %q: %w", name, err), closeErr)
 	}
 
 	if err := file.Sync(); err != nil {
 		closeErr := file.Close()
-		removeErr := os.Remove(paths.DataDisk)
 
-		return "", errors.Join(fmt.Errorf("sync data disk for host VM %q: %w", name, err), closeErr, removeErr)
+		return DataDiskIdentity{}, errors.Join(fmt.Errorf("sync data disk for host VM %q: %w", name, err), closeErr)
+	}
+
+	info, err := file.Stat()
+	if err != nil {
+		closeErr := file.Close()
+
+		return DataDiskIdentity{}, errors.Join(fmt.Errorf("stat created data disk: %w", err), closeErr)
+	}
+
+	identity, err := identityOf(info)
+	if err != nil {
+		closeErr := file.Close()
+
+		return DataDiskIdentity{}, errors.Join(err, closeErr)
 	}
 
 	if err := file.Close(); err != nil {
-		_ = os.Remove(paths.DataDisk)
-		return "", fmt.Errorf("close data disk for host VM %q: %w", name, err)
+		return DataDiskIdentity{}, fmt.Errorf("close data disk for host VM %q: %w", name, err)
 	}
 
 	if err := syncDirectory(paths.Dir); err != nil {
-		return "", fmt.Errorf("sync data disk directory for host VM %q: %w", name, err)
+		return DataDiskIdentity{}, fmt.Errorf("sync data disk directory for host VM %q: %w", name, err)
 	}
 
-	return paths.DataDisk, nil
+	return identity, nil
 }
 
 // Load reads and validates one host VM's durable state.
