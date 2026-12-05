@@ -21,10 +21,9 @@ for producer in guest-kernel libkrun; do
 	patterns=$(awk '/paths: &paths/ { active=1; next } /pull_request:/ { active=0 }
 		active && $1 == "-" { print $2 }' ".github/workflows/$producer.yml")
 	inputs="scripts/ci/$producer-fixture.sh internal/host/vmm/symbols.go go.mod go.sum cmd/sbxr/main.go"
-	[[ $producer != guest-kernel ]] || inputs="scripts/ci/$producer-fixture.sh
-scripts/ci/apt-index.sh cmd/sbxr-build/main.go
-internal/build/kernel/fixture.go internal/build/oci/fixture.go cmd/sbxr-apt-mirror/main.go
-.github/actions/apt-index-cache/action.yml"
+	[[ $producer != guest-kernel ]] || inputs="mise.toml go.mod go.sum cmd/sbxr-build/main.go
+internal/build/kernel/fixture.go internal/build/oci/fixture.go scripts/guest-kernel/config/common.config
+e2e/testdata/kernel/check.sh"
 	for input in $inputs; do
 		matched=false
 		while IFS= read -r pattern; do

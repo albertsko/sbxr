@@ -17,7 +17,7 @@ mise run image:check-repro           # build twice in fresh BuildKit instances a
 
 The task needs `docker` with `buildx` and any Docker context. It creates a `docker-container` builder named `sbxr-image` that runs the pinned `BUILDKIT_IMAGE`. To use another builder, for example a standalone `buildkitd` added with `docker buildx create --driver remote`, set `BUILDX_BUILDER`. A foreign architecture builds under the builder's binfmt emulation.
 
-Outputs go to `$XDG_CACHE_HOME/sbxr/deps/image/<key>/linux-<arch>/` (default `~/.cache`). `<key>` is the first 32 hex digits of a SHA-256 over every build input: the files in `images/`, `tasks/image/build`, the pins, the guest files (see below), and the architecture. A cached directory is reused only when its `SHA256SUMS` still verifies. `--no-cache` ignores both the output cache and the BuildKit cache.
+Outputs go to `$XDG_CACHE_HOME/sbxr/deps/image/<key>/linux-<arch>/` (default `~/.cache`). `<key>` is the first 32 hex digits of a SHA-256 over local build inputs and pins: the files in `images/`, `tasks/image/build`, build tools, the pins, the guest files (see below), and the architecture. It does not identify the live Ubuntu package selection. A cached directory is reused only when its `SHA256SUMS` still verifies. `--no-cache` ignores both the output cache and the BuildKit cache.
 
 Each output directory holds:
 
@@ -33,20 +33,16 @@ Each output directory holds:
 
 ## Pins
 
-`mise.toml` holds the Ubuntu base image digest, apt snapshot timestamp, kernel source/build/release pins, e2fsprogs, BuildKit, Dockerfile frontend, TLS bootstrap CA bundle, and version and per-architecture SHA-256 of each Docker `.deb`. The root image's `SOURCE_DATE_EPOCH` is the snapshot timestamp. The kernel has its own pinned epoch.
+`mise.toml` holds the Ubuntu base image digest, kernel source/build/release pins, BuildKit, Dockerfile frontend, and version and per-architecture SHA-256 of each Docker `.deb`. `KERNEL_EPOCH` sets `SOURCE_DATE_EPOCH` solely as the build's fixed normalization clock. It does not select or identify Ubuntu packages.
+
+Ubuntu packages, including the build-only `e2fsprogs`, come from live signed archives. `packages.tsv` records installed versions. `image:check-repro` is a manual comparison, not an acceptance test of today's archives. Different package sets need not produce identical bytes.
 
 ## Root image
 
 `images/Dockerfile` stage `rootfs`:
 
-- Starts from `UBUNTU_IMAGE`. Apt resolves Ubuntu packages against `UBUNTU_SNAPSHOT` through a loopback HTTP relay. Apt verifies the signed indexes and package hashes, including when the relay serves cached metadata. `APT::Update::Error-Mode=any` makes any failed source fail the build.
-- The relay uses the bootstrap CA bundle verified against `CA_BUNDLE_SHA256` for upstream HTTPS.
-  On a pool download failure it tries the same package from the architecture-specific Ubuntu archive, then Launchpad.
-  A cold index cache still needs the snapshot service. The image gets its own `ca-certificates` from the pinned package set.
-  Cached metadata remains subject to Ubuntu archive signature and index hash verification.
-  Apt checks package bytes against the authenticated snapshot index, regardless of the download server.
-  If no source serves the authenticated package, the build fails rather than selecting a replacement version or digest.
-- `apt --snapshot` does not cover `download.docker.com`. BuildKit downloads `docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`, and `docker-compose-plugin` with `ADD --checksum` against their `*_SHA256_LINUX_<ARCH>` pins. The build then checks each package's name, version, and architecture with `dpkg-deb`.
+- Starts from `UBUNTU_IMAGE` and uses its live `ubuntu.sources` and Ubuntu archive keyring. Apt fetches signed `resolute`, updates and security indexes immediately before installation in both `tools` and `rootfs`. Both architectures retain the pinned base's Ubuntu archive and security servers without URI rewrites. `APT::Update::Error-Mode=any` makes any failed source fail the build.
+- BuildKit downloads `docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`, and `docker-compose-plugin` from `download.docker.com` with `ADD --checksum` against their `*_SHA256_LINUX_<ARCH>` pins. The build then checks each package's name, version, and architecture with `dpkg-deb`.
 - Adds `systemd`, `systemd-sysv`, `kmod`, `nftables`, `iptables`, `ca-certificates`, and `qemu-user` with `qemu-user-binfmt`.
   It also adds `e2fsprogs` (the initramfs checks and formats the data disk with it), `udev`, `dbus`,
   `apparmor` (Docker loads its `docker-default` profile), and `procps` (`docker top` runs `ps`).
@@ -57,7 +53,7 @@ Each output directory holds:
 - Sets `multi-user.target` as the default and creates the `/sbxr/data` mount point.
 - Moves `/root` to `/var/roothome` and `/home` to `/var/home` and leaves symlinks, as Fedora CoreOS does, so home directories are writable and persistent. `/etc/tmpfiles.d/home.conf` replaces systemd's `Q /home` entry, which fails on the symlink.
 
-The task exports the stage with the BuildKit `tar` exporter, which sets every file time to `SOURCE_DATE_EPOCH`. It also exports the same stage as an OCI layout with `rewrite-timestamp=true` and records its digest in `manifest.json`. The stage `root-ext4` then converts the tar inside a Linux build container: `mke2fs -d rootfs.tar` from the pinned `e2fsprogs` with `libarchive13t64`, with fixed `-U`, `-E hash_seed=`, and `E2FSPROGS_FAKE_TIME`. `sbxr-build rootfs-verify /run/sbxr-in/rootfs.tar /out/root.ext4` then compares every tar entry with the ext4 image (type, mode with setuid bits, owner, size, mtime, device numbers, xattrs, and hardlinks). It also requires an empty `/etc/machine-id` and `/etc/hostname` set to `sbxr`, a name without a dot, so Go resolvers in the guest derive no DNS search domain. `e2fsck -fn` checks the file system.
+The task exports the stage with the BuildKit `tar` exporter, which sets every file time to `SOURCE_DATE_EPOCH`. It also exports the same stage as an OCI layout with `rewrite-timestamp=true` and records its digest in `manifest.json`. The stage `root-ext4` then converts the tar inside a Linux build container: `mke2fs -d rootfs.tar` from `e2fsprogs` with `libarchive13t64`, with fixed `-U`, `-E hash_seed=`, and `E2FSPROGS_FAKE_TIME`. `sbxr-build rootfs-verify /run/sbxr-in/rootfs.tar /out/root.ext4` then compares every tar entry with the ext4 image (type, mode with setuid bits, owner, size, mtime, device numbers, xattrs, and hardlinks). It also requires an empty `/etc/machine-id` and `/etc/hostname` set to `sbxr`, a name without a dot, so Go resolvers in the guest derive no DNS search domain. `e2fsck -fn` checks the file system.
 
 `mke2fs -d <tar>` imports only the `security.capability` and `gnu.translator` xattrs (`misc/create_inode_libarchive.c`, `set_inode_xattr_tar`, unchanged from 1.47.2 to 1.47.4). It drops POSIX ACLs and every other xattr. The only other xattrs in the image are the ACLs on `/var/log/journal`. The build removes them, and `systemd-tmpfiles` sets them again at boot on the writable `/var` overlay. If a future package adds another xattr, `sbxr-build rootfs-verify` fails the build.
 

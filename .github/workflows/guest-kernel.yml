@@ -1,32 +1,19 @@
 name: guest kernel
 on:
   push:
-    branches: [main, "guest-kernel-builder-review/**"]
-    tags: ["guest-kernel-v*"]
+    branches: [main]
     paths: &paths
       - mise.toml
       - go.mod
       - go.sum
       - scripts/guest-kernel/**
       - scripts/_lib.sh
-      - scripts/ci/guest-kernel-*.sh
-      - scripts/ci/apt-index.sh
-      - tasks/guest-kernel/**
       - cmd/sbxr-build/**
       - internal/build/**
       - e2e/testdata/kernel/**
-      - cmd/sbxr-apt-mirror/**
-      - internal/logging/**
-      - .github/actions/apt-index-cache/**
       - .github/workflows/guest-kernel.yml
   pull_request:
     paths: *paths
-  workflow_dispatch:
-    inputs:
-      builder_only:
-        description: Compare native builder archives for pin review without building or publishing kernels
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -35,19 +22,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    env:
-      BUILDER_ONLY: ${{ inputs.builder_only || startsWith(github.ref, 'refs/heads/guest-kernel-builder-review/') }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,107 +35,5 @@ jobs:
           install: false
           cache: false
       - run: mise install go
-      - name: Check producer assertions
+      - name: Check kernel assertions
         run: mise run guest-kernel:check
-      - uses: ./.github/actions/apt-index-cache
-        with:
-          suite: resolute
-          arch: ${{ matrix.arch }}
-      - name: Start the pinned BuildKit and enable OCI import
-        shell: mise exec -- bash -eu -o pipefail {0}
-        run: scripts/ci/guest-kernel-buildkit.sh
-      - name: Prepare unpinned builder review evidence
-        if: env.BUILDER_ONLY == 'true'
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: scripts/ci/guest-kernel-builder-review.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.BUILDER_ONLY == 'true'
-        with:
-          name: builder-review-${{ matrix.arch }}
-          path: evidence/
-          if-no-files-found: error
-          compression-level: 0
-      - name: Compare both native OCI archives and the reviewed pin, then reproduce the kernel
-        if: env.BUILDER_ONLY != 'true'
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: mise run guest-kernel:build "$ARCH" candidate
-      - name: Check the resolved release config with pinned Moby
-        if: env.BUILDER_ONLY != 'true'
-        run: bash e2e/testdata/kernel/check.sh candidate/review/kernel.config
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.BUILDER_ONLY != 'true'
-        with:
-          name: build-${{ matrix.arch }}
-          path: candidate/
-          if-no-files-found: error
-          compression-level: 0
-
-  assemble:
-    needs: build
-    if: ${{ !inputs.builder_only && !startsWith(github.ref, 'refs/heads/guest-kernel-builder-review/') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    outputs:
-      tag: ${{ steps.package.outputs.tag }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          minimum_release_age: 7d
-          install: false
-          cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: build-amd64
-          path: builds/amd64
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: build-arm64
-          path: builds/arm64
-      - name: Package matching source and both reproduced binaries
-        id: package
-        shell: mise exec -- bash -eu -o pipefail {0}
-        run: scripts/ci/guest-kernel-package.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: kernel-release
-          path: assets/
-          if-no-files-found: error
-          compression-level: 0
-
-  publish:
-    needs: assemble
-    if: >-
-      github.repository == 'albertsko/sbxr' && github.event_name == 'push' &&
-      github.ref_type == 'tag' && github.ref_protected && github.ref_name == needs.assemble.outputs.tag
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
-      attestations: write
-      id-token: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Require the annotated tag on this commit
-        run: scripts/ci/guest-kernel-tag.sh
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: kernel-release
-          path: assets
-      - name: Validate release members
-        shell: bash
-        run: scripts/ci/guest-kernel-validate.sh
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: assets/*
-      - name: Create once, then verify the published bytes and provenance
-        run: scripts/ci/guest-kernel-publish.sh

@@ -28,15 +28,6 @@ jobs:
         with:
           minimum_release_age: 7d
           cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - id: apt
-        env:
-          SUITE: resolute
-        run: scripts/ci/apt-index.sh
-      - id: apt-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.apt.outputs.dir }}
-          key: apt-index-v2-resolute-amd64-${{ steps.apt.outputs.stamp }}
       - id: image
         run: scripts/ci/image.sh key
       - id: image-cache
@@ -55,11 +46,6 @@ jobs:
         with:
           path: ~/.cache/sbxr/deps/image
           key: ${{ steps.image-cache.outputs.cache-primary-key }}
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.apt-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.apt.outputs.dir }}
-          key: apt-index-v2-resolute-amd64-${{ steps.apt.outputs.stamp }}
       - if: steps.image-cache.outputs.cache-hit != 'true'
         run: scripts/ci/image.sh pack
       - if: steps.image-cache.outputs.cache-hit != 'true'

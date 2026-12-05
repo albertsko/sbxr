@@ -34,10 +34,6 @@ jobs:
           minimum_release_age: 7d
           cache: false
           install_args: go github:goreleaser/goreleaser github:indygreg/apple-platform-rs
-      - uses: ./.github/actions/apt-index-cache
-        with:
-          suite: resolute
-          arch: ${{ matrix.arch }}
       - run: scripts/ci/release-payload.sh "$ARCH"
         env:
           ARCH: ${{ matrix.arch }}

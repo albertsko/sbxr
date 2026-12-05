@@ -4,49 +4,6 @@
 
 ARG UBUNTU_IMAGE
 
-# The relay uses this bundle to verify upstream TLS before the image has ca-certificates.
-# It is mounted into apt steps and never copied into an output.
-FROM scratch AS bootstrap
-ARG CA_BUNDLE_URL
-ARG CA_BUNDLE_SHA256
-ADD --chmod=0644 --checksum=sha256:${CA_BUNDLE_SHA256} ${CA_BUNDLE_URL} /ca.pem
-COPY <<'SH' /apt.sh
-set -eu
-tmp=$(mktemp -d)
-block=
-if [ -f /run/sbxr-relay/block-snapshot-pool ]; then block=-block-snapshot-pool; fi
-SSL_CERT_FILE=/run/sbxr-bootstrap/ca.pem /run/sbxr-relay/apt-mirror \
-    -snapshot "$UBUNTU_SNAPSHOT" -arch "$(dpkg --print-architecture)" \
-    -cache "${APT_MIRROR_CACHE:-$tmp/cache}" -address-file "$tmp/address" $block &
-pid=$!
-trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; rm -rf "$tmp"' EXIT
-
-# Keep apt list names stable while concurrent BuildKit steps listen on separate ports.
-for _ in $(seq 1 100); do
-    [ ! -s "$tmp/address" ] || break
-    kill -0 "$pid" || exit 1
-    sleep 0.1
-done
-if [ ! -s "$tmp/address" ]; then echo "apt relay did not publish its address" >&2; exit 1; fi
-proxy="http://$(cat "$tmp/address")"
-
-# apt update queues both the ordinary URI and the snapshot URI. Coalesce them to fetch each index once.
-# For install/download, give the shadowed ordinary URI a distinct name so apt selects the snapshot index.
-host=localhost
-if [ "$1" = update ]; then host=127.0.0.1; fi
-sed "s|^URIs: .*|URIs: http://$host:18765/ubuntu/$UBUNTU_SNAPSHOT/\nSnapshot: yes|" \
-    /etc/apt/sources.list.d/ubuntu.sources >"$tmp/relay.sources"
-uri='http://127.0.0.1:18765/ubuntu/@SNAPSHOTID@/'
-# A builder's no_proxy often includes loopback and overrides even apt's host-specific proxy.
-no_proxy='' NO_PROXY='' apt-get -o Dir::Etc::sourcelist="$tmp/relay.sources" -o Dir::Etc::sourceparts=- \
-    -o Acquire::Snapshots::URI::Host::"$host"="$uri" \
-    -o Acquire::Snapshots::URI::Override::Origin::Ubuntu="$uri" \
-    -o Acquire::http::Proxy::127.0.0.1="$proxy" -o Acquire::http::Proxy::localhost="$proxy" \
-    -o Acquire::http::Timeout=600 \
-    -o Acquire::Retries=8 -o APT::Update::Error-Mode=any \
-    -o APT::Get::Always-Include-Phased-Updates=true --snapshot "$UBUNTU_SNAPSHOT" "$@"
-SH
-
 FROM scratch AS docker-debs
 ARG TARGETARCH
 ARG DOCKER_CE_VERSION
@@ -66,58 +23,30 @@ ADD --chmod=0644 --checksum=sha256:${DOCKER_BUILDX_PLUGIN_SHA256} https://downlo
 ADD --chmod=0644 --checksum=sha256:${DOCKER_COMPOSE_PLUGIN_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/docker-compose-plugin_${DOCKER_COMPOSE_PLUGIN_VERSION}_${TARGETARCH}.deb /docker-compose-plugin.deb
 
 FROM ${UBUNTU_IMAGE} AS base
-ARG UBUNTU_SNAPSHOT
 ARG SOURCE_DATE_EPOCH
 ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8 \
     PERL_HASH_SEED=0 \
     PERL_PERTURB_KEYS=0
-# Keep both the relay's raw metadata and apt's verified lists out of the rootfs layers.
-FROM base AS apt-indexes
-RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap \
-    --mount=type=bind,from=relay,target=/run/sbxr-relay \
-    --mount=type=bind,from=relay,source=/index,target=/run/sbxr-cache,rw <<EOF
-set -eux
-APT_MIRROR_CACHE=/run/sbxr-cache sh /run/sbxr-bootstrap/apt.sh update
-mkdir /index-delta
-cd /run/sbxr-cache
-find dists -type f -exec sh -ec '
-    for f do
-        if [ ! -f "/run/sbxr-relay/index/$f" ]; then cp --parents "$f" /index-delta/; fi
-    done
-' sh {} +
-EOF
-
-FROM scratch AS index-cache
-COPY --from=apt-indexes /index-delta/ /
-
 # Build-only tools. Nothing from this stage reaches the root image.
 FROM base AS tools
-ARG UBUNTU_SNAPSHOT
-ARG E2FSPROGS_VERSION
-RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap \
-    --mount=type=bind,from=relay,target=/run/sbxr-relay \
-    --mount=type=bind,from=apt-indexes,source=/var/lib/apt/lists,target=/var/lib/apt/lists,rw <<EOF
+RUN <<EOF
 set -eux
-sh /run/sbxr-bootstrap/apt.sh install -y --no-install-recommends \
-    "e2fsprogs=$E2FSPROGS_VERSION" libarchive13t64 busybox-static
+apt-get -o APT::Update::Error-Mode=any update
+apt-get install -y --no-install-recommends e2fsprogs libarchive13t64 busybox-static
 # mke2fs loads libarchive with dlopen, so a missing library only shows up as a failed tar import.
 test -e "/usr/lib/$(uname -m)-linux-gnu/libarchive.so.13"
 EOF
 COPY --from=build-tools /sbxr-build /usr/local/bin/sbxr-build
 
 FROM base AS rootfs
-ARG UBUNTU_SNAPSHOT
 ARG KERNEL_RELEASE
 ARG DOCKER_CE_VERSION
 ARG DOCKER_CE_CLI_VERSION
 ARG CONTAINERD_IO_VERSION
 ARG DOCKER_BUILDX_PLUGIN_VERSION
 ARG DOCKER_COMPOSE_PLUGIN_VERSION
-RUN --mount=type=bind,from=bootstrap,target=/run/sbxr-bootstrap \
-    --mount=type=bind,from=relay,target=/run/sbxr-relay \
-    --mount=type=bind,from=apt-indexes,source=/var/lib/apt/lists,target=/var/lib/apt/lists,rw \
-    --mount=type=bind,from=docker-debs,target=/run/sbxr-debs <<EOF
+RUN --mount=type=bind,from=docker-debs,target=/run/sbxr-debs <<EOF
 set -eux
 arch=$(dpkg --print-architecture)
 
@@ -133,7 +62,8 @@ check_deb containerd.io "$CONTAINERD_IO_VERSION"
 check_deb docker-buildx-plugin "$DOCKER_BUILDX_PLUGIN_VERSION"
 check_deb docker-compose-plugin "$DOCKER_COMPOSE_PLUGIN_VERSION"
 
-sh /run/sbxr-bootstrap/apt.sh install -y --no-install-recommends \
+apt-get -o APT::Update::Error-Mode=any update
+apt-get install -y --no-install-recommends \
     systemd systemd-sysv kmod nftables iptables ca-certificates e2fsprogs \
     udev dbus apparmor procps \
     qemu-user qemu-user-binfmt \

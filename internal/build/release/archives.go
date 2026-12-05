@@ -347,7 +347,7 @@ func checkExecutableHeader(has func(int, string) bool, name, arch, library strin
 func checkImageManifest(path, arch string) error {
 	for _, variable := range []string{
 		"KERNEL_VERSION", "KERNEL_REVISION", "KERNEL_RELEASE_TAG", "KERNEL_ARCHIVE_SHA256_" + strings.ToUpper(arch),
-		"KERNEL_SOURCE_SHA256", "KERNEL_SOURCE_ARCHIVE_SHA256", "UBUNTU_IMAGE", "UBUNTU_SNAPSHOT",
+		"KERNEL_SOURCE_SHA256", "KERNEL_SOURCE_ARCHIVE_SHA256", "UBUNTU_IMAGE",
 	} {
 		if _, ok := os.LookupEnv(variable); !ok {
 			return fmt.Errorf("missing %s", variable)
@@ -413,7 +413,6 @@ func checkImageManifest(path, arch string) error {
 
 	oci, _ := manifest["rootfs_oci_digest"].(string)
 	if manifest["ubuntu_image"] != os.Getenv("UBUNTU_IMAGE") ||
-		manifest["ubuntu_snapshot"] != os.Getenv("UBUNTU_SNAPSHOT") ||
 		!shaPattern.MatchString(rootfs) || !ociPattern.MatchString(oci) {
 		return fmt.Errorf("image provenance")
 	}
