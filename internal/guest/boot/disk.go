@@ -34,7 +34,7 @@ func findDisks(sysBlock string, rootSerial, dataSerial string) (root, data strin
 			return "", "", fmt.Errorf("read %s serial: %w", entry.Name(), err)
 		}
 
-		switch strings.TrimSpace(string(serial)) {
+		switch strings.TrimRight(string(serial), "\n") {
 		case rootSerial:
 			if root != "" {
 				return "", "", fmt.Errorf("duplicate root serial %q", rootSerial)

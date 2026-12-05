@@ -101,6 +101,7 @@ func TestFindDisks(t *testing.T) {
 		{"swapped order", []string{dataLine, rootLine, "other\n"}, root, data, "vdb", "vda", false},
 		{"absent", nil, root, data, "", "", true},
 		{"missing data", []string{rootLine}, root, data, "", "", true},
+		{"space-prefixed data", []string{rootLine, " sbxr-data\n"}, root, data, "", "", true},
 		{"missing root", []string{dataLine}, root, data, "", "", true},
 		{"duplicate root", []string{rootLine, rootLine, dataLine}, root, data, "", "", false},
 		{"duplicate data", []string{dataLine, dataLine, rootLine}, root, data, "", "", false},
