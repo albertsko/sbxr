@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"testing"
 )
 
@@ -149,51 +148,70 @@ func TestCreateDataDiskIsSparseAndExclusive(t *testing.T) {
 	}
 }
 
-func TestFailedDataDiskPreparationAllowsRetry(t *testing.T) {
+func TestFailedDataDiskPreparationWithOpenFileAllowsRetry(t *testing.T) {
 	t.Parallel()
 
-	for _, closed := range []bool{false, true} {
-		t.Run(strconv.FormatBool(closed), func(t *testing.T) {
-			t.Parallel()
+	repository := NewVMs(t.TempDir())
 
-			repository := NewVMs(t.TempDir())
+	paths, err := repository.EnsureHost(t.Context(), "retry")
+	if err != nil {
+		t.Fatal(err)
+	}
 
-			paths, err := repository.EnsureHost(t.Context(), "retry")
-			if err != nil {
-				t.Fatal(err)
-			}
+	file, err := os.OpenFile(paths.DataDisk, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-			file, err := os.OpenFile(paths.DataDisk, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
-			if err != nil {
-				t.Fatal(err)
-			}
+	t.Cleanup(func() { _ = file.Close() })
 
-			t.Cleanup(func() { _ = file.Close() })
+	cause := errors.New("preparation failed")
+	if err := cleanupDataDisk(file, paths.DataDisk, cause); !errors.Is(err, cause) {
+		t.Fatalf("cleanup error = %v, want preparation error", err)
+	}
 
-			toClose := file
-			if closed {
-				closeDataDiskTestFile(t, file)
+	assertDataDiskCleanupAllowsRetry(t, repository, file)
+}
 
-				toClose = nil
-			}
+func TestFailedDataDiskPreparationWithClosedFileAllowsRetry(t *testing.T) {
+	t.Parallel()
 
-			cause := errors.New("preparation failed")
-			if err := cleanupDataDisk(toClose, paths.DataDisk, cause); !errors.Is(err, cause) {
-				t.Fatalf("cleanup error = %v, want preparation error", err)
-			}
+	repository := NewVMs(t.TempDir())
 
-			if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
-				t.Fatalf("file after cleanup = %v, want os.ErrClosed", err)
-			}
+	paths, err := repository.EnsureHost(t.Context(), "retry")
+	if err != nil {
+		t.Fatal(err)
+	}
 
-			if _, err := os.Stat(paths.DataDisk); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("disk after failed preparation = %v, want os.ErrNotExist", err)
-			}
+	file, err := os.OpenFile(paths.DataDisk, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-			if _, err := repository.CreateDataDisk(t.Context(), "retry", 1<<20); err != nil {
-				t.Fatalf("retry CreateDataDisk: %v", err)
-			}
-		})
+	t.Cleanup(func() { _ = file.Close() })
+	closeDataDiskTestFile(t, file)
+
+	cause := errors.New("preparation failed")
+	if err := cleanupDataDisk(nil, paths.DataDisk, cause); !errors.Is(err, cause) {
+		t.Fatalf("cleanup error = %v, want preparation error", err)
+	}
+
+	assertDataDiskCleanupAllowsRetry(t, repository, file)
+}
+
+func assertDataDiskCleanupAllowsRetry(t *testing.T, repository VMs, file *os.File) {
+	t.Helper()
+
+	if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("file after cleanup = %v, want os.ErrClosed", err)
+	}
+
+	if _, err := os.Stat(file.Name()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disk after failed preparation = %v, want os.ErrNotExist", err)
+	}
+
+	if _, err := repository.CreateDataDisk(t.Context(), "retry", 1<<20); err != nil {
+		t.Fatalf("retry CreateDataDisk: %v", err)
 	}
 }
 
