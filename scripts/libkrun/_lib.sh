@@ -46,13 +46,6 @@ sha256_of() {
 	shasum -a 256 -- "$1" | cut -d ' ' -f 1
 }
 
-verify_sha256() {
-	local file="$1" want="$2" got
-
-	got="$(sha256_of "$file")"
-	[[ "$got" == "$want" ]] || die "checksum mismatch for $file: got $got, want $want"
-}
-
 download() {
 	local url="$1" file="$2"
 

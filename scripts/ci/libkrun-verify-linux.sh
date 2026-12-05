@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the native candidate and CLI on the supported glibc floor, without KVM.
+# Checks both Linux archives, then runs the native candidate and CLI on the glibc floor without KVM.
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
@@ -11,12 +11,17 @@ source scripts/libkrun/_lib.sh
 target="$(host_target)"
 [[ "$target" == linux-* ]] || die "the floor check requires a Linux host"
 arch="${target#linux-}"
-archive_dir="$(pwd)/dist/libkrun/$target"
-candidate="$(mktemp -d)"
-trap 'rm -rf -- "$candidate"' EXIT
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
 
-(cd "$archive_dir" && sha256sum --check --strict SHA256SUMS)
-tar -xzf "$archive_dir/"*.tar.gz -C "$candidate" libkrun.so.1
+for archive_target in linux-amd64 linux-arm64; do
+	archive_dir="$(pwd)/dist/libkrun/$archive_target"
+	mkdir -p "$tmp/$archive_target"
+	(cd "$archive_dir" && sha256sum --check --strict SHA256SUMS)
+	tar -xzf "$archive_dir/"*.tar.gz -C "$tmp/$archive_target" libkrun.so.1
+	scripts/libkrun/check.sh "$archive_target" "$tmp/$archive_target/libkrun.so.1"
+done
+candidate="$tmp/$target"
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$candidate/sbxr" ./cmd/sbxr
 cp scripts/libkrun/check-context.sh "$candidate/"
 docker run --rm --pull always --platform "linux/$arch" -i -v "$candidate:/candidate:ro" almalinux:9 bash -s <<'BASH'

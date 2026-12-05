@@ -30,6 +30,7 @@ for name in release-snapshot-version-test verify-release-local-test producer-inp
 	cp "$tmp/bin/noop" "$tmp/scripts/ci/$name.sh"
 done
 cp "$tmp/bin/noop" "$tmp/bin/hk"
+cp "$tmp/bin/noop" "$tmp/scripts/ci/libkrun-verify-linux-test.sh"
 export PATH="$tmp/bin:$PATH"
 status=0
 "$BASH" "$tmp/scripts/ci/build.sh"
