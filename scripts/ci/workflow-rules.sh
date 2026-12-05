@@ -33,6 +33,7 @@ function finish() {
 	if (mise && !cachePolicy) fail("mise-cache-policy", stepLine)
 	if (checkout && !credentials) fail("checkout-credentials", stepLine)
 	save = checkout = credentials = mise = cachePolicy = 0
+	withIndent = -1
 	condition = ""
 }
 FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventIndent = -1 }
@@ -84,11 +85,17 @@ FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventInde
 		if (line ~ /actions\/cache(\/save)?@/) save = 1
 		if (line ~ /jdx\/mise-action@/) mise = 1
 	}
-	if (line ~ /^[[:space:]]*cache:[[:space:]]*false[[:space:]]*$/) cachePolicy = 1
-	if (line ~ /^[[:space:]]*cache_save:/) cachePolicy = 1
+	if (withIndent >= 0 && indent <= withIndent) withIndent = -1
+	if (stepIndent >= 0 &&
+		((indent == stepIndent + 2 && line ~ /^[[:space:]]*with:/) ||
+		(indent == stepIndent && line ~ /^[[:space:]]*-[[:space:]]+with:/))) withIndent = stepIndent + 2
+	if (withIndent >= 0 && indent == withIndent + 2) {
+		if (line ~ /^[[:space:]]*cache:[[:space:]]*false[[:space:]]*$/) cachePolicy = 1
+		if (line ~ /^[[:space:]]*cache_save:/) cachePolicy = 1
+		if (line ~ /^[[:space:]]*cache_save:/ &&
+			line !~ /cache_save:[[:space:]]*false[[:space:]]*$/ && !safe(line)) fail("cache-save", FNR)
+	}
 	if (line ~ /^[[:space:]]*persist-credentials:[[:space:]]*false[[:space:]]*$/) credentials = 1
-	if (line ~ /^[[:space:]]*cache_save:/ &&
-		line !~ /cache_save:[[:space:]]*false[[:space:]]*$/ && !safe(line)) fail("cache-save", FNR)
 	if (line ~ /^[[:space:]]*(-[[:space:]]+)?run:/) {
 		runIndent = indent
 		if (line ~ /^[[:space:]]*-/) runIndent += 2

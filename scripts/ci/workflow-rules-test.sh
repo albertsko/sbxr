@@ -35,6 +35,14 @@ sed 's/cache_save: .*/cache_save: false/' "$temp/pass.yml" >"$temp/pass-disabled
 sed 's|actions/cache/save@|actions/cache@|' "$temp/pass.yml" >"$temp/pass-combined.yml"
 sed '/if: github.event_name/d' "$temp/pass-combined.yml" >"$temp/cache-save-combined.yml"
 sed '/cache_save:/d' "$temp/pass.yml" >"$temp/mise-cache-policy.yml"
+sed '/jdx\/mise-action@/,/run:/s/with:/env:/' "$temp/pass-disabled.yml" >"$temp/mise-cache-policy-env.yml"
+sed 's/cache_save:/cache:/' "$temp/mise-cache-policy-env.yml" >"$temp/mise-cache-policy-env-cache.yml"
+sed 's/          cache_save:/          nested:\
+            cache_save:/' "$temp/pass-disabled.yml" >"$temp/mise-cache-policy-nested.yml"
+sed '/cache_save:/a\
+        env:\
+          cache_save: true
+' "$temp/pass-disabled.yml" >"$temp/pass-cache-env.yml"
 sed 's/cache_save: .*/cache: false/' "$temp/pass.yml" >"$temp/pass-mise-no-cache.yml"
 sed 's/run: echo ok/run: |/' "$temp/pass.yml" >"$temp/multiline-run.yml"
 sed 's/on: pull_request/on: pull_request_target/' "$temp/pass.yml" >"$temp/unsafe-trigger.yml"
@@ -101,6 +109,7 @@ for fixture in "$temp/"*.yml; do
 	[[ "$name" != pass* ]] || continue
 	rule=$name
 	case "$name" in
+	mise-cache-policy-env | mise-cache-policy-env-cache | mise-cache-policy-nested) rule=mise-cache-policy ;;
 	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated | cache-save-next-step | \
 		cache-save-miss-or | cache-save-writer-or | cache-save-combined) rule=cache-save ;;
 	unsafe-trigger-run | unsafe-trigger-list | unsafe-trigger-map | unsafe-trigger-block) rule=unsafe-trigger ;;

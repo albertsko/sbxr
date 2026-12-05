@@ -11,6 +11,8 @@ cp mise.toml "$tmp/"
 git -C "$tmp" init -q
 git -C "$tmp" config user.name Fixture
 git -C "$tmp" config user.email fixture@example.invalid
+git -C "$tmp" config commit.gpgSign false
+git -C "$tmp" config tag.gpgSign false
 git -C "$tmp" add .
 git -C "$tmp" -c core.hooksPath=/dev/null commit -qm base
 base=$(git -C "$tmp" rev-parse HEAD)

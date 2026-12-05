@@ -25,6 +25,21 @@ jq -e --arg run "$1" --slurpfile api "$tmp/api.json" '
 	echo 'Rejecting release run identity or unsuccessful run.' >&2
 	exit 1
 }
+tag=$(jq -er '.headBranch | @uri' "$tmp/run.json")
+gh api "repos/albertsko/sbxr/git/ref/tags/$tag" >"$tmp/tag.json"
+for ((depth = 0; depth < 5; depth++)); do
+	type=$(jq -er '.object.type' "$tmp/tag.json")
+	[[ $type == tag ]] || break
+	sha=$(jq -er '.object.sha' "$tmp/tag.json")
+	gh api "repos/albertsko/sbxr/git/tags/$sha" >"$tmp/tag-next.json"
+	mv "$tmp/tag-next.json" "$tmp/tag.json"
+done
+jq -e --slurpfile run "$tmp/run.json" '
+	.object.type == "commit" and .object.sha == $run[0].headSha
+' "$tmp/tag.json" >/dev/null || {
+	echo 'Rejecting release tag that does not resolve to the run commit within five tag objects.' >&2
+	exit 1
+}
 gh run view "$1" --repo albertsko/sbxr --json jobs >"$tmp/jobs.json"
 # Expand publish.needs from release.yml, including check.yml jobs and both payload matrix entries.
 jq -e '

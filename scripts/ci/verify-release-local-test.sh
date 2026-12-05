@@ -19,6 +19,17 @@ case "$1 $2" in
 	fi
 	;;
 'api repos/albertsko/sbxr/actions/runs/123') cat "$FIXTURE/api.json" ;;
+'api repos/albertsko/sbxr/git/ref/tags/'*)
+	[[ -f $FIXTURE/ref.json ]] || exit 1
+	cat "$FIXTURE/ref.json"
+	;;
+'api repos/albertsko/sbxr/git/tags/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+	[[ ! -f $FIXTURE/outer-tag.json ]] || { cat "$FIXTURE/outer-tag.json"; exit 0; }
+	cat "$FIXTURE/tag.json"
+	;;
+'api repos/albertsko/sbxr/git/tags/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+	cat "$FIXTURE/tag.json"
+	;;
 'run download')
 	[[ $3 == 123 ]] || exit 2
 	dest="${@: -1}"
@@ -57,7 +68,8 @@ export PATH="$tmp/bin:$PATH"
 status=0
 for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo wrong-run wrong-tag \
 	waiting waiting-failed waiting-missing waiting-cancelled waiting-skipped completed-failed-job \
-	missing-matrix missing-check in_progress queued; do
+	missing-matrix missing-check in_progress queued no-tag tag-mismatch lightweight annotated nested-annotated \
+	noncommit tag-depth; do
 	export FIXTURE="$tmp/$scenario"
 	mkdir -p "$FIXTURE/candidate"
 	archives='{}'
@@ -116,10 +128,34 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 		--arg tag "$tag" --argjson run "$run" \
 		'{id:$run,path:$path,repository:{full_name:$repo},head_sha:$commit,event:$event,head_branch:$tag}' \
 		>"$FIXTURE/api.json"
+	jq -n --arg commit "$commit" --arg tag "$tag" \
+		'{ref:("refs/tags/"+$tag),object:{type:"commit",sha:$commit}}' >"$FIXTURE/ref.json"
+	case "$scenario" in
+	no-tag) rm "$FIXTURE/ref.json" ;;
+	tag-mismatch)
+		jq '.object.sha = "ffffffffffffffffffffffffffffffffffffffff"' "$FIXTURE/ref.json" >"$FIXTURE/ref-next.json"
+		mv "$FIXTURE/ref-next.json" "$FIXTURE/ref.json"
+		;;
+	annotated | nested-annotated | tag-depth)
+		cp "$FIXTURE/ref.json" "$FIXTURE/tag.json"
+		jq '.object = {type:"tag",sha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' \
+			"$FIXTURE/ref.json" >"$FIXTURE/ref-next.json"
+		mv "$FIXTURE/ref-next.json" "$FIXTURE/ref.json"
+		;;
+	noncommit)
+		jq '.object.type = "tree"' "$FIXTURE/ref.json" >"$FIXTURE/ref-next.json"
+		mv "$FIXTURE/ref-next.json" "$FIXTURE/ref.json"
+		;;
+	esac
+	[[ $scenario != tag-depth ]] || cp "$FIXTURE/ref.json" "$FIXTURE/tag.json"
+	if [[ $scenario == nested-annotated ]]; then
+		jq '.object.sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' \
+			"$FIXTURE/ref.json" >"$FIXTURE/outer-tag.json"
+	fi
 	result=0
 	"$BASH" "$root/scripts/ci/verify-release-local.sh" 123 >"$FIXTURE/log" 2>&1 || result=$?
 	expected=1
-	[[ $scenario != good && $scenario != waiting ]] || expected=0
+	case "$scenario" in good | waiting | lightweight | annotated | nested-annotated) expected=0 ;; esac
 	if [[ $expected == 0 && ($result != 0 || ! -f $FIXTURE/executed) ]] ||
 		[[ $expected == 1 && ($result == 0 || -f $FIXTURE/executed) ]]; then
 		echo "FAIL: local verifier $scenario (status $result)" >&2
@@ -128,13 +164,13 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 	fi
 	case "$scenario" in
 	wrong-workflow | wrong-event | failed | wrong-repo | wrong-run | waiting-* | completed-failed-job | \
-		missing-matrix | missing-check | in_progress | queued)
+		missing-matrix | missing-check | in_progress | queued | no-tag | tag-mismatch | noncommit | tag-depth)
 		if [[ -f $FIXTURE/downloaded ]]; then
 			echo "FAIL: $scenario downloaded before run validation" >&2
 			status=1
 		fi
 		;;
-	good | waiting)
+	good | waiting | lightweight | annotated | nested-annotated)
 		if ! grep -q "Verifying tag v1.2.3, commit $commit, run https://github.com/albertsko/sbxr/actions/runs/123" \
 			"$FIXTURE/log"; then
 			echo 'FAIL: verified identity was not displayed' >&2
