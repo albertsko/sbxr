@@ -6,6 +6,24 @@ The [guest kernel workflow](../../.github/workflows/guest-kernel.yml) runs only 
 Published kernel assets and consumer pins in [`mise.toml`](../../mise.toml) remain unchanged.
 The retained fragments, build and staging sources support the replacement producer.
 
+## Shipped configuration baseline
+
+[`config/amd64.full.config`](config/amd64.full.config) and [`config/arm64.full.config`](config/arm64.full.config)
+are byte-for-byte copies of `kernel.config` from release
+[`guest-kernel-v6.18.65-sbxr.2`](https://github.com/albertsko/sbxr/releases/tag/guest-kernel-v6.18.65-sbxr.2):
+
+- `sbxr-kernel-v6.18.65-sbxr.2-linux-amd64.tar.gz`
+- `sbxr-kernel-v6.18.65-sbxr.2-linux-arm64.tar.gz`
+
+Each archive was authenticated against its `KERNEL_ARCHIVE_SHA256_AMD64` or `KERNEL_ARCHIVE_SHA256_ARM64`
+consumer pin in [`mise.toml`](../../mise.toml), then extracted with `tar -xOzf ARCHIVE kernel.config`.
+Both imports were checked with `cmp` against a fresh extraction. They are not regenerated from seeds or a host's `/boot`.
+The commit introducing these files preserves the shipped baseline even after later configuration trimming removes them.
+For Kconfig equivalence, resolve each baseline with upstream Linux 6.18.65 and its recorded
+`Ubuntu clang version 21.1.8 (6ubuntu1)` compiler and LLD 21.1.8 on native Linux for that architecture.
+Run `olddefconfig` in a fresh object directory and require `scripts/diffconfig` to report no symbol/value changes.
+Do not filter compiler capability symbols or treat import identity alone as Kconfig equivalence.
+
 ## Corresponding source
 
 `sbxr-kernel-v<version>-<revision>-source.tar.gz` accompanies both binary archives at [the matching sbxr release](https://github.com/albertsko/sbxr/releases).
