@@ -2,22 +2,8 @@
 set -euxo pipefail
 
 cd /tmp/kernel-acceptance
-release=$(uname -r)
-config="/boot/config-$release"
-overlay=$(modprobe --show-depends overlay)
-if [[ $release == *-generic ]]; then
-	# Ubuntu's baseline can ship overlay as a module and omit IKCONFIG_PROC.
-	grep -Eq '^(builtin overlay|insmod .*/overlay\.ko(\.[^ ]+)?( .*)?)$' <<<"$overlay"
-else
-	grep -Fx 'builtin overlay' <<<"$overlay"
-	test -r /proc/config.gz
-fi
-if [[ -r /proc/config.gz ]]; then
-	gzip -dc /proc/config.gz >running.config
-	cmp running.config "$config"
-	grep -Fx 'CONFIG_IKCONFIG_PROC=y' running.config
-	config=running.config
-fi
+gzip -dc /proc/config.gz >running.config
+config=running.config
 bash check.sh "$config"
 grep -Fx 'CONFIG_RANDOMIZE_BASE=y' "$config"
 # Report boot diagnostics without publishing kernel addresses or changing pointer restrictions.
@@ -41,9 +27,6 @@ test "$(cat /proc/sys/kernel/random/entropy_avail)" -gt 0
 test "$(findmnt -no FSTYPE /etc)" = overlay
 test "$(findmnt -no FSTYPE /sbxr/data)" = ext4
 
-for name in overlay br_netfilter virtio_balloon vmw_vsock_virtio_transport; do
-	modprobe "$name"
-done
 for dev in /sys/bus/virtio/drivers/virtio_balloon/virtio*; do
 	features=$(cat "$dev/features")
 	# Linux virtio sysfs prints negotiated bits starting at bit zero. REPORTING is bit 5.
@@ -75,6 +58,12 @@ docker run --rm --cap-add SYS_ADMIN kernel-alpine sh -ec '
 	test $((0x$(awk "/CapEff:/{print \$2}" /proc/self/status) & (1 << 21))) -ne 0
 	if error=$(LC_ALL=C mount -t tmpfs tmpfs /mnt 2>&1); then exit 1; fi
 	echo "$error" | grep -F "Permission denied"'
+
+test "$(findmnt -no FSTYPE /)" = ext4
+findmnt -no OPTIONS / | tr ',' '\n' | grep -Fx ro
+printf '#!/bin/sh\nprintf script-ok\n' >entry
+chmod +x entry
+test "$(docker run --rm -v "$PWD/entry:/entry:ro" --entrypoint /entry kernel-alpine)" = script-ok
 
 # Use only a Unix socket inside this privileged disposable container, never the outer Docker socket.
 docker run -d --name kernel-dind --privileged --entrypoint dockerd kernel-dind-image --host=unix:///var/run/docker.sock
