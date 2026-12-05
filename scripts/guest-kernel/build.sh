@@ -43,10 +43,11 @@ src=$work/source/src
 obj=$work/obj
 candidate=$work/candidate
 mkdir "$obj" "$candidate"
-cp "$scripts/config/$arch.full.config" "$obj/.config"
+cp "$scripts/config/$arch.defconfig" "$obj/.config"
 # Prefer distro LLVM, not a runner's custom compiler cache.
 kmake=(env PATH="/usr/bin:$PATH" make -s --no-print-directory -C "$src" O="$obj" ARCH="$karch" LLVM=1)
 "${kmake[@]}" olddefconfig
+grep -Fxq '# CONFIG_VIRTIO_FS is not set' "$obj/.config"
 cd "$repo"
 go run ./cmd/sbxr-build kernel-config "$arch" "$obj/.config" --config-dir "$scripts/config"
 bash "$repo/e2e/testdata/kernel/check.sh" "$obj/.config"

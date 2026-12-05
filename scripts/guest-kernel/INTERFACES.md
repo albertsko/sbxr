@@ -1,5 +1,10 @@
 # Guest kernel interface inventory
 
+The per-architecture `config/*.defconfig` files are the only configuration seeds.
+The common and architecture `.config` assertion files below are requirements on the resolved result, not merged inputs.
+Candidates explicitly exclude virtio-fs. FUSE remains builtin for BuildKit, and historical archive checks
+do not require the new exclusion.
+
 `build.sh` resolves the config and `sbxr-build kernel-config` checks every entry in `config/common.config` and the guest architecture fragment against the final Kconfig result. A userspace tool being installed does not prove its kernel protocol handler is available. Check this inventory when guest code, systemd, Docker or initramfs changes.
 
 | Guest interface                         | Kernel requirements and consumer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |

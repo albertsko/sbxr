@@ -18,8 +18,8 @@ The output directory must be new. It becomes visible only after validation succe
 - `linux.tar.xz`: the authenticated complete upstream source for later release-source assembly.
 
 The [workflow](../../.github/workflows/guest-kernel.yml) builds both architectures on native Ubuntu runners
-for every PR, `main` push and manual dispatch. The amd64 job checks stripping, proves the captured baseline's
-Kconfig equivalence with its recorded Ubuntu 26.04 LLVM 21, and boots its exact candidate with KVM.
+for every PR, `main` push and manual dispatch. The amd64 job checks stripping, checks defconfig completeness
+with Ubuntu 26.04 LLVM 21, and boots its exact candidate with KVM.
 The hosted arm64 job checks build and format only. A physical Apple Silicon Mac boots the arm64 candidate
 built inside Lima `sbxr-linux` on a shared path:
 
@@ -34,10 +34,37 @@ There is no kernel packaging or publication task. Published assets and all legac
 in [`mise.toml`](../../mise.toml) remain unchanged. Producer pins live only in [`source-pin.sh`](source-pin.sh).
 See the [one-PR bump procedure](../../docs/guest-kernel.md#update-a-618y-security-release).
 
-## Shipped configuration baseline
+## Maintained configuration
 
-[`config/amd64.full.config`](config/amd64.full.config) and [`config/arm64.full.config`](config/arm64.full.config)
-are byte-for-byte copies of `kernel.config` from release
+[`config/amd64.defconfig`](config/amd64.defconfig) and [`config/arm64.defconfig`](config/arm64.defconfig)
+are the only build seeds. The builder copies the target defconfig to `.config`, runs `olddefconfig`,
+then checks the resolved result against the shared interface assertions and the guest feature checker.
+The assertion files are postconditions, not extra seed inputs. No distro or third-party config is used by the build.
+
+The defconfigs start from `savedefconfig` of the captured baseline resolved with distro LLVM 21.
+Choices are grouped by consumer. Keep explicit ext4, ACL, security-xattr and script support and the
+module exclusion even when Kconfig defaults omit them from `savedefconfig`.
+Keep FUSE for BuildKit, but explicitly disable unused virtio-fs in candidates.
+The historical archive assertions do not require virtio-fs to be disabled.
+
+The guest has no Android Binder, CAN, graphical/input-device or nested-hypervisor consumer.
+Those drivers and their selected helpers are removed. Persistent-memory/DAX and virtio-mem are not the
+virtio-blk root/data or balloon-reporting interfaces. Legacy partition parsers and VFAT are not used by
+the raw ext4 images. Arm64 also drops dynamic device-tree overlays, compressed device firmware and the
+inherited Fedora build salt. Serial consoles, virtio transports, CPU mitigations, executable formats,
+initramfs decoders, Docker networking, LSM selection and loader layout remain checked.
+
+At each kernel bump, resolve the old full baseline and the new defconfig with the same tools.
+Review `scripts/diffconfig` by consumer, not line count. Run `savedefconfig` and preserve every nondefault
+choice in the maintained seed. The native amd64 CI check rejects missing assignments from that output.
+Build and boot both final candidates. For the full VM suite, omit the focused test/package selectors
+from the command above.
+
+## Historical shipped configuration baseline
+
+Commit [`6ad3a3c`](https://github.com/albertsko/sbxr/commit/6ad3a3c) preserves
+`config/amd64.full.config` and `config/arm64.full.config`,
+byte-for-byte copies of `kernel.config` from release
 [`guest-kernel-v6.18.65-sbxr.2`](https://github.com/albertsko/sbxr/releases/tag/guest-kernel-v6.18.65-sbxr.2):
 
 - `sbxr-kernel-v6.18.65-sbxr.2-linux-amd64.tar.gz`
@@ -45,8 +72,8 @@ are byte-for-byte copies of `kernel.config` from release
 
 Each archive was authenticated against its `KERNEL_ARCHIVE_SHA256_AMD64` or `KERNEL_ARCHIVE_SHA256_ARM64`
 consumer pin in [`mise.toml`](../../mise.toml), then extracted with `tar -xOzf ARCHIVE kernel.config`.
-Both imports were checked with `cmp` against a fresh extraction. They are not regenerated from seeds or a host's `/boot`.
-The commit introducing these files preserves the shipped baseline even after later configuration trimming removes them.
+Both imports were checked with `cmp` against a fresh extraction. They were not regenerated from seeds or a host's `/boot`.
+The full files now live in that commit, not in the build inputs.
 For Kconfig equivalence, resolve each baseline with upstream Linux 6.18.65 and its recorded
 `Ubuntu clang version 21.1.8 (6ubuntu1)` compiler and LLD 21.1.8 on native Linux for that architecture.
 Run `olddefconfig` in a fresh object directory and require `scripts/diffconfig` to report no symbol/value changes.

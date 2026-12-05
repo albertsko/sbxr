@@ -38,7 +38,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: mise run guest-kernel:build "$ARCH" "$PWD/candidate"
-      - name: Prove captured amd64 Kconfig equivalence with its recorded distro LLVM
+      - name: Check native amd64 defconfig completeness with distro LLVM
         if: matrix.arch == 'amd64'
         run: scripts/ci/guest-kernel-parity.sh
       - name: Check stripped amd64 sections

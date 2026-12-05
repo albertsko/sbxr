@@ -29,7 +29,7 @@ for producer in guest-kernel libkrun; do
 	[[ $producer != guest-kernel ]] || inputs="mise.toml go.mod go.sum cmd/sbxr-build/main.go
 internal/build/kernel/fixture.go internal/build/oci/fixture.go scripts/guest-kernel/config/common.config
 scripts/guest-kernel/source-pin.sh scripts/guest-kernel/build.sh scripts/guest-kernel/stage.sh
-scripts/guest-kernel/stable.gpg scripts/guest-kernel/config/amd64.full.config
+scripts/guest-kernel/stable.gpg scripts/guest-kernel/config/amd64.defconfig scripts/guest-kernel/config/arm64.defconfig
 scripts/ci/guest-kernel-parity.sh scripts/ci/guest-kernel-sections.sh scripts/ci/guest-kernel-install.sh
 scripts/ci/enable-kvm.sh scripts/ci/start-user-systemd.sh
 tasks/test-vm tasks/image/build images/Dockerfile internal/host/guestproxytest/kernel_vm_test.go

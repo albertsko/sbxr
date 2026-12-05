@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# The captured config records Ubuntu 26.04's LLVM 21, not the runner's LLVM.
+# Check the maintained choices with Ubuntu 26.04's LLVM 21.
 if [[ ${1:-} != --inside ]]; then
 	exec docker run --rm -v "$PWD:/repo:ro" -w /repo ubuntu:26.04 \
 		bash scripts/ci/guest-kernel-parity.sh --inside
@@ -19,9 +19,11 @@ source scripts/guest-kernel/source-pin.sh
 printf '%s  %s\n' "$GUEST_LINUX_SHA256" candidate/linux.tar.xz | sha256sum -c -
 mkdir "$work/src" "$work/obj"
 tar -xJf candidate/linux.tar.xz -C "$work/src" --strip-components=1
-cp scripts/guest-kernel/config/amd64.full.config "$work/obj/.config"
-PATH="/usr/bin:$PATH" make -s --no-print-directory -C "$work/src" O="$work/obj" ARCH=x86 LLVM=1 olddefconfig
-"$work/src/scripts/diffconfig" scripts/guest-kernel/config/amd64.full.config "$work/obj/.config" >"$work/config.diff"
-cat "$work/config.diff"
-test ! -s "$work/config.diff"
-echo 'Captured amd64 Kconfig equivalence: PASS (zero symbol/value changes)'
+cp scripts/guest-kernel/config/amd64.defconfig "$work/obj/.config"
+PATH="/usr/bin:$PATH" make -s --no-print-directory -C "$work/src" O="$work/obj" ARCH=x86 LLVM=1 \
+	olddefconfig savedefconfig
+grep -vE '^(#|$)' "$work/obj/defconfig" >"$work/choices"
+grep -vxFf scripts/guest-kernel/config/amd64.defconfig "$work/choices" >"$work/missing" || [[ $? == 1 ]]
+cat "$work/missing"
+test ! -s "$work/missing"
+echo 'Native amd64 defconfig completeness: PASS'
