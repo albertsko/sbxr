@@ -55,7 +55,7 @@ internal/build/kernel/fixture.go internal/build/oci/fixture.go cmd/sbxr-apt-mirr
 		git -C "$tmp" reset --hard -q "$base"
 	done
 done
-for pin in go zig '"github:rust-cross/cargo-zigbuild"' LIBKRUN_SHA256_LINUX_AMD64; do
+for pin in go rust LIBKRUN_SHA256_LINUX_AMD64; do
 	want=true
 	[[ $pin != LIBKRUN_SHA256_LINUX_AMD64 ]] || want=false
 	awk -v pin="$pin" '$1 == pin {

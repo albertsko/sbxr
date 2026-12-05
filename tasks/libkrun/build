@@ -10,5 +10,4 @@ source scripts/_lib.sh
 
 [[ "$(uname -s)" == Linux ]] || exec scripts/libkrun/build.sh
 
-scripts/libkrun/build.sh --target linux-amd64
-exec scripts/libkrun/build.sh --target linux-arm64
+exec scripts/libkrun/linux.sh scripts/libkrun/build.sh

@@ -4,8 +4,8 @@
 #   scripts/libkrun/check.sh <target> <library>
 #
 # It checks the architecture, the exported krun_* symbols, the dynamic
-# dependencies, the glibc floor (Linux) or deployment target and signature
-# (macOS), and the native Linux context's implicit firmware lookup.
+# dependencies, the glibc floor (Linux) or deployment target and signature (macOS).
+# Linux runtime checks run separately in the floor container, not on the CI runner.
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
@@ -130,6 +130,3 @@ case "$target" in
 darwin-*) check_darwin ;;
 linux-*) check_linux ;;
 esac
-[[ "$target" == linux-* && "$target" == "$host" ]] || exit 0
-scripts/libkrun/check-context.sh "$lib"
-pass "context creation has no implicit firmware lookup"

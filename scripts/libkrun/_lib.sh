@@ -32,8 +32,7 @@ host_target() {
 validate_target() {
 	local target="$1" host="$2"
 	case "$target" in
-	darwin-arm64) [[ "$host" == darwin-arm64 ]] || die "darwin-arm64 requires a Darwin arm64 host" ;;
-	linux-amd64 | linux-arm64) [[ "$host" == linux-* ]] || die "$target requires a Linux host" ;;
+	darwin-arm64 | linux-amd64 | linux-arm64) [[ "$host" == "$target" ]] || die "$target requires a native $target host" ;;
 	*) die "unsupported target: $target" ;;
 	esac
 }

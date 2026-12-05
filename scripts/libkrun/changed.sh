@@ -19,7 +19,7 @@ pins() {
 		/^# libkrun$/ { block=1 }
 		block && !/^LIBKRUN_SHA256_/ { print }
 		/^# end libkrun$/ { block=0 }
-		/^go =/ || /^zig =/ || /^"github:rust-cross\/cargo-zigbuild" =/ { print }
+		/^go =/ || /^rust =/ || /^min_version =/ { print }
 	'
 }
 

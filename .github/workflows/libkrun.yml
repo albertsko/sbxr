@@ -51,8 +51,10 @@ jobs:
         include:
           - target: darwin-arm64
             runner: macos-15
-          - target: linux
+          - target: linux-amd64
             runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -67,32 +69,19 @@ jobs:
           install: false
           cache: false
       - if: runner.os == 'Linux'
-        run: mise install go zig github:rust-cross/cargo-zigbuild
+        run: mise install go
       - name: Build and check the candidate patch set
         run: mise run libkrun:build
       - name: Verify the archived Darwin bundle
         if: runner.os == 'macOS'
         run: scripts/ci/libkrun-verify-darwin.sh
-      - name: Verify both Linux archives and the native candidate on glibc 2.34
+      - name: Verify the native Linux archive and candidate on glibc 2.43
         if: runner.os == 'Linux'
         run: mise exec -- scripts/ci/libkrun-verify-linux.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'macOS'
         with:
-          name: libkrun-darwin-arm64
-          path: dist/libkrun/darwin-arm64/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Linux'
-        with:
-          name: libkrun-linux-amd64
-          path: dist/libkrun/linux-amd64/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Linux'
-        with:
-          name: libkrun-linux-arm64
-          path: dist/libkrun/linux-arm64/
+          name: libkrun-${{ matrix.target }}
+          path: dist/libkrun/${{ matrix.target }}/
           if-no-files-found: error
   attest:
     needs: build

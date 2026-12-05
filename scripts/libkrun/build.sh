@@ -41,12 +41,11 @@ while (($# > 0)); do
 done
 
 validate_target "$target" "$host"
-triple=""
-case "$target" in
-linux-amd64) triple=x86_64-unknown-linux-gnu ;;
-linux-arm64) triple=aarch64-unknown-linux-gnu ;;
-esac
-require_env LIBKRUN_VERSION LIBKRUN_REVISION LIBKRUN_COMMIT LIBKRUN_RUST_VERSION LIBKRUN_MACOS_MIN LIBKRUN_GLIBC_FLOOR
+require_env LIBKRUN_VERSION LIBKRUN_REVISION LIBKRUN_COMMIT LIBKRUN_MACOS_MIN LIBKRUN_GLIBC_FLOOR
+if [[ "$target" == linux-* ]]; then
+	[[ "$(getconf GNU_LIBC_VERSION)" == "glibc $LIBKRUN_GLIBC_FLOOR" ]] ||
+		die "build Linux libkrun inside ubuntu:26.04 with scripts/libkrun/linux.sh"
+fi
 repo="$(pwd)"
 work="${LIBKRUN_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/libkrun-build}/$target"
 src="$work/src"
@@ -73,20 +72,11 @@ git -C "$src" apply --check "$patch" || die "$patch does not apply"
 git -C "$src" apply "$patch"
 printf '    %s\n' "${patch##*/}"
 
-printf '==> Installing Rust %s\n' "$LIBKRUN_RUST_VERSION"
-command -v rustup >/dev/null || die "rustup is required"
-rustup toolchain install "$LIBKRUN_RUST_VERSION" --profile minimal --no-self-update >/dev/null
-if [[ -n "$triple" ]]; then
-	rustup target add --toolchain "$LIBKRUN_RUST_VERSION" "$triple"
-fi
-# Call the toolchain binaries directly so no rustup or mise shim picks another version.
-toolchain_bin="$(dirname -- "$(rustup which --toolchain "$LIBKRUN_RUST_VERSION" cargo)")"
-export PATH="$toolchain_bin:$PATH"
-export RUSTUP_TOOLCHAIN="$LIBKRUN_RUST_VERSION"
-export CARGO_HOME="$work/cargo"
+mise install rust
+toolchain="$(mise where rust)"
+export PATH="$toolchain/bin:$PATH"
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER CARGO_BUILD_TARGET CARGO_TARGET_DIR
 unset ZSTD_SYS_USE_PKG_CONFIG
-[[ "$(rustc --version)" == "rustc $LIBKRUN_RUST_VERSION "* ]] || die "rustc is $(rustc --version), want $LIBKRUN_RUST_VERSION"
 
 printf '==> Building libkrun %s for %s\n' "$version" "$target"
 (cd "$src" && cargo fetch --locked --quiet)
@@ -97,8 +87,8 @@ darwin-*)
 		--no-default-features --features blk,net --crate-type staticlib)
 	;;
 linux-*)
-	(cd "$src" && BZIP2_NO_PKG_CONFIG=1 cargo zigbuild --offline --locked --release -p libkrun \
-		--no-default-features --features blk,net --target "$triple.$LIBKRUN_GLIBC_FLOOR")
+	(cd "$src" && BZIP2_NO_PKG_CONFIG=1 cargo build --offline --locked --release -p libkrun \
+		--no-default-features --features blk,net)
 	;;
 esac
 git -C "$src" diff --quiet -- Cargo.lock || die "the build changed Cargo.lock"
@@ -116,7 +106,7 @@ darwin-*)
 	;;
 linux-*)
 	lib="libkrun.so.1"
-	cp "$src/target/$triple/release/libkrun.so" "$stage/$lib"
+	cp "$src/target/release/libkrun.so" "$stage/$lib"
 	;;
 esac
 cp "$src/LICENSE" "$src/include/libkrun.h" "$stage/"

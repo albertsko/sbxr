@@ -34,8 +34,9 @@ The C API and ABI remain unchanged. External-kernel boot uses `krun_set_kernel`.
 Boot without an external kernel fails with `-ENOENT` and `Couldn't find or load libkrunfw`.
 On native glibc Linux, [`check-context.sh`](../scripts/libkrun/check-context.sh) creates and frees a context
 under `LD_DEBUG=libs` and rejects any bare-name `libkrunfw.so.5` lookup, even when firmware is not installed.
-[`check.sh`](../scripts/libkrun/check.sh) runs this check on the native Linux target.
-The same standalone check can run inside the glibc-floor test container.
+[`libkrun-verify-linux.sh`](../scripts/ci/libkrun-verify-linux.sh) runs this check inside the glibc-floor container,
+after [`check.sh`](../scripts/libkrun/check.sh) checks the native archive's ELF.
+See [the libkrun build instructions](../scripts/libkrun/README.md) for the Linux host requirement.
 
 Darwin arm64 uses an `MH_BUNDLE` named `libkrun.1.dylib`, loaded by absolute path with `purego.Dlopen`.
 Linux keeps its shared library and SONAME.

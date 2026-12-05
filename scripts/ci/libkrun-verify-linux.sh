@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks both Linux archives, then runs the native candidate and CLI on the glibc floor without KVM.
+# Checks the native archive, then runs its candidate and CLI on the glibc floor without KVM.
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
@@ -14,26 +14,25 @@ arch="${target#linux-}"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 
-for archive_target in linux-amd64 linux-arm64; do
-	archive_dir="$(pwd)/dist/libkrun/$archive_target"
-	mkdir -p "$tmp/$archive_target"
-	(cd "$archive_dir" && sha256sum --check --strict SHA256SUMS)
-	tar -xzf "$archive_dir/"*.tar.gz -C "$tmp/$archive_target" libkrun.so.1
-	scripts/libkrun/check.sh "$archive_target" "$tmp/$archive_target/libkrun.so.1"
-done
-candidate="$tmp/$target"
+archive_dir="$(pwd)/dist/libkrun/$target"
+candidate="$tmp"
+(cd "$archive_dir" && sha256sum --check --strict SHA256SUMS)
+tar -xzf "$archive_dir/"*.tar.gz -C "$candidate" libkrun.so.1
+# The runner can inspect a newer library, but only the floor container may load it.
+scripts/libkrun/check.sh "$target" "$candidate/libkrun.so.1"
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$candidate/sbxr" ./cmd/sbxr
 cp scripts/libkrun/check-context.sh "$candidate/"
-docker run --rm --pull always --platform "linux/$arch" -i -v "$candidate:/candidate:ro" almalinux:9 bash -s <<'BASH'
+docker run --rm --pull always --platform "linux/$arch" -i -v "$candidate:/candidate:ro" ubuntu:26.04 bash -s <<'BASH'
 set -euo pipefail
-dnf -y install gcc
+apt-get update
+apt-get install -y --no-install-recommends gcc libc6-dev
 floor="$(getconf GNU_LIBC_VERSION)"
 printf '%s\n' "$floor"
-[[ "$floor" == "glibc 2.34" ]]
+[[ "$floor" == "glibc 2.43" ]]
 sha256sum /candidate/libkrun.so.1 /candidate/sbxr
 version="$(/candidate/sbxr --version)"
 printf '%s\n' "$version"
 [[ "$version" == "sbxr version "* ]]
 bash /candidate/check-context.sh /candidate/libkrun.so.1
-printf 'PASS: context create/free on glibc 2.34\n'
+printf 'PASS: context create/free on glibc 2.43\n'
 BASH
