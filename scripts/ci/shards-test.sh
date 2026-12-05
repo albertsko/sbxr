@@ -40,4 +40,24 @@ SBXR_VM_PACKAGES=./not-a-vm-package tasks/test-vm >"$work/error" 2>&1 && exit 1
 grep -q 'unknown VM package' "$work/error"
 SBXR_E2E_SHARD=unknown scripts/ci/e2e.sh >"$work/error" 2>&1 && exit 1
 grep -q 'unknown e2e shard' "$work/error"
+
+export REAL_GO
+REAL_GO="$(command -v go)"
+cat >"$work/bin/go" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == "-C e2e run ./cmd/sbxr-e2e-shards matrix" ]]; then
+	exit 42
+fi
+exec "$REAL_GO" "$@"
+EOF
+chmod +x "$work/bin/go"
+export GITHUB_OUTPUT="$work/failed-matrix-output"
+: >"$GITHUB_OUTPUT"
+result=0
+scripts/ci/e2e.sh coverage >"$work/error" 2>&1 || result=$?
+if [[ "$result" != 42 || -s "$GITHUB_OUTPUT" ]]; then
+	printf 'failing matrix producer: expected exit 42 and no matrix, got exit %s\n' "$result" >&2
+	exit 1
+fi
 printf 'shards-test: PASS\n'

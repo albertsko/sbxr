@@ -11,7 +11,8 @@ if [[ "${1:-}" == coverage ]]; then
 	done
 	diff <(sort "$work/all") <(sort "$work/shards")
 	go -C e2e test ./internal/suite
-	printf 'shards=%s\n' "$(go -C e2e run ./cmd/sbxr-e2e-shards matrix)" >>"$GITHUB_OUTPUT"
+	shards="$(go -C e2e run ./cmd/sbxr-e2e-shards matrix)"
+	printf 'shards=%s\n' "$shards" >>"$GITHUB_OUTPUT"
 	exit 0
 fi
 

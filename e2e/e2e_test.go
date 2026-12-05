@@ -70,19 +70,19 @@ func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns pro
 		"remove_leaves_nothing":    testRemoveLeavesNothing,
 	}
 
-	steps, err := shards.Select(shards.Registry(), func(s shards.Step) string { return s.Shard },
+	registry := shards.Registry()
+	if err := shards.ValidateRunners(registry, runners); err != nil {
+		t.Fatal(err)
+	}
+
+	steps, err := shards.Select(registry, func(s shards.Step) string { return s.Shard },
 		func(s shards.Step) string { return s.Name }, os.Getenv("SBXR_E2E_SHARD"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	for _, step := range steps {
-		run, ok := runners[step.Name]
-		if !ok {
-			t.Fatalf("step %q has no runner", step.Name)
-		}
-
-		if !t.Run(step.Name, run) {
+		if !t.Run(step.Name, runners[step.Name]) {
 			t.FailNow()
 		}
 		// The remaining idle, RPC and crash tests do not contact the HTTPS fixture.
