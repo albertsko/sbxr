@@ -49,6 +49,7 @@ jobs:
       - if: matrix.arch == 'amd64'
         run: scripts/ci/start-user-systemd.sh
       - name: Boot the exact amd64 candidate with KVM
+        id: boot
         if: matrix.arch == 'amd64'
         env:
           SBXR_VM_TEST_RUN: ^TestKernelAcceptance$
@@ -59,7 +60,7 @@ jobs:
           name: guest-kernel-candidate-${{ matrix.arch }}
           path: candidate/
           if-no-files-found: error
-      - if: matrix.arch == 'amd64' && always()
+      - if: ${{ !cancelled() && steps.boot.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: guest-kernel-boot-amd64

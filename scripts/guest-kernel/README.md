@@ -24,7 +24,8 @@ The hosted arm64 job checks build and format only. A physical Apple Silicon Mac 
 built inside Lima `sbxr-linux` on a shared path:
 
 ```bash
-SBXR_VM_KERNEL_DIR=/absolute/new-candidate SBXR_VM_TEST_RUN='^TestKernelAcceptance$' mise run test:vm
+SBXR_VM_KERNEL_DIR=/absolute/new-candidate SBXR_VM_TEST_RUN='^TestKernelAcceptance$' \
+  SBXR_VM_PACKAGES=./internal/host/guestproxytest mise run test:vm
 ```
 
 This creates a private test fixture, logs the copied kernel's SHA-256, requires a non-skipped acceptance pass

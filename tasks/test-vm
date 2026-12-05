@@ -3,6 +3,11 @@
 #MISE alias="test:vm"
 set -euo pipefail
 
+[[ ${SBXR_VM_PREPARE_ONLY:-0} != 1 || -z ${SBXR_VM_KERNEL_DIR:-} ]] || {
+	echo 'SBXR_VM_PREPARE_ONLY=1 cannot be combined with SBXR_VM_KERNEL_DIR' >&2
+	exit 1
+}
+
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 case "$(uname -m)" in
