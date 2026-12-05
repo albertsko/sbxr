@@ -23,9 +23,17 @@ if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
 	exit 0
 fi
 
-if ! git diff --quiet "$base" HEAD -- \
-	go.mod go.sum internal/logging patches/libkrun scripts/_lib.sh cmd/sbxr-apt-mirror scripts/libkrun tasks/libkrun \
-	.github/actions/apt-index-cache .github/workflows/libkrun.yml; then
+paths=$(awk '/paths: &paths/ { active=1; next } /pull_request:/ { active=0 }
+	active && $1 == "-" && $2 != "mise.toml" { print $2 }' .github/workflows/libkrun.yml)
+[[ -n $paths ]] || {
+	printf 'true\n'
+	exit 0
+}
+set --
+while IFS= read -r path; do
+	set -- "$@" "$path"
+done <<<"$paths"
+if ! git diff --quiet "$base" HEAD -- "$@"; then
 	printf 'true\n'
 	exit 0
 fi

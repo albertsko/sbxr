@@ -13,6 +13,10 @@ on:
       - cmd/sbxr-apt-mirror/**
       - internal/logging/**
       - scripts/libkrun/**
+      - scripts/ci/libkrun-*.sh
+      - scripts/ci/apt-index.sh
+      - cmd/sbxr-build/**
+      - internal/build/**
       - tasks/libkrun/**
       - .github/workflows/libkrun.yml
   pull_request:

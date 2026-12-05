@@ -8,6 +8,12 @@ on:
       - go.mod
       - go.sum
       - scripts/guest-kernel/**
+      - scripts/_lib.sh
+      - scripts/ci/guest-kernel-*.sh
+      - scripts/ci/apt-index.sh
+      - tasks/guest-kernel/**
+      - cmd/sbxr-build/**
+      - internal/build/**
       - e2e/testdata/kernel/**
       - cmd/sbxr-apt-mirror/**
       - internal/logging/**
