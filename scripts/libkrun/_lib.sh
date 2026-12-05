@@ -29,6 +29,15 @@ host_target() {
 	printf '%s-%s\n' "$os" "$arch"
 }
 
+validate_target() {
+	local target="$1" host="$2"
+	case "$target" in
+	darwin-arm64) [[ "$host" == darwin-arm64 ]] || die "darwin-arm64 requires a Darwin arm64 host" ;;
+	linux-amd64 | linux-arm64) [[ "$host" == linux-* ]] || die "$target requires a Linux host" ;;
+	*) die "unsupported target: $target" ;;
+	esac
+}
+
 sha256_of() {
 	if command -v sha256sum >/dev/null; then
 		sha256sum -- "$1" | cut -d ' ' -f 1

@@ -40,11 +40,7 @@ while (($# > 0)); do
 	esac
 done
 
-case "$target" in
-darwin-arm64) [[ "$host" == darwin-arm64 ]] || die "darwin-arm64 requires a Darwin arm64 host" ;;
-linux-amd64 | linux-arm64) [[ "$host" == linux-* ]] || die "$target requires a Linux host" ;;
-*) die "unsupported target: $target" ;;
-esac
+validate_target "$target" "$host"
 triple=""
 case "$target" in
 linux-amd64) triple=x86_64-unknown-linux-gnu ;;

@@ -20,8 +20,9 @@ status=0
 for producer in guest-kernel libkrun; do
 	patterns=$(awk '/paths: &paths/ { active=1; next } /pull_request:/ { active=0 }
 		active && $1 == "-" { print $2 }' ".github/workflows/$producer.yml")
-	inputs="scripts/ci/$producer-fixture.sh internal/host/vmm/symbols.go"
-	[[ $producer != guest-kernel ]] || inputs="scripts/ci/$producer-fixture.sh scripts/ci/apt-index.sh cmd/sbxr-build/main.go
+	inputs="scripts/ci/$producer-fixture.sh internal/host/vmm/symbols.go go.mod go.sum cmd/sbxr/main.go"
+	[[ $producer != guest-kernel ]] || inputs="scripts/ci/$producer-fixture.sh
+scripts/ci/apt-index.sh cmd/sbxr-build/main.go
 internal/build/kernel/fixture.go internal/build/oci/fixture.go cmd/sbxr-apt-mirror/main.go
 .github/actions/apt-index-cache/action.yml"
 	for input in $inputs; do
@@ -54,7 +55,7 @@ internal/build/kernel/fixture.go internal/build/oci/fixture.go cmd/sbxr-apt-mirr
 		git -C "$tmp" reset --hard -q "$base"
 	done
 done
-for pin in zig '"github:rust-cross/cargo-zigbuild"' LIBKRUN_SHA256_LINUX_AMD64; do
+for pin in go zig '"github:rust-cross/cargo-zigbuild"' LIBKRUN_SHA256_LINUX_AMD64; do
 	want=true
 	[[ $pin != LIBKRUN_SHA256_LINUX_AMD64 ]] || want=false
 	awk -v pin="$pin" '$1 == pin {

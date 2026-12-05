@@ -13,13 +13,13 @@ source scripts/_lib.sh
 [[ $# -eq 1 ]] || die "usage: scripts/libkrun/changed.sh <base commit>"
 base="$1"
 
-# The libkrun block without published checksums, plus its Linux tools.
+# The libkrun block without published checksums, plus build and floor-check tools.
 pins() {
 	git show "$1:mise.toml" | awk '
 		/^# libkrun$/ { block=1 }
 		block && !/^LIBKRUN_SHA256_/ { print }
 		/^# end libkrun$/ { block=0 }
-		/^zig =/ || /^"github:rust-cross\/cargo-zigbuild" =/ { print }
+		/^go =/ || /^zig =/ || /^"github:rust-cross\/cargo-zigbuild" =/ { print }
 	'
 }
 
