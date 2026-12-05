@@ -137,7 +137,8 @@ func TestFiveSecondPrepareRequiresUnbrokenEvidence(t *testing.T) {
 			actor.idleState = prep.State
 			candidate := prep.Prepare
 
-			actor.pollIdleHostLocked(h) // No new guest poll is required to manufacture freshness while Prepare runs.
+			// No new guest poll is required to manufacture freshness while Prepare runs.
+			actor.pollIdleHostLocked(h)
 
 			timer.At, timer.TimerEpoch = received, prep.State.TimerEpoch
 			if next := actor.idleEventLocked(

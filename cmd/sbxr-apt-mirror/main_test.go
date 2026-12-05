@@ -234,7 +234,7 @@ func TestIndexCache(t *testing.T) {
 
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/ubuntu/"+m.snapshot+"/"+rel {
-			w.Header().Set("Content-Length", "100") // A truncated response must never appear at the final cache path.
+			w.Header().Set("Content-Length", "100")
 		}
 
 		_, _ = io.WriteString(w, content)
@@ -250,6 +250,7 @@ func TestIndexCache(t *testing.T) {
 		return d.DialContext(ctx, network, upstream.Listener.Addr().String())
 	}
 
+	// A truncated response must never appear at the final cache path.
 	const partial = "dists/jammy/partial"
 	if _, err := m.file(t.Context(), partial); err == nil {
 		t.Fatal("accepted truncated response")
@@ -259,6 +260,7 @@ func TestIndexCache(t *testing.T) {
 		t.Fatalf("truncated response left cache entry: %v", err)
 	}
 
+	// The second request must work without the upstream service.
 	for range 2 {
 		w := httptest.NewRecorder()
 		m.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ubuntu/"+m.snapshot+"/"+rel, nil))
@@ -267,7 +269,7 @@ func TestIndexCache(t *testing.T) {
 			t.Fatalf("mirror returned %d: %q", w.Code, w.Body.Bytes())
 		}
 
-		upstream.Close() // The second request must work without the upstream service.
+		upstream.Close()
 	}
 
 	raw, err := m.cache.ReadFile(rel)

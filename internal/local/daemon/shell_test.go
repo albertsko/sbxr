@@ -335,7 +335,8 @@ func TestShellRejoinsClockBarrierOnlyOnReservedRuntime(t *testing.T) {
 		t.Fatal("old shell authority survived a stop")
 	}
 
-	actor.admission.retire() // Even before the shell pins a boot, a replacement worker cannot inherit the demand lease.
+	// Even before the shell pins a boot, a replacement worker cannot inherit the demand lease.
+	actor.admission.retire()
 	actor.vm.Generation++
 	actor.vm.GuestBootID, actor.control.BootID = "replacement", "replacement"
 	actor.power.blocked = false

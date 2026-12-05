@@ -2,8 +2,8 @@ package idle
 
 import "time"
 
-//go:generate -command enumer go tool enumer -linecomment -json -output=enums_enumer.go
-//go:generate enumer -type=Kind,Reason,Lifecycle,Phase,Event,Effect,AttemptOutcome,ContinuityKind
+//go:generate -command e go tool enumer -type=Kind,Reason,Lifecycle,Phase,Event,Effect,AttemptOutcome,ContinuityKind
+//go:generate e -linecomment -json -output=enums_enumer.go
 
 // MaxPendingWakeClients is the per-host limit for clients awaiting one wake attempt.
 const MaxPendingWakeClients = 128
