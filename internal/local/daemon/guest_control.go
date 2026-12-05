@@ -94,6 +94,12 @@ func (actor *host) bootControlLocked(ctx context.Context, bootID string) (bootCo
 	return bootControl{BootID: bootID, Token: next.ControlToken}, nil
 }
 
+func (actor *host) markGuestReadyLocked(bootID string) {
+	actor.vm.GuestBootID = bootID
+	actor.vm.Intent = ""
+	actor.vm.DataDiskInit = nil
+}
+
 func (actor *host) establishReadiness(
 	ctx context.Context,
 	generation uint64,
@@ -162,9 +168,8 @@ func (actor *host) establishReadiness(
 		return errors.New("guest readiness prerequisites changed")
 	}
 
-	actor.vm.GuestBootID = bootID
+	actor.markGuestReadyLocked(bootID)
 
-	actor.vm.Intent = ""
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
 		return fmt.Errorf("persist ready guest identity: %w", err)
 	}

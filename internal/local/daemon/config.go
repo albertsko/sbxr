@@ -280,7 +280,8 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		return api.HostCreateResult{}, err
 	}
 
-	if _, err := daemon.vms.CreateDataDisk(ctx, name, int64(diskCap)); err != nil {
+	identity, err := daemon.createDataDisk(ctx, name, int64(diskCap))
+	if err != nil {
 		removeCreatedHostConfig(hostCreated, hostPath)
 
 		return api.HostCreateResult{}, fmt.Errorf("create host VM data disk: %w", err)
@@ -297,6 +298,7 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 
 	initialState := state.VM{
 		HostID:                hostID,
+		DataDiskInit:          &identity,
 		CAProvisionPending:    true,
 		CAProvisionStore:      string(effective.CAKeyStore.Value),
 		Generation:            1,
@@ -397,6 +399,22 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		Host:          actor.status(),
 		DockerContext: "sbxr-" + name,
 	}, nil
+}
+
+func (daemon *Daemon) createDataDisk(ctx context.Context, name string, capBytes int64) (state.DataDiskIdentity, error) {
+	dataDisk, err := daemon.vms.CreateDataDisk(ctx, name, capBytes)
+	if err != nil {
+		return state.DataDiskIdentity{}, fmt.Errorf("create data disk: %w", err)
+	}
+
+	identity, err := state.DataDiskIdentityOf(dataDisk)
+	if err != nil {
+		_ = os.Remove(dataDisk)
+
+		return state.DataDiskIdentity{}, fmt.Errorf("identify host VM data disk: %w", err)
+	}
+
+	return identity, nil
 }
 
 func removeCreatedHostConfig(created bool, path string) {
