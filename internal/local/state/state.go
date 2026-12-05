@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -73,6 +74,9 @@ type VM struct {
 	// ControlToken belongs only to GuestBootID and must not appear in diagnostics.
 	//exhaustruct:optional
 	ControlToken [32]byte `json:"control_token,omitzero"`
+	// DataDiskInit marks a data disk the host created that the guest may format until its first readiness.
+	//exhaustruct:optional
+	DataDiskInit *DataDiskIdentity `json:"data_disk_init,omitempty"`
 }
 
 // Paths are the private files and directories for one host VM.
@@ -137,6 +141,27 @@ func (repository VMs) EnsureHost(ctx context.Context, name string) (Paths, error
 	}
 
 	return paths, nil
+}
+
+// DataDiskIdentity identifies a data disk file independently of its path.
+type DataDiskIdentity struct {
+	Device uint64 `json:"device"`
+	Inode  uint64 `json:"inode"`
+}
+
+// DataDiskIdentityOf returns the filesystem identity of the data disk at path.
+func DataDiskIdentityOf(path string) (DataDiskIdentity, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return DataDiskIdentity{}, fmt.Errorf("stat data disk %q: %w", path, err)
+	}
+
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return DataDiskIdentity{}, fmt.Errorf("read data disk identity %q: unsupported file metadata", path)
+	}
+
+	return DataDiskIdentity{Device: dataDiskDevice(stat.Dev), Inode: stat.Ino}, nil
 }
 
 // CreateDataDisk creates a sparse data disk whose virtual size is capBytes.

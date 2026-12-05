@@ -136,6 +136,64 @@ func TestCreateDataDiskIsSparseAndExclusive(t *testing.T) {
 	}
 }
 
+func TestDataDiskIdentityIsStableAndChangesOnReplace(t *testing.T) {
+	t.Parallel()
+	repository := NewVMs(t.TempDir())
+
+	path, err := repository.CreateDataDisk(t.Context(), "disk", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := DataDiskIdentityOf(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := DataDiskIdentityOf(path)
+	if err != nil || again != first {
+		t.Fatalf("second identity = %+v, %v, want %+v", again, err, first)
+	}
+
+	replacement := path + ".new" // Create first, then rename, so the old inode cannot be reused.
+	if err := os.WriteFile(replacement, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+
+	replaced, err := DataDiskIdentityOf(path)
+	if err != nil || replaced == first {
+		t.Fatalf("replaced identity = %+v, %v, want different from %+v", replaced, err, first)
+	}
+}
+
+func TestDataDiskIdentityOfMissingFileFails(t *testing.T) {
+	t.Parallel()
+
+	if _, err := DataDiskIdentityOf(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DataDiskIdentityOf(missing) error = %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestVMStateRoundTripsDataDiskInit(t *testing.T) {
+	t.Parallel()
+	repository := NewVMs(t.TempDir())
+	marker := &DataDiskIdentity{Device: 7, Inode: 42}
+	vm := VM{Generation: 1, Processes: []ProcessIdentity{}, DataDiskInit: marker}
+
+	if err := repository.Write(t.Context(), "disk", vm); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := repository.Load(t.Context(), "disk")
+	if err != nil || loaded.DataDiskInit == nil || *loaded.DataDiskInit != *marker {
+		t.Fatalf("loaded DataDiskInit = %+v, %v, want %+v", loaded.DataDiskInit, err, marker)
+	}
+}
+
 func TestLoadRejectsCorruptState(t *testing.T) {
 	t.Parallel()
 
