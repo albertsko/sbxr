@@ -1,5 +1,6 @@
 name: E2E
 on:
+  pull_request:
   workflow_dispatch:
   push:
     branches: [main]
@@ -9,111 +10,109 @@ concurrency:
   group: e2e-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  prepare:
+  image:
     name: Prepare image and verify shard coverage
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45 # Cold guest-image builds are exempt from the ten-minute target.
     env:
       BUILDKIT_PROGRESS: plain
     outputs:
-      image: ${{ steps.image.outputs.key }}
-      groups: ${{ steps.coverage.outputs.groups }}
+      key: ${{ steps.image.outputs.key }}
+      hit: ${{ steps.image-cache.outputs.cache-hit }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - &mise
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           minimum_release_age: 7d
-      - name: Require every package exactly once (no test-name filters)
-        id: coverage
-        run: |
-          groups='["suite","helpers"]'
-          go -C e2e list ./... > all
-          for group in $(jq -r '.[]' <<<"$groups"); do
-            SBXR_E2E_GROUP="$group" tasks/test-e2e --list-packages >> shards
-          done
-          diff <(sort all) <(sort shards)
-          printf 'groups=%s\n' "$groups" >>"$GITHUB_OUTPUT"
-      - uses: ./.github/actions/apt-index-cache
+          cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - run: scripts/ci/e2e.sh coverage
+      - id: apt
+        env:
+          SUITE: resolute
+        run: scripts/ci/apt-index.sh
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          suite: resolute
-          arch: amd64
+          path: ${{ steps.apt.outputs.dir }}
+          key: apt-index-v2-resolute-amd64-${{ steps.apt.outputs.stamp }}
       - id: image
-        run: |
-          dir="$(mise run image:build --arch amd64 --print-dir)"
-          printf 'key=%s\n' "$(basename "$(dirname "$dir")")" >>"$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        run: scripts/ci/image.sh key
+      - id: image-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/deps/image
-          key: image-linux-amd64-${{ steps.image.outputs.key }}
-      - run: mise run image:build --arch amd64
+          key: ${{ steps.image.outputs.key }}
+      - if: steps.image-cache.outputs.cache-hit != 'true'
+        run: scripts/ci/image.sh build
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/sbxr/deps/image
+          key: ${{ steps.image.outputs.key }}
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.apt.outputs.dir }}
+          key: apt-index-v2-resolute-amd64-${{ steps.apt.outputs.stamp }}
+      - if: steps.image-cache.outputs.cache-hit != 'true'
+        run: scripts/ci/image.sh pack
+      - if: steps.image-cache.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-image
+          path: ${{ runner.temp }}/guest-image.tar
+          if-no-files-found: error
+          retention-days: 1
   e2e:
-    name: linux-amd64 KVM (${{ matrix.group }})
-    needs: prepare
+    name: linux-amd64 KVM (${{ matrix.shard }})
+    needs: image
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(needs.prepare.outputs.groups) }}
+        shard: [core, egress, lifecycle, recovery, helpers]
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 15
     env:
       BUILDKIT_PROGRESS: plain
-      SBXR_E2E_GROUP: ${{ matrix.group }}
+      SBXR_E2E_SHARD: ${{ matrix.shard }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Enable KVM
-        run: |
-          printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
-          sudo tee /etc/udev/rules.d/99-sbxr-kvm.rules >/dev/null
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          sudo udevadm settle
-          test -c /dev/kvm
-          test -r /dev/kvm
-          test -w /dev/kvm
-      - name: Allow the unprivileged HTTPS fixture
-        run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
-      - name: Start the systemd user manager
-        run: |
-          uid="$(id -u)"
-          runtime_dir="/run/user/$uid"
-          sudo loginctl enable-linger "$USER"
-          sudo systemctl start "user-runtime-dir@$uid.service"
-          sudo systemctl start "user@$uid.service"
-          test -d "$runtime_dir"
-          test -S "$runtime_dir/bus"
-          {
-            printf 'XDG_RUNTIME_DIR=%s\n' "$runtime_dir"
-            printf 'DBUS_SESSION_BUS_ADDRESS=unix:path=%s/bus\n' "$runtime_dir"
-          } >>"$GITHUB_ENV"
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          minimum_release_age: 7d
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - *checkout
+      - run: scripts/ci/enable-kvm.sh
+      - run: scripts/ci/start-user-systemd.sh
+      - *mise
+      - if: needs.image.outputs.hit == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/deps/image
-          key: image-linux-amd64-${{ needs.prepare.outputs.image }}
+          key: ${{ needs.image.outputs.key }}
           fail-on-cache-miss: true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: needs.image.outputs.hit != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: guest-image
+          path: ${{ runner.temp }}
+      - if: needs.image.outputs.hit != 'true'
+        run: scripts/ci/image.sh unpack
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/sbxr/e2e/images
-          key: e2e-registry-linux-amd64-${{ hashFiles('e2e/images.lock') }}
-      - run: mise run deps
-      - run: mise run image:build --arch amd64
-      - run: mise run build
-      - run: mise run test:e2e:images
-      - name: Run E2E with a fixture root on the disposable Linux host
-        run: |
-          root="$(sudo mktemp /etc/ssl/certs/sbxr-e2e-XXXXXXXX.pem)"
-          trap 'sudo rm -f -- "$root"' EXIT
-          sudo chown "$(id -u):$(id -g)" "$root"
-          SBXR_E2E_HOST_ROOT_FILE="$root" mise run test:e2e
+          key: >-
+            e2e-registry-linux-amd64-${{
+            hashFiles('e2e/images.lock', 'e2e/**/*.go', 'e2e/go.*', 'tasks/test-e2e-images') }}
+      - run: scripts/ci/e2e.sh
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/sbxr/e2e/images
+          key: >-
+            e2e-registry-linux-amd64-${{
+            hashFiles('e2e/images.lock', 'e2e/**/*.go', 'e2e/go.*', 'tasks/test-e2e-images') }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-linux-amd64-${{ matrix.group }}-${{ github.sha }}
+          name: e2e-linux-amd64-${{ matrix.shard }}-${{ github.sha }}
           path: artifacts/e2e/
           if-no-files-found: error

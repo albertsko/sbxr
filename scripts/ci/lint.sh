@@ -6,8 +6,12 @@ hk validate --deny-warnings
 tasks/fmt --check
 tasks/schema/check
 tasks/vet
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go vet -tags=vm ./...
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go vet -tags=vm ./...
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet -tags=vm ./...
 tasks/lint # Includes jactionlint through hk.
 
-scripts/ci/workflow-rules.sh .github/workflows/check.yml # Task 12 expands this to every workflow.
+scripts/ci/workflow-rules.sh .github/workflows/{check,vm,e2e}.yml # Task 12 expands this to every workflow.
 scripts/ci/workflow-rules-test.sh
+scripts/ci/shards-test.sh
 scripts/ci/hygiene.sh

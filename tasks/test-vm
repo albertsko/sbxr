@@ -23,8 +23,14 @@ vm_packages=(
 	./internal/host/guestproxytest
 	./internal/local/daemon
 )
-timeout 5m go vet -tags=vm "${vm_packages[@]}"
-timeout 5m golangci-lint run --allow-serial-runners --build-tags=vm "${vm_packages[@]/%//...}"
+read -r -a selected_packages <<<"${SBXR_VM_PACKAGES:-${vm_packages[*]}}"
+for package in "${selected_packages[@]}"; do
+	if ! printf '%s\n' "${vm_packages[@]}" | grep -Fxq -- "$package"; then
+		printf 'unknown VM package: %s\n' "$package" >&2
+		exit 1
+	fi
+done
+vm_packages=("${selected_packages[@]}")
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-test-vm.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
@@ -137,6 +143,7 @@ export SBXR_GUEST_ROOT="$guest_root"
 export SBXR_GUEST_UNITS="sbxr-vm-test.service"
 timeout 45m mise run image:build --arch "$arch"
 image_dir="$(mise run image:build --arch "$arch" --print-dir)"
+[[ "${SBXR_VM_PREPARE_ONLY:-0}" != 1 ]] || exit 0 # Warm the test image in the image job, without starting a VM.
 exec 7>&-
 
 CGO_ENABLED=0 go build -o "$work/sbxr" ./cmd/sbxr

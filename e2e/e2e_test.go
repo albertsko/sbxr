@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	shards "github.com/albertsko/sbxr/e2e/internal/suite"
 	"github.com/albertsko/sbxr/e2e/internal/testclient"
 	"github.com/testcontainers/testcontainers-go"
 	tclog "github.com/testcontainers/testcontainers-go/log"
@@ -45,32 +46,49 @@ type containerTrustResult struct {
 func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns process-wide state and deliberately runs serially.
 	executedTest.Add(1)
 
-	steps := []struct {
-		name string
-		run  func(*testing.T)
-	}{
+	const (
+		core      = "core"
+		egress    = "egress"
+		lifecycle = "lifecycle"
+		recovery  = "recovery"
+	)
+
+	type step struct {
+		name  string
+		shard string
+		run   func(*testing.T)
+	}
+
+	steps := []step{
 		{name: "initialize", run: testInitialize},
-		{name: "shell_resize", run: testShellResize},
-		{name: "golden_path", run: testGoldenPath},
-		{name: "container_trust_rotation", run: testContainerTrustRotation},
-		{name: "credentials", run: testCredentials},
-		{name: "egress_golden_path", run: testEgressGoldenPath},
-		{name: "egress_bypass_security", run: testEgressBypassSecurity},
-		{name: "docker_workflows", run: testDockerWorkflows},
-		{name: "port_policy", run: testPortPolicy},
-		{name: "stopped_host_wakes", run: testStoppedHostWakes},
-		{name: "dns_refresh", run: testDNSRefresh},
-		{name: "resume", run: testResume},
-		{name: "queued_resume", run: testQueuedResume},
-		{name: "live_rpc", run: testLiveRPC},
-		{name: "pull_idle", run: testPullIdle},
-		{name: "idle_activity", run: testIdleActivity},
-		{name: "shared_wake", run: testSharedWake},
-		{name: "failed_wake", run: testFailedWake},
-		{name: "crash_after_idle", run: testCrashAfterIdle},
-		{name: "crash_boundaries", run: testCrashBoundaries},
+		{name: "shell_resize", shard: core, run: testShellResize},
+		{name: "golden_path", shard: core, run: testGoldenPath},
+		{name: "container_trust_rotation", shard: core, run: testContainerTrustRotation},
+		{name: "credentials", shard: core, run: testCredentials},
+		{name: "egress_golden_path", shard: egress, run: testEgressGoldenPath},
+		{name: "egress_bypass_security", shard: egress, run: testEgressBypassSecurity},
+		{name: "docker_workflows", shard: core, run: testDockerWorkflows},
+		{name: "port_policy", shard: egress, run: testPortPolicy},
+		{name: "stopped_host_wakes", shard: lifecycle, run: testStoppedHostWakes},
+		{name: "dns_refresh", shard: egress, run: testDNSRefresh},
+		{name: "resume", shard: lifecycle, run: testResume},
+		{name: "queued_resume", shard: lifecycle, run: testQueuedResume},
+		{name: "live_rpc", shard: lifecycle, run: testLiveRPC},
+		{name: "pull_idle", shard: lifecycle, run: testPullIdle},
+		{name: "idle_activity", shard: lifecycle, run: testIdleActivity},
+		{name: "shared_wake", shard: recovery, run: testSharedWake},
+		{name: "failed_wake", shard: recovery, run: testFailedWake},
+		{name: "crash_after_idle", shard: recovery, run: testCrashAfterIdle},
+		{name: "crash_boundaries", shard: recovery, run: testCrashBoundaries},
 		{name: "remove_leaves_nothing", run: testRemoveLeavesNothing},
 	}
+
+	steps, err := shards.Select(steps, func(s step) string { return s.shard },
+		func(s step) string { return s.name }, os.Getenv("SBXR_E2E_SHARD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, step := range steps {
 		if !t.Run(step.name, step.run) {
 			t.FailNow()
@@ -362,6 +380,8 @@ func testInitialize(t *testing.T) {
 
 	result = e2eSuite.cli(t, "host", "use", e2eSuite.primaryHost, "--json")
 	requireJSON(t, result.stdout)
+
+	e2eSuite.docker(t, e2eSuite.primaryHost, "pull", e2eSuite.images[busyboxRepository]) // Every shard uses --pull=never.
 }
 
 func testGoldenPath(t *testing.T) {
