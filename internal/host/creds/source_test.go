@@ -697,7 +697,15 @@ func writeExecutable(t *testing.T, dir, name, body string) string {
 	t.Helper()
 
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+	// Hold off forks while the write descriptor is open. A child forked by a parallel test would inherit it until
+	// exec, and running this script would then fail with ETXTBSY (golang.org/issue/22315).
+	syscall.ForkLock.RLock()
+
+	err := os.WriteFile(path, []byte(body), 0o700)
+
+	syscall.ForkLock.RUnlock()
+
+	if err != nil {
 		t.Fatal(err)
 	}
 
