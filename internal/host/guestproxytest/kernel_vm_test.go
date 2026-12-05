@@ -27,7 +27,9 @@ func TestKernelAcceptance(t *testing.T) { //nolint:paralleltest // Owns a real V
 	docker := testDockerCommand{t: t, path: requiredExecutable(t, "docker"), socket: vm.dockerSocket}
 	cache := os.Getenv("SBXR_TRUST_IMAGE_DIR")
 
-	for archive, tag := range map[string]string{"busybox": "kernel-busybox", "alpine": "kernel-alpine", "dind": "kernel-dind-image"} {
+	for archive, tag := range map[string]string{
+		"busybox": "kernel-busybox", "alpine": "kernel-alpine", "dind": "kernel-dind-image",
+	} {
 		ref := loadImageSourceArchive(t, docker, filepath.Join(cache, archive+".tar"))
 		docker.run(nil, "tag", ref, tag)
 	}
@@ -37,7 +39,11 @@ func TestKernelAcceptance(t *testing.T) { //nolint:paralleltest // Owns a real V
 	docker.run(nil, "cp", filepath.Join(cache, "foreign"), "fixture:/kernel/foreign")
 	docker.run(nil, "cp", filepath.Join(cache, "seccomp"), "fixture:/kernel/seccomp")
 
-	output := runGuestShell(t, vm.agent, "set -e\ndocker cp fixture:/kernel /tmp/kernel-acceptance\nbash /tmp/kernel-acceptance/accept.sh")
+	output := runGuestShell(
+		t,
+		vm.agent,
+		"set -e\ndocker cp fixture:/kernel /tmp/kernel-acceptance\nbash /tmp/kernel-acceptance/accept.sh",
+	)
 	if dir := os.Getenv("SBXR_VM_ARTIFACT_DIR"); dir != "" {
 		if err := os.WriteFile(filepath.Join(dir, "kernel-acceptance.log"), []byte(output), 0o600); err != nil {
 			t.Fatal(err)

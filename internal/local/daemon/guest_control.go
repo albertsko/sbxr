@@ -33,14 +33,21 @@ type readinessStamp struct {
 func (actor *host) securityStampLocked() (readinessStamp, bool) {
 	if actor.closed || actor.lifecycle != api.HostStateRunning || !actor.vm.DesiredRunning ||
 		actor.effective == nil || actor.network == nil || actor.network.endpoint.State() != link.StateActive ||
-		actor.power.suspended || actor.power.invalidate || actor.vm.GuestBootID == "" || actor.vm.ControlToken == [32]byte{} {
+		actor.power.suspended || actor.power.invalidate ||
+		actor.vm.GuestBootID == "" || actor.vm.ControlToken == [32]byte{} {
 		return readinessStamp{}, false
 	}
 
 	stamp := readinessStamp{
-		bootID: actor.vm.GuestBootID, generation: actor.vm.Generation, runtime: actor.admission.tracker().Snapshot().RuntimeEpoch,
-		config: actor.idleState.ConfigRevision, credentials: actor.credentialGeneration, policy: actor.egressGen,
-		power: actor.power.revision, ca: actor.vm.CAPublishedGeneration, degradedReason: actor.caLoadReason,
+		bootID:         actor.vm.GuestBootID,
+		generation:     actor.vm.Generation,
+		runtime:        actor.admission.tracker().Snapshot().RuntimeEpoch,
+		config:         actor.idleState.ConfigRevision,
+		credentials:    actor.credentialGeneration,
+		policy:         actor.egressGen,
+		power:          actor.power.revision,
+		ca:             actor.vm.CAPublishedGeneration,
+		degradedReason: actor.caLoadReason,
 	}
 	if actor.caLoadReason != "" {
 		return stamp, actor.interceptor == nil
@@ -52,7 +59,8 @@ func (actor *host) securityStampLocked() (readinessStamp, bool) {
 
 	status := actor.certificateAuthority.Status()
 
-	return stamp, stamp.ca != 0 && status.Public.Generation == stamp.ca && (status.Phase == caPhaseActive || status.Phase == caPhaseCleanup)
+	return stamp, stamp.ca != 0 && status.Public.Generation == stamp.ca &&
+		(status.Phase == caPhaseActive || status.Phase == caPhaseCleanup)
 }
 
 func (actor *host) readyForReleaseLocked(stamp readinessStamp) bool {
@@ -86,9 +94,15 @@ func (actor *host) bootControlLocked(ctx context.Context, bootID string) (bootCo
 	return bootControl{BootID: bootID, Token: next.ControlToken}, nil
 }
 
-func (actor *host) establishReadiness(ctx context.Context, generation uint64, client *guestclient.Client, bootID string) error {
+func (actor *host) establishReadiness(
+	ctx context.Context,
+	generation uint64,
+	client *guestclient.Client,
+	bootID string,
+) error {
 	actor.mu.Lock()
-	if actor.closed || generation != actor.vm.Generation || !actor.vm.DesiredRunning || actor.power.suspended || actor.power.invalidate ||
+	if actor.closed || generation != actor.vm.Generation || !actor.vm.DesiredRunning || actor.power.suspended ||
+		actor.power.invalidate ||
 		(actor.vm.GuestBootID != "" && actor.vm.GuestBootID != bootID) {
 		actor.mu.Unlock()
 		return errors.New("guest runtime identity changed")
@@ -171,7 +185,8 @@ func (actor *host) establishReadiness(ctx context.Context, generation uint64, cl
 	tracker.SetComplete(snapshot.RuntimeEpoch, true, idle.ReasonNone)
 
 	input := transitionEvent(idle.EventRuntimeReady, actor.idleState.TransitionID, true)
-	input.RuntimeEpoch, input.Host, input.ConfigRevision = snapshot.RuntimeEpoch, tracker.Snapshot(), actor.idleState.ConfigRevision
+	input.RuntimeEpoch, input.Host, input.ConfigRevision =
+		snapshot.RuntimeEpoch, tracker.Snapshot(), actor.idleState.ConfigRevision
 	actor.idleEventLocked(input)
 
 	return nil

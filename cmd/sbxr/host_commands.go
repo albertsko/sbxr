@@ -334,9 +334,14 @@ func newHostShellCommand(deps *commandDeps, flags *globalFlags) *cobra.Command {
 				return fmt.Errorf("open shell for host %s: %w", name, err)
 			}
 
-			stopResize := watchShellSize(command.Context(), deps.input, connection.RemoteAddr(), api.HostShellResizeRequest{
-				Capability: result.Capability, Rows: rows, Columns: columns,
-			})
+			stopResize := watchShellSize(
+				command.Context(),
+				deps.input,
+				connection.RemoteAddr(),
+				api.HostShellResizeRequest{
+					Capability: result.Capability, Rows: rows, Columns: columns,
+				},
+			)
 			defer stopResize()
 
 			if err := localcli.Relay(deps.input, deps.output, connection, buffered); err != nil {

@@ -20,12 +20,9 @@ import (
 type CheckStatus string
 
 const (
-	// CheckPass means the requirement is satisfied.
-	CheckPass CheckStatus = "pass"
-	// CheckFail means the requirement is not satisfied.
-	CheckFail CheckStatus = "fail"
-	// CheckSkipped means the requirement does not apply on this platform.
-	CheckSkipped CheckStatus = "skipped"
+	CheckPass    CheckStatus = "pass"    // CheckPass means the requirement is satisfied.
+	CheckFail    CheckStatus = "fail"    // CheckFail means the requirement is not satisfied.
+	CheckSkipped CheckStatus = "skipped" // CheckSkipped means the requirement does not apply on this platform.
 )
 
 // DoctorCheck is one physical-host diagnostic.
@@ -36,7 +33,7 @@ type DoctorCheck struct {
 	Remediation string      `json:"remediation,omitempty"`
 }
 
-// DoctorReport is the Stage 2 physical-host diagnostic report.
+// DoctorReport is the physical-host diagnostic report.
 type DoctorReport struct {
 	Checks []DoctorCheck `json:"checks"`
 }
@@ -49,7 +46,7 @@ type DoctorOptions struct {
 	GOOS       string
 }
 
-// Doctor runs the Stage 2 physical-host checks.
+// Doctor runs the physical-host checks.
 func Doctor(ctx context.Context, options DoctorOptions) DoctorReport {
 	goos := options.GOOS
 	if goos == "" {

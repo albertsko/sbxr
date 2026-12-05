@@ -26,12 +26,9 @@ import (
 const (
 	http2Protocol = "HTTP/2.0"
 
-	// ModeHTTP sends one plain HTTP request.
-	ModeHTTP = "http"
-	// ModeHTTPS sends one HTTPS request.
-	ModeHTTPS = "https"
-	// ModeHTTPSH2 sends one HTTPS request over HTTP/2.
-	ModeHTTPSH2 = "https-h2"
+	ModeHTTP    = "http"     // ModeHTTP sends one plain HTTP request.
+	ModeHTTPS   = "https"    // ModeHTTPS sends one HTTPS request.
+	ModeHTTPSH2 = "https-h2" // ModeHTTPSH2 sends one HTTPS request over HTTP/2.
 	// ModeHTTPSH2AuthorityMismatch sends HTTP/2 with an authority that differs from SNI.
 	ModeHTTPSH2AuthorityMismatch = "https-h2-authority-mismatch"
 	// ModeHTTPSDuplicateHost sends an invalid HTTP/1.1 request with two Host fields.
@@ -40,18 +37,12 @@ const (
 	ModeHTTPSH2DuplicateAuthority = "https-h2-duplicate-authority"
 	// ModeHTTPSH2RegularHost sends an invalid HTTP/2 request with a regular Host field.
 	ModeHTTPSH2RegularHost = "https-h2-regular-host"
-	// ModeDoH sends one DNS-over-HTTPS query.
-	ModeDoH = "doh"
-	// ModeDoT sends one DNS-over-TLS query.
-	ModeDoT = "dot"
-	// ModeQUIC exchanges one message over a QUIC stream.
-	ModeQUIC = "quic"
-	// ModeHoldHTTPS keeps one HTTPS connection active until it is reset.
-	ModeHoldHTTPS = "hold-https"
-	// ModeTCP opens one raw TCP connection.
-	ModeTCP = "tcp"
-	// ModeVsock connects to a VM socket endpoint.
-	ModeVsock = "vsock"
+	ModeDoH                = "doh"        // ModeDoH sends one DNS-over-HTTPS query.
+	ModeDoT                = "dot"        // ModeDoT sends one DNS-over-TLS query.
+	ModeQUIC               = "quic"       // ModeQUIC exchanges one message over a QUIC stream.
+	ModeHoldHTTPS          = "hold-https" // ModeHoldHTTPS keeps one HTTPS connection active until it is reset.
+	ModeTCP                = "tcp"        // ModeTCP opens one raw TCP connection.
+	ModeVsock              = "vsock"      // ModeVsock connects to a VM socket endpoint.
 	// ModeIdleFlows holds guest TCP, UDP, and DNS work plus two published listeners.
 	ModeIdleFlows = "idle-flows"
 
@@ -61,7 +52,8 @@ const (
 
 // This valid ECHConfigList is copied from the Go TLS test corpus. Its public
 // name is cloudflare-ech.com, while the inner name comes from Options.Name.
-const echConfigHex = "0045fe0d0041590020002092a01233db2218518ccbbbbc24df20686af417b37388de6460e94011974777090004000100010012636c6f7564666c6172652d6563682e636f6d0000"
+const echConfigHex = "0045fe0d0041590020002092a01233db2218518ccbbbbc24df20686af417b37388de6460e94011974777" +
+	"090004000100010012636c6f7564666c6172652d6563682e636f6d0000"
 
 // Options describes one client operation.
 type Options struct {
@@ -309,7 +301,10 @@ func requestDuplicateHost(ctx context.Context, options Options) (Result, error) 
 
 	response, err := http.ReadResponse(
 		bufio.NewReader(connection),
-		&http.Request{Method: http.MethodGet}, //nolint:exhaustruct_v5 // Response framing needs only the request method.
+		//nolint:exhaustruct_v5 // Response framing needs only the request method.
+		&http.Request{
+			Method: http.MethodGet,
+		},
 	)
 	if err != nil {
 		return Result{}, fmt.Errorf("read duplicate Host response: %w", err)

@@ -19,5 +19,4 @@ cache="${SBXR_E2E_IMAGE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/e2e/images/l
 exec timeout 20m go -C e2e run ./cmd/sbxr-e2e-image-cache \
 	--arch "$arch" \
 	--cache "$cache" \
-	--images images.lock \
-	--wheels wheels.lock
+	--images images.lock

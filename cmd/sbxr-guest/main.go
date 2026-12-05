@@ -118,7 +118,10 @@ func runProxy(ctx context.Context, logger *slog.Logger) error {
 			if hasSnapshot {
 				logger.WarnContext(ctx, "ignored public trust snapshot older than active guest trust")
 			} else {
-				logger.WarnContext(ctx, "public trust snapshot is older than durable guest state; container creation remains fail closed")
+				logger.WarnContext(
+					ctx,
+					"public trust snapshot is older than durable guest state; container creation remains fail closed",
+				)
 			}
 
 			retryTrust = !hasSnapshot
@@ -240,7 +243,10 @@ func retryTrustSnapshot(
 				return nil
 			}
 
-			logger.WarnContext(ctx, "public trust snapshot is older than guest state; container creation remains fail closed")
+			logger.WarnContext(
+				ctx,
+				"public trust snapshot is older than guest state; container creation remains fail closed",
+			)
 
 			backoff = min(backoff*2, trustRetryMax)
 
@@ -288,12 +294,18 @@ func logTrustFetchFailure(
 		}
 
 		if hasSnapshot {
-			logger.WarnContext(ctx, "physical-host trust service rejected the snapshot request; retaining active guest trust")
+			logger.WarnContext(
+				ctx,
+				"physical-host trust service rejected the snapshot request; retaining active guest trust",
+			)
 
 			return
 		}
 
-		logger.WarnContext(ctx, "physical-host trust service rejected the snapshot request; container creation remains fail closed")
+		logger.WarnContext(
+			ctx,
+			"physical-host trust service rejected the snapshot request; container creation remains fail closed",
+		)
 
 		return
 	}

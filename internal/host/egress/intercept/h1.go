@@ -334,7 +334,11 @@ func (c *h1GateConn) reject(err error, reply bool) {
 
 	if reply {
 		_ = c.SetWriteDeadline(time.Now().Add(c.timeout))
-		_, _ = io.WriteString(c.Conn, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 10\r\nContent-Type: text/plain\r\n\r\nforbidden\n")
+		_, _ = io.WriteString(
+			c.Conn,
+			"HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 10\r\n"+
+				"Content-Type: text/plain\r\n\r\nforbidden\n",
+		)
 	}
 
 	c.readErr = err

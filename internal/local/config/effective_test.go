@@ -47,7 +47,8 @@ egress:
 		t.Errorf("cpus = %#v, want config.yaml line 3", effective.CPUs)
 	}
 
-	if effective.Memory.Value != "4GiB" || effective.Memory.Source.File != "hosts/dev.yaml" || effective.Memory.Source.Line != 2 {
+	if effective.Memory.Value != "4GiB" || effective.Memory.Source.File != "hosts/dev.yaml" ||
+		effective.Memory.Source.Line != 2 {
 		t.Errorf("memory = %#v, want host line 2", effective.Memory)
 	}
 

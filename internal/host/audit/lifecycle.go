@@ -58,7 +58,10 @@ func (log *Log) AppendLifecycle(value Lifecycle) error {
 		RuntimeEpoch: value.RuntimeEpoch,
 		Reason:       string(value.Reason),
 		Outcome:      value.Outcome,
-		DurationMS:   uint64(min(max(value.Duration, 0), maxLifecycleDuration).Milliseconds()), //nolint:gosec // Clamped to one day.
+		//nolint:gosec // Clamped to one day.
+		DurationMS: uint64(
+			min(max(value.Duration, 0), maxLifecycleDuration).Milliseconds(),
+		),
 	}
 	if !event.validLifecycle() {
 		return errInvalidEvent

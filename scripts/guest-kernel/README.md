@@ -1,6 +1,9 @@
 # sbxr guest kernels
 
-The [guest-kernel contract](../../docs/decisions/0009-stage6-contracts.md#guest-kernel-user-decision-2026-11-30) defines the inputs, required configs and release gates. Each target builds on native Linux. [`mise.toml`](../../mise.toml) records the reviewed native OCI manifest digests in `KERNEL_BUILDER_AMD64` and `KERNEL_BUILDER_ARM64`. The kernel manifest uses `sbxr-kernel-builder@sha256:...` as an identity, not a registry address.
+The [interface inventory](INTERFACES.md) defines the required kernel interfaces.
+Each target builds on native Linux. [`mise.toml`](../../mise.toml) records the reviewed native OCI manifest digests
+in `KERNEL_BUILDER_AMD64` and `KERNEL_BUILDER_ARM64`.
+The kernel manifest uses `sbxr-kernel-builder@sha256:...` as an identity, not a registry address.
 
 ## Build without publishing
 
@@ -16,7 +19,12 @@ mise run guest-kernel:build amd64 evidence builder-only
 cat evidence/manifest.digest
 ```
 
-Review the recipe diff, pinned inputs, package inventory and matching manifest digests. Submit the reviewed per-target values in a separate pin review before tagging. CI prints candidate digests, but never writes pins or uses an unpinned candidate to build kernels. A cache miss does not skip either run. The [shared apt relay](../apt-mirror/main.go) uses the cached repository indexes when available. Apt still authenticates them. `SBXR_APT_BLOCK_SNAPSHOT_POOL=1` exercises the package fallback.
+Review the recipe diff, pinned inputs, package inventory and matching manifest digests.
+Submit the reviewed per-target values in a separate pin review before tagging.
+CI prints candidate digests, but never writes pins or uses an unpinned candidate to build kernels.
+A cache miss does not skip either run.
+The [shared apt relay](../../cmd/sbxr-apt-mirror/main.go) uses the cached repository indexes when available.
+Apt still authenticates them. `SBXR_APT_BLOCK_SNAPSHOT_POOL=1` exercises the package fallback.
 
 With an admitted pin, run from the root of a clean checkout, once per native Linux host. Use Docker with OCI import enabled, the pinned BuildKit, `mise`, Go, `jq`, Git and the [staging tools](stage.sh):
 
@@ -49,7 +57,11 @@ To reproduce from a companion without downloading Linux or the seeds again, star
 
 ## Release and pin admission
 
-Require pin and workflow review and protect the `guest-kernel-v*` tag namespace with a GitHub tag ruleset. Only the [guest kernel workflow](../../.github/workflows/guest-kernel.yml) on a push of the protected annotated tag matching the build inputs may attest and create a release. The tagged commit must be reachable from `main` or `stage1/sbxr`. Pull requests, branch builds and manual dispatch cannot publish. Do not replace, delete or re-upload an existing revision. A failed post-publication check blocks pin admission.
+Require pin and workflow review and protect the `guest-kernel-v*` tag namespace with a GitHub tag ruleset.
+Only the [guest kernel workflow](../../.github/workflows/guest-kernel.yml) on a push of the protected annotated tag
+matching the build inputs may attest and create a release. The tagged commit must be reachable from `main`.
+Pull requests, branch builds and manual dispatch cannot publish. Do not replace, delete or re-upload an existing revision.
+A failed post-publication check blocks pin admission.
 
 Before committing release hashes, download both kernel archives, the matching source, both `.oci.tar` builders and `SHA256SUMS` into an empty directory. Set `tag` to the reviewed annotated tag and `commit` to its independently reviewed commit. Run:
 

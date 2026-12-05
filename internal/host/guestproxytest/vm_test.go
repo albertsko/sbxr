@@ -34,7 +34,10 @@ const (
 	vmCommandTimeout = 5 * time.Minute
 )
 
-func TestVMDockerPublishedPortLifecycle(t *testing.T) { //nolint:paralleltest // One VM test owns host virtualization resources.
+//nolint:paralleltest // One VM test owns host virtualization resources.
+func TestVMDockerPublishedPortLifecycle(
+	t *testing.T,
+) {
 	environment := loadVMEnvironment(t)
 	workDir := shortVMDirectory(t)
 	hostSocket := filepath.Join(workDir, guestapi.HostSocketName)
@@ -226,7 +229,12 @@ func startProxyVM(
 		t.Fatal(err)
 	}
 
-	command := exec.Command(environment.binary, "__vm", configPath) //nolint:noctx // Cleanup terminates this VM process.
+	//nolint:noctx // Cleanup terminates this VM process.
+	command := exec.Command(
+		environment.binary,
+		"__vm",
+		configPath,
+	)
 
 	var output bytes.Buffer
 
@@ -256,7 +264,12 @@ func startProxyVM(
 
 		_ = command.Process.Kill()
 		err := <-vm.done
-		t.Logf("forced VM stop: %v; sbxr output:\n%s\nconsole:\n%s", err, output.String(), readVMConsole(vm.consolePath))
+		t.Logf(
+			"forced VM stop: %v; sbxr output:\n%s\nconsole:\n%s",
+			err,
+			output.String(),
+			readVMConsole(vm.consolePath),
+		)
 	})
 
 	return vm

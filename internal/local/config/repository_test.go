@@ -375,7 +375,11 @@ func privateTestRoot(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	root, err := os.MkdirTemp(home, ".sbxr-config-test-") //nolint:usetesting // t.TempDir may be below world-writable /tmp.
+	//nolint:usetesting // t.TempDir may be below world-writable /tmp.
+	root, err := os.MkdirTemp(
+		home,
+		".sbxr-config-test-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

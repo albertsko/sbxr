@@ -157,7 +157,8 @@ func TestLoadRejectsCorruptState(t *testing.T) {
 		`{"generation":1,"intent":"wake","transition_id":1,"desired_running":false}`,
 		`{"generation":1,"intent":"other","transition_id":1}`,
 		`{"generation":1,"control_token":"AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`,
-		`{"generation":1,"desired_running":true,"processes":[{"kind":"vm","pid":1,"start_time":1,"executable":"relative","generation":1,"boot_session":"boot"}]}`,
+		`{"generation":1,"desired_running":true,"processes":[{"kind":"vm","pid":1,"start_time":1,` +
+			`"executable":"relative","generation":1,"boot_session":"boot"}]}`,
 	}
 
 	for _, data := range cases {

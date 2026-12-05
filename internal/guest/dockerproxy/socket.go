@@ -27,7 +27,11 @@ func ListenUnix(ctx context.Context, path string, group string) (net.Listener, e
 		_ = os.Remove(path)
 	}
 
-	if err := os.Chmod(path, 0o660); err != nil { // #nosec G302 -- Docker's socket contract requires group read/write access.
+	// #nosec G302 -- Docker's socket contract requires group read/write access.
+	if err := os.Chmod(
+		path,
+		0o660,
+	); err != nil {
 		cleanup()
 
 		return nil, fmt.Errorf("set Docker proxy socket mode: %w", err)

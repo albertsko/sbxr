@@ -42,7 +42,7 @@ const (
 	defaultCommandTimeout = 5 * time.Minute
 	cleanupTimeout        = 30 * time.Second
 	clientRepository      = "sbxr/e2e-client"
-	clientTag             = "stage3"
+	clientTag             = "e2e"
 	linuxOS               = "linux"
 )
 
@@ -62,7 +62,6 @@ type suite struct {
 	registryURL      string
 	registry         *registry.Server
 	testNetwork      *testnet.Network
-	imageCache       string
 	images           map[string]string
 	hosts            []string
 	removedHosts     map[string]bool
@@ -303,7 +302,11 @@ func (s *suite) makeEnvironment() error {
 
 	longestSocket := filepath.Join(directories["XDG_RUNTIME_DIR"], "sbxr", "hosts", s.secondaryHost, "docker.sock")
 	if len(longestSocket)+1 > 104 {
-		return fmt.Errorf("isolated runtime socket path has %d bytes, limit is 104: %s", len(longestSocket)+1, longestSocket)
+		return fmt.Errorf(
+			"isolated runtime socket path has %d bytes, limit is 104: %s",
+			len(longestSocket)+1,
+			longestSocket,
+		)
 	}
 
 	return nil
@@ -440,7 +443,17 @@ func (s *suite) configureFixtureLaunchd(ctx context.Context) error {
 			return fmt.Errorf("missing fixture setting %s", key)
 		}
 
-		if _, err := executePlain(ctx, s.env, s.repoRoot, "/usr/bin/plutil", "-insert", "EnvironmentVariables."+key, "-string", value, path); err != nil {
+		if _, err := executePlain(
+			ctx,
+			s.env,
+			s.repoRoot,
+			"/usr/bin/plutil",
+			"-insert",
+			"EnvironmentVariables."+key,
+			"-string",
+			value,
+			path,
+		); err != nil {
 			return fmt.Errorf("configure fixture launchd %s: %w", key, err)
 		}
 	}
@@ -655,8 +668,6 @@ func (s *suite) preloadImages() error {
 		cache = filepath.Join(userCache, "sbxr", "e2e", "images", "linux-"+runtime.GOARCH)
 	}
 
-	s.imageCache = cache
-
 	for _, locked := range locks {
 		archive := filepath.Join(cache, strings.TrimPrefix(locked.digest, "sha256:")+".tar")
 		if err := verifyArchiveChecksum(archive); err != nil {
@@ -685,14 +696,13 @@ func (s *suite) preloadImages() error {
 	return nil
 }
 
-func (s *suite) buildClientImage() error {
-	binaryPath := filepath.Join(s.root, "sbxr-e2e-client")
+func (s *suite) buildLinuxBinary(parent context.Context, pkg, binaryPath, linkerFlags string) error {
 	buildEnvironment := environmentMap(s.env)
 	buildEnvironment["CGO_ENABLED"] = "0"
 	buildEnvironment["GOARCH"] = runtime.GOARCH
 	buildEnvironment["GOOS"] = linuxOS
 
-	ctx, cancel := context.WithTimeout(context.Background(), s.commandTimeout)
+	ctx, cancel := context.WithTimeout(parent, s.commandTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(
@@ -702,10 +712,10 @@ func (s *suite) buildClientImage() error {
 		filepath.Join(s.repoRoot, "e2e"),
 		"build",
 		"-trimpath",
-		"-ldflags=-s -w",
+		"-ldflags="+linkerFlags,
 		"-o",
 		binaryPath,
-		"./cmd/sbxr-e2e-client",
+		pkg,
 	)
 	cmd.Dir = s.repoRoot
 	cmd.Env = sortedEnvironment(buildEnvironment)
@@ -722,11 +732,20 @@ func (s *suite) buildClientImage() error {
 	s.recordCommand(fmt.Sprintf("$ %s\n%s%s", strings.Join(cmd.Args, " "), stdout.String(), stderr.String()))
 
 	if ctx.Err() != nil {
-		return fmt.Errorf("build e2e client timed out: %w", ctx.Err())
+		return fmt.Errorf("build %s timed out: %w", pkg, ctx.Err())
 	}
 
 	if err != nil {
-		return fmt.Errorf("build Linux e2e client: %w: %s", err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("build Linux %s: %w: %s", pkg, err, strings.TrimSpace(stderr.String()))
+	}
+
+	return nil
+}
+
+func (s *suite) buildClientImage() error {
+	binaryPath := filepath.Join(s.root, "sbxr-e2e-client")
+	if err := s.buildLinuxBinary(context.Background(), "./cmd/sbxr-e2e-client", binaryPath, "-s -w"); err != nil {
+		return err
 	}
 
 	layerPath := filepath.Join(s.root, "e2e-client-layer.tar")
@@ -945,7 +964,14 @@ func (s *suite) run(t *testing.T, executable string, args ...string) commandResu
 
 	result, err := s.execute(t.Context(), s.commandTimeout, nil, executable, args...)
 	if err != nil {
-		t.Fatalf("%s %s failed: %v\nstdout:\n%s\nstderr:\n%s", executable, strings.Join(args, " "), err, result.stdout, result.stderr)
+		t.Fatalf(
+			"%s %s failed: %v\nstdout:\n%s\nstderr:\n%s",
+			executable,
+			strings.Join(args, " "),
+			err,
+			result.stdout,
+			result.stderr,
+		)
 	}
 
 	return result
@@ -956,7 +982,13 @@ func (s *suite) runFailure(t *testing.T, executable string, args ...string) comm
 
 	result, err := s.execute(t.Context(), s.commandTimeout, nil, executable, args...)
 	if err == nil {
-		t.Fatalf("%s %s unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s", executable, strings.Join(args, " "), result.stdout, result.stderr)
+		t.Fatalf(
+			"%s %s unexpectedly succeeded\nstdout:\n%s\nstderr:\n%s",
+			executable,
+			strings.Join(args, " "),
+			result.stdout,
+			result.stderr,
+		)
 	}
 
 	return result
@@ -1166,7 +1198,11 @@ func (s *suite) collectArtifacts() error {
 		data, err := json.MarshalIndent(s.testNetwork.Addresses, "", "  ")
 		if err != nil {
 			collectionErr = errors.Join(collectionErr, err)
-		} else if err := os.WriteFile(filepath.Join(s.artifactDir, "test-network.json"), append(data, '\n'), 0o600); err != nil {
+		} else if err := os.WriteFile(
+			filepath.Join(s.artifactDir, "test-network.json"),
+			append(data, '\n'),
+			0o600,
+		); err != nil {
 			collectionErr = errors.Join(collectionErr, err)
 		}
 	}
@@ -1202,7 +1238,11 @@ func (s *suite) collectHostArtifacts(host string) error {
 	var collectionErr error
 
 	result, err := s.execute(context.Background(), cleanupTimeout, nil, s.binary, "host", "status", host, "--json")
-	if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-status.log"), result, err); writeErr != nil {
+	if writeErr := writeCommandArtifact(
+		filepath.Join(s.artifactDir, host+"-status.log"),
+		result,
+		err,
+	); writeErr != nil {
 		collectionErr = errors.Join(collectionErr, writeErr)
 	}
 
@@ -1215,7 +1255,11 @@ func (s *suite) collectHostArtifacts(host string) error {
 		"shell",
 		host,
 	)
-	if writeErr := writeCommandArtifact(filepath.Join(s.artifactDir, host+"-journal.log"), result, err); writeErr != nil {
+	if writeErr := writeCommandArtifact(
+		filepath.Join(s.artifactDir, host+"-journal.log"),
+		result,
+		err,
+	); writeErr != nil {
 		collectionErr = errors.Join(collectionErr, writeErr)
 	}
 
@@ -1263,7 +1307,8 @@ func copyDiagnosticFiles(sourceRoot, destinationRoot string) error {
 		}
 
 		name := strings.ToLower(entry.Name())
-		if !strings.Contains(name, "log") && !strings.Contains(name, "console") && !strings.Contains(name, "journal") && !strings.Contains(name, "audit") {
+		if !strings.Contains(name, "log") && !strings.Contains(name, "console") && !strings.Contains(name, "journal") &&
+			!strings.Contains(name, "audit") {
 			return nil
 		}
 
@@ -1329,10 +1374,17 @@ func (s *suite) cleanup() error {
 
 	for _, process := range processes {
 		if strings.Contains(process.command, "__vm") || strings.Contains(process.command, "__netkeep") {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("host process survived removal: %d %s", process.pid, process.command))
+			cleanupErr = errors.Join(
+				cleanupErr,
+				fmt.Errorf("host process survived removal: %d %s", process.pid, process.command),
+			)
 		}
 
-		if signalErr := syscall.Kill(process.pid, syscall.SIGTERM); signalErr != nil && !errors.Is(signalErr, syscall.ESRCH) {
+		if signalErr := syscall.Kill(
+			process.pid,
+			syscall.SIGTERM,
+		); signalErr != nil &&
+			!errors.Is(signalErr, syscall.ESRCH) {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("stop sbxr process %d: %w", process.pid, signalErr))
 		}
 	}

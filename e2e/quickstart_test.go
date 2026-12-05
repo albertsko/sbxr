@@ -11,12 +11,14 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/albertsko/sbxr/e2e/internal/quickstart"
 	"github.com/albertsko/sbxr/e2e/internal/registry"
 	"github.com/albertsko/sbxr/e2e/internal/testnet"
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -35,7 +37,8 @@ func TestQuickstart(t *testing.T) {
 		t.Fatal("run through tasks/test-quickstart with a verified archive")
 	}
 
-	ctx := t.Context()
+	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	ip, err := testnet.PhysicalHostIP(ctx)
 	if err != nil {
@@ -107,15 +110,25 @@ func TestQuickstart(t *testing.T) {
 		}
 
 		destination := fmt.Sprintf("%s/%s:%s", addr, strings.TrimPrefix(fields[0], "docker.io/"), tag)
-		if err := crane.Push(image, destination, crane.Insecure, crane.WithAuth(authn.Anonymous), crane.WithContext(ctx)); err != nil {
+		options := []crane.Option{crane.Insecure, crane.WithAuth(authn.Anonymous), crane.WithContext(ctx)}
+		if err := crane.Push(image, destination, options...); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	cmd := exec.CommandContext(ctx, "uv", "run", "--offline", "--no-python-downloads", "--no-project", "python", "quickstart/run.py", addr, network.Addresses.DNS)
-
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	markdown, err := os.ReadFile("../docs/quickstart.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := quickstart.Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := quickstart.Env{
+		Prefix: prefix, Cache: os.Getenv("QUICKSTART_CACHE"), ArtifactDir: "../artifacts/quickstart",
+		Mirror: addr, DNS: network.Addresses.DNS,
+	}
+	if err := quickstart.Run(ctx, steps, env); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -128,7 +141,9 @@ func quickstartCALayer(t *testing.T, ca []byte) v1.Layer {
 	writer := tar.NewWriter(&archive)
 
 	// The curl image runs as an unprivileged user.
-	if err := writer.WriteHeader(&tar.Header{Name: "quickstart-ca.pem", Mode: 0o444, Size: int64(len(ca))}); err != nil {
+	if err := writer.WriteHeader(
+		&tar.Header{Name: "quickstart-ca.pem", Mode: 0o444, Size: int64(len(ca))},
+	); err != nil {
 		t.Fatal(err)
 	}
 

@@ -41,7 +41,10 @@ const (
 	vmContextName    = "sbxr-dockerapi-vm"
 )
 
-func TestDockerEndpointRealVM(t *testing.T) { //nolint:paralleltest // One VM test owns the host virtualization resources.
+//nolint:paralleltest // One VM test owns the host virtualization resources.
+func TestDockerEndpointRealVM(
+	t *testing.T,
+) {
 	environment := loadVMEnvironment(t)
 	workDir := shortVMWorkDir(t)
 	vm := startDockerVM(t, environment, workDir)

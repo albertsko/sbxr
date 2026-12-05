@@ -42,7 +42,10 @@ func buildExecutors(ctx context.Context, groups, bundles string) (uint32, error)
 	)
 
 	// A directory tree alone does not establish a working cgroup v2 view of the running daemon.
-	if liveDaemon, err := cgroupPopulation(filepath.Join(groups, systemSlice, "docker.service")); err != nil || !liveDaemon {
+	if liveDaemon, err := cgroupPopulation(
+		filepath.Join(groups, systemSlice, "docker.service"),
+	); err != nil ||
+		!liveDaemon {
 		scanErr = errors.New("missing live Docker service cgroup")
 	}
 

@@ -43,7 +43,12 @@ func (proxy *Proxy) watchEventEpochs(ctx context.Context, guard *replayGuard) {
 	for ctx.Err() == nil {
 		if reconnecting {
 			if err := proxy.reconcilePorts(ctx); err != nil {
-				proxy.logger.DebugContext(ctx, "reconcile published ports after Docker event reconnect", logKeyError, err)
+				proxy.logger.DebugContext(
+					ctx,
+					"reconcile published ports after Docker event reconnect",
+					logKeyError,
+					err,
+				)
 			}
 		}
 
@@ -99,7 +104,10 @@ func (proxy *Proxy) reconcilePorts(ctx context.Context) error {
 		reconcileCtx, cancel := context.WithTimeout(ctx, cleanupTimeout)
 		defer cancel()
 
-		if err := proxy.hostClient.Reconcile(reconcileCtx, guestapi.PortsReconcileRequest{ContainerIDs: containerIDs}); err != nil {
+		if err := proxy.hostClient.Reconcile(
+			reconcileCtx,
+			guestapi.PortsReconcileRequest{ContainerIDs: containerIDs},
+		); err != nil {
 			portsErr = fmt.Errorf("reconcile published ports: %w", err)
 		}
 
@@ -165,7 +173,12 @@ func (proxy *Proxy) watchEventsOnce(ctx context.Context, since *string) (bool, e
 	return proxy.watchFrom(ctx, since, nil, nil)
 }
 
-func (proxy *Proxy) watchFrom(ctx context.Context, since *string, guard *replayGuard, onHeaders func() error) (bool, error) {
+func (proxy *Proxy) watchFrom(
+	ctx context.Context,
+	since *string,
+	guard *replayGuard,
+	onHeaders func() error,
+) (bool, error) {
 	filters, err := json.Marshal(map[string][]string{
 		"type": {containerEventType},
 	})

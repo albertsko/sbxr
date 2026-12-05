@@ -117,7 +117,12 @@ func (manager *Manager) systemctl(ctx context.Context, args ...string) error {
 
 	output, err := exec.CommandContext(ctx, "systemctl", commandArgs...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("systemctl %s: %w: %s", strings.Join(commandArgs, " "), err, strings.TrimSpace(string(output)))
+		return fmt.Errorf(
+			"systemctl %s: %w: %s",
+			strings.Join(commandArgs, " "),
+			err,
+			strings.TrimSpace(string(output)),
+		)
 	}
 
 	return nil

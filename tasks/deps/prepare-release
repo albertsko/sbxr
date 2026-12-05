@@ -6,19 +6,26 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 # shellcheck disable=SC1091
 source scripts/_lib.sh
 
-[[ $# -eq 0 ]] || die "usage: mise run deps:prepare-release"
+[[ $# -le 1 ]] || die "usage: mise run deps:prepare-release [amd64|arm64|all]"
+arch=${1:-all}
+case "$arch" in
+all) targets=(darwin-arm64 linux-amd64 linux-arm64) ;;
+amd64) targets=(linux-amd64) ;;
+arm64) targets=(darwin-arm64 linux-arm64) ;;
+*) die "usage: mise run deps:prepare-release [amd64|arm64|all]" ;;
+esac
 
 version="$LIBKRUN_VERSION-$LIBKRUN_REVISION"
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps/libkrun/$version"
 payloads=bin/release-payloads
 
-for target in darwin-arm64 linux-amd64 linux-arm64; do
+for target in "${targets[@]}"; do
 	tasks/deps/libkrun/download --target "$target"
 done
-tasks/image/build --arch all
+tasks/image/build --arch "$arch"
 
 rm -rf -- "$payloads"
-for target in darwin-arm64 linux-amd64 linux-arm64; do
+for target in "${targets[@]}"; do
 	arch="${target##*-}"
 	image_dir="$(tasks/image/build --arch "$arch" --print-dir)"
 	dest="$payloads/$target/libexec/sbxr"

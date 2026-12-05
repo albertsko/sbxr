@@ -36,7 +36,11 @@ func (d *effectiveDNS) refreshRunning(ctx context.Context) error {
 	return d.refreshLocked(ctx)
 }
 
-func (d *effectiveDNS) runContinuity(ctx context.Context, daemon *Daemon, apply func(context.Context, *host, idle.ContinuityKind)) {
+func (d *effectiveDNS) runContinuity(
+	ctx context.Context,
+	daemon *Daemon,
+	apply func(context.Context, *host, idle.ContinuityKind),
+) {
 	events := make(chan nativePowerEvent)
 
 	var workers sync.WaitGroup
@@ -78,7 +82,12 @@ func (d *effectiveDNS) runContinuity(ctx context.Context, daemon *Daemon, apply 
 	d.processPower(ctx, daemon, events, apply)
 }
 
-func (d *effectiveDNS) processPower(ctx context.Context, daemon *Daemon, events <-chan nativePowerEvent, apply func(context.Context, *host, idle.ContinuityKind)) {
+func (d *effectiveDNS) processPower(
+	ctx context.Context,
+	daemon *Daemon,
+	events <-chan nativePowerEvent,
+	apply func(context.Context, *host, idle.ContinuityKind),
+) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 
@@ -147,7 +156,12 @@ func (d *effectiveDNS) processPower(ctx context.Context, daemon *Daemon, events 
 	}
 }
 
-func (d *effectiveDNS) handleContinuity(ctx context.Context, daemon *Daemon, kind idle.ContinuityKind, apply func(context.Context, *host, idle.ContinuityKind)) {
+func (d *effectiveDNS) handleContinuity(
+	ctx context.Context,
+	daemon *Daemon,
+	kind idle.ContinuityKind,
+	apply func(context.Context, *host, idle.ContinuityKind),
+) {
 	d.mu.Lock()
 
 	_, _, err := d.tracker.MarkUnavailable()

@@ -25,7 +25,11 @@ func MigrateNode(document *yaml.Node) (bool, error) {
 
 	version := Version(versionNumber)
 	if version > CurrentVersion {
-		return false, fmt.Errorf("config version %d is newer than supported version %d; upgrade sbxr", version, CurrentVersion)
+		return false, fmt.Errorf(
+			"config version %d is newer than supported version %d; upgrade sbxr",
+			version,
+			CurrentVersion,
+		)
 	}
 
 	changed := false

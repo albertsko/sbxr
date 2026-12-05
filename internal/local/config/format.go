@@ -15,12 +15,9 @@ import (
 type FileKind string
 
 const (
-	// GlobalKind identifies config.yaml.
-	GlobalKind FileKind = "global"
-	// HostKind identifies a hosts/<name>.yaml file.
-	HostKind FileKind = "host"
-	// PresetKind identifies a presets/<name>.yaml file.
-	PresetKind FileKind = "preset"
+	GlobalKind FileKind = "global" // GlobalKind identifies config.yaml.
+	HostKind   FileKind = "host"   // HostKind identifies a hosts/<name>.yaml file.
+	PresetKind FileKind = "preset" // PresetKind identifies a presets/<name>.yaml file.
 )
 
 const schemaBaseURL = "https://schemas.sbxr.dev/v1/"

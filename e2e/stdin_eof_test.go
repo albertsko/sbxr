@@ -21,7 +21,12 @@ func testDockerStdinEOF(t *testing.T) {
 
 		contextArgs := []string{"--context", "sbxr-" + host}
 
-		result, err := e2eSuite.execute(t.Context(), 15*time.Second, strings.NewReader("x"), "docker", append(contextArgs, args...)...)
+		result, err := e2eSuite.execute(
+			t.Context(),
+			15*time.Second,
+			strings.NewReader("x"),
+			"docker",
+			append(contextArgs, args...)...)
 		if err != nil || result.stdout != "x" {
 			t.Fatalf("docker %v: stdout=%q, stderr=%q, err=%v", args, result.stdout, result.stderr, err)
 		}

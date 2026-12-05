@@ -57,7 +57,7 @@ for target_arch in "${arches[@]}"; do
 		[[ "${!pin:-}" =~ ^[0-9a-f]{64}$ ]] || die "missing or invalid $pin"
 	done
 done
-for validator in scripts/guest-kernel/{assert-config,validate-kernel}.py; do
+for validator in cmd/sbxr-build/main.go internal/build/kernel/{config,format}.go; do
 	[[ -f "$validator" ]] || die "missing kernel validator: $validator"
 done
 
@@ -128,9 +128,10 @@ input_key() {
 		printf 'units %s\n' "$guest_units"
 		printf 'kernel notice %s\n' "$(sha256_of packaging/kernel-NOTICE.txt)"
 		tree_digest scripts/guest-kernel/config
-		sha256sum scripts/guest-kernel/{assert-config,validate-kernel}.py
+		tree_digest cmd/sbxr-build
+		tree_digest internal/build
 		tree_digest images | sed 's/^/images /'
-		tree_digest scripts/apt-mirror | sed 's/^/relay /'
+		tree_digest cmd/sbxr-apt-mirror | sed 's/^/relay /'
 		tree_digest internal/logging | sed 's/^/relay logging /'
 		printf 'relay module %s %s\n' "$(sha256_of go.mod)" "$(sha256_of go.sum)"
 		printf 'task %s\n' "$(sha256_of tasks/image/build)"
@@ -150,10 +151,12 @@ output_dir() {
 
 guest_stage=""
 temp_builder=""
+build_tools=""
 cleanup() {
 	[[ -z "$temp_builder" ]] || docker buildx rm --force "$temp_builder" >/dev/null 2>&1 || true
 	[[ -z "${work:-}" ]] || rm -rf "$work"
 	[[ -z "$guest_stage" ]] || rm -rf "$guest_stage"
+	[[ -z "$build_tools" ]] || rm -rf "$build_tools"
 }
 trap cleanup EXIT
 
@@ -171,6 +174,9 @@ fi
 
 command -v docker >/dev/null || die "docker is not installed"
 docker buildx version >/dev/null || die "docker buildx is not available"
+build_tools="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-build.XXXXXX")"
+go build -o "$build_tools/sbxr-build" ./cmd/sbxr-build
+export SBXR_BUILD="$build_tools/sbxr-build"
 
 # A fresh builder per --no-cache run makes the build independent of any earlier BuildKit state.
 # A builder in BUILDX_BUILDER (for example a standalone buildkitd) is used as is, with --no-cache.
@@ -220,11 +226,15 @@ build_arch() {
 	else
 		curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 "$base_url/$asset" -o "$work/kernel.tar.gz"
 	fi
-	kernel_release="$(python3 -I images/kernel/stage.py "$work/kernel.tar.gz" "$work/kernel" "$target_arch")"
+	kernel_release="$("$SBXR_BUILD" kernel-stage "$work/kernel.tar.gz" "$work/kernel" "$target_arch")"
+	mkdir -p "$work/build-tools"
+	CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" go build -trimpath -buildvcs=false \
+		-o "$work/build-tools/sbxr-build" ./cmd/sbxr-build
 
 	mkdir -p "$work/relay/index" "$index"
 	cp -R "$index/." "$work/relay/index/"
-	CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" go build -trimpath -buildvcs=false -o "$work/relay/apt-mirror" ./scripts/apt-mirror
+	CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" go build -trimpath -buildvcs=false \
+		-o "$work/relay/apt-mirror" ./cmd/sbxr-apt-mirror
 	if [[ "${SBXR_APT_BLOCK_SNAPSHOT_POOL:-0}" == 1 ]]; then
 		# The unique marker forces each apt RUN once, even in a warm shared builder.
 		printf '%s\n' "$work" >"$work/relay/block-snapshot-pool"
@@ -240,6 +250,7 @@ build_arch() {
 		--build-context "guest=$guest"
 		--build-context "guest-kernel=$work/kernel"
 		--build-context "relay=$work/relay"
+		--build-context "build-tools=$work/build-tools"
 		--build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX"
 		--build-arg "SOURCE_DATE_EPOCH=$epoch"
 		--build-arg "KERNEL_RELEASE=$kernel_release"
@@ -338,7 +349,7 @@ for target_arch in "${arches[@]}"; do
 	work=""
 	touch "$parent"
 	if [[ -z "$out" ]]; then
-		python3 -I scripts/image/prune.py "$parent"
+		"$SBXR_BUILD" image-prune "$parent"
 	fi
 	printf '%s\n' "$dest"
 done

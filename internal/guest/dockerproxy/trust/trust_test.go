@@ -111,7 +111,10 @@ func TestReconcileCommitsAmbiguousCreateAndCleansStaleBundles(t *testing.T) {
 		"created-container": {manager.bundlePath(pendingToken)},
 		"unrelated":         {"/var/lib/docker/volumes/other"},
 	}
-	if err := manager.Reconcile(t.Context(), func(context.Context) (map[string][]string, error) { return mounts, nil }); err != nil {
+	if err := manager.Reconcile(
+		t.Context(),
+		func(context.Context) (map[string][]string, error) { return mounts, nil },
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -256,7 +259,10 @@ func TestAutoRemoveAndPruneCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := manager.Reconcile(t.Context(), func(context.Context) (map[string][]string, error) { return map[string][]string{}, nil }); err != nil {
+	if err := manager.Reconcile(
+		t.Context(),
+		func(context.Context) (map[string][]string, error) { return map[string][]string{}, nil },
+	); err != nil {
 		t.Fatal(err)
 	}
 

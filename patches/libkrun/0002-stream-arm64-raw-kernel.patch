@@ -5,7 +5,6 @@ Like the original GuestMemory::write, stop copying at the first guest memory
 hole after a successful write. Continue reading to EOF so source errors are
 not hidden. Do not change the RISC-V loader or the x86 ELF loader.
 
-Decision: docs/decisions/0009-stage6-contracts.md
 
 diff --git a/src/vmm/src/builder.rs b/src/vmm/src/builder.rs
 --- a/src/vmm/src/builder.rs

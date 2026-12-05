@@ -39,7 +39,12 @@ func TestBlobTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := crane.Push(image, listener.Addr().String()+"/test/prefix:v1", crane.Insecure, crane.WithContext(ctx)); err != nil {
+	if err := crane.Push(
+		image,
+		listener.Addr().String()+"/test/prefix:v1",
+		crane.Insecure,
+		crane.WithContext(ctx),
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -68,7 +73,12 @@ func TestBlobTransfer(t *testing.T) {
 
 		reqCtx, stop := context.WithCancel(ctx)
 
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+listener.Addr().String()+"/v2/test/prefix/blobs/"+digest.String(), nil)
+		req, err := http.NewRequestWithContext(
+			reqCtx,
+			http.MethodGet,
+			"http://"+listener.Addr().String()+"/v2/test/prefix/blobs/"+digest.String(),
+			nil,
+		)
 		if err != nil {
 			stop()
 			t.Fatal(err)

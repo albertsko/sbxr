@@ -24,10 +24,8 @@ const (
 )
 
 var (
-	// GuestMAC is the C2 guest Ethernet address.
-	GuestMAC = mustParseLinkAddress(guestapi.GuestMAC)
-	// GatewayMAC is the C2 gateway Ethernet address.
-	GatewayMAC = mustParseLinkAddress(guestapi.GatewayMAC)
+	GuestMAC   = mustParseLinkAddress(guestapi.GuestMAC)   // GuestMAC is the fixed guest Ethernet address.
+	GatewayMAC = mustParseLinkAddress(guestapi.GatewayMAC) // GatewayMAC is the fixed gateway Ethernet address.
 )
 
 var (
@@ -45,10 +43,8 @@ var (
 type State uint8
 
 const (
-	// StateClosed drains and drops guest frames and drops stack output.
-	StateClosed State = iota
-	// StateActive passes frames between the descriptor and the network stack.
-	StateActive
+	StateClosed State = iota // StateClosed drains and drops guest frames and drops stack output.
+	StateActive              // StateActive passes frames between the descriptor and the network stack.
 )
 
 // Options configures an Endpoint.
@@ -132,7 +128,7 @@ func New(opts Options) (*Endpoint, error) {
 	}, nil
 }
 
-// SetMTU implements stack.LinkEndpoint. The C2 wire MTU is fixed.
+// SetMTU implements stack.LinkEndpoint. The wire MTU is fixed.
 func (e *Endpoint) SetMTU(uint32) {
 	e.raw.SetMTU(MaxFrameSize)
 }

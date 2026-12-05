@@ -254,7 +254,11 @@ func readPublic(dir string, state diskState) (Public, error) {
 }
 
 func ensurePublicDirectory(path string) error {
-	if err := os.MkdirAll(path, 0o755); err != nil { //nolint:gosec // This directory contains only public CA certificates.
+	//nolint:gosec // This directory contains only public CA certificates.
+	if err := os.MkdirAll(
+		path,
+		0o755,
+	); err != nil {
 		return fmt.Errorf("create public CA directory: %w", err)
 	}
 

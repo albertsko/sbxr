@@ -25,9 +25,6 @@ const (
 	defaultTimeout       = 5 * time.Second
 	helperName           = "sbxr-keychain-helper"
 	maxHelperResponse    = 1 << 20
-	helperVersion        = "2"
-	helperProtocol       = 1
-	helperSHA256         = "d998ce723e7dd87389f544ed7f736c5a9d7eac4844cdddeb89b5f73d66ae6b27"
 	supportedProtocolMin = 1
 	supportedProtocolMax = 1
 
@@ -60,7 +57,7 @@ type HelperInfo struct {
 }
 
 // Failure is a safe secret-store failure.
-type Failure struct { //nolint:errname // The frozen Stage 4 API names this safe error Failure.
+type Failure struct { //nolint:errname // The public API names this safe error Failure.
 	Code string
 }
 
@@ -628,13 +625,16 @@ func failureMessage(code string) string {
 	case failureLocked:
 		return "The selected keychain is locked. Unlock it outside sbxr, then retry."
 	case failureApprovalRequired:
-		return "The keychain did not authorize the installed sbxr helper. Check the item's access policy outside sbxr, or choose a file source. sbxr will not request approval."
+		return "The keychain did not authorize the installed sbxr helper. " +
+			"Check the item's access policy outside sbxr, or choose a file source. sbxr will not request approval."
 	case failureHelperIntegrity:
-		return "The installed keychain helper is missing or differs from the expected artifact. Reinstall a verified supported package."
+		return "The installed keychain helper is missing or differs from the expected artifact. " +
+			"Reinstall a verified supported package."
 	case failureProtocolMismatch:
 		return "The installed keychain helper uses an unsupported protocol. Reinstall a verified supported package."
 	case failureLaunch:
-		return "The installed keychain helper could not be launched. Check platform policy and reinstall a verified supported package."
+		return "The installed keychain helper could not be launched. " +
+			"Check platform policy and reinstall a verified supported package."
 	case failureMissing:
 		return "The selected keychain item is missing."
 	case failureTimeout:

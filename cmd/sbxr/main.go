@@ -160,7 +160,8 @@ func jsonRequested(args []string) bool {
 
 func newRootCommand(deps *commandDeps) (*cobra.Command, *globalFlags) {
 	flags := &globalFlags{}
-	root := &cobra.Command{ //nolint:exhaustruct_v5 // Cobra commands intentionally set only behavior used by this command.
+	//nolint:exhaustruct_v5 // Cobra commands intentionally set only behavior used by this command.
+	root := &cobra.Command{
 		Use:           "sbxr",
 		Short:         "Run Docker in isolated host VMs",
 		Version:       buildVersion(),

@@ -156,7 +156,12 @@ func TestWakeGroupBoundsQueue(t *testing.T) {
 		waiter.Cancel()
 	}
 
-	if !group.Complete(waiters[0].TransitionID(), idle.AttemptOutcomeFailed, idle.ReasonWakeFailed, start.Add(time.Second)) {
+	if !group.Complete(
+		waiters[0].TransitionID(),
+		idle.AttemptOutcomeFailed,
+		idle.ReasonWakeFailed,
+		start.Add(time.Second),
+	) {
 		t.Fatal("complete attempt after every waiter canceled")
 	}
 }

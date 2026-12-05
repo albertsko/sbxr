@@ -21,7 +21,16 @@ func TestTrustMutationCancellationPrecedesEngineAccess(t *testing.T) {
 	cancel()
 
 	create := httptest.NewRecorder()
-	proxy.serveCreate(create, httptest.NewRequestWithContext(ctx, http.MethodPost, containerCreatePath, strings.NewReader(`{"Image":"local"}`)), "")
+	proxy.serveCreate(
+		create,
+		httptest.NewRequestWithContext(
+			ctx,
+			http.MethodPost,
+			containerCreatePath,
+			strings.NewReader(`{"Image":"local"}`),
+		),
+		"",
+	)
 
 	remove := httptest.NewRecorder()
 	proxy.serveDelete(remove, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/containers/id", nil), "", "id")
@@ -30,7 +39,13 @@ func TestTrustMutationCancellationPrecedesEngineAccess(t *testing.T) {
 		t.Fatalf("create or delete entered canceled lifecycle: create=%d delete=%d", create.Code, remove.Code)
 	}
 
-	if err := proxy.handleContainerEvent(ctx, dockerEvent{Type: "container", Action: "destroy", ID: "id"}); !errors.Is(err, context.Canceled) {
+	if err := proxy.handleContainerEvent(
+		ctx,
+		dockerEvent{Type: "container", Action: "destroy", ID: "id"},
+	); !errors.Is(
+		err,
+		context.Canceled,
+	) {
 		t.Fatalf("destroy entered canceled lifecycle: %v", err)
 	}
 

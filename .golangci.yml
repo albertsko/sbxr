@@ -67,6 +67,7 @@ linters:
     - gomoddirectives
     - goprintffuncname
     - iface
+    - lll
     - mirror
     - misspell
     - modernize
@@ -82,11 +83,23 @@ linters:
     - wsl_v5
 
   settings:
-    # Package boundaries from PROMPT.md "DevEx". Each rule applies to every
+    lll:
+      line-length: 120
+      tab-width: 4
+    # Package boundaries. Each rule applies to every
     # file that matches its globs, including test files and nested packages.
     # internal/lintcheck proves each rule with failing fixtures.
     depguard:
       rules:
+        build:
+          files: ["**/internal/build/**"]
+          list-mode: strict
+          allow: [$gostd, github.com/albertsko/sbxr/internal/build]
+        build-consumers:
+          files: ["$all", "!**/internal/build/**", "!**/cmd/sbxr-build/**"]
+          deny:
+            - pkg: github.com/albertsko/sbxr/internal/build
+              desc: build packages are private to sbxr-build
         proto:
           files: ["**/internal/proto/**"]
           list-mode: strict
@@ -108,16 +121,16 @@ linters:
           files: ["**/internal/host/**", "**/internal/guest/agent/**"]
           deny:
             - pkg: github.com/albertsko/sbxr/internal/local
-              desc: reusable code takes plain option structs and never imports Stage 1-only code
+              desc: reusable code takes plain option structs and never imports local application code
             - pkg: github.com/albertsko/sbxr/internal/guest/dockerproxy
-              desc: reusable code never imports the Stage 1-only Docker API proxy
+              desc: reusable code never imports the Docker API proxy
         guest:
           files: ["**/internal/guest/**"]
           deny:
             - pkg: github.com/albertsko/sbxr/internal/host
               desc: guest code never imports physical-host code
             - pkg: github.com/albertsko/sbxr/internal/local
-              desc: guest code never imports Stage 1-only physical-host code
+              desc: guest code never imports physical-host code
         charm:
           files: ["$all", "!**/cmd/**", "!**/internal/local/cli/**"]
           deny:
@@ -245,3 +258,12 @@ formatters:
   enable:
     - goimports
     - gofumpt
+    - golines
+  settings:
+    golines:
+      max-len: 120
+      reformat-tags: false
+  exclusions:
+    generated: strict
+    paths:
+      - (^|/)testdata/

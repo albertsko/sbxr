@@ -227,7 +227,11 @@ func newUnservedTestDaemon(t *testing.T) *Daemon {
 		t.Fatal(err)
 	}
 
-	root, err := os.MkdirTemp(home, ".sbxr-lifecycle-test-") //nolint:usetesting // Unix socket paths must stay short and private.
+	//nolint:usetesting // Unix socket paths must stay short and private.
+	root, err := os.MkdirTemp(
+		home,
+		".sbxr-lifecycle-test-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

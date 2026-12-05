@@ -167,7 +167,8 @@ func TestReaderRejectsInvalidMessages(t *testing.T) {
 		},
 		{
 			name: "result and error",
-			wire: `{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":-32603,"message":"failed","data":{"code":"conflict"}}}` + "\n",
+			wire: `{"jsonrpc":"2.0","id":1,"result":{},` +
+				`"error":{"code":-32603,"message":"failed","data":{"code":"conflict"}}}` + "\n",
 			read: readResponse,
 			is:   jsonrpc.ErrInvalidEnvelope,
 		},

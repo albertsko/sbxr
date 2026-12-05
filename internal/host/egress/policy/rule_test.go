@@ -33,7 +33,35 @@ func TestNormalizeName(t *testing.T) {
 		{name: "lowercase and trailing root", input: "WWW.Example.COM.", want: testWWWName},
 		{name: "unicode", input: "BÜCHER.Example", want: "xn--bcher-kva.example"},
 		{name: "unicode separator", input: "www\u3002example.com", want: testWWWName},
-		{name: "maximum length", input: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61), want: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61)},
+		{
+			name: "maximum length",
+			input: strings.Repeat(
+				"a",
+				63,
+			) + "." + strings.Repeat(
+				"b",
+				63,
+			) + "." + strings.Repeat(
+				"c",
+				63,
+			) + "." + strings.Repeat(
+				"d",
+				61,
+			),
+			want: strings.Repeat(
+				"a",
+				63,
+			) + "." + strings.Repeat(
+				"b",
+				63,
+			) + "." + strings.Repeat(
+				"c",
+				63,
+			) + "." + strings.Repeat(
+				"d",
+				61,
+			),
+		},
 		{name: "empty", input: "", wantErr: true},
 		{name: "root", input: ".", wantErr: true},
 		{name: "two trailing dots", input: "example.com..", wantErr: true},
@@ -43,7 +71,23 @@ func TestNormalizeName(t *testing.T) {
 		{name: "underscore", input: "_service.example.com", wantErr: true},
 		{name: "invalid UTF-8", input: "\xff.example", wantErr: true},
 		{name: "long label", input: strings.Repeat("a", 64) + ".example", wantErr: true},
-		{name: "long name", input: strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 63), wantErr: true},
+		{
+			name: "long name",
+			input: strings.Repeat(
+				"a",
+				63,
+			) + "." + strings.Repeat(
+				"b",
+				63,
+			) + "." + strings.Repeat(
+				"c",
+				63,
+			) + "." + strings.Repeat(
+				"d",
+				63,
+			),
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {

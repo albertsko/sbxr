@@ -562,8 +562,11 @@ func (actor *host) configWarnings() []string {
 
 func (daemon *Daemon) writeConfig(ctx context.Context, request api.ConfigWriteRequest) (api.ConfigWriteResult, error) {
 	relative := filepath.Clean(filepath.FromSlash(request.File))
-	if request.File == "" || filepath.IsAbs(relative) || relative == "." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return api.ConfigWriteResult{}, fmt.Errorf("config file must be config.yaml, hosts/<name>.yaml, or presets/<name>.yaml")
+	if request.File == "" || filepath.IsAbs(relative) || relative == "." ||
+		strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return api.ConfigWriteResult{}, fmt.Errorf(
+			"config file must be config.yaml, hosts/<name>.yaml, or presets/<name>.yaml",
+		)
 	}
 
 	path := filepath.Join(daemon.dirs.Config, relative)
@@ -670,7 +673,12 @@ func (daemon *Daemon) writeGlobalCandidate(ctx context.Context, path string, dat
 	return diff, nil
 }
 
-func (daemon *Daemon) writeHostCandidate(ctx context.Context, path, name string, data []byte, dryRun bool) (string, error) {
+func (daemon *Daemon) writeHostCandidate(
+	ctx context.Context,
+	path, name string,
+	data []byte,
+	dryRun bool,
+) (string, error) {
 	hostName, err := config.ParseHostName(name)
 	if err != nil {
 		return "", fmt.Errorf("parse host VM name %q: %w", name, err)
@@ -706,7 +714,12 @@ func (daemon *Daemon) writeHostCandidate(ctx context.Context, path, name string,
 	return diff, nil
 }
 
-func (daemon *Daemon) writePresetCandidate(ctx context.Context, path, name string, data []byte, dryRun bool) (string, error) {
+func (daemon *Daemon) writePresetCandidate(
+	ctx context.Context,
+	path, name string,
+	data []byte,
+	dryRun bool,
+) (string, error) {
 	presetName, err := config.ParsePresetName(name)
 	if err != nil {
 		return "", fmt.Errorf("parse preset name %q: %w", name, err)

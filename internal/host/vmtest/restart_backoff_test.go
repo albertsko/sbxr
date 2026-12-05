@@ -66,7 +66,8 @@ docker create --name crash --network=none --restart on-failure:3 restart:gate co
 	for time.Now().Before(deadline) {
 		before := readState()
 		backoff := before.State.Status == "restarting" && before.State.Restarting
-		exhausted := before.State.Status == "exited" && !before.State.Restarting && before.State.ExitCode == 1 && before.RestartCount == 3
+		exhausted := before.State.Status == "exited" && !before.State.Restarting && before.State.ExitCode == 1 &&
+			before.RestartCount == 3
 
 		if (backoff && !busy) || exhausted {
 			obs, err := vm.client.Activity(t.Context())

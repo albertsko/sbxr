@@ -83,7 +83,8 @@ func parseUnit(block string) (unitRecord, error) {
 		props[key] = value
 	}
 
-	if props["Id"] == "" || props["ActiveState"] == "" || !isUnitBool(props[transientProperty]) || !isUnitBool(props["NeedDaemonReload"]) {
+	if props["Id"] == "" || props["ActiveState"] == "" || !isUnitBool(props[transientProperty]) ||
+		!isUnitBool(props["NeedDaemonReload"]) {
 		return unitRecord{}, errors.New("incomplete unit inventory")
 	}
 

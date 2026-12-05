@@ -39,7 +39,11 @@ func testUpgradeWithBody(t *testing.T, framed bool) {
 		serverProtocol = "server protocol bytes"
 	)
 
-	socketDir, err := os.MkdirTemp("", "sbxr-upgrade-") //nolint:usetesting // t.TempDir can exceed the Unix socket limit.
+	//nolint:usetesting // t.TempDir can exceed the Unix socket limit.
+	socketDir, err := os.MkdirTemp(
+		"",
+		"sbxr-upgrade-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +142,10 @@ func testUpgradeWithBody(t *testing.T, framed bool) {
 		clientProtocol,
 	)
 	if framed {
-		request = string(binary.BigEndian.AppendUint16([]byte{0}, uint16(len(request)))) + request // #nosec G115 -- The fixed request fits in one frame.
+		// #nosec G115 -- The fixed request fits in one frame.
+		request = string(
+			binary.BigEndian.AppendUint16([]byte{0}, uint16(len(request))),
+		) + request
 	}
 
 	if _, err := io.WriteString(client, request); err != nil {

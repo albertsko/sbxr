@@ -234,7 +234,11 @@ func (s *Server) liveUnits(ctx context.Context) (guestapi.UnitActivity, bool) {
 	return obs, err == nil
 }
 
-func (s *Server) classifyUnits(ctx context.Context, records []unitRecord, baseline map[string][sha256.Size]byte) (guestapi.UnitActivity, error) {
+func (s *Server) classifyUnits(
+	ctx context.Context,
+	records []unitRecord,
+	baseline map[string][sha256.Size]byte,
+) (guestapi.UnitActivity, error) {
 	population, err := populatedUnits(ctx, "/sys/fs/cgroup")
 	if err != nil {
 		return guestapi.UnitActivity{}, err
@@ -275,7 +279,7 @@ func (s *Server) classifyUnits(ctx context.Context, records []unitRecord, baseli
 			if testImageErr == nil {
 				const key = "classification"
 
-				s.logger.InfoContext(ctx, "A2 unit classification", key, fmt.Sprintf(
+				s.logger.InfoContext(ctx, "unit classification", key, fmt.Sprintf(
 					"%s: transient=%t new=%t modified=%t pending_reload=%t populated=%t shell=%t", record.name,
 					record.transient, !known, known && identity != record.identity, record.pending, populated, shell))
 			}

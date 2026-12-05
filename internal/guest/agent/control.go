@@ -53,15 +53,15 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 		}
 
 		if request.Method == guestapi.MethodShutdown && response.Error == nil {
-			// Start shutdown only after its acknowledgement is on the transport.
-			return s.shutdown(ctx)
+			return s.shutdown(ctx) // Start shutdown only after its acknowledgement is on the transport.
 		}
 	}
 }
 
 func (s *Server) dropCleanCache(ctx context.Context, conn net.Conn, req guestapi.Request) guestapi.Response {
 	var params guestapi.BindControlRequest
-	if req.ID == 0 || decodeParams(req.Params, &params) != nil || !s.authorizedControl(conn, params.BootID, params.Token) {
+	if req.ID == 0 || decodeParams(req.Params, &params) != nil ||
+		!s.authorizedControl(conn, params.BootID, params.Token) {
 		return errorResponse(req.ID, "forbidden", "guest control authorization failed")
 	}
 
@@ -200,8 +200,7 @@ func (s *Server) shutdown(ctx context.Context) error {
 
 func systemdShutdownAction(goarch string) string {
 	if goarch == "amd64" {
-		// libkrun's x86 machine has an i8042 reset device but no ACPI power-off device.
-		return "reboot"
+		return "reboot" // libkrun's x86 machine has an i8042 reset device but no ACPI power-off device.
 	}
 
 	return "poweroff"

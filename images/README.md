@@ -2,7 +2,7 @@
 
 This directory builds the three files a host VM boots, for `linux/arm64` and `linux/amd64`:
 
-- `kernel`: the external kernel loaded by `krun_set_kernel`. Stage 6 replaces the extracted Ubuntu kernel with a pinned kernel.org build.
+- `kernel`: the external kernel loaded by `krun_set_kernel`, built from a pinned kernel.org release.
 - `initramfs.cpio`: a small BusyBox initramfs that mounts the disks and starts systemd.
 - `root.ext4`: the read-only root image.
 
@@ -40,20 +40,33 @@ Each output directory holds:
 `images/Dockerfile` stage `rootfs`:
 
 - Starts from `UBUNTU_IMAGE`. Apt resolves Ubuntu packages against `UBUNTU_SNAPSHOT` through a loopback HTTP relay. Apt verifies the signed indexes and package hashes, including when the relay serves cached metadata. `APT::Update::Error-Mode=any` makes any failed source fail the build.
-- The relay uses the bootstrap CA bundle verified against `CA_BUNDLE_SHA256` for upstream HTTPS. On a pool download failure it tries the same package from the architecture-specific Ubuntu archive, then Launchpad. A cold index cache still needs the snapshot service. See [decision 0010](../docs/decisions/0010-apt-download-fallback.md). The image gets its own `ca-certificates` from the pinned package set.
+- The relay uses the bootstrap CA bundle verified against `CA_BUNDLE_SHA256` for upstream HTTPS.
+  On a pool download failure it tries the same package from the architecture-specific Ubuntu archive, then Launchpad.
+  A cold index cache still needs the snapshot service. The image gets its own `ca-certificates` from the pinned package set.
+  Cached metadata remains subject to Ubuntu archive signature and index hash verification.
+  Apt checks package bytes against the authenticated snapshot index, regardless of the download server.
+  If no source serves the authenticated package, the build fails rather than selecting a replacement version or digest.
 - `apt --snapshot` does not cover `download.docker.com`. BuildKit downloads `docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`, and `docker-compose-plugin` with `ADD --checksum` against their `*_SHA256_LINUX_<ARCH>` pins. The build then checks each package's name, version, and architecture with `dpkg-deb`.
-- Adds `systemd`, `systemd-sysv`, `kmod`, `nftables`, `iptables`, `ca-certificates`, and `qemu-user` with `qemu-user-binfmt`. Phase A also adds `e2fsprogs` (the initramfs checks and formats the data disk with it), `udev`, `dbus`, `apparmor` (Docker loads its `docker-default` profile), and `procps` (`docker top` runs `ps`). Packages are installed without recommends. The QEMU emulators are static and registered with the `F` flag, so foreign-architecture containers work in any mount namespace. The build fails if an emulator is dynamic or a registration lacks `F`.
+- Adds `systemd`, `systemd-sysv`, `kmod`, `nftables`, `iptables`, `ca-certificates`, and `qemu-user` with `qemu-user-binfmt`.
+  It also adds `e2fsprogs` (the initramfs checks and formats the data disk with it), `udev`, `dbus`,
+  `apparmor` (Docker loads its `docker-default` profile), and `procps` (`docker top` runs `ps`).
+  Packages are installed without recommends. The QEMU emulators are static and registered with the `F` flag,
+  so foreign-architecture containers work in any mount namespace.
+  The build fails if an emulator is dynamic or a registration lacks `F`.
 - In the same step, removes apt lists and caches, apt and dpkg logs, `/usr/sbin/policy-rc.d`, the official image's `/etc/apt/apt.conf.d/docker-*`, `/var/lib/dbus/machine-id`, and leaves `/etc/machine-id` empty.
 - Sets `multi-user.target` as the default and creates the `/sbxr/data` mount point.
 - Moves `/root` to `/var/roothome` and `/home` to `/var/home` and leaves symlinks, as Fedora CoreOS does, so home directories are writable and persistent. `/etc/tmpfiles.d/home.conf` replaces systemd's `Q /home` entry, which fails on the symlink.
 
-The task exports the stage with the BuildKit `tar` exporter, which sets every file time to `SOURCE_DATE_EPOCH`. It also exports the same stage as an OCI layout with `rewrite-timestamp=true` and records its digest in `manifest.json`. The stage `root-ext4` then converts the tar inside a Linux build container: `mke2fs -d rootfs.tar` from the pinned `e2fsprogs` with `libarchive13t64`, with fixed `-U`, `-E hash_seed=`, and `E2FSPROGS_FAKE_TIME`. `images/rootfs/verify.py` then compares every tar entry with the ext4 image (type, mode with setuid bits, owner, size, mtime, device numbers, xattrs, and hardlinks). It also requires an empty `/etc/machine-id` and `/etc/hostname` set to `sbxr`, a name without a dot, so Go resolvers in the guest derive no DNS search domain. `e2fsck -fn` checks the file system.
+The task exports the stage with the BuildKit `tar` exporter, which sets every file time to `SOURCE_DATE_EPOCH`. It also exports the same stage as an OCI layout with `rewrite-timestamp=true` and records its digest in `manifest.json`. The stage `root-ext4` then converts the tar inside a Linux build container: `mke2fs -d rootfs.tar` from the pinned `e2fsprogs` with `libarchive13t64`, with fixed `-U`, `-E hash_seed=`, and `E2FSPROGS_FAKE_TIME`. `sbxr-build rootfs-verify /run/sbxr-in/rootfs.tar /out/root.ext4` then compares every tar entry with the ext4 image (type, mode with setuid bits, owner, size, mtime, device numbers, xattrs, and hardlinks). It also requires an empty `/etc/machine-id` and `/etc/hostname` set to `sbxr`, a name without a dot, so Go resolvers in the guest derive no DNS search domain. `e2fsck -fn` checks the file system.
 
-`mke2fs -d <tar>` imports only the `security.capability` and `gnu.translator` xattrs (`misc/create_inode_libarchive.c`, `set_inode_xattr_tar`, unchanged from 1.47.2 to 1.47.4). It drops POSIX ACLs and every other xattr. The only other xattrs in the image are the ACLs on `/var/log/journal`. The build removes them, and `systemd-tmpfiles` sets them again at boot on the writable `/var` overlay. If a future package adds another xattr, `verify.py` fails the build.
+`mke2fs -d <tar>` imports only the `security.capability` and `gnu.translator` xattrs (`misc/create_inode_libarchive.c`, `set_inode_xattr_tar`, unchanged from 1.47.2 to 1.47.4). It drops POSIX ACLs and every other xattr. The only other xattrs in the image are the ACLs on `/var/log/journal`. The build removes them, and `systemd-tmpfiles` sets them again at boot on the writable `/var` overlay. If a future package adds another xattr, `sbxr-build rootfs-verify` fails the build.
 
 ## Kernel
 
-The [Stage 6 kernel contract](../docs/guest-kernel.md) replaces Ubuntu kernel package extraction with a pinned binary release archive selected by guest architecture. The image builder verifies the archive digest, members, format and config before exposing the staged files through the read-only BuildKit named context `guest-kernel`. The external initramfs contains no modules. Boot, networking, confinement and Docker features are built in.
+The [guest kernel](../docs/guest-kernel.md) uses a pinned binary release archive selected by guest architecture.
+The image builder verifies the archive digest, members, format and config before exposing the staged files
+through the read-only BuildKit named context `guest-kernel`. The external initramfs contains no modules.
+Boot, networking, confinement and Docker features are built in.
 
 The root image keeps `kmod`, Kbuild's `modules.builtin` and `modules.builtin.modinfo`, and the indexes generated by `depmod` under `/usr/lib/modules/<release>/`. `modprobe --show-depends overlay` resolves a builtin without loading a `.ko` file. `/boot/config-<release>` and `/boot/System.map-<release>` match this kernel. Read `/proc/config.gz` to inspect the running kernel. `packages.tsv` describes installed packages only.
 
@@ -82,7 +95,7 @@ console=hvc0 rdinit=/init panic=-1 [reboot=k] [sbxr.root=<serial>] [sbxr.data=<s
 
 Boot steps in `images/initramfs/init`:
 
-1. Mount `/proc`, `/sys`, and `devtmpfs`. The Stage 6 kernel needs no initramfs modules.
+1. Mount `/proc`, `/sys`, and `devtmpfs`. The guest kernel needs no initramfs modules.
 2. Mount the root disk read-only at `/sysroot`.
 3. If the data disk is ext4, run `e2fsck -p` from the root image. Exit code 4 or higher stops the boot. If it is not ext4, format it only under the rule above, otherwise stop the boot.
 4. Mount the data disk at `/sbxr/data` and check `layout` (current version `1`; a different version stops the boot).

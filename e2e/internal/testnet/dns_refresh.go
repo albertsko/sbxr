@@ -20,7 +20,12 @@ type dnsReplyHold struct {
 // HoldDNSReply holds the first A reply for name until release or context cancellation.
 func (network *Network) HoldDNSReply(ctx context.Context, name string) (<-chan time.Time, <-chan error, func()) {
 	release := make(chan struct{})
-	hold := &dnsReplyHold{name: dns.Fqdn(name), started: make(chan time.Time, 1), sent: make(chan error, 1), release: release}
+	hold := &dnsReplyHold{
+		name:    dns.Fqdn(name),
+		started: make(chan time.Time, 1),
+		sent:    make(chan error, 1),
+		release: release,
+	}
 	network.dnsHold.Store(hold)
 
 	unblock := sync.OnceFunc(func() {

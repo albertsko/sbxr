@@ -179,7 +179,8 @@ func TestCreateRefusesUnmanagedContext(t *testing.T) {
 	}
 
 	foreign := []byte(
-		`{"Name":"sbxr-dev","Metadata":{"Description":"mine"},"Endpoints":{"docker":{"Host":"unix:///mine.sock","SkipTLSVerify":false}}}`,
+		`{"Name":"sbxr-dev","Metadata":{"Description":"mine"},` +
+			`"Endpoints":{"docker":{"Host":"unix:///mine.sock","SkipTLSVerify":false}}}`,
 	)
 	if err := os.WriteFile(path, foreign, 0o600); err != nil {
 		t.Fatal(err)

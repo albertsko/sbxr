@@ -3,47 +3,82 @@ on:
   workflow_call:
   pull_request:
   push:
-    branches: [main, "stage1/**"]
+    branches: [main]
 permissions:
   contents: read
 concurrency:
-  group: check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: check-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  check:
-    name: check
+  lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - &mise
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         id: mise
         with:
           minimum_release_age: 7d
-          cache_save: ${{ env.SAVE_CACHE }}
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - &restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: go-cache
         with:
           path: &go-cache-paths |
             ~/.cache/go-build
+            ~/Library/Caches/go-build
             ~/.cache/golangci-lint
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go }}-${{ github.sha }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go }}-
-      - uses: ./.github/actions/linux-test-tools
-      - name: Exercise Linux Secret Service
-        run: go test -race ./internal/platform/linux/secretstore
-      - name: Exercise Linux backup profiles
-        run: go test -race ./internal/platform/linux/backupexclude
-      - run: mise run ci
-      - name: Exercise Linux Docker socket disconnect handling
-        run: go test -race -count=100 -run '^TestPeerReadClosedLinux$' ./internal/local/dockerapi
-      - if: env.SAVE_CACHE == 'true' && steps.go-cache.outputs.cache-hit != 'true'
+          key: >-
+            go-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go
+            }}-${{ hashFiles('go.sum', 'e2e/go.sum') }}
+          restore-keys: go-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go }}-
+      - run: scripts/ci/lint.sh
+      - &save
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         with:
           path: *go-cache-paths
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *mise
+      - *restore
+      - run: scripts/ci/linux-test-tools.sh
+      - run: scripts/ci/test.sh
+      - *save
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *mise
+      - *restore
+      - run: scripts/ci/build.sh
+      - *save
+  keychain:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    env:
+      CI: "true"
+      SBXR_KEYCHAIN_TESTS: "1"
+    steps:
+      - *checkout
+      - *mise
+      - *restore
+      - run: scripts/ci/keychain.sh
+      - name: Upload the independently built final helper
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbxr-keychain-helper-darwin-arm64
+          path: artifacts/keychain-helper/
+          if-no-files-found: error
+      - *save

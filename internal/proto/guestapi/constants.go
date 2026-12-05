@@ -1,11 +1,9 @@
 package guestapi
 
 const (
-	// ProtocolVersion changes when peers cannot safely understand each other's frames.
-	ProtocolVersion uint16 = 1
+	ProtocolVersion uint16 = 1 // ProtocolVersion changes when peers cannot safely understand each other's frames.
 
-	// MaxFrameSize bounds every length-prefixed JSON frame.
-	MaxFrameSize = 1 << 20
+	MaxFrameSize = 1 << 20 // MaxFrameSize bounds every length-prefixed JSON frame.
 
 	GuestMAC        = "5a:94:ef:e4:0c:ee"
 	GatewayMAC      = "5a:94:ef:e4:0c:01"

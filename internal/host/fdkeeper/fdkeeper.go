@@ -68,7 +68,7 @@ func Listen(cfg Config) (*Server, error) {
 
 	listener.SetUnlinkOnClose(true)
 
-	if err := os.Chmod(cfg.SocketPath, 0o700); err != nil { //nolint:gosec // C1 requires this owner-only executable socket mode.
+	if err := os.Chmod(cfg.SocketPath, 0o700); err != nil { //nolint:gosec // Only the owner may access the socket.
 		_ = listener.Close()
 		return nil, fmt.Errorf("chmod descriptor keeper socket: %w", err)
 	}
@@ -228,7 +228,10 @@ func validateConfig(cfg Config) error {
 	case !filepath.IsAbs(cfg.SocketPath):
 		errs = append(errs, errors.New("descriptor keeper socket path must be absolute"))
 	case len(cfg.SocketPath)+1 > unixSocketPathLimit:
-		errs = append(errs, fmt.Errorf("descriptor keeper socket path exceeds the %d-byte platform limit", unixSocketPathLimit))
+		errs = append(
+			errs,
+			fmt.Errorf("descriptor keeper socket path exceeds the %d-byte platform limit", unixSocketPathLimit),
+		)
 	}
 
 	if cfg.FD < 0 {
@@ -265,7 +268,11 @@ func prepareSocketDirectory(path string, uid uint32) error {
 	}
 
 	if info.Mode().Perm() != 0o700 {
-		if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // The private control directory must be searchable by its owner.
+		//nolint:gosec // The private control directory must be searchable by its owner.
+		if err := os.Chmod(
+			dir,
+			0o700,
+		); err != nil {
 			return fmt.Errorf("make descriptor keeper socket directory private: %w", err)
 		}
 	}

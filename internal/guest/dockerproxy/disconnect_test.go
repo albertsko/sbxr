@@ -22,7 +22,11 @@ import (
 func TestFullClientDisconnectCancelsStreamedUpstreamRequests(t *testing.T) {
 	t.Parallel()
 
-	socketDir, err := os.MkdirTemp("", "sbxr-stream-") //nolint:usetesting // t.TempDir can exceed the Unix socket limit.
+	//nolint:usetesting // t.TempDir can exceed the Unix socket limit.
+	socketDir, err := os.MkdirTemp(
+		"",
+		"sbxr-stream-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +128,11 @@ func TestFullClientDisconnectCancelsStreamedUpstreamRequests(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 
 	const waitingPull = "/images/create?fromImage=waiting"
-	if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: docker\r\nContent-Length: 0\r\n\r\n", waitingPull); err != nil {
+	if _, err := fmt.Fprintf(
+		conn,
+		"POST %s HTTP/1.1\r\nHost: docker\r\nContent-Length: 0\r\n\r\n",
+		waitingPull,
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -164,7 +172,8 @@ func TestFullClientDisconnectCancelsStreamedUpstreamRequests(t *testing.T) {
 		}
 	}
 
-	if !got["/containers/example/logs"] || !got["/events"] || !got["/images/create"] || !got["/images/example/push"] || !got[waitingPull] {
+	if !got["/containers/example/logs"] || !got["/events"] || !got["/images/create"] || !got["/images/example/push"] ||
+		!got[waitingPull] {
 		t.Fatalf("unexpected upstream cancellations: %v", got)
 	}
 
@@ -180,16 +189,30 @@ func TestFullClientDisconnectCancelsStreamedUpstreamRequests(t *testing.T) {
 		t.Fatalf("closed transfer remained busy or tainted the boot: %+v", a)
 	}
 
-	for _, record := range []string{`{"status":"up to date"}`, `{"error":"not found","errorDetail":{"message":"not found"}}`} {
+	for _, record := range []string{
+		`{"status":"up to date"}`,
+		`{"error":"not found","errorDetail":{"message":"not found"}}`,
+	} {
 		before := proxy.activity.snapshot()
 		writer := httptest.NewRecorder()
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/images/create?fromImage=terminal&record="+url.QueryEscape(record), nil)
+		request := httptest.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"/images/create?fromImage=terminal&record="+url.QueryEscape(record),
+			nil,
+		)
 		proxy.ServeHTTP(writer, request)
 
 		after := proxy.activity.finishInventory(proxy.activity.snapshot())
 		if writer.Code != http.StatusOK || writer.Body.String() != record || !after.Complete ||
 			after.Counts.Connections != 0 || after.Sequence != before.Sequence+2 {
-			t.Fatalf("completed pull record %q: response %d %q; activity %+v", record, writer.Code, writer.Body.String(), after)
+			t.Fatalf(
+				"completed pull record %q: response %d %q; activity %+v",
+				record,
+				writer.Code,
+				writer.Body.String(),
+				after,
+			)
 		}
 	}
 }

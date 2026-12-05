@@ -47,9 +47,15 @@ func FuzzHostShellResize(f *testing.F) {
 			return
 		}
 
-		valid := request.Rows > 0 && request.Columns > 0 && len(request.Capability) >= 1 && len(request.Capability) <= 128
+		valid := request.Rows > 0 && request.Columns > 0 && len(request.Capability) >= 1 &&
+			len(request.Capability) <= 128
 		if (request.Validate() == nil) != valid {
-			t.Fatalf("unexpected validation result for capability length %d, size %dx%d", len(request.Capability), request.Rows, request.Columns)
+			t.Fatalf(
+				"unexpected validation result for capability length %d, size %dx%d",
+				len(request.Capability),
+				request.Rows,
+				request.Columns,
+			)
 		}
 	})
 }

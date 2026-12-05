@@ -59,7 +59,8 @@ func TestBindControlCapabilitiesFallback(t *testing.T) {
 				}
 			}()
 
-			got, bindErr := guestclient.New(path).BindControlCapabilities(t.Context(), "test-boot", guestclient.NewControlToken())
+			got, bindErr := guestclient.New(path).
+				BindControlCapabilities(t.Context(), "test-boot", guestclient.NewControlToken())
 			if err := listener.Close(); err != nil {
 				t.Error(err)
 			}

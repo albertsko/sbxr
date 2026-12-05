@@ -26,9 +26,9 @@ unit=sbxr-vm-ready.service
 fragment=$(systemctl show --value -p FragmentPath "$unit")
 test "$fragment" = /usr/lib/systemd/system/$unit
 mkdir -p "/etc/systemd/system/$unit.d"
-printf '[Unit]\nDescription=Stage 5 inventory check\n' >"/etc/systemd/system/$unit.d/inventory.conf"
+printf '[Unit]\nDescription=Unit inventory check\n' >"/etc/systemd/system/$unit.d/inventory.conf"
 systemctl daemon-reload
-test "$(systemctl show --value -p Description "$unit")" = 'Stage 5 inventory check'
+test "$(systemctl show --value -p Description "$unit")" = 'Unit inventory check'
 test "$(systemctl show --value -p Transient "$unit")" = no
 test "$(systemctl show --value -p FragmentPath "$unit")" = "$fragment"
 `)

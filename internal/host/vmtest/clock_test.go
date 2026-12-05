@@ -68,7 +68,10 @@ func checkClockAuthorization(t *testing.T, socket, bootID string, token [32]byte
 		t.Fatal(err)
 	}
 
-	if err := guestapi.WriteFrame(conn, guestapi.Hello{Version: guestapi.ProtocolVersion, Stream: guestapi.StreamControl}); err != nil {
+	if err := guestapi.WriteFrame(
+		conn,
+		guestapi.Hello{Version: guestapi.ProtocolVersion, Stream: guestapi.StreamControl},
+	); err != nil {
 		t.Fatal(err)
 	}
 
@@ -97,7 +100,14 @@ func checkClockAuthorization(t *testing.T, socket, bootID string, token [32]byte
 	clockCall(t, conn, 5, guestapi.MethodClockAdjust, params, "invalid_request")
 }
 
-func clockCall(t *testing.T, conn net.Conn, id uint64, method guestapi.Method, params any, wantError string) guestapi.Response {
+func clockCall(
+	t *testing.T,
+	conn net.Conn,
+	id uint64,
+	method guestapi.Method,
+	params any,
+	wantError string,
+) guestapi.Response {
 	t.Helper()
 
 	body, err := json.Marshal(params)

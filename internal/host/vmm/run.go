@@ -62,7 +62,14 @@ func run(cfg Config, cmdline string, api *symbols) (retErr error) {
 	initramfs := append([]byte(cfg.Initramfs), 0)
 	if err := krunResult(
 		"krun_set_kernel",
-		api.SetKernel(ctxID, cfg.Kernel, uint32(cfg.KernelFormat), unsafe.Pointer(unsafe.SliceData(initramfs)), cmdline), //nolint:gosec // Validate restricts the format to 0 or 1.
+		//nolint:gosec // Validate restricts the format to 0 or 1.
+		api.SetKernel(
+			ctxID,
+			cfg.Kernel,
+			uint32(cfg.KernelFormat),
+			unsafe.Pointer(unsafe.SliceData(initramfs)),
+			cmdline,
+		),
 	); err != nil {
 		return err
 	}
@@ -83,7 +90,15 @@ func run(cfg Config, cmdline string, api *symbols) (retErr error) {
 
 		if err := krunResult(
 			"krun_add_net_unixgram",
-			api.AddNetUnixgram(ctxID, nil, int32(cfg.NetFD), unsafe.SliceData(mac), 0, 0), //nolint:gosec // Validate checks the C int range.
+			//nolint:gosec // Validate checks the C int range.
+			api.AddNetUnixgram(
+				ctxID,
+				nil,
+				int32(cfg.NetFD),
+				unsafe.SliceData(mac),
+				0,
+				0,
+			),
 		); err != nil {
 			return err
 		}

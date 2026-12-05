@@ -45,7 +45,10 @@ func TestGuestKeepAliveActivityFollowsRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	proxy := &Proxy{activity: o, reverse: &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(target) }}}
+	proxy := &Proxy{
+		activity: o,
+		reverse:  &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(target) }},
+	}
 	closed := make(chan struct{})
 	server := httptest.NewUnstartedServer(proxy)
 	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
@@ -72,7 +75,12 @@ func TestGuestKeepAliveActivityFollowsRequests(t *testing.T) {
 	request := func(method, path string, status int) {
 		t.Helper()
 
-		if _, err := fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: docker\r\nX-Sbxr-Internal-Probe: true\r\nContent-Length: 0\r\n\r\n", method, path); err != nil {
+		if _, err := fmt.Fprintf(
+			conn,
+			"%s %s HTTP/1.1\r\nHost: docker\r\nX-Sbxr-Internal-Probe: true\r\nContent-Length: 0\r\n\r\n",
+			method,
+			path,
+		); err != nil {
 			t.Fatal(err)
 		}
 
@@ -90,7 +98,12 @@ func TestGuestKeepAliveActivityFollowsRequests(t *testing.T) {
 	prepare := func(a guestapi.GuestActivity) guestapi.ProxyGateRequest {
 		t.Helper()
 
-		fence := guestapi.ProxyGateRequest{Method: guestapi.MethodPrepareIdleStop, Fence: strings.Repeat("a", 64), ObserverEpoch: a.ObserverEpoch, Sequence: a.Sequence}
+		fence := guestapi.ProxyGateRequest{
+			Method:        guestapi.MethodPrepareIdleStop,
+			Fence:         strings.Repeat("a", 64),
+			ObserverEpoch: a.ObserverEpoch,
+			Sequence:      a.Sequence,
+		}
 		if !provePreparation(o, fence) {
 			t.Fatalf("idle socket prevented fence preparation: %+v", a)
 		}
@@ -107,14 +120,17 @@ func TestGuestKeepAliveActivityFollowsRequests(t *testing.T) {
 	request(http.MethodGet, "/v1.55/info", http.StatusNoContent)
 	request(http.MethodGet, "/_ping", http.StatusNoContent)
 
-	if got := o.snapshot(); got.Sequence != initial.Sequence || got.Counts.Connections != 0 || o.acceptedConnections() != 1 {
+	if got := o.snapshot(); got.Sequence != initial.Sequence || got.Counts.Connections != 0 ||
+		o.acceptedConnections() != 1 {
 		t.Fatalf("metadata polling on the same connection changed idle evidence: %+v", got)
 	}
 
 	request(http.MethodPost, "/images/create?fromImage=local", http.StatusNoContent)
 
 	after := o.finishInventory(o.snapshot())
-	if !after.Complete || after.Sequence != initial.Sequence+2 || after.Counts.Connections != 0 || o.acceptedConnections() != 1 || o.transition(fence, initial) {
+	if !after.Complete || after.Sequence != initial.Sequence+2 || after.Counts.Connections != 0 ||
+		o.acceptedConnections() != 1 ||
+		o.transition(fence, initial) {
 		t.Fatalf("completed pull on reused socket did not invalidate old evidence: %+v", after)
 	}
 
@@ -164,7 +180,8 @@ func TestPrivateProbeDoesNotEnterPublicRequestAccounting(t *testing.T) {
 		}
 	}
 
-	if after := proxy.activity.snapshot(); after.Sequence != before.Sequence || after.Counts != before.Counts || proxy.activity.acceptedConnections() != 0 {
+	if after := proxy.activity.snapshot(); after.Sequence != before.Sequence || after.Counts != before.Counts ||
+		proxy.activity.acceptedConnections() != 0 {
 		t.Fatalf("private engine transport changed public accounting: before=%+v after=%+v", before, after)
 	}
 }

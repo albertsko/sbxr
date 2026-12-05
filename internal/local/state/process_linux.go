@@ -61,7 +61,11 @@ func parseLinuxStartTime(stat string) (uint64, error) {
 	fields := strings.Fields(stat[closingName+2:])
 
 	if len(fields) <= startTimeIndexAfterCommand {
-		return 0, fmt.Errorf("parse process stat: got %d fields after command, want at least %d", len(fields), startTimeIndexAfterCommand+1)
+		return 0, fmt.Errorf(
+			"parse process stat: got %d fields after command, want at least %d",
+			len(fields),
+			startTimeIndexAfterCommand+1,
+		)
 	}
 
 	startTime, err := strconv.ParseUint(fields[startTimeIndexAfterCommand], 10, 64)

@@ -29,7 +29,10 @@ const (
 	publishedPortTestTimeout        = 5 * time.Second
 )
 
-func TestPublishedPortReachesGuest(t *testing.T) { //nolint:paralleltest // One VM test owns the host virtualization resources.
+//nolint:paralleltest // One VM test owns the host virtualization resources.
+func TestPublishedPortReachesGuest(
+	t *testing.T,
+) {
 	env := loadEnvironment(t)
 	workDir := shortVMTempDir(t)
 	dataPath := createDataDisk(t, workDir, "published-port-data.ext4")

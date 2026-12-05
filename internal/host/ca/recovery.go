@@ -8,7 +8,10 @@ import (
 	"os"
 )
 
-func (manager *Manager) recover(ctx context.Context) error { //nolint:gocognit // Recovery keeps every durable operation explicit.
+//nolint:gocognit // Recovery keeps every durable operation explicit.
+func (manager *Manager) recover(
+	ctx context.Context,
+) error {
 	journal, err := readJournal(manager.stateDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

@@ -21,7 +21,12 @@ func (actor *host) idleEventLocked(input idle.LifecycleInput) idle.LifecycleResu
 		const logKeyEvent = "event"
 		actor.logger.ErrorContext(actor.ctx, "invalid idle transition", slog.String(logKeyEvent, input.Event.String()))
 
-		return idle.LifecycleResult{State: actor.idleState, Effect: idle.EffectNone, Prepare: idle.PrepareRequest{}, Fence: idle.Fence{}}
+		return idle.LifecycleResult{
+			State:   actor.idleState,
+			Effect:  idle.EffectNone,
+			Prepare: idle.PrepareRequest{},
+			Fence:   idle.Fence{},
+		}
 	}
 
 	startedCountdown := newCountdown(actor.idleState, next.State)
@@ -130,13 +135,16 @@ func (actor *host) pollGuest() {
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
-	if actor.closed || actor.lifecycle != api.HostStateRunning || binding != actor.control || tracker != actor.admission.tracker() || actor.power.blocked {
+	if actor.closed || actor.lifecycle != api.HostStateRunning || binding != actor.control ||
+		tracker != actor.admission.tracker() ||
+		actor.power.blocked {
 		return
 	}
 
 	var snapshot idle.ActivitySnapshot
 
-	snapshot.ReceivedAt, snapshot.RuntimeEpoch, snapshot.BootID, snapshot.Reason = at, epoch, binding.BootID, idle.ReasonGuestUnavailable
+	snapshot.ReceivedAt, snapshot.RuntimeEpoch, snapshot.BootID, snapshot.Reason =
+		at, epoch, binding.BootID, idle.ReasonGuestUnavailable
 	if err == nil {
 		snapshot = guestObservation(observation, binding.BootID, epoch, at)
 	}
@@ -152,15 +160,31 @@ func (actor *host) pollGuest() {
 	actor.idleEventLocked(timer)
 }
 
-func guestObservation(value guestapi.GuestActivity, bootID string, epoch idle.RuntimeEpoch, at time.Time) idle.ActivitySnapshot {
+func guestObservation(
+	value guestapi.GuestActivity,
+	bootID string,
+	epoch idle.RuntimeEpoch,
+	at time.Time,
+) idle.ActivitySnapshot {
 	snapshot := idle.ActivitySnapshot{
 		ReceivedAt: at, RuntimeEpoch: epoch, BootID: value.BootID,
 		ObserverEpoch: idle.ObserverEpoch(value.ObserverEpoch), Sequence: idle.MutationSequence(value.Sequence),
 		Reason: idle.ReasonNone, Complete: false,
 		Counts: idle.ActivityCounts{
-			GuestDockerConnections: value.Counts.Connections, Builds: value.Counts.Builds, Containers: value.Counts.Containers,
-			Exec: value.Counts.Exec, Attach: value.Counts.Attach, BuildKitSessions: value.Counts.BuildKitSessions, HostShell: value.Counts.HostShell,
-			DockerConnections: 0, PublishedTCP: 0, PublishedUDP: 0, EgressTCP: 0, EgressUDP: 0, DNSQueries: 0, HostRPC: 0,
+			GuestDockerConnections: value.Counts.Connections,
+			Builds:                 value.Counts.Builds,
+			Containers:             value.Counts.Containers,
+			Exec:                   value.Counts.Exec,
+			Attach:                 value.Counts.Attach,
+			BuildKitSessions:       value.Counts.BuildKitSessions,
+			HostShell:              value.Counts.HostShell,
+			DockerConnections:      0,
+			PublishedTCP:           0,
+			PublishedUDP:           0,
+			EgressTCP:              0,
+			EgressUDP:              0,
+			DNSQueries:             0,
+			HostRPC:                0,
 		},
 	}
 	switch {

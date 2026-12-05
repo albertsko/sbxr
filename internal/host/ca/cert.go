@@ -40,7 +40,8 @@ func generateRoot(
 		return nil, Public{}, err
 	}
 
-	template := &x509.Certificate{ //nolint:exhaustruct_v5 // Certificate templates intentionally set only issuance fields.
+	//nolint:exhaustruct_v5 // Certificate templates intentionally set only issuance fields.
+	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{ //nolint:exhaustruct_v5 // The root subject needs only a common name.
 			CommonName: "sbxr host VM " + hostID,
@@ -153,7 +154,8 @@ func issueLeaf(
 		return tls.Certificate{}, errors.New("CA certificate is expired")
 	}
 
-	template := &x509.Certificate{ //nolint:exhaustruct_v5 // Certificate templates intentionally set only issuance fields.
+	//nolint:exhaustruct_v5 // Certificate templates intentionally set only issuance fields.
+	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{ //nolint:exhaustruct_v5 // The leaf subject needs only a common name.
 			CommonName: domain,

@@ -19,7 +19,10 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
-func TestRealVMBootAndPersistentData(t *testing.T) { //nolint:paralleltest // One VM test owns the host virtualization resources.
+//nolint:paralleltest // One VM test owns the host virtualization resources.
+func TestRealVMBootAndPersistentData(
+	t *testing.T,
+) {
 	vmBinary := requiredEnvironment(t, "SBXR_VM_BINARY")
 	imageDir := requiredEnvironment(t, "SBXR_IMAGE_DIR")
 	libDir := requiredEnvironment(t, "SBXR_LIB_DIR")
@@ -42,7 +45,17 @@ func TestRealVMBootAndPersistentData(t *testing.T) { //nolint:paralleltest // On
 		t.Fatal(err)
 	}
 
-	first := bootVM(t, vmBinary, imageDir, libDir, dataPath, workDir, "first", "sbxr.data_init=blank", "SBXR_SYSTEMD_READY")
+	first := bootVM(
+		t,
+		vmBinary,
+		imageDir,
+		libDir,
+		dataPath,
+		workDir,
+		"first",
+		"sbxr.data_init=blank",
+		"SBXR_SYSTEMD_READY",
+	)
 	assertConsole(t, first.console, "systemd", "SBXR_SYSTEMD_BOOT", "SBXR_ROOT_RO", "SBXR_DATA_WRITTEN")
 	assertGuestInfo(t, first.info)
 
@@ -138,7 +151,14 @@ func bootVM(
 	}
 
 	if inspection.err != nil {
-		t.Fatalf("%s boot: inspect guest: %v; sbxr error: %v; output: %s; console:\n%s", name, inspection.err, runErr, output, console)
+		t.Fatalf(
+			"%s boot: inspect guest: %v; sbxr error: %v; output: %s; console:\n%s",
+			name,
+			inspection.err,
+			runErr,
+			output,
+			console,
+		)
 	}
 
 	if runErr != nil {
@@ -282,7 +302,11 @@ func assertGuestInfo(t *testing.T, info guestapi.InfoResponse) {
 
 		t.Logf("guest systemd is degraded: %s", strings.Join(info.SystemdFailures, "; "))
 	default:
-		t.Fatalf("guest systemd state = %q, want running or degraded; failed units: %v", info.SystemdState, info.SystemdFailures)
+		t.Fatalf(
+			"guest systemd state = %q, want running or degraded; failed units: %v",
+			info.SystemdState,
+			info.SystemdFailures,
+		)
 	}
 }
 

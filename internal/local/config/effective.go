@@ -19,12 +19,9 @@ const (
 type SourceKind string
 
 const (
-	// SourceDefault marks an sbxr built-in default.
-	SourceDefault SourceKind = "default"
-	// SourceFile marks a value from a config file.
-	SourceFile SourceKind = "file"
-	// SourcePreset marks a value from an egress preset.
-	SourcePreset SourceKind = "preset"
+	SourceDefault SourceKind = "default" // SourceDefault marks an sbxr built-in default.
+	SourceFile    SourceKind = "file"    // SourceFile marks a value from a config file.
+	SourcePreset  SourceKind = "preset"  // SourcePreset marks a value from an egress preset.
 )
 
 // Source identifies the origin of an effective value.
@@ -158,7 +155,10 @@ func applyGlobalDefaults(effective *EffectiveHost, doc *Document[GlobalConfig]) 
 	}
 
 	if defaults.IdleTimeout != nil {
-		effective.IdleTimeout = Attributed[Duration]{Value: *defaults.IdleTimeout, Source: fileSource(doc, "/defaults/idle_timeout")}
+		effective.IdleTimeout = Attributed[Duration]{
+			Value:  *defaults.IdleTimeout,
+			Source: fileSource(doc, "/defaults/idle_timeout"),
+		}
 	}
 
 	if defaults.RegistryMirrors != nil {
@@ -207,7 +207,10 @@ func applyHost(effective *EffectiveHost, doc *Document[HostConfig]) {
 	}
 
 	if host.Presets != nil {
-		effective.Presets = Attributed[[]PresetName]{Value: slices.Clone(host.Presets), Source: fileSource(doc, "/presets")}
+		effective.Presets = Attributed[[]PresetName]{
+			Value:  slices.Clone(host.Presets),
+			Source: fileSource(doc, "/presets"),
+		}
 	}
 
 	if host.Egress != nil {

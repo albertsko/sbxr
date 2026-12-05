@@ -15,7 +15,8 @@ import (
 
 // Rootful Linux docker-v29.10.1: daemon/info.go, daemon/logdrivers_linux.go and libnetwork/drivers_linux.go.
 const pinnedAuxInfo = `{
-	"Swarm":{"NodeID":"","NodeAddr":"","LocalNodeState":"inactive","ControlAvailable":false,"Error":"","RemoteManagers":null},
+	"Swarm":{"NodeID":"","NodeAddr":"","LocalNodeState":"inactive",` +
+	`"ControlAvailable":false,"Error":"","RemoteManagers":null},
 	"Plugins":{"Volume":["local"],"Network":["bridge","host","ipvlan","macvlan","null","overlay"],"Authorization":null,
 	"Log":["awslogs","fluentd","gcplogs","gelf","journald","json-file","local","splunk","syslog"]}
 }`

@@ -75,7 +75,10 @@ func TestDockerOnBoot(t *testing.T) { //nolint:paralleltest // One VM test owns 
 	}
 }
 
-func TestGuestPoweroffExitsVM(t *testing.T) { //nolint:paralleltest // One VM test owns the host virtualization resources.
+//nolint:paralleltest // One VM test owns the host virtualization resources.
+func TestGuestPoweroffExitsVM(
+	t *testing.T,
+) {
 	env := loadEnvironment(t)
 	workDir := shortVMTempDir(t)
 	dataPath := createDataDisk(t, workDir, "poweroff-data.ext4")

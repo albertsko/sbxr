@@ -10,7 +10,10 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/api"
 )
 
-const keychainEnrollmentNotice = "This source reads an existing generic-password item. The item must already allow the installed sbxr keychain helper. sbxr will not open an approval dialog or change the item's access rules. If access is denied, manage a narrow grant outside sbxr or choose a file source."
+const keychainEnrollmentNotice = "This source reads an existing generic-password item. " +
+	"The item must already allow the installed sbxr keychain helper. " +
+	"sbxr will not open an approval dialog or change the item's access rules. " +
+	"If access is denied, manage a narrow grant outside sbxr or choose a file source."
 
 func keychainVerification() *api.CredentialVerification {
 	info, err := secretstore.InspectInstalledHelper()

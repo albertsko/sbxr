@@ -173,7 +173,11 @@ func (repository Presets) Load(ctx context.Context, name PresetName) (*Document[
 	}
 
 	if isBuiltinPreset(name) {
-		return nil, fmt.Errorf("user preset %q conflicts with a built-in preset; rename or remove %s", name, filepath.Join(repository.dir, string(name)+".yaml"))
+		return nil, fmt.Errorf(
+			"user preset %q conflicts with a built-in preset; rename or remove %s",
+			name,
+			filepath.Join(repository.dir, string(name)+".yaml"),
+		)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -225,7 +229,11 @@ func (repository Presets) Names(ctx context.Context) ([]PresetName, error) {
 		}
 
 		if isBuiltinPreset(name) {
-			return nil, fmt.Errorf("user preset %q conflicts with a built-in preset; rename or remove %s", name, filepath.Join(repository.dir, entry.Name()))
+			return nil, fmt.Errorf(
+				"user preset %q conflicts with a built-in preset; rename or remove %s",
+				name,
+				filepath.Join(repository.dir, entry.Name()),
+			)
 		}
 
 		if _, err := repository.Load(ctx, name); err != nil {

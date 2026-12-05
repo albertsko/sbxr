@@ -27,8 +27,7 @@ const (
 	fixtureDir = "fixture"
 	configPath = "../../.golangci.yml"
 	wantMarker = "// want: "
-	// exitIssues is the golangci-lint exit status when it reports issues.
-	exitIssues = 1
+	exitIssues = 1 // exitIssues is the golangci-lint exit status when it reports issues.
 )
 
 var (

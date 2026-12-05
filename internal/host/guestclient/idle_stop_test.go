@@ -21,7 +21,12 @@ func TestPrepareDeadlineAndAttemptScopedCleanup(t *testing.T) {
 			t.Parallel()
 
 			synctest.Test(t, func(t *testing.T) {
-				id := guestapi.IdleIdentity{Version: guestapi.ActivityVersion, BootID: "boot", ObserverEpoch: 1, Sequence: 2}
+				id := guestapi.IdleIdentity{
+					Version:       guestapi.ActivityVersion,
+					BootID:        "boot",
+					ObserverEpoch: 1,
+					Sequence:      2,
+				}
 				token := NewControlToken()
 				start := time.Now()
 
@@ -30,7 +35,12 @@ func TestPrepareDeadlineAndAttemptScopedCleanup(t *testing.T) {
 					aborted bool
 				)
 
-				rpc := func(ctx context.Context, method guestapi.Method, request guestapi.IdleStopResponse, auth [32]byte) (guestapi.IdleStopResponse, error) {
+				rpc := func(
+					ctx context.Context,
+					method guestapi.Method,
+					request guestapi.IdleStopResponse,
+					auth [32]byte,
+				) (guestapi.IdleStopResponse, error) {
 					deadline, ok := ctx.Deadline()
 					if !ok || auth != token || request.IdleIdentity != id || len(request.Fence) != 64 {
 						t.Fatal("unauthenticated, unbounded or unscoped request")

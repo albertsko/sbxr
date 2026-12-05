@@ -24,18 +24,23 @@ const kaslrBoots = 3
 const kaslrProbe = `set -eu
 salt=%s
 # Without KALLSYMS_ALL, _text can be absent. _stext and the first text symbol move with it.
-virt=$(awk '$3 == "_text" { t = $1 } $3 == "_stext" { s = $1 } f == "" && ($2 == "T" || $2 == "t") { f = $1 } END { print (t != "" ? t : (s != "" ? s : f)) }' /proc/kallsyms)
+virt=$(awk '$3 == "_text" { t = $1 } $3 == "_stext" { s = $1 } ` +
+	`f == "" && ($2 == "T" || $2 == "t") { f = $1 } ` +
+	`END { print (t != "" ? t : (s != "" ? s : f)) }' /proc/kallsyms)
 # Only the range start is the base. A masked range prints zeros on both sides of the hyphen.
 phys=$(awk -F ' : ' '/Kernel code/ { gsub(/ /, "", $1); split($1, r, "-"); print r[1]; exit }' /proc/iomem)
 digest() { printf '%%s:%%s' "$salt" "$1" | sha256sum | cut -d ' ' -f 1; }
-field() { case "$1" in "") echo missing ;; *[!0-9a-fA-F]*) echo invalid ;; *[!0]*) echo readable ;; *) echo zero ;; esac; }
+field() { case "$1" in "") echo missing ;; *[!0-9a-fA-F]*) echo invalid ;; ` +
+	`*[!0]*) echo readable ;; *) echo zero ;; esac; }
 vstate=$(field "$virt")
 pstate=$(field "$phys")
 capeff=$(awk '/^CapEff:/ { print $2 }' /proc/self/status)
 capsyslog=no
 [ $(( (0x$capeff >> 34) & 1 )) -eq 1 ] && capsyslog=yes
 state=readable
-[ "$vstate" = readable ] && [ "$pstate" = readable ] || state="unreadable(virt=$vstate,phys=$pstate,kptr_restrict=$(cat /proc/sys/kernel/kptr_restrict),cap_syslog=$capsyslog)"
+[ "$vstate" = readable ] && [ "$pstate" = readable ] || ` +
+	`state="unreadable(virt=$vstate,phys=$pstate,kptr_restrict=$(cat /proc/sys/kernel/kptr_restrict),` +
+	`cap_syslog=$capsyslog)"
 printf '%%s%%s\n' 'KASLR_' "STATE=$state"
 if [ "$state" = readable ]; then
 	printf '%%s%%s\n' 'KASLR_' "VIRT=$(digest "$virt")"
@@ -71,8 +76,14 @@ func TestKernelLayoutRandomization(t *testing.T) { //nolint:paralleltest // Owns
 		t.Fatalf("got %d distinct boot IDs, want %d fresh boots", len(bootIDs), kaslrBoots)
 	}
 
-	result := fmt.Sprintf("KASLR boots=%d virtual_base_varies=%t virtual_distinct=%d physical_base_varies=%t physical_distinct=%d",
-		kaslrBoots, len(virt) > 1, len(virt), len(phys) > 1, len(phys))
+	result := fmt.Sprintf(
+		"KASLR boots=%d virtual_base_varies=%t virtual_distinct=%d physical_base_varies=%t physical_distinct=%d",
+		kaslrBoots,
+		len(virt) > 1,
+		len(virt),
+		len(phys) > 1,
+		len(phys),
+	)
 	t.Log(result)
 
 	if dir := os.Getenv("SBXR_VM_ARTIFACT_DIR"); dir != "" {

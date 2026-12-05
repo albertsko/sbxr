@@ -118,7 +118,8 @@ func TestSpawnRecoveryQueuesDockerThroughNativeRefresh(t *testing.T) {
 			t.Fatalf("queued connection: %v", err)
 		}
 
-		if actor.vm.Generation != generation || !slices.Equal(bootWorkers, actor.vm.Processes) || tracker.Snapshot().Counts.DockerConnections != 0 {
+		if actor.vm.Generation != generation || !slices.Equal(bootWorkers, actor.vm.Processes) ||
+			tracker.Snapshot().Counts.DockerConnections != 0 {
 			t.Fatal("recovery replaced the worker or leaked demand")
 		}
 	})
@@ -157,7 +158,9 @@ func recoverSpawnedWorker(t *testing.T, actor *host) []state.ProcessIdentity {
 
 	t.Cleanup(func() { _ = unix.Close(fds[1]) })
 
-	server, err := fdkeeper.Listen(fdkeeper.Config{SocketPath: actor.keeperSocket(), FD: fds[0], OwnerUID: uint32(os.Getuid())})
+	server, err := fdkeeper.Listen(
+		fdkeeper.Config{SocketPath: actor.keeperSocket(), FD: fds[0], OwnerUID: uint32(os.Getuid())},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,8 +209,12 @@ func TestExplicitStopBeatsQueuedSpawnRecovery(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		actor := &host{
-			ctx: t.Context(), logger: service.logger, daemon: service, name: testHostName, lifecycle: api.HostStateRunning,
-			vm: state.VM{DesiredRunning: true, Generation: 1, Intent: state.IntentWake},
+			ctx:       t.Context(),
+			logger:    service.logger,
+			daemon:    service,
+			name:      testHostName,
+			lifecycle: api.HostStateRunning,
+			vm:        state.VM{DesiredRunning: true, Generation: 1, Intent: state.IntentWake},
 		}
 		actor.admission.pauseRuntime(true)
 

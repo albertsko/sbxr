@@ -49,7 +49,11 @@ func startIntegrationDaemon(t *testing.T) *integrationDaemon {
 
 	root := privateIntegrationRoot(t)
 
-	runtimeDir, err := os.MkdirTemp("", "s2c-*") //nolint:usetesting // t.TempDir's descriptive path exceeds the macOS Unix socket limit.
+	//nolint:usetesting // t.TempDir's descriptive path exceeds the macOS Unix socket limit.
+	runtimeDir, err := os.MkdirTemp(
+		"",
+		"s2c-*",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +125,11 @@ func privateIntegrationRoot(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	root, err := os.MkdirTemp(home, ".sbxr-cli-test-") //nolint:usetesting // t.TempDir may be below world-writable /tmp.
+	//nolint:usetesting // t.TempDir may be below world-writable /tmp.
+	root, err := os.MkdirTemp(
+		home,
+		".sbxr-cli-test-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -833,7 +841,13 @@ credentials:
 	}
 
 	output, stderr, err := runIntegrationCLI(t, daemon, "", "config", "validate")
-	assertCLIResult(t, output, stderr, err, "warning: "+hostPath+":6:15: credential template uses {{secret}}; write {secret} instead")
+	assertCLIResult(
+		t,
+		output,
+		stderr,
+		err,
+		"warning: "+hostPath+":6:15: credential template uses {{secret}}; write {secret} instead",
+	)
 
 	output, stderr, err = runIntegrationCLI(t, daemon, "", "cred", "test", "legacy", "--host", testHostName)
 	assertCLIResult(t, output, stderr, err, "Bearer {<secret>}")

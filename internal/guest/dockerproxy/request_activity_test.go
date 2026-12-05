@@ -87,7 +87,10 @@ func TestOverlappingRequestsResetQuietEvidence(t *testing.T) {
 	start := o.finishInventory(o.snapshot())
 
 	fence := guestapi.ProxyGateRequest{
-		Method: guestapi.MethodPrepareIdleStop, Fence: strings.Repeat("a", 64), ObserverEpoch: start.ObserverEpoch, Sequence: start.Sequence,
+		Method:        guestapi.MethodPrepareIdleStop,
+		Fence:         strings.Repeat("a", 64),
+		ObserverEpoch: start.ObserverEpoch,
+		Sequence:      start.Sequence,
 	}
 	if !provePreparation(o, fence) {
 		t.Fatal("could not prepare initial fence")

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	shards "github.com/albertsko/sbxr/e2e/internal/suite"
 	"github.com/albertsko/sbxr/e2e/internal/testclient"
 	"github.com/testcontainers/testcontainers-go"
 	tclog "github.com/testcontainers/testcontainers-go/log"
@@ -42,42 +43,53 @@ type containerTrustResult struct {
 	Skipped    map[string]string `json:"skipped"`
 }
 
-func TestE2E(t *testing.T) { //nolint:paralleltest // The real-VM suite owns process-wide state and deliberately runs serially.
+//nolint:paralleltest // The real-VM suite owns process-wide state and deliberately runs serially.
+func TestE2E(
+	t *testing.T,
+) {
 	executedTest.Add(1)
 
-	steps := []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "initialize", run: testInitialize},
-		{name: "shell_resize", run: testShellResize},
-		{name: "golden_path", run: testGoldenPath},
-		{name: "container_trust_rotation", run: testContainerTrustRotation},
-		{name: "credentials", run: testCredentials},
-		{name: "egress_golden_path", run: testEgressGoldenPath},
-		{name: "egress_bypass_security", run: testEgressBypassSecurity},
-		{name: "docker_workflows", run: testDockerWorkflows},
-		{name: "port_policy", run: testPortPolicy},
-		{name: "stopped_host_wakes", run: testStoppedHostWakes},
-		{name: "stage5_measurements", run: testStage5Measurements},
-		{name: "stage5_dns_refresh", run: testStage5DNSRefresh},
-		{name: "stage5_resume", run: testStage5Resume},
-		{name: "stage5_queued_resume", run: testStage5QueuedResume},
-		{name: "stage5_live_rpc", run: testStage5LiveRPC},
-		{name: "stage5_pull_idle", run: testStage5PullIdle},
-		{name: "stage5_idle_activity", run: testStage5IdleActivity},
-		{name: "stage5_shared_wake", run: testStage5SharedWake},
-		{name: "stage5_failed_wake", run: testStage5FailedWake},
-		{name: "stage5_crash_after_idle", run: testStage5CrashAfterIdle},
-		{name: "stage5_crash_boundaries", run: testStage5CrashBoundaries},
-		{name: "remove_leaves_nothing", run: testRemoveLeavesNothing},
+	runners := map[string]func(*testing.T){
+		"initialize":               testInitialize,
+		"shell_resize":             testShellResize,
+		"golden_path":              testGoldenPath,
+		"container_trust_rotation": testContainerTrustRotation,
+		"credentials":              testCredentials,
+		"egress_golden_path":       testEgressGoldenPath,
+		"egress_bypass_security":   testEgressBypassSecurity,
+		"docker_workflows":         testDockerWorkflows,
+		"port_policy":              testPortPolicy,
+		"stopped_host_wakes":       testStoppedHostWakes,
+		"dns_refresh":              testDNSRefresh,
+		"resume":                   testResume,
+		"queued_resume":            testQueuedResume,
+		"live_rpc":                 testLiveRPC,
+		"pull_idle":                testPullIdle,
+		"idle_activity":            testIdleActivity,
+		"shared_wake":              testSharedWake,
+		"failed_wake":              testFailedWake,
+		"crash_after_idle":         testCrashAfterIdle,
+		"crash_boundaries":         testCrashBoundaries,
+		"remove_leaves_nothing":    testRemoveLeavesNothing,
 	}
+
+	registry := shards.Registry()
+	if err := shards.ValidateRunners(registry, runners); err != nil {
+		t.Fatal(err)
+	}
+
+	steps, err := shards.Select(registry, func(s shards.Step) string { return s.Shard },
+		func(s shards.Step) string { return s.Name }, os.Getenv("SBXR_E2E_SHARD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, step := range steps {
-		if !t.Run(step.name, step.run) {
+		if !t.Run(step.Name, runners[step.Name]) {
 			t.FailNow()
 		}
 		// The remaining idle, RPC and crash tests do not contact the HTTPS fixture.
-		if step.name == "stage5_resume" && os.Getenv("SBXR_E2E_HTTPS_LOCK") == "1" {
+		if step.Name == "resume" && os.Getenv("SBXR_E2E_HTTPS_LOCK") == "1" {
 			if err := e2eSuite.testNetwork.ReleaseHTTPS(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -363,6 +375,13 @@ func testInitialize(t *testing.T) {
 
 	result = e2eSuite.cli(t, "host", "use", e2eSuite.primaryHost, "--json")
 	requireJSON(t, result.stdout)
+
+	e2eSuite.docker(
+		t,
+		e2eSuite.primaryHost,
+		"pull",
+		e2eSuite.images[busyboxRepository],
+	) // Every shard uses --pull=never.
 }
 
 func testGoldenPath(t *testing.T) {
@@ -518,7 +537,11 @@ func testCompose(t *testing.T) {
 	t.Helper()
 
 	// Bake grants file reads beneath Docker's working directory, not beneath --file.
-	projectDirectory, err := os.MkdirTemp(e2eSuite.repoRoot, ".sbxr-compose-") //nolint:usetesting // t.TempDir is outside the Bake working directory.
+	//nolint:usetesting // t.TempDir is outside the Bake working directory.
+	projectDirectory, err := os.MkdirTemp(
+		e2eSuite.repoRoot,
+		".sbxr-compose-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +598,8 @@ RUN test ! -e /run/secrets/sbxr-ca
       context: ./build
       secrets:
         - sbxr-ca
-    command: ["sh", "-c", "test \"$(cat /proof)\" = compose-build-ok && trap 'exit 0' TERM INT; while :; do sleep 1; done"]
+    command: ["sh", "-c", "test \"$(cat /proof)\" = compose-build-ok && `+
+		`trap 'exit 0' TERM INT; while :; do sleep 1; done"]
 secrets:
   sbxr-ca:
     file: ./compose-build-ca.pem
@@ -916,7 +940,8 @@ func testPortOutsideAllow(t *testing.T) {
 	)
 
 	combined := strings.ToLower(result.stderr + result.stdout)
-	if !strings.Contains(combined, "allow") && !strings.Contains(combined, "denied") && !strings.Contains(combined, "policy") {
+	if !strings.Contains(combined, "allow") && !strings.Contains(combined, "denied") &&
+		!strings.Contains(combined, "policy") {
 		t.Fatalf("port policy error is not actionable: %s", combined)
 	}
 

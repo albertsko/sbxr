@@ -47,7 +47,7 @@ type Options struct {
 
 // Failure reports a credential failure without provider or secret-bearing details.
 //
-//nolint:errname // The frozen Stage 4 API names this static failure type Failure.
+//nolint:errname // The public API names this static failure type Failure.
 type Failure struct {
 	Code string
 }
@@ -60,13 +60,16 @@ func (e *Failure) Error() string {
 	case codeLocked:
 		return "The selected keychain is locked. Unlock it outside sbxr, then retry."
 	case codeApprovalRequired:
-		return "The keychain did not authorize the installed sbxr helper. Check the item's access policy outside sbxr, or choose a file source. sbxr will not request approval."
+		return "The keychain did not authorize the installed sbxr helper. " +
+			"Check the item's access policy outside sbxr, or choose a file source. sbxr will not request approval."
 	case codeHelperIntegrity:
-		return "The installed keychain helper is missing or differs from the expected artifact. Reinstall a verified supported package."
+		return "The installed keychain helper is missing or differs from the expected artifact. " +
+			"Reinstall a verified supported package."
 	case codeProtocolMismatch:
 		return "The installed keychain helper uses an unsupported protocol. Reinstall a verified supported package."
 	case codeLaunchFailure:
-		return "The installed keychain helper could not be launched. Check platform policy and reinstall a verified supported package."
+		return "The installed keychain helper could not be launched. " +
+			"Check platform policy and reinstall a verified supported package."
 	case codeUnavailable:
 		return "The selected keychain or credential source is unavailable."
 	case codeTimeout:

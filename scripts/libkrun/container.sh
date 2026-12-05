@@ -25,11 +25,10 @@ tmp="$(mktemp -d)"
 container="sbxr-libkrun-build-$$"
 trap 'docker rm --force "$container" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
 
-mkdir -p "$tmp/sbxr/scripts" "$tmp/sbxr/patches" "$tmp/sbxr/docs"
+mkdir -p "$tmp/sbxr/scripts" "$tmp/sbxr/patches"
 cp scripts/_lib.sh "$tmp/sbxr/scripts/"
 cp -R scripts/libkrun "$tmp/sbxr/scripts/"
 cp -R patches/libkrun "$tmp/sbxr/patches/"
-cp -R docs/decisions "$tmp/sbxr/docs/"
 
 docker create --name "$container" "${env_args[@]}" --workdir /sbxr "$LIBKRUN_LINUX_BUILDER" \
 	bash -c 'scripts/libkrun/linux-deps.sh && PATH="$HOME/.cargo/bin:$PATH" scripts/libkrun/build.sh --out /out' >/dev/null
@@ -39,7 +38,7 @@ case "$arch" in
 amd64 | arm64) ;;
 *) die "unsupported builder architecture: $arch" ;;
 esac
-CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$tmp/sbxr/apt-mirror" ./scripts/apt-mirror
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$tmp/sbxr/apt-mirror" ./cmd/sbxr-apt-mirror
 # The minimal Jammy image lacks CA roots. Bootstrap relay TLS without any live apt source.
 ca_bundle="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
 [[ -f "$ca_bundle" ]] || ca_bundle=/etc/ssl/cert.pem

@@ -103,7 +103,8 @@ func (s *fileSource) open() (*os.File, *Failure) {
 
 	if stat.Mode&unix.S_IFMT != unix.S_IFREG ||
 		stat.Uid != s.uid ||
-		stat.Mode&(unix.S_IRWXU|unix.S_IRWXG|unix.S_IRWXO|unix.S_ISUID|unix.S_ISGID|unix.S_ISVTX) != unix.S_IRUSR|unix.S_IWUSR {
+		stat.Mode&(unix.S_IRWXU|unix.S_IRWXG|unix.S_IRWXO|unix.S_ISUID|unix.S_ISGID|unix.S_ISVTX) !=
+			unix.S_IRUSR|unix.S_IWUSR {
 		_ = unix.Close(fileFD)
 		return nil, newFailure(codeUnsafeFile)
 	}

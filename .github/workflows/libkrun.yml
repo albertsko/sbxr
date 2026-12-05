@@ -1,7 +1,7 @@
 name: libkrun
 on:
   push:
-    branches: [main, "stage1/**"]
+    branches: [main]
     tags: ["libkrun-v*"]
     paths: &paths
       - mise.toml
@@ -10,9 +10,13 @@ on:
       - .github/actions/apt-index-cache/**
       - patches/libkrun/**
       - scripts/_lib.sh
-      - scripts/apt-mirror/**
+      - cmd/sbxr-apt-mirror/**
       - internal/logging/**
       - scripts/libkrun/**
+      - scripts/ci/libkrun-*.sh
+      - scripts/ci/apt-index.sh
+      - cmd/sbxr-build/**
+      - internal/build/**
       - tasks/libkrun/**
       - .github/workflows/libkrun.yml
   pull_request:
@@ -39,13 +43,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if [[ "$EVENT" == workflow_dispatch || "$GITHUB_REF" == refs/tags/* ]]; then
-            build=true
-          else
-            build="$(scripts/libkrun/changed.sh "$BASE")"
-          fi
-          printf 'build=%s\n' "$build" >>"$GITHUB_OUTPUT"
+        run: scripts/ci/libkrun-changes.sh
   build:
     name: build (${{ matrix.target }})
     needs: changes
@@ -74,7 +72,7 @@ jobs:
           install: false
           cache: false
       - if: runner.os == 'Linux'
-        run: mise install --locked go
+        run: mise install go
       - if: runner.os == 'Linux'
         uses: ./.github/actions/apt-index-cache
         with:
@@ -84,9 +82,7 @@ jobs:
         run: mise run libkrun:build
       - name: Verify the archived Darwin bundle
         if: runner.os == 'macOS'
-        run: |
-          tar -xzf dist/libkrun/darwin-arm64/*.tar.gz -C "$RUNNER_TEMP" libkrun.1.dylib
-          mise exec -- scripts/libkrun/check.sh darwin-arm64 "$RUNNER_TEMP/libkrun.1.dylib"
+        run: scripts/ci/libkrun-verify-darwin.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: libkrun-${{ matrix.target }}

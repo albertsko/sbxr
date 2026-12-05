@@ -10,19 +10,34 @@ import (
 )
 
 // PrepareIdleStop returns a capability only for the exact requested observation.
-func (c *Client) PrepareIdleStop(ctx context.Context, id guestapi.IdleIdentity, token [32]byte) (guestapi.IdleStopResponse, error) {
+func (c *Client) PrepareIdleStop(
+	ctx context.Context,
+	id guestapi.IdleIdentity,
+	token [32]byte,
+) (guestapi.IdleStopResponse, error) {
 	result, _, err := c.PrepareIdleStopTimed(ctx, id, token)
 	return result, err
 }
 
 // PrepareIdleStopTimed timestamps the reply before cleanup, using the caller's monotonic clock.
-func (c *Client) PrepareIdleStopTimed(ctx context.Context, id guestapi.IdleIdentity, token [32]byte) (guestapi.IdleStopResponse, time.Time, error) {
+func (c *Client) PrepareIdleStopTimed(
+	ctx context.Context,
+	id guestapi.IdleIdentity,
+	token [32]byte,
+) (guestapi.IdleStopResponse, time.Time, error) {
 	return prepareIdleFence(ctx, id, token, c.idleStop)
 }
 
-type idleRPC func(context.Context, guestapi.Method, guestapi.IdleStopResponse, [32]byte) (guestapi.IdleStopResponse, error)
+type idleRPC func(
+	context.Context, guestapi.Method, guestapi.IdleStopResponse, [32]byte,
+) (guestapi.IdleStopResponse, error)
 
-func prepareIdleFence(ctx context.Context, id guestapi.IdleIdentity, token [32]byte, rpc idleRPC) (guestapi.IdleStopResponse, time.Time, error) {
+func prepareIdleFence(
+	ctx context.Context,
+	id guestapi.IdleIdentity,
+	token [32]byte,
+	rpc idleRPC,
+) (guestapi.IdleStopResponse, time.Time, error) {
 	nonce := NewControlToken()
 	attempt := guestapi.IdleStopResponse{IdleIdentity: id, Fence: hex.EncodeToString(nonce[:])}
 
@@ -68,8 +83,17 @@ func (c *Client) AbortIdleStop(ctx context.Context, fence guestapi.IdleStopRespo
 	return err
 }
 
-func (c *Client) idleStop(ctx context.Context, method guestapi.Method, fence guestapi.IdleStopResponse, token [32]byte) (guestapi.IdleStopResponse, error) {
-	params := guestapi.IdleStopRequest{IdleIdentity: fence.IdleIdentity, Token: hex.EncodeToString(token[:]), Fence: fence.Fence}
+func (c *Client) idleStop(
+	ctx context.Context,
+	method guestapi.Method,
+	fence guestapi.IdleStopResponse,
+	token [32]byte,
+) (guestapi.IdleStopResponse, error) {
+	params := guestapi.IdleStopRequest{
+		IdleIdentity: fence.IdleIdentity,
+		Token:        hex.EncodeToString(token[:]),
+		Fence:        fence.Fence,
+	}
 
 	var result guestapi.IdleStopResponse
 

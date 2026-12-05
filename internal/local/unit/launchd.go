@@ -104,7 +104,9 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 		return Status{}, fmt.Errorf("inspect launchd user agent: %w", statErr)
 	}
 
-	output, err := exec.CommandContext(ctx, "/bin/launchctl", "print", manager.service()).CombinedOutput() //nolint:gosec // The path is fixed and service validates the UID and label.
+	//nolint:gosec // The path is fixed and service validates the UID and label.
+	output, err := exec.CommandContext(ctx, "/bin/launchctl", "print", manager.service()).
+		CombinedOutput()
 	if err != nil {
 		if _, ok := errors.AsType[*exec.ExitError](err); ok {
 			return Status{

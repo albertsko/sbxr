@@ -12,10 +12,12 @@ var builtinFiles embed.FS
 
 // Built-in endpoints were checked against these official sources on 2026-11-29:
 // - Docker: https://docs.docker.com/desktop/enterprise/allow-list/
-// - GHCR: https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry
+// - GHCR:
+// https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry
 // - Quay: https://quay.io/v2/ (official registry API blob redirects)
 // - Google: https://cloud.google.com/artifact-registry/docs/docker/pushing-and-pulling and /repositories/repo-locations
-// - ECR Public: https://docs.aws.amazon.com/AmazonECR/latest/public/public-registries.html and its official registry API
+// - ECR Public: https://docs.aws.amazon.com/AmazonECR/latest/public/public-registries.html
+// and its official registry API
 // - MCR: https://github.com/microsoft/containerregistry/blob/main/docs/client-firewall-rules.md
 // - npm: https://docs.npmjs.com/cli/v11/using-npm/registry
 // - PyPI: https://packaging.python.org/en/latest/specifications/simple-repository-api/ and the official API's file URLs

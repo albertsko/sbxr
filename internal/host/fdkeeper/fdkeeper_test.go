@@ -396,7 +396,11 @@ func testSocketPair() ([2]int, error) {
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 
-	dir, err := os.MkdirTemp("", "fdk-") //nolint:usetesting // t.TempDir paths exceed the 104-byte macOS unix socket limit.
+	//nolint:usetesting // t.TempDir paths exceed the 104-byte macOS unix socket limit.
+	dir, err := os.MkdirTemp(
+		"",
+		"fdk-",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

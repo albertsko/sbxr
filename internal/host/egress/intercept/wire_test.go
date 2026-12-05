@@ -26,9 +26,18 @@ func TestProxyRejectsEveryUnsupportedH1WireShape(t *testing.T) {
 		{name: "absolute form", head: "GET https://credential.test/ HTTP/1.1\r\nHost: credential.test\r\n\r\n"},
 		{name: "duplicate authority", head: "GET / HTTP/1.1\r\nHost: credential.test\r\nHost: credential.test\r\n\r\n"},
 		{name: "CONNECT", head: "CONNECT credential.test:443 HTTP/1.1\r\nHost: credential.test\r\n\r\n"},
-		{name: "upgrade", head: "GET / HTTP/1.1\r\nHost: credential.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"},
-		{name: "request trailers", head: "POST / HTTP/1.1\r\nHost: credential.test\r\nTransfer-Encoding: chunked\r\nTrailer: X-Later\r\n\r\n"},
-		{name: "ambiguous framing", head: "POST / HTTP/1.1\r\nHost: credential.test\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"},
+		{
+			name: "upgrade",
+			head: "GET / HTTP/1.1\r\nHost: credential.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+		},
+		{
+			name: "request trailers",
+			head: "POST / HTTP/1.1\r\nHost: credential.test\r\nTransfer-Encoding: chunked\r\nTrailer: X-Later\r\n\r\n",
+		},
+		{
+			name: "ambiguous framing",
+			head: "POST / HTTP/1.1\r\nHost: credential.test\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n",
+		},
 		{name: "userinfo", head: "GET / HTTP/1.1\r\nHost: user@credential.test\r\n\r\n"},
 		{name: "malformed port", head: "GET / HTTP/1.1\r\nHost: credential.test:not-a-port\r\n\r\n"},
 	}
@@ -194,7 +203,10 @@ func TestProxyRejectsEveryUnsupportedH2WireShape(t *testing.T) {
 			{Name: ":protocol", Value: "websocket"},
 		}},
 		{name: "absolute path", fields: replaceField(base, ":path", "https://credential.test/")},
-		{name: "request trailer declaration", fields: appendFields(base, hpack.HeaderField{Name: "trailer", Value: "x-later"})},
+		{
+			name:   "request trailer declaration",
+			fields: appendFields(base, hpack.HeaderField{Name: "trailer", Value: "x-later"}),
+		},
 		{name: "upgrade", fields: appendFields(base,
 			hpack.HeaderField{Name: "connection", Value: "upgrade"},
 			hpack.HeaderField{Name: "upgrade", Value: "websocket"},

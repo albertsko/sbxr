@@ -69,7 +69,8 @@ func TestPublicAdmissionProvenance(t *testing.T) {
 			o.feedState(false)
 			o.feedState(true)
 
-			if after := o.snapshot(); after.Reason != "public_admission_unclassified" || after.Sequence <= start.Sequence {
+			if after := o.snapshot(); after.Reason != "public_admission_unclassified" ||
+				after.Sequence <= start.Sequence {
 				t.Fatalf("lost admission not reflected in snapshot: %+v", after)
 			}
 
@@ -115,7 +116,10 @@ func TestIdleFence(t *testing.T) {
 				a := o.finishInventory(o.snapshot())
 
 				r := guestapi.ProxyGateRequest{
-					Method: guestapi.MethodPrepareIdleStop, Fence: strings.Repeat("a", 64), ObserverEpoch: a.ObserverEpoch, Sequence: a.Sequence,
+					Method:        guestapi.MethodPrepareIdleStop,
+					Fence:         strings.Repeat("a", 64),
+					ObserverEpoch: a.ObserverEpoch,
+					Sequence:      a.Sequence,
 				}
 				if change == testUncovered {
 					if o.transition(r, a) {
@@ -223,7 +227,10 @@ func TestProvisionalReservationRecovery(t *testing.T) {
 
 		release()
 
-		if o.recordProof(guestapi.ProxyGateRequest{Method: guestapi.ProxyInspectPrepare, Fence: old}, o.finishInventory(o.snapshot())) {
+		if o.recordProof(
+			guestapi.ProxyGateRequest{Method: guestapi.ProxyInspectPrepare, Fence: old},
+			o.finishInventory(o.snapshot()),
+		) {
 			t.Fatal("invalidated inventory accepted")
 		}
 	})
@@ -232,7 +239,8 @@ func TestProvisionalReservationRecovery(t *testing.T) {
 func TestObservationBudgets(t *testing.T) {
 	t.Parallel()
 
-	if observationBudget("") != time.Second || observationBudget(guestapi.ProxyInspectPrepare) != 10*time.Second || observationBudget(guestapi.ProxyInspectCommit) != 3*time.Second {
+	if observationBudget("") != time.Second || observationBudget(guestapi.ProxyInspectPrepare) != 10*time.Second ||
+		observationBudget(guestapi.ProxyInspectCommit) != 3*time.Second {
 		t.Fatal("private IPC deadline truncated or extended")
 	}
 }
@@ -248,7 +256,10 @@ func TestRequestAdmissionRacesIdleCommit(t *testing.T) {
 	o.feedState(true)
 	a := o.finishInventory(o.snapshot())
 	r := guestapi.ProxyGateRequest{
-		Method: guestapi.MethodPrepareIdleStop, Fence: strings.Repeat("b", 64), ObserverEpoch: a.ObserverEpoch, Sequence: a.Sequence,
+		Method:        guestapi.MethodPrepareIdleStop,
+		Fence:         strings.Repeat("b", 64),
+		ObserverEpoch: a.ObserverEpoch,
+		Sequence:      a.Sequence,
 	}
 
 	if !o.reserve(r.Fence) {

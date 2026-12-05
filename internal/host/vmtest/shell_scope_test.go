@@ -9,7 +9,10 @@ import (
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 )
 
-func TestGuestShellScopeAfterDisconnect(t *testing.T) { //nolint:paralleltest // One VM owns the virtualization resources.
+//nolint:paralleltest // One VM owns the virtualization resources.
+func TestGuestShellScopeAfterDisconnect(
+	t *testing.T,
+) {
 	env := loadEnvironment(t)
 	vm := startVM(t, env, vmOptions{
 		name:     "shell-scope",
@@ -58,7 +61,11 @@ exit 1
 	requireGuestCommand(t, vm, `systemd-run --quiet --unit=sbxr-gate-work /bin/sleep 90`)
 	waitForEmptyShellScopes(t, vm.client)
 
-	requireGuestCommand(t, vm, `systemctl is-active --quiet sbxr-gate-work.service && systemctl stop sbxr-gate-work.service`)
+	requireGuestCommand(
+		t,
+		vm,
+		`systemctl is-active --quiet sbxr-gate-work.service && systemctl stop sbxr-gate-work.service`,
+	)
 }
 
 func waitForEmptyShellScopes(t *testing.T, client *guestclient.Client) {

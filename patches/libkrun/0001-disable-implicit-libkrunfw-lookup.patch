@@ -14,7 +14,6 @@ boot is unchanged. A context without a kernel fails in krun_start_enter()
 with the existing "Couldn't find or load" error and -ENOENT.
 
 Upstream-Version: v1.19.8 (c4d283c233bc0ae1993c289ec2a1b4da2242f1f8)
-Decision: docs/decisions/0002-libkrun-firmware-lookup-patch.md
 ---
 diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
 index cd98467..f1f28f2 100644

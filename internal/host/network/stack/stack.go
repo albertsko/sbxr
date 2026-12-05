@@ -38,14 +38,10 @@ const (
 )
 
 var (
-	// GatewayIPv4 is the C3 IPv4 gateway and resolver address.
-	GatewayIPv4 = netip.MustParseAddr(guestapi.GatewayIPv4)
-	// GuestIPv4 is the C3 guest IPv4 address.
-	GuestIPv4 = netip.MustParsePrefix(guestapi.GuestIPv4Prefix).Addr()
-	// GatewayIPv6 is the C3 IPv6 gateway and resolver address.
-	GatewayIPv6 = netip.MustParseAddr(guestapi.GatewayIPv6)
-	// GuestIPv6 is the C3 guest IPv6 address.
-	GuestIPv6 = netip.MustParsePrefix(guestapi.GuestIPv6Prefix).Addr()
+	GatewayIPv4 = netip.MustParseAddr(guestapi.GatewayIPv4)              // Fixed IPv4 gateway and resolver address.
+	GuestIPv4   = netip.MustParsePrefix(guestapi.GuestIPv4Prefix).Addr() // GuestIPv4 is the fixed guest IPv4 address.
+	GatewayIPv6 = netip.MustParseAddr(guestapi.GatewayIPv6)              // Fixed IPv6 gateway and resolver address.
+	GuestIPv6   = netip.MustParsePrefix(guestapi.GuestIPv6Prefix).Addr() // GuestIPv6 is the fixed guest IPv6 address.
 )
 
 // Dialer is the only interface through which the stack opens physical sockets.

@@ -67,7 +67,16 @@ func startPTY(parent context.Context, shell, scope string, size guestapi.ShellRe
 	executable, args := shell, []string{"-l"}
 	if scope != "" {
 		executable = "/usr/bin/systemd-run"
-		args = []string{"--scope", "--quiet", "--collect", "--slice=sbxrshell.slice", "--unit=" + scope, "--", shell, "-l"}
+		args = []string{
+			"--scope",
+			"--quiet",
+			"--collect",
+			"--slice=sbxrshell.slice",
+			"--unit=" + scope,
+			"--",
+			shell,
+			"-l",
+		}
 	}
 
 	command := exec.CommandContext(ctx, executable, args...)
@@ -82,7 +91,8 @@ func startPTY(parent context.Context, shell, scope string, size guestapi.ShellRe
 		"TERM=xterm-256color",
 		"USER=root",
 	}
-	command.SysProcAttr = &syscall.SysProcAttr{ //nolint:exhaustruct_v5 // The zero-valued process attributes are intentional.
+	//nolint:exhaustruct_v5 // The zero-valued process attributes are intentional.
+	command.SysProcAttr = &syscall.SysProcAttr{
 		Setsid:  true,
 		Setctty: true,
 		Ctty:    0,

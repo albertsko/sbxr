@@ -105,7 +105,8 @@ func (s *Server) addSession(id string, session *shellSession) bool {
 	if s.idleGate.draining {
 		return false
 	}
-	// shellSequence invalidates the fence under the admission lock. Keep its identity so commit or abort can release the proxy reservation.
+	// shellSequence invalidates the fence under the admission lock.
+	// Keep its identity so commit or abort can release the proxy reservation.
 
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()

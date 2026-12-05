@@ -47,7 +47,11 @@ func TestImageUnitBaseline(t *testing.T) {
 			t.Parallel()
 
 			got, err := unitDigest(map[string]string{
-				"Id": name, transientProperty: "no", "FragmentPath": tc.fragment, "SourcePath": "", dropInProperty: tc.dropIn,
+				"Id":              name,
+				transientProperty: "no",
+				"FragmentPath":    tc.fragment,
+				"SourcePath":      "",
+				dropInProperty:    tc.dropIn,
 			}, func(file string) ([sha256.Size]byte, error) {
 				if file == tc.fragment {
 					return sha256.Sum256([]byte(body)), nil
@@ -76,10 +80,12 @@ func TestImageUnitAmbiguity(t *testing.T) {
 	}{
 		{"masked fragment", fstest.MapFS{"etc/" + name: {Mode: fs.ModeSymlink, Data: []byte("/dev/null")}}},
 		{"ambiguous precedence", fstest.MapFS{
-			"etc/my-.service.d/one.conf": {Data: []byte("prefix")}, "usr/my-work.service.d/one.conf": {Data: []byte("name")},
+			"etc/my-.service.d/one.conf":     {Data: []byte("prefix")},
+			"usr/my-work.service.d/one.conf": {Data: []byte("name")},
 		}},
 		{"alias drop-in", fstest.MapFS{
-			"usr/alias.service": {Mode: fs.ModeSymlink, Data: []byte(name)}, "etc/alias.service.d/one.conf": {Data: []byte("alias")},
+			"usr/alias.service":            {Mode: fs.ModeSymlink, Data: []byte(name)},
+			"etc/alias.service.d/one.conf": {Data: []byte("alias")},
 		}},
 		{"masked drop-in", fstest.MapFS{"etc/service.d/one.conf": {Mode: fs.ModeSymlink, Data: []byte("/dev/null")}}},
 	} {

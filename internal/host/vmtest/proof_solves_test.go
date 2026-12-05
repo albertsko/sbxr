@@ -8,7 +8,10 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
-func TestIdleAfterHealthyBuildInventories(t *testing.T) { //nolint:paralleltest // One VM owns the virtualization resources.
+//nolint:paralleltest // One VM owns the virtualization resources.
+func TestIdleAfterHealthyBuildInventories(
+	t *testing.T,
+) {
 	dir := shortVMTempDir(t)
 	vm := startVM(t, loadEnvironment(t), vmOptions{
 		name: "proof-solves", cmdline: dataInitCmdline, dataPath: createDataDisk(t, dir, "data.ext4"),

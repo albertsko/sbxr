@@ -29,11 +29,11 @@ func testG14ShellResize(t *testing.T, socket string) {
 	}
 	defer conn.Close()
 
-	if err := conn.SetDeadline(time.Now().Add(g4BootTimeout)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(unitVMBootTimeout)); err != nil {
 		t.Fatal(err)
 	}
 
-	request := api.HostShellRequest{Name: "g4", Rows: 31, Columns: 97}
+	request := api.HostShellRequest{Name: unitVMHostName, Rows: 31, Columns: 97}
 	if err := jsonrpc.NewWriter(conn).WriteRequest(1, api.MethodHostShell, request); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func testG14ShellResize(t *testing.T, socket string) {
 		{Capability: opened.Capability, Rows: 45, Columns: 110},
 		{Capability: opened.Capability, Rows: 53, Columns: 137},
 	} {
-		g4Call(t, socket, 2, api.MethodHostShellResize, size, nil)
+		unitVMCall(t, socket, 2, api.MethodHostShellResize, size, nil)
 		requireG14Size(t, conn, output, fmt.Sprintf("%d %d", size.Rows, size.Columns))
 	}
 
@@ -76,11 +76,11 @@ func testG14ShellResize(t *testing.T, socket string) {
 	requireResizeRejected(t, socket, opened.Capability)
 
 	var stopped api.HostStopResult
-	g4Call(t, socket, 3, api.MethodHostStop, api.HostStopRequest{Name: "g4"}, &stopped)
+	unitVMCall(t, socket, 3, api.MethodHostStop, api.HostStopRequest{Name: unitVMHostName}, &stopped)
 	requireResizeRejected(t, socket, opened.Capability)
 
 	var status api.HostStatusResult
-	g4Call(t, socket, 4, api.MethodHostStatus, api.HostStatusRequest{Name: "g4"}, &status)
+	unitVMCall(t, socket, 4, api.MethodHostStatus, api.HostStatusRequest{Name: unitVMHostName}, &status)
 
 	if status.Host.State != api.HostStateStopped || len(status.Host.Processes) != 0 {
 		t.Fatalf("expired resize woke the VM: state %s, processes %+v", status.Host.State, status.Host.Processes)
@@ -131,7 +131,7 @@ func requireWrongResizePeer(t *testing.T, socket, capability string) {
 func requireResizeRejected(t *testing.T, socket, capability string) {
 	t.Helper()
 
-	err := g4TryCall(socket, 5, api.MethodHostShellResize, api.HostShellResizeRequest{
+	err := unitVMTryCall(socket, 5, api.MethodHostShellResize, api.HostShellResizeRequest{
 		Capability: capability, Rows: 77, Columns: 166,
 	}, nil)
 

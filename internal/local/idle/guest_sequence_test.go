@@ -41,7 +41,8 @@ func TestInventoryOnlyReleaseStartsFullIdleInterval(t *testing.T) {
 
 	observe(released)
 
-	if state.Phase != idle.PhaseCountdown || !state.QuietSince.Equal(released) || !state.Deadline.Equal(released.Add(timeout)) {
+	if state.Phase != idle.PhaseCountdown || !state.QuietSince.Equal(released) ||
+		!state.Deadline.Equal(released.Add(timeout)) {
 		t.Fatalf("fresh release did not start a full quiet interval: %+v", state)
 	}
 }

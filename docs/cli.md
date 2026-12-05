@@ -154,7 +154,10 @@ Atomically writes the pinned Mozilla roots plus that host VM's public CA. The ou
 
 Read-only configuration commands work without the daemon. Commands that write configuration call the daemon's validated `Config.Write` method.
 
-Registry mirrors accept HTTPS URLs. Stage 2 also accepts HTTP URLs with a non-loopback IP literal and an explicit nonzero port. HTTP hostname, loopback, unspecified-address, and credential-bearing URLs are rejected. An HTTP mirror is configured as an insecure registry inside the guest and still needs a matching IP or CIDR in `egress.allow`.
+Registry mirrors accept HTTPS URLs and HTTP URLs with a non-loopback IP literal and an explicit nonzero port.
+HTTP hostname, loopback, unspecified-address, and credential-bearing URLs are rejected.
+An HTTP mirror is configured as an insecure registry inside the guest and still needs a matching IP or CIDR
+in `egress.allow`.
 
 ### `sbxr config path`
 
