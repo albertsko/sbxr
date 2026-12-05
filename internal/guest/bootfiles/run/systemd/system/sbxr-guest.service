@@ -1,0 +1,13 @@
+[Unit]
+Description=sbxr guest agent
+Before=sbxr-docker-proxy.service
+
+[Service]
+Type=exec
+ExecStart=/run/sbxr/sbxr-guest
+Restart=always
+RestartSec=1s
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=multi-user.target
