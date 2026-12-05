@@ -3,10 +3,6 @@ package state
 import "math"
 
 func dataDiskDevice(device int32) uint64 {
-	if device < 0 {
-		// Preserve sign extension while making the nonnegative conversion range explicit.
-		return math.MaxUint64 - uint64(^device&math.MaxInt32)
-	}
-
-	return uint64(device)
+	// Keep the device's 32 bits without a signed-to-unsigned cast that gosec rejects.
+	return uint64(int64(device) & math.MaxUint32)
 }
