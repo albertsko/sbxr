@@ -10,11 +10,33 @@ set -euo pipefail
 }
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-gh run download "$1" --name candidate --dir "$tmp/candidate"
+gh run view "$1" --repo albertsko/sbxr \
+	--json databaseId,workflowName,event,headBranch,headSha,status,conclusion,url >"$tmp/run.json"
+gh api "repos/albertsko/sbxr/actions/runs/$1" >"$tmp/api.json"
+jq -e --arg run "$1" --slurpfile api "$tmp/api.json" '
+	.databaseId == ($run | tonumber) and .status == "completed" and .conclusion == "success" and
+	.event == "push" and (.headBranch | startswith("v")) and
+	.url == ("https://github.com/albertsko/sbxr/actions/runs/" + $run) and
+	$api[0].repository.full_name == "albertsko/sbxr" and $api[0].path == ".github/workflows/release.yml" and
+	$api[0].id == .databaseId and $api[0].event == .event and
+	$api[0].head_branch == .headBranch and $api[0].head_sha == .headSha
+' "$tmp/run.json" >/dev/null || {
+	echo 'Rejecting release run identity or unsuccessful run.' >&2
+	exit 1
+}
+gh run download "$1" --repo albertsko/sbxr --name candidate --dir "$tmp/candidate"
+jq -e --slurpfile run "$tmp/run.json" '
+	.run == ($run[0].databaseId | tostring) and .tag == $run[0].headBranch and .commit == $run[0].headSha
+' "$tmp/candidate/record.json" >/dev/null || {
+	echo 'Rejecting candidate record identity.' >&2
+	exit 1
+}
+jq -r '"Verifying tag \(.headBranch), commit \(.headSha), run \(.url)"' "$tmp/run.json"
 go build -o "$tmp/sbxr-build" ./cmd/sbxr-build
 "$tmp/sbxr-build" release-check-candidate "$tmp/candidate"
 archive=$(basename "$tmp/candidate/"*_darwin_arm64.tar.gz)
 sha=$(jq -er --arg name "$archive" '.archives[$name]' "$tmp/candidate/record.json")
+mise run test:quickstart prepare
 mise run test:quickstart "$tmp/candidate/$archive" "$sha"
 version=$(jq -er .version "$tmp/candidate/record.json")
 printf 'local release verification passed for %s\n' "$version"

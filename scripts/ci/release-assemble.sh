@@ -17,6 +17,8 @@ if [[ "$GITHUB_REF_TYPE" == tag ]]; then
 	[[ $tag_commit == "$head_commit" ]]
 else
 	[[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+	export SBXR_SNAPSHOT_VERSION
+	SBXR_SNAPSHOT_VERSION=$(scripts/ci/release-snapshot-version.sh)
 	args+=(--snapshot)
 fi
 mkdir candidate
