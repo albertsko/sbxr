@@ -214,7 +214,7 @@ for interpreter in /bin/bash bash; do
 		scripts/libkrun/canary/main.c scripts/libkrun/packages.txt scripts/libkrun/bundle.mk \
 		scripts/guest-kernel/config/arm64 scripts/guest-kernel/README.md scripts/libkrun/README.md \
 		scripts/guest-kernel/stable.gpg \
-		scripts/libkrun/bundle.mk/x.go scripts/guest-kernel/Dockerfile/x.go \
+		scripts/libkrun/bundle.mk/x.go \
 		scripts/guest-kernel/stable.gpg/x.go scripts/libkrun/allowed.txt/x.go \
 		scripts/guest-kernel/allowed.md/x.go scripts/allowed.sh/x.go; do
 		expected=0

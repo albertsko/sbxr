@@ -2,18 +2,8 @@ name: guest kernel
 on:
   push:
     branches: [main]
-    paths: &paths
-      - mise.toml
-      - go.mod
-      - go.sum
-      - scripts/guest-kernel/**
-      - scripts/_lib.sh
-      - cmd/sbxr-build/**
-      - internal/build/**
-      - e2e/testdata/kernel/**
-      - .github/workflows/guest-kernel.yml
   pull_request:
-    paths: *paths
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,9 +12,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,8 +30,38 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           minimum_release_age: 7d
-          install: false
           cache: false
-      - run: mise install go
+      - run: scripts/ci/guest-kernel-install.sh
       - name: Check kernel assertions
         run: mise run guest-kernel:check
+      - name: Build native candidate
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: mise run guest-kernel:build "$ARCH" "$PWD/candidate"
+      - name: Prove captured amd64 Kconfig equivalence with its recorded distro LLVM
+        if: matrix.arch == 'amd64'
+        run: scripts/ci/guest-kernel-parity.sh
+      - name: Check stripped amd64 sections
+        if: matrix.arch == 'amd64'
+        run: scripts/ci/guest-kernel-sections.sh candidate/kernel
+      - if: matrix.arch == 'amd64'
+        run: scripts/ci/enable-kvm.sh
+      - if: matrix.arch == 'amd64'
+        run: scripts/ci/start-user-systemd.sh
+      - name: Boot the exact amd64 candidate with KVM
+        if: matrix.arch == 'amd64'
+        env:
+          SBXR_VM_TEST_RUN: ^TestKernelAcceptance$
+          SBXR_VM_PACKAGES: ./internal/host/guestproxytest
+        run: SBXR_VM_KERNEL_DIR="$PWD/candidate" mise run test:vm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-kernel-candidate-${{ matrix.arch }}
+          path: candidate/
+          if-no-files-found: error
+      - if: matrix.arch == 'amd64' && always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-kernel-boot-amd64
+          path: artifacts/vm/
+          if-no-files-found: error

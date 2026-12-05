@@ -1,10 +1,37 @@
 # sbxr guest kernels
 
 The [interface inventory](INTERFACES.md) defines the required kernel interfaces.
-The previous OCI producer is retired. No kernel build or publication task is available until its native replacement lands.
-The [guest kernel workflow](../../.github/workflows/guest-kernel.yml) runs only `mise run guest-kernel:check` on PRs and `main`.
-Published kernel assets and consumer pins in [`mise.toml`](../../mise.toml) remain unchanged.
-The retained fragments, build and staging sources support the replacement producer.
+Build a candidate on native Linux with distro LLVM:
+
+```bash
+mise run guest-kernel:build arm64 /absolute/new-candidate
+```
+
+Use `amd64` on native x86_64 Linux. Darwin and cross builds are rejected.
+Install `build-essential clang lld llvm bc bison flex libelf-dev libssl-dev pkg-config xz-utils gpgv curl`
+from the live distro archives. LLVM comes from `/usr/bin`, not a runner tool cache.
+The output directory must be new. It becomes visible only after validation succeeds and contains:
+
+- `kernel`: raw arm64 `Image` or stripped amd64 ELF, checked by `kernel-format`.
+- `kernel.config`: the resolved config, checked by `kernel-config` and the guest feature checker.
+- `kernel.release`: one literal line from `make kernelrelease`.
+- `linux.tar.xz`: the authenticated complete upstream source for later release-source assembly.
+
+The [workflow](../../.github/workflows/guest-kernel.yml) builds both architectures on native Ubuntu runners
+for every PR, `main` push and manual dispatch. The amd64 job checks stripping, proves the captured baseline's
+Kconfig equivalence with its recorded Ubuntu 26.04 LLVM 21, and boots its exact candidate with KVM.
+The hosted arm64 job checks build and format only. A physical Apple Silicon Mac boots the arm64 candidate
+built inside Lima `sbxr-linux` on a shared path:
+
+```bash
+SBXR_VM_KERNEL_DIR=/absolute/new-candidate SBXR_VM_TEST_RUN='^TestKernelAcceptance$' mise run test:vm
+```
+
+This creates a private test fixture, logs the copied kernel's SHA-256, requires a non-skipped acceptance pass
+and rechecks the bytes after boot. It never rewrites the cached image or its attribution.
+There is no kernel packaging or publication task. Published assets and all legacy `KERNEL_*` consumer pins
+in [`mise.toml`](../../mise.toml) remain unchanged. Producer pins live only in [`source-pin.sh`](source-pin.sh).
+See the [one-PR bump procedure](../../docs/guest-kernel.md#update-a-618y-security-release).
 
 ## Shipped configuration baseline
 
@@ -51,7 +78,7 @@ done
 
 `SHA256SUMS` alone does not establish trust. The historical `KERNEL_BUILDER_AMD64` and `KERNEL_BUILDER_ARM64`
 pins identify OCI manifests, not registry addresses or complete archive hashes.
-Use the matching source companion for historical producer details, not the current check-only workflow.
+Use the matching source companion for historical producer details, not the current candidate workflow.
 Never replace, delete or re-upload a published revision.
 Preserve the matching source archive, tag, hash, durable source URL and GPL notice while downstream binaries remain available,
 including Homebrew bottles. An expiring Actions artifact is not a source offer.

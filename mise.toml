@@ -11,6 +11,10 @@ includes = ["tasks"]
 description = "Test guest kernel configuration and direct-loader assertions"
 run = "go test ./internal/build/kernel/... ./internal/build/oci/..."
 
+[tasks."guest-kernel:build"]
+description = "Build a native Linux guest kernel candidate"
+run = "scripts/guest-kernel/build.sh"
+
 [tools]
 rust = "1.100.0"
 go = "1.27.4"
