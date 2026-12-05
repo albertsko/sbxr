@@ -63,7 +63,8 @@ test "$(findmnt -no FSTYPE /)" = ext4
 findmnt -no OPTIONS / | tr ',' '\n' | grep -Fx ro
 printf '#!/bin/sh\nprintf script-ok\n' >entry
 chmod +x entry
-test "$(docker run --rm -v "$PWD/entry:/entry:ro" --entrypoint /entry kernel-alpine)" = script-ok
+output=$(docker run --rm -v "$PWD/entry:/entry:ro" --entrypoint /entry kernel-alpine)
+test "$output" = script-ok
 
 # Use only a Unix socket inside this privileged disposable container, never the outer Docker socket.
 docker run -d --name kernel-dind --privileged --entrypoint dockerd kernel-dind-image --host=unix:///var/run/docker.sock
