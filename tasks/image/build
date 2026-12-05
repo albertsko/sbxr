@@ -233,7 +233,6 @@ build_arch() {
 		--build-context "build-tools=$work/build-tools"
 		--build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX"
 		--build-arg "SOURCE_DATE_EPOCH=$epoch"
-		--build-arg "KERNEL_RELEASE=$kernel_release"
 		--build-arg "GUEST_UNITS=$guest_units"
 		--build-arg "ROOT_UUID=$ROOT_UUID"
 		--build-arg "ROOT_HASH_SEED=$ROOT_HASH_SEED"
@@ -268,7 +267,7 @@ build_arch() {
 	[[ "$target_arch" == arm64 ]] || kernel_format=elf
 
 	mv "$work/boot/kernel" "$work/boot/initramfs.cpio" "$work/boot/packages.tsv" "$dest/"
-	mv "$work/boot/kernel.modules.builtin" "$work/boot/kernel-NOTICE.txt" "$dest/"
+	mv "$work/boot/kernel-NOTICE.txt" "$dest/"
 	mv "$work/ext4/root.ext4" "$dest/"
 	cat >"$dest/manifest.json" <<-EOF
 		{
@@ -293,7 +292,7 @@ build_arch() {
 	if [[ -n "$out" ]]; then
 		mv "$work/rootfs/rootfs.tar" "$dest/"
 	fi
-	(cd "$dest" && sha256sum kernel initramfs.cpio root.ext4 packages.tsv kernel.modules.builtin manifest.json kernel-NOTICE.txt >SHA256SUMS)
+	(cd "$dest" && sha256sum kernel initramfs.cpio root.ext4 packages.tsv manifest.json kernel-NOTICE.txt >SHA256SUMS)
 }
 
 for target_arch in "${arches[@]}"; do

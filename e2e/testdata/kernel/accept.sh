@@ -4,6 +4,12 @@ set -euxo pipefail
 cd /tmp/kernel-acceptance
 gzip -dc /proc/config.gz >running.config
 config=running.config
+for dir in /usr/lib/modules /boot; do
+	[[ -d $dir ]] || continue
+	unexpected=$(find "$dir" \( -name 'modules.*' -o -name '*.ko*' \
+		-o -name 'System.map*' -o -name 'config-*' \) -print -quit)
+	test -z "$unexpected"
+done
 bash check.sh "$config"
 grep -Fx 'CONFIG_RANDOMIZE_BASE=y' "$config"
 # Report boot diagnostics without publishing kernel addresses or changing pointer restrictions.

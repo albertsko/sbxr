@@ -40,7 +40,6 @@ EOF
 COPY --from=build-tools /sbxr-build /usr/local/bin/sbxr-build
 
 FROM base AS rootfs
-ARG KERNEL_RELEASE
 ARG DOCKER_CE_VERSION
 ARG DOCKER_CE_CLI_VERSION
 ARG CONTAINERD_IO_VERSION
@@ -111,20 +110,6 @@ done
 ' sh {} +
 SH
 
-RUN --mount=type=bind,from=guest-kernel,target=/run/sbxr-kernel <<EOF
-set -eux
-modules="/usr/lib/modules/$KERNEL_RELEASE"
-mkdir -p "$modules" /boot /usr/share/doc/sbxr-kernel
-install -m 0644 /run/sbxr-kernel/modules.builtin* "$modules/"
-install -m 0644 /run/sbxr-kernel/System.map "/boot/System.map-$KERNEL_RELEASE"
-install -m 0644 /run/sbxr-kernel/kernel.config "/boot/config-$KERNEL_RELEASE"
-install -m 0644 /run/sbxr-kernel/kernel-NOTICE.txt /run/sbxr-kernel/COPYING /usr/share/doc/sbxr-kernel/
-# There are no loadable modules to order. depmod still needs the empty input.
-: >"$modules/modules.order"
-depmod "$KERNEL_RELEASE"
-modprobe --set-version "$KERNEL_RELEASE" --show-depends overlay | grep -q '^builtin overlay$'
-EOF
-
 RUN <<EOF
 set -eux
 # The root is read-only, so home directories live on the persistent /var overlay, as in Fedora CoreOS.
@@ -174,13 +159,11 @@ sbxr-build initramfs \
 EOF
 
 FROM tools AS manifest
-ARG KERNEL_RELEASE
 RUN --mount=type=bind,from=rootfs,target=/run/sbxr-rootfs <<EOF
 set -eux
 mkdir -p /out
 dpkg-query --admindir=/run/sbxr-rootfs/var/lib/dpkg -W -f '${Package}\t${Version}\t${Architecture}\n' |
     LC_ALL=C sort >/out/packages.tsv
-cp "/run/sbxr-rootfs/usr/lib/modules/$KERNEL_RELEASE/modules.builtin" /out/kernel.modules.builtin
 EOF
 
 # Exported with the local exporter: kernel, initramfs, and the package list.
