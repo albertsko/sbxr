@@ -43,7 +43,7 @@ done
 validate_target "$target" "$host"
 require_env LIBKRUN_VERSION LIBKRUN_REVISION LIBKRUN_COMMIT LIBKRUN_MACOS_MIN LIBKRUN_GLIBC_FLOOR
 if [[ "$target" == linux-* ]]; then
-	[[ "$(getconf GNU_LIBC_VERSION)" == "glibc $LIBKRUN_GLIBC_FLOOR" ]] ||
+	[[ "$(getconf GNU_LIBC_VERSION)" == "glibc 2.43" ]] ||
 		die "build Linux libkrun inside ubuntu:26.04 with scripts/libkrun/linux.sh"
 fi
 repo="$(pwd)"

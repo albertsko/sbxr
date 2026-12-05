@@ -9,7 +9,7 @@ cp scripts/_lib.sh "$tmp/scripts/"
 cp scripts/libkrun/{_lib,check}.sh "$tmp/scripts/libkrun/"
 cp internal/host/vmm/symbols.go "$tmp/internal/host/vmm/"
 export FIXTURE="$tmp"
-export LIBKRUN_MACOS_MIN=14.0 LIBKRUN_GLIBC_FLOOR=2.43
+export LIBKRUN_MACOS_MIN=14.0 LIBKRUN_GLIBC_FLOOR=2.39
 # Keep archive extraction and checksum checks real. Stub linking metadata and native execution.
 # REAL_READELF also exercises the real ELF header parser when binutils is available locally.
 cat >"$tmp/bin/uname" <<'STUB'
@@ -30,7 +30,7 @@ case "$1" in
 	echo 'Machine: AArch64'
 	;;
 -dW) echo '(SONAME) Library soname: [libkrun.so.1]' ;;
--W) echo "malloc@GLIBC_${FIXTURE_GLIBC:-2.43}" ;;
+-W) echo "malloc@GLIBC_${FIXTURE_GLIBC:-2.39}" ;;
 --dyn-syms)
 	awk 'match($0, /symbol:"krun_[^"]+"/) {
 		print "1: 0 0 FUNC GLOBAL DEFAULT 1 " substr($0, RSTART + 8, RLENGTH - 9)
@@ -51,7 +51,7 @@ set -euo pipefail
 arch=arm64
 [[ ${FIXTURE_ARCH:-aarch64} != x86_64 ]] || arch=amd64
 [[ $* == *"--platform linux/$arch "* ]]
-[[ $* == *' ubuntu:26.04 '* ]]
+[[ $* == *' ubuntu:24.04 '* ]]
 touch "$FIXTURE/runtime"
 STUB
 printf '#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n' >"$tmp/scripts/libkrun/check-context.sh"
@@ -88,13 +88,13 @@ echo 'PASS: wrong-architecture ELF rejected before native runtime'
 package linux-arm64 '\267'
 "$BASH" "$tmp/scripts/ci/libkrun-verify-linux.sh" >"$tmp/log" 2>&1
 [[ -f "$tmp/runtime" ]]
-echo 'PASS: native archive accepts GLIBC_2.43'
+echo 'PASS: native archive accepts GLIBC_2.39'
 rm "$tmp/runtime"
 result=0
-FIXTURE_GLIBC=2.44 "$BASH" "$tmp/scripts/ci/libkrun-verify-linux.sh" >"$tmp/log" 2>&1 || result=$?
+FIXTURE_GLIBC=2.40 "$BASH" "$tmp/scripts/ci/libkrun-verify-linux.sh" >"$tmp/log" 2>&1 || result=$?
 [[ $result != 0 && ! -f "$tmp/runtime" ]]
-grep -q 'newer than the floor 2.43' "$tmp/log"
-echo 'PASS: GLIBC_2.44 rejected before runtime'
+grep -q 'newer than the floor 2.39' "$tmp/log"
+echo 'PASS: GLIBC_2.40 rejected before runtime'
 package linux-amd64 '\076'
 FIXTURE_ARCH=x86_64 "$BASH" "$tmp/scripts/ci/libkrun-verify-linux.sh" >"$tmp/log" 2>&1
 [[ -f "$tmp/runtime" ]]
