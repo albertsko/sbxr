@@ -22,3 +22,4 @@ scripts/ci/release-snapshot-version-test.sh
 scripts/ci/verify-release-local-test.sh
 scripts/ci/producer-inputs-test.sh
 scripts/ci/release-verify-linux-test.sh
+scripts/ci/libkrun-verify-linux-test.sh

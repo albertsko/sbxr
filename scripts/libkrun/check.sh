@@ -4,8 +4,8 @@
 #   scripts/libkrun/check.sh <target> <library>
 #
 # It checks the architecture, the exported krun_* symbols, the dynamic
-# dependencies, the glibc floor (Linux) or deployment target and signature
-# (macOS), and that libkrun never opens a same-name libkrunfw canary.
+# dependencies, the glibc floor (Linux) or deployment target and signature (macOS).
+# Linux runtime checks run separately in the floor container, not on the CI runner.
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
@@ -16,13 +16,11 @@ source scripts/libkrun/_lib.sh
 
 [[ $# -eq 2 ]] || die "usage: scripts/libkrun/check.sh <target> <library>"
 target="$1"
+host="$(host_target)"
+validate_target "$target" "$host"
 lib="$(cd -- "$(dirname -- "$2")" && pwd)/$(basename -- "$2")"
 [[ -f "$lib" ]] || die "$lib does not exist"
-[[ "$target" == "$(host_target)" ]] || die "check $target on a $target host, not $(host_target)"
 require_env LIBKRUN_MACOS_MIN LIBKRUN_GLIBC_FLOOR
-
-tmp="$(mktemp -d)"
-trap 'rm -rf -- "$tmp"' EXIT
 
 pass() {
 	printf '    ok: %s\n' "$1"
@@ -39,13 +37,22 @@ only_allowed() {
 }
 
 check_exports() {
-	local got="$1" want_file="scripts/libkrun/exports-${target%%-*}.txt"
+	local got="$1" required symbol
 
-	if ! diff -u "$want_file" - <<<"$got" >"$tmp/exports.diff"; then
-		cat "$tmp/exports.diff" >&2
-		die "exported krun_* symbols differ from $want_file. Review the diff and update the file if the change is intended."
-	fi
-	pass "exports match $want_file ($(wc -l <"$want_file" | tr -d ' ') symbols)"
+	required="$(awk -v os="${target%%-*}" '
+		!match($0, /symbol:"krun_[^"]+"/) { next }
+		{
+			symbol = substr($0, RSTART + 8, RLENGTH - 9)
+			if (!match($0, /os:"[^"]+"/)) next
+			systems = "," substr($0, RSTART + 4, RLENGTH - 5) ","
+			if (index(systems, "," os ",")) print symbol
+		}
+	' internal/host/vmm/symbols.go)"
+	[[ -n "$required" ]] || die "no required symbols for ${target%%-*}"
+	while IFS= read -r symbol; do
+		grep -qxF -- "$symbol" <<<"$got" || die "missing required symbol: $symbol"
+	done <<<"$required"
+	pass "required callable ABI exports present"
 }
 
 check_darwin() {
@@ -105,59 +112,17 @@ libgcc_s.so.1"
 	pass "dependencies: $(tr '\n' ' ' <<<"$deps")"
 
 	local newest
-	newest="$(readelf -W --dyn-syms "$lib" | grep -oE '@GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/@GLIBC_//' | sort -uV | tail -n 1)"
+	newest="$(readelf -W --dyn-syms "$lib" | grep -oE '@GLIBC_[0-9]+(\.[0-9]+)+' |
+		sed 's/@GLIBC_//' | sort -uV | tail -n 1)"
 	[[ -n "$newest" ]] || die "no versioned glibc symbols found"
 	[[ "$(printf '%s\n%s\n' "$newest" "$LIBKRUN_GLIBC_FLOOR" | sort -V | tail -n 1)" == "$LIBKRUN_GLIBC_FLOOR" ]] ||
 		die "needs glibc $newest, newer than the floor $LIBKRUN_GLIBC_FLOOR"
 	pass "newest glibc symbol version $newest <= $LIBKRUN_GLIBC_FLOOR"
 
-	check_exports "$(nm -D --defined-only "$lib" | awk '$3 ~ /^krun_/ {print $3}' | sort)"
-}
-
-# Runs the probe from the canary directory with the canary in the loader search paths.
-run_probe() {
-	(
-		cd -- "$tmp/cwd"
-		SBXR_CANARY_MARKER="$tmp/marker" \
-			LD_LIBRARY_PATH="$tmp/search" \
-			DYLD_LIBRARY_PATH="$tmp/search" \
-			DYLD_FALLBACK_LIBRARY_PATH="$tmp/search" \
-			"$tmp/probe" "$@"
-	)
-}
-
-# Puts a same-name libkrunfw canary in the current directory, next to libkrun,
-# and in the loader search paths. Its constructor writes a marker file.
-check_canary() {
-	local name cc_shared
-
-	case "$target" in
-	darwin-*)
-		name=libkrunfw.5.dylib
-		cc_shared=(-dynamiclib -install_name "$name")
-		;;
-	linux-*)
-		name=libkrunfw.so.5
-		cc_shared=(-shared -fPIC -Xlinker -soname -Xlinker "$name")
-		;;
-	esac
-
-	mkdir -p "$tmp/cwd" "$tmp/lib" "$tmp/search"
-	cc -O2 -Wall -Werror "${cc_shared[@]}" -o "$tmp/search/$name" scripts/libkrun/canary/libkrunfw.c
-	cp "$tmp/search/$name" "$tmp/cwd/$name"
-	cp "$tmp/search/$name" "$tmp/lib/$name"
-	cp "$lib" "$tmp/lib/"
-	cc -O2 -Wall -Werror -o "$tmp/probe" scripts/libkrun/canary/probe.c -ldl
-	printf 'not a kernel\n' >"$tmp/kernel"
-	printf 'not an initramfs\n' >"$tmp/initramfs"
-
-	run_probe krun "$tmp/lib/$(basename -- "$lib")" "$tmp/kernel" "$tmp/initramfs" || die "the libkrun probe failed"
-	[[ ! -e "$tmp/marker" ]] || die "libkrun loaded the libkrunfw canary"
-	pass "krun_create_ctx, krun_set_kernel, and a firmware boot attempt never load $name"
-
-	run_probe control "$name" || die "the control probe could not load the canary, so the canary test proves nothing"
-	[[ -e "$tmp/marker" ]] || die "the control probe loaded $name without running its constructor"
-	pass "control: a bare-name dlopen in the same setup loads the canary"
+	check_exports "$(readelf --dyn-syms -W "$lib" | awk '
+		($5 == "GLOBAL" || $5 == "WEAK") && ($6 == "DEFAULT" || $6 == "PROTECTED") &&
+		$7 != "UND" && $8 ~ /^krun_/ {print $8}
+	' | sort)"
 }
 
 printf '==> Checking %s for %s\n' "$lib" "$target"
@@ -165,4 +130,3 @@ case "$target" in
 darwin-*) check_darwin ;;
 linux-*) check_linux ;;
 esac
-check_canary

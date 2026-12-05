@@ -39,6 +39,9 @@ for target in "${targets[@]}"; do
 	linux-*) lib=libkrun.so.1 ;;
 	esac
 	install -m 0755 "$cache_root/$target/$lib" "$dest/$lib"
+	install -m 0644 "$cache_root/$target/LICENSE" "$dest/libkrun-LICENSE.txt"
+	cmp "$cache_root/$target/LICENSE" "$dest/libkrun-LICENSE.txt"
+	grep -Fq 'Apache License' "$cache_root/$target/LICENSE"
 	for file in kernel initramfs.cpio root.ext4 manifest.json kernel-NOTICE.txt; do
 		install -m 0644 "$image_dir/$file" "$dest/$file"
 	done

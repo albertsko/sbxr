@@ -224,7 +224,9 @@ func checkArchive(path, target, binary string) error {
 
 func archiveMembers(library string, darwin bool) map[string]int64 {
 	members := map[string]int64{mainMember: 0o755}
-	for _, name := range []string{"kernel", "initramfs.cpio", "root.ext4", "manifest.json", "kernel-NOTICE.txt"} {
+	for _, name := range []string{
+		"kernel", "initramfs.cpio", "root.ext4", "manifest.json", "kernel-NOTICE.txt", "libkrun-LICENSE.txt",
+	} {
 		members["libexec/sbxr/"+name] = 0o644
 	}
 

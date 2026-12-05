@@ -7,16 +7,13 @@ on:
       - mise.toml
       - go.mod
       - go.sum
-      - .github/actions/apt-index-cache/**
+      - cmd/sbxr/**
+      - internal/**
       - patches/libkrun/**
       - scripts/_lib.sh
-      - cmd/sbxr-apt-mirror/**
-      - internal/logging/**
+      - internal/host/vmm/symbols.go
       - scripts/libkrun/**
       - scripts/ci/libkrun-*.sh
-      - scripts/ci/apt-index.sh
-      - cmd/sbxr-build/**
-      - internal/build/**
       - tasks/libkrun/**
       - .github/workflows/libkrun.yml
   pull_request:
@@ -73,16 +70,17 @@ jobs:
           cache: false
       - if: runner.os == 'Linux'
         run: mise install go
-      - if: runner.os == 'Linux'
-        uses: ./.github/actions/apt-index-cache
-        with:
-          suite: jammy
-          arch: ${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}
+      - name: Verify Linux output ownership
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/libkrun-linux-ownership-test.sh
       - name: Build and check the candidate patch set
         run: mise run libkrun:build
       - name: Verify the archived Darwin bundle
         if: runner.os == 'macOS'
         run: scripts/ci/libkrun-verify-darwin.sh
+      - name: Verify the native Linux archive and candidate on glibc 2.39
+        if: runner.os == 'Linux'
+        run: mise exec -- scripts/ci/libkrun-verify-linux.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: libkrun-${{ matrix.target }}
