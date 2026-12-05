@@ -60,22 +60,12 @@ jobs:
           arch: ${{ matrix.arch }}
       - name: Start the pinned BuildKit and enable OCI import
         shell: mise exec -- bash -eu -o pipefail {0}
-        run: |
-          config=/etc/docker/daemon.json
-          if sudo test -f "$config"; then sudo cat "$config"; else echo '{}'; fi |
-            jq '.features["containerd-snapshotter"] = true' >"$RUNNER_TEMP/daemon.json"
-          sudo install -m 644 "$RUNNER_TEMP/daemon.json" "$config"
-          sudo systemctl restart docker
-          docker buildx create --name guest-kernel --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE"
-          echo 'BUILDX_BUILDER=guest-kernel' >>"$GITHUB_ENV"
+        run: scripts/ci/guest-kernel-buildkit.sh
       - name: Prepare unpinned builder review evidence
         if: env.BUILDER_ONLY == 'true'
-        run: |
-          mise run guest-kernel:build "${{ matrix.arch }}" evidence builder-only
-          (
-            echo '### ${{ matrix.arch }} candidate (not admitted)'
-            cat evidence/manifest.digest evidence/SHA256SUMS
-          ) >>"$GITHUB_STEP_SUMMARY"
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: scripts/ci/guest-kernel-builder-review.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.BUILDER_ONLY == 'true'
         with:
@@ -85,7 +75,9 @@ jobs:
           compression-level: 0
       - name: Compare both native OCI archives and the reviewed pin, then reproduce the kernel
         if: env.BUILDER_ONLY != 'true'
-        run: mise run guest-kernel:build "${{ matrix.arch }}" candidate
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: mise run guest-kernel:build "$ARCH" candidate
       - name: Check the resolved release config with pinned Moby
         if: env.BUILDER_ONLY != 'true'
         run: bash e2e/testdata/kernel/check.sh candidate/review/kernel.config
@@ -124,17 +116,7 @@ jobs:
       - name: Package matching source and both reproduced binaries
         id: package
         shell: mise exec -- bash -eu -o pipefail {0}
-        run: |
-          scripts/guest-kernel/stage.sh "$RUNNER_TEMP/inputs"
-          scripts/guest-kernel/source.sh "$RUNNER_TEMP/inputs" builds assets
-          prefix="sbxr-kernel-v$KERNEL_VERSION-$KERNEL_REVISION"
-          for arch in amd64 arm64; do
-            cp "builds/$arch/$prefix-linux-$arch.tar.gz" assets/
-            cp "builds/$arch/$prefix-builder-linux-$arch.oci.tar" assets/
-          done
-          cd assets
-          sha256sum *.tar.gz *.oci.tar >SHA256SUMS
-          echo "tag=guest-kernel-v$KERNEL_VERSION-$KERNEL_REVISION" >>"$GITHUB_OUTPUT"
+        run: scripts/ci/guest-kernel-package.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kernel-release
@@ -161,33 +143,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Require the annotated tag on this commit
-        run: |
-          test "$(git cat-file -t "$GITHUB_REF")" = tag
-          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
-          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+        run: scripts/ci/guest-kernel-tag.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: kernel-release
           path: assets
       - name: Validate release members
         shell: bash
-        working-directory: assets
-        run: |
-          prefix="sbxr-kernel-${GITHUB_REF_NAME#guest-kernel-}"
-          sha256sum "$prefix-linux-amd64.tar.gz" "$prefix-linux-arm64.tar.gz" "$prefix-source.tar.gz" \
-            "$prefix-builder-linux-amd64.oci.tar" "$prefix-builder-linux-arm64.oci.tar" | cmp - SHA256SUMS
-          test "$(find . -mindepth 1 | wc -l)" -eq 6
+        run: scripts/ci/guest-kernel-validate.sh
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: assets/*
       - name: Create once, then verify the published bytes and provenance
-        run: |
-          gh release create "$GITHUB_REF_NAME" assets/* \
-            --verify-tag --latest=false --title "$GITHUB_REF_NAME" --notes 'Linux guest kernels, corresponding source and native OCI builders.'
-          gh release download "$GITHUB_REF_NAME" --dir downloaded
-          diff -qr assets downloaded
-          for archive in downloaded/*; do
-            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/guest-kernel.yml" \
-              --source-ref "$GITHUB_REF" --source-digest "$(git rev-parse HEAD)"
-          done
+        run: scripts/ci/guest-kernel-publish.sh
