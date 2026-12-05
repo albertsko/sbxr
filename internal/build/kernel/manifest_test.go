@@ -33,7 +33,7 @@ func TestWriteManifestGolden(t *testing.T) {
 
 	want := readFile(t, os.DirFS("testdata"), "manifest.golden")
 	if !bytes.Equal(output.Bytes(), want) {
-		t.Fatalf("manifest differs from Python golden:\n%s", output.Bytes())
+		t.Fatalf("manifest differs from golden:\n%s", output.Bytes())
 	}
 
 	output.Reset()
@@ -44,7 +44,7 @@ func TestWriteManifestGolden(t *testing.T) {
 
 	want = readFile(t, os.DirFS("testdata"), "manifest-unicode.golden")
 	if !bytes.Equal(output.Bytes(), want) {
-		t.Fatalf("Unicode manifest differs from Python golden:\n%s", output.Bytes())
+		t.Fatalf("Unicode manifest differs from golden:\n%s", output.Bytes())
 	}
 }
 

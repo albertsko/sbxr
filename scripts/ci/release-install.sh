@@ -4,6 +4,7 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "$(uname -sm)" == "Darwin arm64" ]]
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
 export HOMEBREW_CACHE="$RUNNER_TEMP/brew-cache"
+RECORD_SHA=$(shasum -a 256 candidate/record.json | cut -d ' ' -f 1)
 tap=albertsko/tap
 formula="$tap/sbxr"
 [[ ! -e "$(brew --cellar)/sbxr" && ! -e "$(brew --repo "$tap")" ]]
@@ -21,7 +22,9 @@ cleanup() {
 	brew untap "$tap" || :
 }
 trap cleanup EXIT
-printf '%s  %s\n' "$(jq -er .formula_sha256 record.json)" "$(brew --repo "$tap")/Formula/sbxr.rb" | shasum -a 256 --check -
+digest=$(jq -er .formula_sha256 record.json)
+formula_path="$(brew --repo "$tap")/Formula/sbxr.rb"
+printf '%s  %s\n' "$digest" "$formula_path" | shasum -a 256 --check -
 brew install "$formula"
 prefix="$(brew --prefix "$formula")"
 for path in bin/sbxr libexec/sbxr/{sbxr-keychain-helper,libkrun.1.dylib}; do

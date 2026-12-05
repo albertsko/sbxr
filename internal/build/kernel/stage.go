@@ -122,7 +122,7 @@ func unpackKernel(archive, stage string) error {
 }
 
 func extractKernelMember(reader io.Reader, name string) error {
-	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666) //nolint:gosec // Match Python's umask.
+	file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666) //nolint:gosec // Respect the caller's umask.
 	if err != nil {
 		return fmt.Errorf("create kernel member: %w", err)
 	}

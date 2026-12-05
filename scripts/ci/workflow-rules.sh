@@ -77,7 +77,8 @@ FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventInde
 		value = line
 		sub(/^.*@/, "", value)
 		sub(/[[:space:]]*$/, "", value)
-		if (length(value) != 40 || value ~ /[^[:xdigit:]]/) fail("action-pin", FNR)
+		if (line !~ /uses:[[:space:]]+\.\// && (length(value) != 40 || value ~ /[^[:xdigit:]]/))
+			fail("action-pin", FNR)
 		if (line ~ /actions\/checkout@/) checkout = 1
 		if (line ~ /actions\/cache\/save@/) save = 1
 	}

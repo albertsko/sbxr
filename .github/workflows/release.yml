@@ -1,95 +1,134 @@
-name: Publish approved release
+name: Release
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      run:
-        description: Successful Release candidate run ID
-        required: true
-        type: string
-      record_sha256:
-        description: Approved record.json SHA-256
-        required: true
-        type: string
-      receipts:
-        description: Approved gate receipts (JSON, see packaging/README.md)
-        required: true
-        type: string
 permissions:
   contents: read
-  actions: read
-defaults:
-  run:
-    shell: bash
 concurrency:
-  group: release-promotion
+  group: release
   cancel-in-progress: false
 jobs:
-  promote:
-    timeout-minutes: 30
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    permissions:
-      contents: write
-      actions: read
-    environment: release-promotion
-    runs-on: ubuntu-latest
+  check:
+    uses: ./.github/workflows/check.yml
+  payload:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select the approved candidate from this tagged commit
+      - &mise
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          minimum_release_age: 7d
+          cache: false
+          install_args: go github:goreleaser/goreleaser github:indygreg/apple-platform-rs
+      - uses: ./.github/actions/apt-index-cache
+        with:
+          suite: resolute
+          arch: ${{ matrix.arch }}
+      - run: scripts/ci/release-payload.sh "$ARCH"
         env:
-          RUN_ID: ${{ inputs.run }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          [[ "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" == tag ]]
-          [[ "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" == "$(git rev-parse HEAD)" ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
-            jq -e --arg sha "$(git rev-parse HEAD)" --arg tag "$GITHUB_REF_NAME" \
-              '.path == ".github/workflows/release-artifacts.yml" and .event == "push" and .head_branch == $tag and .head_sha == $sha and .conclusion == "success"'
-          gh run download "$RUN_ID" -n candidate -D candidate
-      - run: pipx install uv==0.8.22
-      - name: Verify the same bytes without rebuilding or signing
+          ARCH: ${{ matrix.arch }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: payload-${{ matrix.arch }}
+          path: payload-${{ matrix.arch }}.tar
+          compression-level: 0
+          if-no-files-found: error
+  assemble:
+    needs: payload
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *mise
+      - &build
+        run: scripts/ci/release-tools.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: payload-*
+          merge-multiple: true
+          path: payloads
+      - run: scripts/ci/release-assemble.sh
         env:
-          RECORD_SHA: ${{ inputs.record_sha256 }}
-          RECEIPTS: ${{ inputs.receipts }}
-          RUN_ID: ${{ inputs.run }}
-        run: |
-          cd candidate
-          [[ "$RECORD_SHA" =~ ^[0-9a-f]{64}$ ]]
-          printf '%s  record.json\n' "$RECORD_SHA" | sha256sum --check -
-          jq -e --arg sha "$(git rev-parse HEAD)" --arg tag "$GITHUB_REF_NAME" --arg run "$RUN_ID" \
-            '.commit == $sha and .tag == $tag and ("v" + .version) == $tag and .run == $run and .signer == "linux-rcodesign"' record.json
-          jq -r '.archives | to_entries[] | "\(.value)  \(.key)"' record.json | LC_ALL=C sort >expected
-          LC_ALL=C sort checksums.txt | diff - expected
-          sha256sum --check expected
-          printf '%s  sbxr.rb\n' "$(jq -er .formula_sha256 record.json)" | sha256sum --check -
-          uv run --no-project ../packaging/check-receipts.py record.json
-      - name: Publish verified release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: uv run --no-project packaging/promote.py publish candidate
-      - name: Publish the verified formula to the tap
-        env:
-          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
-        run: bash packaging/homebrew/publish-tap.sh
-      - name: Verify public release downloads
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: uv run --no-project packaging/promote.py verify candidate
-  install:
-    needs: promote
-    permissions:
-      contents: read
-    runs-on: macos-latest
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate
+          path: candidate/
+          compression-level: 0
+          if-no-files-found: error
+  verify-darwin:
+    needs: assemble
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *checkout
+      - *mise
+      - *build
+      - &candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      - name: Check installation from the public tap on a fresh hosted runner
+          name: candidate
+          path: candidate
+      - run: scripts/ci/release-verify-darwin.sh
         env:
-          RECORD_SHA: ${{ inputs.record_sha256 }}
           GH_TOKEN: ${{ github.token }}
-        run: bash packaging/homebrew/check-published.sh
+          SBXR_DISPOSABLE_BREW: "1"
+  verify-linux:
+    needs: assemble
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *mise
+      - *build
+      - *candidate
+      - run: scripts/ci/release-verify-linux.sh
+      - name: Retain the sanitized quickstart failure log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quickstart-linux-amd64-${{ github.sha }}
+          path: artifacts/quickstart/
+          if-no-files-found: warn
+  publish:
+    needs: [check, payload, assemble, verify-darwin, verify-linux]
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    environment: release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *mise
+      - *build
+      - *candidate
+      - run: scripts/ci/release-publish.sh candidate "$RELEASE_TAG"
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+  install:
+    needs: publish
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *candidate
+      - run: scripts/ci/release-install.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

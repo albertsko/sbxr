@@ -27,7 +27,7 @@ func TestArchiveGolden(t *testing.T) {
 	}
 
 	if !bytes.Equal(first.Bytes(), want) || !bytes.Equal(first.Bytes(), second.Bytes()) {
-		t.Fatal("archive differs from Python golden or is not reproducible")
+		t.Fatal("archive differs from golden or is not reproducible")
 	}
 }
 

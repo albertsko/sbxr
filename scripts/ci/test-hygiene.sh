@@ -147,22 +147,18 @@ for interpreter in /bin/bash bash; do
 		excluded_promote)
 			path=packaging/promote.p'y'
 			content='python''3'
-			expected=0
 			;;
 		excluded_receipts)
 			path=packaging/check-receipts.p'y'
 			content='python''3'
-			expected=0
 			;;
 		excluded_release)
 			path=.github/workflows/release.yml
 			content='pip''x'
-			expected=0
 			;;
 		excluded_artifacts)
 			path=.github/workflows/release-artifacts.yml
 			content='pip''x'
-			expected=0
 			;;
 		package)
 			path=images/Dockerfile

@@ -38,7 +38,7 @@ func checkARM(data []byte, ram, initrd uint64) error {
 	}
 
 	if flags&7 != 2 {
-		return errors.New("Image must be little-endian with 4 KiB pages") //nolint:staticcheck // Match Python.
+		return errors.New("Image must be little-endian with 4 KiB pages") //nolint:staticcheck // Keep published diagnostics.
 	}
 
 	if uint64(len(data)) > size {
@@ -46,12 +46,12 @@ func checkARM(data []byte, ram, initrd uint64) error {
 	}
 
 	if ram-initrd < 2*mib {
-		return errors.New("Image overlaps initrd or FDT") //nolint:staticcheck // Preserve the Python diagnostic.
+		return errors.New("Image overlaps initrd or FDT") //nolint:staticcheck // Keep the published diagnostic.
 	}
 
 	ceiling := ram - initrd - 2*mib
 	if size > ceiling {
-		return errors.New("Image overlaps initrd or FDT") //nolint:staticcheck // Preserve the Python diagnostic.
+		return errors.New("Image overlaps initrd or FDT") //nolint:staticcheck // Keep the published diagnostic.
 	}
 
 	return nil

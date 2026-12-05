@@ -43,68 +43,46 @@ Homebrew inspects bundles even with a `.dylib` suffix, but has no install ID, rp
 This preserves the pinned bytes and signature through archive extraction and Homebrew installation.
 Install and upgrade checks compare both bytes and CDHash against the input archive.
 
-Install the published macOS arm64 formula with `brew install albertsko/tap/sbxr`. Candidate assembly uses `mise run release:formula VERSION DARWIN_SHA256` to render this formula once. Before publication, `mise run release:check-upgrade OLD_VERSION OLD_ARCHIVE OLD_SHA NEW_VERSION NEW_ARCHIVE NEW_SHA` tests both kegs against their archives and the helper pin in a temporary local tap. It then sets the Cellar to the standard Homebrew mode `0775` with group `admin` and requires the `keychain_helper` check of `sbxr doctor` to pass on the new keg. It requires disposable macOS, `SBXR_DISPOSABLE_BREW=1`, a writable Homebrew prefix and no existing `sbxr` keg. Never use it against a person's active installation.
+Install the published macOS arm64 formula with `brew install albertsko/tap/sbxr`.
+Candidate assembly uses `mise run release:formula VERSION DARWIN_SHA256` to render the formula once.
+Before publication, `mise run release:check-upgrade NEW_VERSION NEW_ARCHIVE NEW_SHA` tests both kegs
+against their archives and the helper pin in a temporary local tap.
+It sets the Cellar to the standard Homebrew mode `0775` with group `admin` and requires the
+`keychain_helper` check of `sbxr doctor` to pass on the new keg.
+It requires disposable macOS, `SBXR_DISPOSABLE_BREW=1`, a writable Homebrew prefix and no existing `sbxr` keg.
+Never use it against a person's active installation.
 
-Pass `previous_run` and `previous_sha` on manual dispatch, or use existing `SBXR_PREVIOUS_CANDIDATE_RUN` and `SBXR_PREVIOUS_DARWIN_SHA256` repository variables. Both identify an actual older archive. Without either value, a branch run rehearses two keg versions using the current archive. This checks installer behavior, not compatibility with a previous release. A tagged run fails without an actual previous candidate.
+The upgrade task downloads the latest public release selected by `gh release view --json tagName`.
+It fails if there is no previous release or if the selected release has the candidate version.
 
 On Linux, select the archive matching the installed OS architecture. Verify its SHA-256 against the trusted candidate record, then extract under a new, user-owned prefix and add its `bin` directory to `PATH`. The user must already have read/write access to `/dev/kvm`. The installer does not change privileges.
 
 ## Publish a release
 
-The read-only `Release candidate` workflow assembles once on Linux and verifies archive members against the final binaries
-and staged payloads. It stores the archives, checksums, formula and `record.json` as one `candidate` artifact.
-A manual branch run produces an engineering snapshot, not a promotable release.
-Boot gates use the downloaded archives, not files rebuilt from the same commit.
+The [release workflow](../.github/workflows/release.yml) builds payloads on native Linux amd64 and arm64,
+then assembles and signs once on Linux. It validates archives against the final binaries and staged payloads.
+The archives, checksums, formula and `record.json` form one `candidate` artifact.
+Hosted Darwin inspection and Homebrew upgrade, and Linux quickstart, test those exact bytes.
+Manual dispatch is a dry run and never publishes, even when dispatched on a tag.
 
-1. In `albertsko/sbxr`, configure the `release-promotion` GitHub environment with a required independent reviewer, prevention of self-review, and deployment limited to release tags (`v*`). Restrict creation, movement and deletion of these tags to release maintainers. The workflow needs `actions: read` and `contents: write` only for promotion. Do not grant the tap key to other jobs.
-2. Create an SSH deploy key dedicated to `albertsko/homebrew-tap`. Add the public key as a **write-enabled deploy key** there, ensure it may push to `main`, and save the private key (including newlines) as the `TAP_DEPLOY_KEY` **environment secret** in `sbxr`. No PAT is needed. The tap must be public.
-3. Before pushing the tag, set repository variables `SBXR_PREVIOUS_CANDIDATE_RUN` and `SBXR_PREVIOUS_DARWIN_SHA256` to an actual older candidate and its trusted Darwin archive digest. Even the first release needs a distinct, earlier engineering build for the upgrade check.
-4. From the reviewed commit, run `git tag -a v1.2.3 -m "Release notes here."` and `git push origin refs/tags/v1.2.3`, substituting the intended tag and notes. Wait for the **push-triggered** `Release candidate` run to succeed. Never move a tag to fix a failed release.
-5. Download that run's `candidate` artifact with `gh run download RUN_ID -n candidate -D candidate`. Compare `shasum -a 256 candidate/record.json` with the digest in the assembly job summary, then check the run, tag, commit, signer, archive hashes and formula hash. Gather and retain the digest-bound evidence below. Do not rebuild or re-sign the approved candidate.
-6. Dispatch `.github/workflows/release.yml` at the same tag, for example `gh workflow run release.yml --ref v1.2.3 -f run=RUN_ID -f record_sha256=APPROVED_SHA -F receipts=@receipts.json`. The workflow must be registered on the default branch. The environment reviewer inspects the tag's workflow and promotion code, all inputs and the underlying evidence before approval.
-7. Check both jobs. Promotion publishes the three archives, `checksums.txt`, `record.json` and `sbxr.rb` as the latest release with the tag notes, commits that exact formula to `Formula/sbxr.rb` on tap `main`, and checks public downloads. The read-only `macos-latest` job installs from the real tap, checks the installed files, libkrun CDHash, version and the `keychain_helper` doctor check, then uninstalls and untaps. This is not a physical boot receipt.
-8. If interrupted, rerun with the same tag, run, record digest and receipts. Identical published bytes are accepted. Conflicting release assets or an altered formula block promotion. Do not overwrite public bytes or downgrade the tap. Investigate failures and, if different bytes are needed, qualify a new tag.
+1. Configure the `release` GitHub environment with an independent required reviewer, prevention of self-review,
+   and deployment limited to release tags (`v*`). Restrict creation, movement and deletion of tags to maintainers.
+   Only `publish` receives `contents: write`.
+2. Give the public `albertsko/homebrew-tap` repository a write-enabled SSH deploy key allowed to push `main`.
+   Save the private key as `TAP_DEPLOY_KEY` in the `release` environment, not as a repository secret.
+3. Create and push an annotated tag from the reviewed commit when authorized.
+   The tag message supplies the release notes. Never move a tag to repair a failed release.
+4. While the `publish` job waits for approval, run
+   `mise exec -- scripts/ci/verify-release-local.sh RUN_ID` on physical Apple Silicon.
+   The script downloads the candidate, validates it and runs the exact Darwin archive through quickstart.
+   Review its success message, the assembly record digest, hosted checks and the tagged workflow before approval.
+5. Approve the `release` environment. Publication verifies candidate provenance and all existing assets,
+   uploads only missing files, downloads and checks all six public assets, then updates the tap.
+   The `install` job checks public Homebrew installation, bytes, CDHash, version and helper integrity.
+6. If interrupted, rerun failed jobs in the same run without rebuilding the candidate.
+   Matching public bytes are accepted. Conflicting assets, extra assets, draft releases or tap drift fail closed.
+   Qualify a new tag if different bytes are required.
 
-### Required first-release receipts
-
-For every receipt validation gate, supply an object in `receipts.json` like the following partial example:
-
-```json
-{
-  "darwin_arm64": {
-    "physical-boot": {
-      "archive_sha256": "<64 hex characters>",
-      "result": "pass",
-      "evidence": "https://example.invalid/replace-with-immutable-evidence",
-      "evidence_sha256": "<SHA-256 of the reviewed evidence>"
-    }
-  }
-}
-```
-
-`archive_sha256` is the lowercase digest of that target's archive in `record.json`. `evidence` is an HTTPS link to immutable evidence bytes, and `evidence_sha256` is their lowercase SHA-256. For multiple logs, link and hash a retained report with their immutable locations and digests. Reviewers download and hash the evidence, confirm that it names the candidate run, commit and archive, and inspect the results. The validator checks the fields, not the truth of an external report. A missing gate fails closed.
-
-Qualify code changes on physical macOS arm64 first, then hosted Linux amd64 after an authorized push.
-For release candidates, hosted exact-archive checks run at assembly.
-Collect the physical Apple Silicon boot receipt for the same Darwin archive digest.
-Both hosted and physical receipts are required before promotion, in either order.
-
-For the `reproducibility` receipt, require both native matrix jobs from this candidate run to pass. Retain the `reproducibility-amd64` and `reproducibility-arm64` artifacts, including both build logs and the comparison report named `<archive_sha256>.txt` for every archive. Link and hash this evidence before promotion.
-
-| Target         | Gate              | Evidence required for `pass`                                                                                                                                                                                                                                                                              |
-| -------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `darwin_arm64` | `physical-boot`   | Physical Apple Silicon, exact archive, installed executable/dylib/helper hashes, signature, entitlement, loader and quarantine state. Show isolated production init/doctor, cold `docker info`, a real container, shutdown and cleanup. Distinguish any approved quarantine exception from normal launch. |
-| `darwin_arm64` | `brew-upgrade`    | Disposable hosted Homebrew: install named previous archive/keg, cold upgrade to this archive, remove old keg, restart daemon. Record both archive digests, byte comparisons, libkrun CDHash, relocation and formula test. Not a bootstrap rehearsal.                                                      |
-| `darwin_arm64` | `helper-identity` | Final signed helper equals the central pin in staging, archive, install, relocation and upgrade. Include isolated hosted native keychain tests for retained access and no-UI denial on locked/approval-required items. Never use a login keychain.                                                        |
-| `darwin_arm64` | `quickstart`      | Exact downloaded archive executes all required documented steps on physical Apple Silicon with isolated service, file CA/credential, real fixtures, denial/allow assertions and clean teardown.                                                                                                           |
-| `darwin_arm64` | `macos-suite`     | Passing CI plus real physical VM/e2e logs for supported Docker, security, lifecycle and root upgrade with populated data and edited/deleted `/etc`. Record selections and counts, no unexpected skips or retries.                                                                                         |
-| `linux_amd64`  | `kvm-boot`        | Hosted runner with working `/dev/kvm`: extract this archive, start its unmodified daemon and run a cold VM, `docker info` and real workload, then clean up.                                                                                                                                               |
-| `linux_amd64`  | `quickstart`      | Hosted KVM transcript of `mise run test:quickstart` on this archive and SHA. All required documented steps including denial, dry-run, allow/retry and cleanup pass.                                                                                                                                       |
-| `linux_amd64`  | `linux-suite`     | Passing CI and real hosted KVM VM/e2e logs covering supported Docker, security, lifecycle and populated root upgrade. Record selections and counts, no unexpected skips or retries.                                                                                                                       |
-| `linux_amd64`  | `reproducibility` | Independent image builds from identical pinned inputs for both guest architectures. Record input keys, manifest and output comparisons against the images shipped. Keep both build logs.                                                                                                                  |
-| `linux_arm64`  | `static`          | See Linux arm64 evidence below.                                                                                                                                                                                                                                                                           |
-
-### Linux arm64 evidence
-
-Cross-compile/lint and check archive layout, ABI, payload and checksums of the exact Linux arm64 archive.
-Explicitly state **runtime deferred**. Supply only `static`, not a VM, e2e or quickstart pass.
+The protected environment and local verification replace the hand-copied receipt document.
+Image reproducibility remains available manually with `mise run image:check-repro`; it is not a release job.
+Linux arm64 archive layout, ABI, payload and checksums are checked. **Linux arm64 runtime remains deferred.**

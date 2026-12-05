@@ -176,7 +176,7 @@ func TestStage(t *testing.T) { //nolint:paralleltest // Fixture sets environment
 	}
 
 	if string(notice) != string(golden) {
-		t.Fatal("notice differs from Python golden")
+		t.Fatal("notice differs from golden")
 	}
 
 	if !strings.Contains(string(notice), strings.Repeat("d", 64)) ||
@@ -335,7 +335,7 @@ func TestStageNormalizesNoticeNewlines(t *testing.T) { //nolint:paralleltest // 
 			}
 
 			if string(got) != string(want) {
-				t.Fatalf("notice newline %q differs from Python golden", newline)
+				t.Fatalf("notice newline %q differs from golden", newline)
 			}
 		})
 	}

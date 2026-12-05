@@ -18,6 +18,13 @@ grep_rule() {
 cd "$(git rev-parse --show-toplevel)"
 
 status=0
+for path in packaging/keychain-helper/v1 .github/workflows/release-artifacts.yml \
+	packaging/promote.py packaging/check-receipts.py; do
+	tracked=$(git ls-files -- "$path")
+	[[ -n "$tracked" ]] || continue
+	printf 'hygiene: release: %s\n' "$path" >&2
+	status=1
+done
 tracked_files=$(mktemp)
 trap 'rm -f "$tracked_files"' EXIT
 git ls-files -z -- ':(glob)scripts/**' >"$tracked_files"
@@ -48,20 +55,13 @@ grep_rule history -nE 'docs/decisions|docs/measurements|PROMPT\.md|mise\.lock|SB
 
 boundary='(^|[^[:alnum:]_])'
 end='([^[:alnum:]_]|$)'
-python_exclusions=(
-	':!scripts/ci/hygiene.sh'
-	':!packaging/promote.py'                    # Task 12 removes this exclusion.
-	':!packaging/check-receipts.py'             # Task 12 removes this exclusion.
-	':!.github/workflows/release.yml'           # Task 12 removes this exclusion.
-	':!.github/workflows/release-artifacts.yml' # Task 12 removes this exclusion.
-)
-tracked=$(git ls-files -- '*.py' "${python_exclusions[@]}")
+tracked=$(git ls-files -- '*.py')
 if [[ -n "$tracked" ]]; then
 	printf 'hygiene: python: %s\n' "$tracked" >&2
 	status=1
 fi
 python_pattern="python3|${boundary}uv (run|pip)|pipx|wheels\\.lock|\\.py${end}"
-grep_rule python -nE "$python_pattern" -- . "${python_exclusions[@]}" \
+grep_rule python -nE "$python_pattern" -- . ':!scripts/ci/hygiene.sh' \
 	':!images/Dockerfile' ':!scripts/guest-kernel/install-builder.sh'
 result=0
 docker_matches=$(git grep -nE "$python_pattern" -- \

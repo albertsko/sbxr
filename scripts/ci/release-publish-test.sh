@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+root=$PWD
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+mkdir "$tmp/bin"
+go build -o "$tmp/bin/sbxr-build" ./cmd/sbxr-build
+export PATH="$tmp/bin:$PATH"
+export GITHUB_SHA=0123456789012345678901234567890123456789 GITHUB_RUN_ID=123
+export TAP_DEPLOY_KEY=fixture
+cat >"$tmp/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == release ]]
+case "$2" in
+view)
+	[[ -e "$FIXTURE/release" ]] || exit 1
+	draft=false
+	[[ ! -e "$FIXTURE/draft" ]] || draft=true
+	find "$FIXTURE/assets" -type f -exec basename {} \; |
+		jq -Rn --argjson draft "$draft" '[inputs | {name:.}] | {assets:.,isDraft:$draft}'
+	;;
+create)
+	[[ $3 == v1.2.3 && $4 == --verify-tag && $5 == --latest && $6 == --notes-file ]]
+	touch "$FIXTURE/release"
+	;;
+upload)
+	[[ $3 == v1.2.3 && $# == 4 ]] || { touch "$FIXTURE/forbidden"; exit 2; }
+	name=${4##*/}
+	[[ ! -e "$FIXTURE/assets/$name" ]] || { touch "$FIXTURE/forbidden"; exit 2; }
+	cp "$4" "$FIXTURE/assets/$name"
+	printf '%s\n' "$name" >>"$FIXTURE/uploads"
+	[[ ! -e "$FIXTURE/corrupt" ]] || echo corrupt >"$FIXTURE/assets/$name"
+	;;
+download)
+	[[ $3 == v1.2.3 && $4 == --pattern && $6 == --dir && $# == 7 ]]
+	cp "$FIXTURE/assets/$5" "$7/$5"
+	;;
+*) touch "$FIXTURE/forbidden"; exit 2 ;;
+esac
+STUB
+cat >"$tmp/bin/git" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+for-each-ref) echo 'Release fixture.' ;;
+clone)
+	mkdir -p "${@: -1}/Formula"
+	cp "$FIXTURE/candidate/sbxr.rb" "${@: -1}/Formula/sbxr.rb"
+	touch "$FIXTURE/tap"
+	;;
+-C) [[ $3 == rev-parse && $4 == HEAD ]]; echo fixture ;;
+*) exit 2 ;;
+esac
+STUB
+cat >"$tmp/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+cp "$FIXTURE/candidate/sbxr.rb" "${@: -1}"
+STUB
+chmod +x "$tmp/bin/"*
+status=0
+for scenario in fresh matching mismatch partial partial-mismatch post-upload invalid-candidate wrong-tag extra-asset draft; do
+	export FIXTURE="$tmp/$scenario"
+	mkdir -p "$FIXTURE/candidate" "$FIXTURE/assets"
+	candidate="$FIXTURE/candidate"
+	archives='{}'
+	for target in darwin_arm64 linux_amd64 linux_arm64; do
+		name="sbxr_1.2.3_$target.tar.gz"
+		printf '%s\n' "$target" >"$candidate/$name"
+		digest=$(shasum -a 256 "$candidate/$name" | cut -d ' ' -f 1)
+		archives=$(jq -cn --argjson archives "$archives" --arg name "$name" --arg digest "$digest" \
+			'$archives + {($name):$digest}')
+		printf '%s  %s\n' "$digest" "$name" >>"$candidate/checksums.txt"
+	done
+	digest=$(jq -r '."sbxr_1.2.3_darwin_arm64.tar.gz"' <<<"$archives")
+	printf '  url "%s"\n  sha256 "%s"\n  version "1.2.3"\n' \
+		'https://github.com/albertsko/sbxr/releases/download/v1.2.3/sbxr_1.2.3_darwin_arm64.tar.gz' \
+		"$digest" >"$candidate/sbxr.rb"
+	digest=$(shasum -a 256 "$candidate/sbxr.rb" | cut -d ' ' -f 1)
+	jq -n --argjson archives "$archives" --arg digest "$digest" --arg commit "$GITHUB_SHA" \
+		'{version:"1.2.3",tag:"v1.2.3",archives:$archives,formula_sha256:$digest,
+		commit:$commit,run:"123",signer:"linux-rcodesign"}' >"$candidate/record.json"
+	expected=0 uploads=6
+	case "$scenario" in
+	matching | mismatch | extra-asset | draft)
+		touch "$FIXTURE/release"
+		cp "$candidate/"* "$FIXTURE/assets/"
+		uploads=0
+		;;
+	partial | partial-mismatch)
+		touch "$FIXTURE/release"
+		cp "$candidate/record.json" "$FIXTURE/assets/"
+		uploads=5
+		;;
+	esac
+	case "$scenario" in
+	mismatch)
+		echo wrong >"$FIXTURE/assets/checksums.txt"
+		expected=1
+		;;
+	partial-mismatch)
+		echo wrong >"$FIXTURE/assets/record.json"
+		expected=1
+		;;
+	post-upload)
+		touch "$FIXTURE/corrupt"
+		expected=1
+		;;
+	invalid-candidate)
+		echo wrong >"$candidate/sbxr.rb"
+		expected=1
+		;;
+	wrong-tag) expected=1 ;;
+	extra-asset)
+		touch "$FIXTURE/assets/extra"
+		expected=1
+		;;
+	draft)
+		touch "$FIXTURE/draft"
+		expected=1
+		;;
+	esac
+	tag=v1.2.3
+	[[ $scenario != wrong-tag ]] || tag=v9.9.9
+	result=0
+	if [[ -f "$root/scripts/ci/release-publish.sh" ]]; then
+		bash "$root/scripts/ci/release-publish.sh" "$candidate" "$tag" >"$FIXTURE/log" 2>&1 || result=$?
+	else
+		echo 'release publisher is not implemented' >"$FIXTURE/log"
+		result=1
+	fi
+	[[ ! -e "$FIXTURE/forbidden" ]] || {
+		echo "FAIL: $scenario destructive gh call" >&2
+		status=1
+	}
+	if [[ $expected == 0 && $result != 0 || $expected == 1 && $result == 0 ]]; then
+		printf 'FAIL: %s (status %s)\n' "$scenario" "$result" >&2
+		cat "$FIXTURE/log" >&2
+		status=1
+		continue
+	fi
+	if [[ $expected == 1 ]]; then
+		[[ ! -e "$FIXTURE/tap" ]] || {
+			echo "FAIL: $scenario published tap" >&2
+			status=1
+		}
+		[[ $scenario == post-upload || ! -e "$FIXTURE/uploads" ]] || {
+			echo "FAIL: $scenario uploaded before rejecting invalid input" >&2
+			status=1
+		}
+		continue
+	fi
+	actual=0
+	[[ ! -e "$FIXTURE/uploads" ]] || actual=$(wc -l <"$FIXTURE/uploads" | tr -d ' ')
+	[[ $actual == "$uploads" && -e "$FIXTURE/tap" ]] || {
+		echo "FAIL: $scenario uploads=$actual expected=$uploads or tap missing" >&2
+		status=1
+	}
+	diff -r "$candidate" "$FIXTURE/assets" || status=1
+done
+printf 'release-publish fixtures: %s (10 cases)\n' "$status"
+exit "$status"

@@ -11,7 +11,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go vet -tags=vm ./...
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet -tags=vm ./...
 tasks/lint # Includes jactionlint through hk.
 
-scripts/ci/workflow-rules.sh .github/workflows/{check,vm,e2e}.yml # Task 12 expands this to every workflow.
+scripts/ci/workflow-rules.sh .github/workflows/{check,vm,e2e,release}.yml # Task 12b expands to every workflow.
 scripts/ci/workflow-rules-test.sh
 scripts/ci/shards-test.sh
+scripts/ci/release-publish-test.sh
 scripts/ci/hygiene.sh

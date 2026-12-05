@@ -3,10 +3,19 @@
 set -euo pipefail
 
 [[ "${SBXR_DISPOSABLE_BREW:-}" == 1 && "$(uname -sm)" == "Darwin arm64" ]]
-[[ $# == 6 ]] || {
-	echo 'expected old-version old-archive old-sha new-version new-archive new-sha' >&2
+[[ $# == 3 ]] || {
+	echo 'expected new-version new-archive new-sha' >&2
 	exit 2
 }
+previous=$(mktemp -d)
+trap 'rm -rf -- "$previous"' EXIT
+tag=$(gh release view --json tagName --jq .tagName)
+[[ $tag =~ ^v[0-9][0-9A-Za-z.+-]*$ && $tag != "v$1" ]]
+old_version=${tag#v}
+old_archive="sbxr_${old_version}_darwin_arm64.tar.gz"
+gh release download "$tag" --pattern "$old_archive" --pattern record.json --dir "$previous"
+old_sha=$(jq -er --arg name "$old_archive" '.archives[$name]' "$previous/record.json")
+set -- "$old_version" "$previous/$old_archive" "$old_sha" "$@"
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ANALYTICS=1
 tap="sbxr-local/candidate-$$"
 formula="$tap/sbxr"
@@ -23,6 +32,7 @@ cleanup() {
 	brew uninstall --force "$formula" || :
 	brew untap "$tap" || :
 	rm -rf -- "$tmp"
+	rm -rf -- "$previous"
 }
 trap cleanup EXIT
 
@@ -31,7 +41,7 @@ cdhash() {
 }
 
 install_version() {
-	local action="$1" version="$2" archive="$3" sha="$4" prefix expected installed
+	local action="$1" version="$2" archive="$3" sha="$4" prefix expected installed helper_sha
 	archive="$(realpath "$archive")"
 	[[ "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" == "$sha" ]]
 	tasks/release/formula "$version" "$sha" "file://$archive" >"$(brew --repo "$tap")/Formula/sbxr.rb"
@@ -46,7 +56,8 @@ install_version() {
 	installed="$(cdhash "$prefix/libexec/sbxr/libkrun.1.dylib")"
 	[[ "$expected" =~ ^[0-9a-f]{40}$ && "$installed" == "$expected" ]]
 	printf '%s libkrun archive and installed CDHash: %s\n' "$version" "$installed"
-	[[ "$(shasum -a 256 "$prefix/libexec/sbxr/sbxr-keychain-helper" | cut -d ' ' -f 1)" == "$SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64" ]]
+	helper_sha=$(shasum -a 256 "$prefix/libexec/sbxr/sbxr-keychain-helper" | cut -d ' ' -f 1)
+	[[ $helper_sha == "$SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64" ]]
 }
 
 restart_check() {
