@@ -189,40 +189,41 @@ func (repository VMs) CreateDataDisk(ctx context.Context, name string, capBytes 
 	}
 
 	if err := file.Truncate(capBytes); err != nil {
-		closeErr := file.Close()
-
-		return DataDiskIdentity{}, errors.Join(fmt.Errorf("set data disk cap for host VM %q: %w", name, err), closeErr)
+		return DataDiskIdentity{}, cleanupDataDisk(file, paths.DataDisk, fmt.Errorf("set data disk cap: %w", err))
 	}
 
 	if err := file.Sync(); err != nil {
-		closeErr := file.Close()
-
-		return DataDiskIdentity{}, errors.Join(fmt.Errorf("sync data disk for host VM %q: %w", name, err), closeErr)
+		return DataDiskIdentity{}, cleanupDataDisk(file, paths.DataDisk, fmt.Errorf("sync data disk: %w", err))
 	}
 
 	info, err := file.Stat()
 	if err != nil {
-		closeErr := file.Close()
-
-		return DataDiskIdentity{}, errors.Join(fmt.Errorf("stat created data disk: %w", err), closeErr)
+		return DataDiskIdentity{}, cleanupDataDisk(file, paths.DataDisk, fmt.Errorf("stat created data disk: %w", err))
 	}
 
 	identity, err := identityOf(info)
 	if err != nil {
-		closeErr := file.Close()
-
-		return DataDiskIdentity{}, errors.Join(err, closeErr)
+		return DataDiskIdentity{}, cleanupDataDisk(file, paths.DataDisk, err)
 	}
 
 	if err := file.Close(); err != nil {
-		return DataDiskIdentity{}, fmt.Errorf("close data disk for host VM %q: %w", name, err)
+		return DataDiskIdentity{}, cleanupDataDisk(nil, paths.DataDisk, fmt.Errorf("close data disk: %w", err))
 	}
 
 	if err := syncDirectory(paths.Dir); err != nil {
-		return DataDiskIdentity{}, fmt.Errorf("sync data disk directory for host VM %q: %w", name, err)
+		return DataDiskIdentity{}, cleanupDataDisk(nil, paths.DataDisk, fmt.Errorf("sync data disk directory: %w", err))
 	}
 
 	return identity, nil
+}
+
+func cleanupDataDisk(file *os.File, path string, cause error) error {
+	var closeErr error
+	if file != nil {
+		closeErr = file.Close()
+	}
+
+	return errors.Join(cause, closeErr, os.Remove(path))
 }
 
 // Load reads and validates one host VM's durable state.
