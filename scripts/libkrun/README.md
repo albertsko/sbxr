@@ -1,6 +1,7 @@
 # Building libkrun
 
-Linux requires glibc 2.43 (Ubuntu 26.04 LTS) or newer. Hosts with older glibc cannot load the bundled libkrun.
+The supported Linux minimum is glibc 2.43 (Ubuntu 26.04 LTS).
+Older hosts are unsupported and may fail to load the bundled libkrun.
 
 Run `mise run libkrun:build` on a native Linux or Apple Silicon macOS host.
 Linux builds run inside `ubuntu:26.04` using Docker, mise-managed Rust, and locked, offline Cargo.

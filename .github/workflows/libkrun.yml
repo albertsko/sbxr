@@ -70,6 +70,9 @@ jobs:
           cache: false
       - if: runner.os == 'Linux'
         run: mise install go
+      - name: Verify Linux output ownership
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/libkrun-linux-ownership-test.sh
       - name: Build and check the candidate patch set
         run: mise run libkrun:build
       - name: Verify the archived Darwin bundle
