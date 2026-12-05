@@ -132,7 +132,8 @@ for interpreter in /bin/bash bash; do
 		fi
 	done
 	for fixture in stray uv_run uv_pip interpreter installer lock reference excluded_promote excluded_receipts \
-		excluded_release excluded_artifacts package package_extra domains kernel_package kernel_extra bytecode env_result; do
+		excluded_release excluded_artifacts self_file package package_extra domains kernel_package kernel_extra \
+		bytecode env_result; do
 		path=check.txt
 		content=
 		expected=1
@@ -144,6 +145,10 @@ for interpreter in /bin/bash bash; do
 		installer) content='pip''x install tool' ;;
 		lock) content='wheels.''lock' ;;
 		reference) content='check.p''y' ;;
+		self_file)
+			path=scripts/ci/hygiene.sh
+			content='python''3 tool'
+			;;
 		excluded_promote)
 			path=packaging/promote.p'y'
 			content='python''3'

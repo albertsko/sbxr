@@ -19,7 +19,7 @@ cd "$(git rev-parse --show-toplevel)"
 
 status=0
 for path in packaging/keychain-helper/v1 .github/workflows/release-artifacts.yml \
-	packaging/promote.py packaging/check-receipts.py; do
+	packaging/promote.p'y' packaging/check-receipts.p'y'; do
 	tracked=$(git ls-files -- "$path")
 	[[ -n "$tracked" ]] || continue
 	printf 'hygiene: release: %s\n' "$path" >&2
@@ -55,30 +55,30 @@ grep_rule history -nE 'docs/decisions|docs/measurements|PROMPT\.md|mise\.lock|SB
 
 boundary='(^|[^[:alnum:]_])'
 end='([^[:alnum:]_]|$)'
-tracked=$(git ls-files -- '*.py')
+tracked=$(git ls-files -- '*.p''y')
 if [[ -n "$tracked" ]]; then
 	printf 'hygiene: python: %s\n' "$tracked" >&2
 	status=1
 fi
-python_pattern="python3|${boundary}uv (run|pip)|pipx|wheels\\.lock|\\.py${end}"
-grep_rule python -nE "$python_pattern" -- . ':!scripts/ci/hygiene.sh' \
+python_pattern="python""3|${boundary}uv (run|pip)|pip""x|wheels\\.lock|\\.p""y${end}"
+grep_rule python -nE "$python_pattern" -- . \
 	':!images/Dockerfile' ':!scripts/guest-kernel/install-builder.sh'
 result=0
 docker_matches=$(git grep -nE "$python_pattern" -- \
 	images/Dockerfile scripts/guest-kernel/install-builder.sh) || result=$?
 [[ $result -le 1 ]] || exit "$result"
-package_exclusion="^[[:space:]]*\\| grep -vE '\\^\\(python3\\)\\$' \\\\$"
+package_exclusion="^[[:space:]]*\\| grep -vE '\\^\\(python""3\\)\\$' \\\\$"
 while IFS= read -r match; do
 	[[ -n "$match" ]] || continue
 	line=${match#*:}
 	line=${line#*:}
 	if [[ $match == images/Dockerfile:* ]]; then
 		[[ $line =~ $package_exclusion ]] && continue
-		bytecode_source="    source=\${directory%/*}/\${name%%.*}.py"
+		bytecode_source="    source=\${directory%/*}/\${name%%.*}.p""y"
 		[[ $line == "$bytecode_source" ]] && continue # Guest package cleanup is not Python code.
 	fi
 	if [[ $match == scripts/guest-kernel/install-builder.sh:* ]]; then
-		pinned_packages=$'\tpython3=3.14.3-0ubuntu2 xz-utils=5.8.3-1ubuntu0.1 zstd=1.5.7+dfsg-3'
+		pinned_packages=$'\tpython''3=3.14.3-0ubuntu2 xz-utils=5.8.3-1ubuntu0.1 zstd=1.5.7+dfsg-3'
 		[[ $line == "$pinned_packages" ]] && continue # The pinned kernel builder contents must not change.
 	fi
 	printf 'hygiene: python: %s\n' "$match" >&2

@@ -12,7 +12,9 @@ if [[ "$GITHUB_REF_TYPE" == tag ]]; then
 		echo 'Create release tags with git tag -a.' >&2
 		exit 1
 	}
-	[[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$(git rev-parse HEAD)" ]]
+	tag_commit=$(git rev-parse "refs/tags/$tag^{commit}")
+	head_commit=$(git rev-parse HEAD)
+	[[ $tag_commit == "$head_commit" ]]
 else
 	[[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
 	args+=(--snapshot)

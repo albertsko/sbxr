@@ -5,7 +5,9 @@ printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kv
 sudo udevadm control --reload-rules
 sudo udevadm trigger --name-match=kvm
 sudo udevadm settle
-test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm
+test -c /dev/kvm
+test -r /dev/kvm
+test -w /dev/kvm
 sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
 uid=$(id -u)
 sudo loginctl enable-linger "$USER"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+printf 'release-publish interpreter: %s (%s)\n' "$BASH" "$BASH_VERSION"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 root=$PWD
 tmp=$(mktemp -d)
@@ -15,13 +16,15 @@ set -euo pipefail
 [[ $1 == release ]]
 case "$2" in
 view)
-	[[ -e "$FIXTURE/release" ]] || exit 1
+	[[ ! -e "$FIXTURE/lookup-error" ]] || { echo 'HTTP 503: service unavailable' >&2; exit 1; }
+	[[ -e "$FIXTURE/release" ]] || { echo 'release not found' >&2; exit 1; }
 	draft=false
 	[[ ! -e "$FIXTURE/draft" ]] || draft=true
 	find "$FIXTURE/assets" -type f -exec basename {} \; |
 		jq -Rn --argjson draft "$draft" '[inputs | {name:.}] | {assets:.,isDraft:$draft}'
 	;;
 create)
+	touch "$FIXTURE/create"
 	[[ $3 == v1.2.3 && $4 == --verify-tag && $5 == --latest && $6 == --notes-file ]]
 	touch "$FIXTURE/release"
 	;;
@@ -59,9 +62,14 @@ cat >"$tmp/bin/curl" <<'STUB'
 set -euo pipefail
 cp "$FIXTURE/candidate/sbxr.rb" "${@: -1}"
 STUB
+for stub in gh git curl; do
+	sed "1s|.*|#!$BASH|" "$tmp/bin/$stub" >"$tmp/stub"
+	mv "$tmp/stub" "$tmp/bin/$stub"
+done
 chmod +x "$tmp/bin/"*
 status=0
-for scenario in fresh matching mismatch partial partial-mismatch post-upload invalid-candidate wrong-tag extra-asset draft; do
+for scenario in fresh matching mismatch partial partial-mismatch post-upload invalid-candidate wrong-tag \
+	extra-asset draft lookup-error; do
 	export FIXTURE="$tmp/$scenario"
 	mkdir -p "$FIXTURE/candidate" "$FIXTURE/assets"
 	candidate="$FIXTURE/candidate"
@@ -113,6 +121,10 @@ for scenario in fresh matching mismatch partial partial-mismatch post-upload inv
 		expected=1
 		;;
 	wrong-tag) expected=1 ;;
+	lookup-error)
+		touch "$FIXTURE/lookup-error"
+		expected=1
+		;;
 	extra-asset)
 		touch "$FIXTURE/assets/extra"
 		expected=1
@@ -126,13 +138,17 @@ for scenario in fresh matching mismatch partial partial-mismatch post-upload inv
 	[[ $scenario != wrong-tag ]] || tag=v9.9.9
 	result=0
 	if [[ -f "$root/scripts/ci/release-publish.sh" ]]; then
-		bash "$root/scripts/ci/release-publish.sh" "$candidate" "$tag" >"$FIXTURE/log" 2>&1 || result=$?
+		"$BASH" "$root/scripts/ci/release-publish.sh" "$candidate" "$tag" >"$FIXTURE/log" 2>&1 || result=$?
 	else
 		echo 'release publisher is not implemented' >"$FIXTURE/log"
 		result=1
 	fi
 	[[ ! -e "$FIXTURE/forbidden" ]] || {
 		echo "FAIL: $scenario destructive gh call" >&2
+		status=1
+	}
+	[[ $scenario != lookup-error || ! -e "$FIXTURE/create" ]] || {
+		echo 'FAIL: lookup-error created a release' >&2
 		status=1
 	}
 	if [[ $expected == 0 && $result != 0 || $expected == 1 && $result == 0 ]]; then
@@ -142,6 +158,14 @@ for scenario in fresh matching mismatch partial partial-mismatch post-upload inv
 		continue
 	fi
 	if [[ $expected == 1 ]]; then
+		case "$scenario" in
+		mismatch | partial-mismatch | post-upload)
+			grep -q 'FAILED' "$FIXTURE/log" || {
+				echo "FAIL: $scenario missing checksum diagnostic" >&2
+				status=1
+			}
+			;;
+		esac
 		[[ ! -e "$FIXTURE/tap" ]] || {
 			echo "FAIL: $scenario published tap" >&2
 			status=1
@@ -159,6 +183,12 @@ for scenario in fresh matching mismatch partial partial-mismatch post-upload inv
 		status=1
 	}
 	diff -r "$candidate" "$FIXTURE/assets" || status=1
+	output=$(cat "$FIXTURE/log")
+	[[ $output == 'release publication passed for v1.2.3' ]] || {
+		echo "FAIL: $scenario unexpected success output" >&2
+		cat "$FIXTURE/log" >&2
+		status=1
+	}
 done
-printf 'release-publish fixtures: %s (10 cases)\n' "$status"
+printf 'release-publish fixtures: %s (11 cases)\n' "$status"
 exit "$status"

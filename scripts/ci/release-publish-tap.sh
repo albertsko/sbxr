@@ -35,4 +35,4 @@ fi
 commit="$(git -C "$tap" rev-parse HEAD)"
 curl --fail --silent --show-error --retry 4 --retry-all-errors \
 	"https://raw.githubusercontent.com/albertsko/homebrew-tap/$commit/$file" -o "$tmp/published.rb"
-printf '%s  %s\n' "$digest" "$tmp/published.rb" | sha256sum --check -
+printf '%s  %s\n' "$digest" "$tmp/published.rb" | sha256sum --check --quiet -
