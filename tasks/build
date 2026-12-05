@@ -45,6 +45,7 @@ esac
 
 required=(
 	"$lib_source/$lib"
+	"$lib_source/LICENSE"
 	"$image_source/kernel"
 	"$image_source/initramfs.cpio"
 	"$image_source/root.ext4"
@@ -60,6 +61,7 @@ for file in "${required[@]}"; do
 done
 
 ln -s "$lib_source/$lib" "libexec/sbxr/$lib"
+install -m 0644 "$lib_source/LICENSE" libexec/sbxr/libkrun-LICENSE.txt
 for file in kernel initramfs.cpio root.ext4 manifest.json kernel-NOTICE.txt; do
 	ln -s "$image_source/$file" "libexec/sbxr/$file"
 done

@@ -587,7 +587,8 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 		for name, data := range map[string][]byte{
 			"kernel": kernel, "root.ext4": rootfs, "initramfs.cpio": []byte("070701"),
 			"manifest.json": manifestJSON, library: lib,
-			"kernel-NOTICE.txt": []byte("GPL-2.0-only 6.18-sbxr.2 " + sourceURL + " source-archive"),
+			"kernel-NOTICE.txt":   []byte("GPL-2.0-only 6.18-sbxr.2 " + sourceURL + " source-archive"),
+			"libkrun-LICENSE.txt": []byte("Apache License\nVersion 2.0, January 2004\n"),
 		} {
 			f.payloads[target+"/libexec/sbxr/"+name] = data
 		}
@@ -639,7 +640,7 @@ func (f *archiveFixture) write(t *testing.T) {
 				data = nil
 			}
 
-			if name == "bin/sbxr" || strings.Contains(name, "libkrun") ||
+			if name == "bin/sbxr" || name == "libexec/sbxr/libkrun.1.dylib" || name == "libexec/sbxr/libkrun.so.1" ||
 				strings.HasSuffix(name, "sbxr-keychain-helper") {
 				mode = 0o755
 			}
@@ -712,6 +713,8 @@ func TestCheckArchives(t *testing.T) {
 		{"mode", "mode/size"},
 		{"empty", "mode/size"},
 		{"missing-member", "missing members"},
+		{"missing-libkrun-license", "missing members"},
+		{"executable-libkrun-license", "mode/size"},
 		{"macho", "Mach-O"},
 		{"bundle", "MH_BUNDLE"},
 		{"bundle-truncated", "MH_BUNDLE"},
@@ -882,6 +885,10 @@ func mutateArchive(t *testing.T, f *archiveFixture, name string) {
 		f.payloads[prefix+"kernel"] = nil
 	case "missing-member":
 		delete(f.payloads, prefix+"root.ext4")
+	case "missing-libkrun-license":
+		delete(f.payloads, prefix+"libkrun-LICENSE.txt")
+	case "executable-libkrun-license":
+		f.modes[prefix+"libkrun-LICENSE.txt"] = 0o755
 	case "macho":
 		f.payloads["darwin-arm64/bin/sbxr"][0] = 0
 	case "bundle":
