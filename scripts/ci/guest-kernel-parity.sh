@@ -22,7 +22,7 @@ tar -xJf candidate/linux.tar.xz -C "$work/src" --strip-components=1
 cp scripts/guest-kernel/config/amd64.defconfig "$work/obj/.config"
 PATH="/usr/bin:$PATH" make -s --no-print-directory -C "$work/src" O="$work/obj" ARCH=x86 LLVM=1 \
 	olddefconfig savedefconfig
-grep -vE '^(#|$)' "$work/obj/defconfig" >"$work/choices"
+grep -E '^# CONFIG_[A-Za-z0-9_]+ is not set$|^[^#[:space:]]' "$work/obj/defconfig" >"$work/choices"
 grep -vxFf scripts/guest-kernel/config/amd64.defconfig "$work/choices" >"$work/missing" || [[ $? == 1 ]]
 cat "$work/missing"
 test ! -s "$work/missing"

@@ -51,9 +51,6 @@ jobs:
       - name: Boot the exact amd64 candidate with KVM
         id: boot
         if: matrix.arch == 'amd64'
-        env:
-          SBXR_VM_TEST_RUN: ^TestKernelAcceptance$
-          SBXR_VM_PACKAGES: ./internal/host/guestproxytest
         run: SBXR_VM_KERNEL_DIR="$PWD/candidate" mise run test:vm
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
