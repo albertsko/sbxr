@@ -79,7 +79,7 @@ func prepareLayout(root *os.Root) error {
 }
 
 func layoutVersion(root *os.Root) error {
-	f, err := confinedOpen(root, "layout", unix.O_RDONLY|unix.O_NONBLOCK, 0)
+	entry, err := confinedOpen(root, "layout", unix.O_PATH|unix.O_NOFOLLOW, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return createLayoutVersion(root)
 	}
@@ -88,9 +88,9 @@ func layoutVersion(root *os.Root) error {
 		return err
 	}
 
-	defer closeReadOnly(f)
+	defer closeReadOnly(entry)
 
-	info, err := f.Stat()
+	info, err := entry.Stat()
 	if err != nil {
 		return fmt.Errorf("stat layout: %w", err)
 	}
@@ -98,6 +98,12 @@ func layoutVersion(root *os.Root) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("layout is not a regular file")
 	}
+
+	f, err := os.Open(fdPath(entry))
+	if err != nil {
+		return fmt.Errorf("open pinned layout: %w", err)
+	}
+	defer closeReadOnly(f)
 
 	version, err := io.ReadAll(io.LimitReader(f, 17))
 	if err != nil {

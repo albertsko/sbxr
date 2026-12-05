@@ -1,6 +1,7 @@
 package boot
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -202,6 +203,16 @@ func TestLayoutRejectsNonRegularVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	watch, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(watch)
+
+	if _, err := unix.InotifyAddWatch(watch, filepath.Join(dir, "layout"), unix.IN_OPEN); err != nil {
+		t.Fatal(err)
+	}
+
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -210,6 +221,11 @@ func TestLayoutRejectsNonRegularVersion(t *testing.T) {
 
 	if err := prepareLayout(root); err == nil {
 		t.Fatal("accepted FIFO layout")
+	}
+
+	var events [4096]byte
+	if _, err := unix.Read(watch, events[:]); !errors.Is(err, unix.EAGAIN) {
+		t.Fatalf("layout rejection opened FIFO for I/O: %v", err)
 	}
 }
 

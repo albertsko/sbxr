@@ -306,12 +306,10 @@ func copyInit() error {
 	if err != nil {
 		return fmt.Errorf("open init executable: %w", err)
 	}
-	defer closeReadOnly(source)
-
 	//nolint:gosec // The runtime payload must be executable by guest services.
 	target, err := os.OpenFile("/sysroot/run/sbxr/sbxr-guest", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
 	if err != nil {
-		return fmt.Errorf("create runtime executable: %w", err)
+		return fmt.Errorf("create runtime executable: %w", errors.Join(err, source.Close()))
 	}
 
 	_, copyErr := io.Copy(target, source)
