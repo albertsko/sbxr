@@ -91,7 +91,7 @@ console=hvc0 rdinit=/init panic=-1 [reboot=k] [sbxr.root=<serial>] [sbxr.data=<s
 - `panic=-1`: a kernel panic reboots at once, which ends the libkrun VM.
 - `reboot=k`: AMD64 only. It forces reboot through libkrun's emulated i8042 reset device.
 - `sbxr.root`, `sbxr.data`: override the default serials.
-- `sbxr.data_init=blank`: allows formatting the data disk. Pass it only for a data disk that the host has just created. The initramfs formats the disk only when this parameter is set **and** the disk is blank: no ext4 superblock, and its first and last MiB are all zero bytes. It never formats an ext4 disk, a disk with other content, or a corrupt disk. Passing the parameter for an existing ext4 disk is harmless.
+- `sbxr.data_init=blank`: allows formatting the data disk. The host passes it only when the creation marker matches the current data disk file. The host clears the marker at first readiness. The initramfs formats the disk only when this parameter is set, the disk has no ext2/3/4 superblock magic, and its first and last MiB are all zero bytes. These checks do not inspect all disk contents.
 
 Boot steps in `images/initramfs/init`:
 

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -73,6 +74,9 @@ type VM struct {
 	// ControlToken belongs only to GuestBootID and must not appear in diagnostics.
 	//exhaustruct:optional
 	ControlToken [32]byte `json:"control_token,omitzero"`
+	// DataDiskInit marks a data disk the host created that the guest may format until its first readiness.
+	//exhaustruct:optional
+	DataDiskInit *DataDiskIdentity `json:"data_disk_init,omitempty"`
 }
 
 // Paths are the private files and directories for one host VM.
@@ -139,46 +143,87 @@ func (repository VMs) EnsureHost(ctx context.Context, name string) (Paths, error
 	return paths, nil
 }
 
+// DataDiskIdentity identifies a data disk file independently of its path.
+type DataDiskIdentity struct {
+	Device uint64 `json:"device"`
+	Inode  uint64 `json:"inode"`
+}
+
+// DataDiskIdentityOf returns the filesystem identity of the data disk at path.
+func DataDiskIdentityOf(path string) (DataDiskIdentity, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return DataDiskIdentity{}, fmt.Errorf("stat data disk %q: %w", path, err)
+	}
+
+	return identityOf(info)
+}
+
+func identityOf(info os.FileInfo) (DataDiskIdentity, error) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return DataDiskIdentity{}, errors.New("read data disk identity: unsupported file metadata")
+	}
+
+	return DataDiskIdentity{Device: dataDiskDevice(stat.Dev), Inode: stat.Ino}, nil
+}
+
 // CreateDataDisk creates a sparse data disk whose virtual size is capBytes.
-func (repository VMs) CreateDataDisk(ctx context.Context, name string, capBytes int64) (string, error) {
+func (repository VMs) CreateDataDisk(ctx context.Context, name string, capBytes int64) (DataDiskIdentity, error) {
 	if capBytes <= 0 || capBytes > maxDataDiskBytes {
-		return "", fmt.Errorf("data disk cap must be between 1 and %d bytes, got %d", maxDataDiskBytes, capBytes)
+		return DataDiskIdentity{}, fmt.Errorf(
+			"data disk cap must be between 1 and %d bytes, got %d",
+			maxDataDiskBytes,
+			capBytes,
+		)
 	}
 
 	paths, err := repository.EnsureHost(ctx, name)
 	if err != nil {
-		return "", err
+		return DataDiskIdentity{}, err
 	}
 
 	file, err := os.OpenFile(paths.DataDisk, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
-		return "", fmt.Errorf("create data disk for host VM %q: %w", name, err)
+		return DataDiskIdentity{}, fmt.Errorf("create data disk for host VM %q: %w", name, err)
 	}
 
 	if err := file.Truncate(capBytes); err != nil {
-		closeErr := file.Close()
-		removeErr := os.Remove(paths.DataDisk)
-
-		return "", errors.Join(fmt.Errorf("set data disk cap for host VM %q: %w", name, err), closeErr, removeErr)
+		return DataDiskIdentity{}, cleanupDataDisk(file, paths.DataDisk, fmt.Errorf("set data disk cap: %w", err))
 	}
 
 	if err := file.Sync(); err != nil {
-		closeErr := file.Close()
-		removeErr := os.Remove(paths.DataDisk)
+		return DataDiskIdentity{}, cleanupDataDisk(file, paths.DataDisk, fmt.Errorf("sync data disk: %w", err))
+	}
 
-		return "", errors.Join(fmt.Errorf("sync data disk for host VM %q: %w", name, err), closeErr, removeErr)
+	info, err := file.Stat()
+	if err != nil {
+		return DataDiskIdentity{}, cleanupDataDisk(file, paths.DataDisk, fmt.Errorf("stat created data disk: %w", err))
+	}
+
+	identity, err := identityOf(info)
+	if err != nil {
+		return DataDiskIdentity{}, cleanupDataDisk(file, paths.DataDisk, err)
 	}
 
 	if err := file.Close(); err != nil {
-		_ = os.Remove(paths.DataDisk)
-		return "", fmt.Errorf("close data disk for host VM %q: %w", name, err)
+		return DataDiskIdentity{}, cleanupDataDisk(nil, paths.DataDisk, fmt.Errorf("close data disk: %w", err))
 	}
 
 	if err := syncDirectory(paths.Dir); err != nil {
-		return "", fmt.Errorf("sync data disk directory for host VM %q: %w", name, err)
+		return DataDiskIdentity{}, cleanupDataDisk(nil, paths.DataDisk, fmt.Errorf("sync data disk directory: %w", err))
 	}
 
-	return paths.DataDisk, nil
+	return identity, nil
+}
+
+func cleanupDataDisk(file *os.File, path string, cause error) error {
+	var closeErr error
+	if file != nil {
+		closeErr = file.Close()
+	}
+
+	return errors.Join(cause, closeErr, os.Remove(path))
 }
 
 // Load reads and validates one host VM's durable state.

@@ -9,6 +9,7 @@ import (
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/host/network/link"
 	"github.com/albertsko/sbxr/internal/local/idle"
+	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/proto/api"
 )
 
@@ -94,6 +95,25 @@ func (actor *host) bootControlLocked(ctx context.Context, bootID string) (bootCo
 	return bootControl{BootID: bootID, Token: next.ControlToken}, nil
 }
 
+func guestReadyState(vm state.VM, bootID string) state.VM {
+	vm.GuestBootID = bootID
+	vm.Intent = ""
+	vm.DataDiskInit = nil
+
+	return vm
+}
+
+func (actor *host) persistGuestReadyLocked(ctx context.Context, bootID string) error {
+	next := guestReadyState(actor.vm, bootID)
+	if err := actor.daemon.vms.Write(ctx, actor.name, next); err != nil {
+		return fmt.Errorf("persist ready guest identity: %w", err)
+	}
+
+	actor.vm = next
+
+	return nil
+}
+
 func (actor *host) establishReadiness(
 	ctx context.Context,
 	generation uint64,
@@ -162,11 +182,8 @@ func (actor *host) establishReadiness(
 		return errors.New("guest readiness prerequisites changed")
 	}
 
-	actor.vm.GuestBootID = bootID
-
-	actor.vm.Intent = ""
-	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
-		return fmt.Errorf("persist ready guest identity: %w", err)
+	if err := actor.persistGuestReadyLocked(ctx, bootID); err != nil {
+		return err
 	}
 
 	actor.control = binding
