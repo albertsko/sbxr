@@ -56,15 +56,10 @@ else
 fi
 
 printf '==> Applying patches\n'
-shopt -s nullglob
-patches=("$repo"/patches/libkrun/*.patch)
-shopt -u nullglob
-[[ ${#patches[@]} -gt 0 ]] || die "no patches in patches/libkrun"
-for patch in "${patches[@]}"; do
-	git -C "$src" apply --check "$patch" || die "$patch does not apply"
-	git -C "$src" apply "$patch"
-	printf '    %s\n' "${patch##*/}"
-done
+patch="$repo/patches/libkrun/0001-disable-implicit-libkrunfw-lookup.patch"
+git -C "$src" apply --check "$patch" || die "$patch does not apply"
+git -C "$src" apply "$patch"
+printf '    %s\n' "${patch##*/}"
 
 printf '==> Installing Rust %s\n' "$LIBKRUN_RUST_VERSION"
 command -v rustup >/dev/null || die "rustup is required"
@@ -77,32 +72,18 @@ export CARGO_HOME="$work/cargo"
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS RUSTC_WRAPPER CARGO_BUILD_TARGET CARGO_TARGET_DIR
 [[ "$(rustc --version)" == "rustc $LIBKRUN_RUST_VERSION "* ]] || die "rustc is $(rustc --version), want $LIBKRUN_RUST_VERSION"
 
-make_args=(NET=1 BLK=1)
+printf '==> Building libkrun %s for %s\n' "$version" "$target"
+(cd "$src" && cargo fetch --locked --quiet)
 case "$target" in
 darwin-*)
 	export MACOSX_DEPLOYMENT_TARGET="$LIBKRUN_MACOS_MIN"
-	# The embedded guest init is a static Linux binary. Link it with the toolchain's lld.
-	lld_dir="$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld"
-	[[ -x "$lld_dir/ld.lld" ]] || die "Rust $LIBKRUN_RUST_VERSION has no ld.lld in $lld_dir"
-	export PATH="$lld_dir:$PATH"
-	make_args+=(SYSROOT_LINUX="$(scripts/libkrun/sysroot.sh "$work/sysroot")")
-	make_args+=(-f Makefile -f "$repo/scripts/libkrun/bundle.mk" sbxr-staticlib)
-
-	# The workspace build runs bindgen for krun-input, which libkrun does not link with NET=1 BLK=1.
-	# Its build script needs libclang at run time. SIP strips DYLD_* from /usr/bin/make, so put
-	# libclang in target/release, which cargo adds to the build script's library search path.
-	developer="$(xcode-select -p)"
-	libclang="$developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib"
-	[[ -f "$libclang" ]] || libclang="$developer/usr/lib/libclang.dylib"
-	[[ -f "$libclang" ]] || die "libclang.dylib not found in $developer. Install Xcode or the Command Line Tools."
-	mkdir -p "$src/target/release"
-	ln -sf "$libclang" "$src/target/release/libclang.dylib"
+	(cd "$src" && cargo rustc --offline --locked --release -p libkrun \
+		--no-default-features --features blk,net --crate-type staticlib)
+	;;
+linux-*)
+	CARGO_NET_OFFLINE=true make -C "$src" NET=1 BLK=1
 	;;
 esac
-
-printf '==> Building libkrun %s for %s\n' "$version" "$target"
-(cd "$src" && cargo fetch --locked --quiet)
-CARGO_NET_OFFLINE=true make -C "$src" "${make_args[@]}"
 git -C "$src" diff --quiet -- Cargo.lock || die "the build changed Cargo.lock"
 
 printf '==> Staging\n'

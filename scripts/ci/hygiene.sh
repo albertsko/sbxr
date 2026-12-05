@@ -30,7 +30,7 @@ trap 'rm -f "$tracked_files"' EXIT
 git ls-files -z -- ':(glob)scripts/**' >"$tracked_files"
 while IFS= read -r -d '' path; do
 	case "$path" in
-	*.sh | scripts/libkrun/bundle.mk | scripts/guest-kernel/Dockerfile | scripts/guest-kernel/stable.gpg) continue ;;
+	*.sh | scripts/guest-kernel/Dockerfile | scripts/guest-kernel/stable.gpg) continue ;;
 	esac
 	directory=${path%/*}
 	name=${path##*/}

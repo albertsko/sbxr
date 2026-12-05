@@ -56,13 +56,6 @@ LIBKRUN_LINUX_APT_SNAPSHOT = "20261115T000000Z"
 LIBKRUN_RUSTUP_VERSION = "1.29.3"
 LIBKRUN_RUSTUP_SHA256_LINUX_AMD64 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
 LIBKRUN_RUSTUP_SHA256_LINUX_ARM64 = "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"
-LIBKRUN_DARWIN_SYSROOT_SNAPSHOT = "20261115T000000Z"
-LIBKRUN_DARWIN_SYSROOT_DEBS = """
-pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb 01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4
-pool/main/g/glibc/libc6-dev_2.36-9+deb12u14_arm64.deb 8bc395bf2ee9939f1a6ae395f974cffdcf541d98f99adfe89ce7e4bef36d159e
-pool/main/g/gcc-12/libgcc-12-dev_12.2.0-14+deb12u1_arm64.deb c83d28b7c3397c25f15ae17783fce78716a3d7cd415940940cc2af8dc4db8d6d
-pool/main/l/linux/linux-libc-dev_6.1.176-1_arm64.deb eeca5ec13bed7206f8171fab9a48e84119dcc20cc79557f104628447a524ad10
-"""
 # end libkrun
 # Guest kernel source, configuration and published release pins.
 KERNEL_VERSION = "6.18.65"

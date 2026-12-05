@@ -221,7 +221,7 @@ for interpreter in /bin/bash bash; do
 		scripts/guest-kernel/allowed.md/x.go scripts/allowed.sh/x.go; do
 		expected=0
 		case "$path" in
-		*.go | */unlisted/*) expected=1 ;;
+		*.go | */unlisted/* | scripts/libkrun/bundle.mk) expected=1 ;;
 		esac
 		mkdir -p "$(dirname "$path")"
 		touch "$path"
