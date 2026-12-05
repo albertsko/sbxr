@@ -25,7 +25,8 @@ tmp="$(mktemp -d)"
 container="sbxr-libkrun-build-$$"
 trap 'docker rm --force "$container" >/dev/null 2>&1 || true; rm -rf -- "$tmp"' EXIT
 
-mkdir -p "$tmp/sbxr/scripts" "$tmp/sbxr/patches"
+mkdir -p "$tmp/sbxr/scripts" "$tmp/sbxr/patches" "$tmp/sbxr/internal/host/vmm"
+cp internal/host/vmm/symbols.go "$tmp/sbxr/internal/host/vmm/"
 cp scripts/_lib.sh "$tmp/sbxr/scripts/"
 cp -R scripts/libkrun "$tmp/sbxr/scripts/"
 cp -R patches/libkrun "$tmp/sbxr/patches/"

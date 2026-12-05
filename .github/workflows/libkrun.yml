@@ -12,6 +12,7 @@ on:
       - scripts/_lib.sh
       - cmd/sbxr-apt-mirror/**
       - internal/logging/**
+      - internal/host/vmm/symbols.go
       - scripts/libkrun/**
       - scripts/ci/libkrun-*.sh
       - scripts/ci/apt-index.sh

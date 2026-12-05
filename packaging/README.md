@@ -32,8 +32,10 @@ Otherwise `krun_create_ctx` searches loader paths before the caller can select a
 allowing a matching library's constructors to run inside `sbxr __vm`.
 The C API and ABI remain unchanged. External-kernel boot uses `krun_set_kernel`.
 Boot without an external kernel fails with `-ENOENT` and `Couldn't find or load libkrunfw`.
-The canary checks in `scripts/libkrun/check.sh` verify that context creation and boot do not load firmware
-from the current directory, the libkrun directory, or loader search paths.
+On native glibc Linux, [`check-context.sh`](../scripts/libkrun/check-context.sh) creates and frees a context
+under `LD_DEBUG=libs` and rejects any bare-name `libkrunfw.so.5` lookup, even when firmware is not installed.
+[`check.sh`](../scripts/libkrun/check.sh) runs this check on the native Linux target.
+The same standalone check can run inside the glibc-floor test container.
 
 Darwin arm64 uses an `MH_BUNDLE` named `libkrun.1.dylib`, loaded by absolute path with `purego.Dlopen`.
 Linux keeps its shared library and SONAME.

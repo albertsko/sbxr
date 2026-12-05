@@ -35,8 +35,7 @@ while IFS= read -r -d '' path; do
 	directory=${path%/*}
 	name=${path##*/}
 	case "$directory" in
-	scripts/libkrun/canary | scripts/guest-kernel/config) continue ;;
-	scripts/libkrun) [[ $name != *.txt ]] || continue ;;
+	scripts/guest-kernel/config) continue ;;
 	scripts/guest-kernel) [[ $name != *.md ]] || continue ;;
 	esac
 	printf 'hygiene: scripts-bash-only: %s\n' "$path" >&2
