@@ -160,10 +160,7 @@ for my $pair (sort keys %pairs) {
     if ($found) {
         die "incomplete authenticated source metadata: $pair\n" unless
             keys(%files) >= 2 && grep { /\.dsc$/ } keys %files;
-        run('apt-get', '-o', 'APT::Get::AllowUnauthenticated=false',
-            '-o', 'Acquire::AllowInsecureRepositories=false',
-            '-o', 'Acquire::AllowDowngradeToInsecureRepositories=false',
-            'source', '--download-only', '--only-source', $pair);
+        run('apt-get', 'source', '--download-only', '--only-source', $pair);
     } else {
         die "exact primary source unavailable: $pair\n" if $primary{$pair};
         $origin = 'launchpad';

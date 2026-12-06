@@ -105,8 +105,11 @@ The workflow `needs` graph replaces the old job-name mirror and producer tag gat
 There is one producer train and one candidate assembly. No second assembly or installer may substitute checked bytes.
 
 Release roots always use fresh signed Ubuntu and Docker indexes. The guest Ubuntu base is digest-pinned in
-`images/packages.env`, unlike the intentionally unpinned libkrun build image. No archive snapshot or
-byte-repeatability promise applies. Keep old source manifests and historical source assets available.
+`images/packages.env`, unlike the intentionally unpinned libkrun build image.
+The image follows [Docker's Ubuntu install guide](https://docs.docker.com/engine/install/ubuntu/) and
+[Ubuntu's package management docs](https://documentation.ubuntu.com/server/how-to/software/package-management/),
+with Docker versions pinned in `images/packages.env`.
+Keep old source manifests and historical source assets available.
 Before approval, demonstrate relinking Ubuntu's static tini against the supplied libc source and retain the
 commands and results. Source collection and `docker run --init` alone are not a relinking demonstration.
 

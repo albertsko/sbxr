@@ -66,6 +66,7 @@ grep -Fq "exec_die $exec_id" events
 before=$(docker ps -q)
 short=$(docker create --network=none events:gate payload)
 docker start -a "$short"
+docker wait "$short" >/dev/null
 after=$(docker ps -q)
 test "$before" = "$after"
 for ((i=0; i<100; i++)); do
