@@ -26,10 +26,54 @@ func Find() (Paths, error) {
 		return Paths{}, fmt.Errorf("find executable: %w", err)
 	}
 
-	return findFromExecutable(executable, runtime.GOOS)
+	return findDevelopment(executable, runtime.GOOS, os.Getenv("SBXR_IMAGE_DIR"))
 }
 
 func findFromExecutable(executable, goos string) (Paths, error) {
+	return findDevelopment(executable, goos, "")
+}
+
+func findDevelopment(executable, goos, guestDir string) (Paths, error) {
+	paths, err := findHostFromExecutable(executable, goos)
+	if err != nil {
+		return Paths{}, err
+	}
+
+	if guestDir == "" {
+		guestDir = paths.LibDir
+	}
+
+	guestDir, err = filepath.Abs(guestDir)
+	if err != nil {
+		return Paths{}, fmt.Errorf("resolve development guest directory: %w", err)
+	}
+
+	paths.Kernel = filepath.Join(guestDir, "kernel")
+	paths.RootImage = filepath.Join(guestDir, "root.ext4")
+
+	paths.Manifest = filepath.Join(guestDir, "manifest.json")
+	for name, path := range map[string]string{
+		"kernel": paths.Kernel, "root image": paths.RootImage, "manifest": paths.Manifest,
+	} {
+		if err := requireFile(name, path); err != nil {
+			return Paths{}, err
+		}
+	}
+
+	return paths, nil
+}
+
+// FindHost locates only installation-owned files, never guest cache files.
+func FindHost() (Paths, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return Paths{}, fmt.Errorf("find executable: %w", err)
+	}
+
+	return findHostFromExecutable(executable, runtime.GOOS)
+}
+
+func findHostFromExecutable(executable, goos string) (Paths, error) {
 	resolved, err := filepath.EvalSymlinks(executable)
 	if err != nil {
 		return Paths{}, fmt.Errorf("resolve executable %q: %w", executable, err)
@@ -50,17 +94,14 @@ func findFromExecutable(executable, goos string) (Paths, error) {
 	paths := Paths{
 		LibDir:    libDir,
 		Libkrun:   filepath.Join(libDir, libName),
-		Kernel:    filepath.Join(libDir, "kernel"),
+		Kernel:    "",
 		Initramfs: filepath.Join(libDir, "initramfs.cpio"),
-		RootImage: filepath.Join(libDir, "root.ext4"),
-		Manifest:  filepath.Join(libDir, "manifest.json"),
+		RootImage: "",
+		Manifest:  "",
 	}
 	for name, path := range map[string]string{
-		"libkrun":    paths.Libkrun,
-		"kernel":     paths.Kernel,
-		"initramfs":  paths.Initramfs,
-		"root image": paths.RootImage,
-		"manifest":   paths.Manifest,
+		"libkrun":   paths.Libkrun,
+		"initramfs": paths.Initramfs,
 	} {
 		if err := requireFile(name, path); err != nil {
 			return Paths{}, err

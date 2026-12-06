@@ -45,6 +45,15 @@ func newDoctorCommand(deps *commandDeps, flags *globalFlags) *cobra.Command {
 				GOOS:       "",
 			})
 
+			builtin, err := releaseGuest(guestVersion, guestDigest)
+			if err != nil {
+				return err
+			}
+
+			report.Checks = append(report.Checks, doctorGuest(
+				command.Context(), newGuestStore(dirs.Cache, dirs.State), builtin,
+			))
+
 			return renderData(deps, flags, report, func(display localcli.Renderer) error {
 				rows := make([][]string, 0, len(report.Checks))
 				for _, check := range report.Checks {

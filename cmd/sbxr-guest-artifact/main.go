@@ -10,6 +10,7 @@ import (
 	"os/signal"
 
 	"github.com/albertsko/sbxr/internal/guestdist"
+	"github.com/albertsko/sbxr/internal/local/paths"
 )
 
 func main() {
@@ -26,13 +27,41 @@ func main() {
 
 func run(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("expected pack or push")
+		return fmt.Errorf("expected pack, push or seed")
 	}
 
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 
 	switch args[0] {
+	case "seed":
+		dir := flags.String("layout", "", "local OCI layout directory")
+
+		digest := flags.String("digest", "", "pinned guest index digest")
+		if err := flags.Parse(args[1:]); err != nil {
+			return fmt.Errorf("seed flags: %w", err)
+		}
+
+		if *dir == "" || *digest == "" || flags.NArg() != 0 {
+			return fmt.Errorf("seed requires --layout and --digest")
+		}
+
+		dirs, err := paths.Resolve()
+		if err != nil {
+			return fmt.Errorf("resolve seed directories: %w", err)
+		}
+
+		ref, err := guestdist.NewStore(dirs.Cache, dirs.State).Seed(ctx, *dir, *digest)
+		if err != nil {
+			return fmt.Errorf("seed guest: %w", err)
+		}
+
+		_, err = fmt.Fprintln(out, ref.Version, ref.Digest)
+		if err != nil {
+			return fmt.Errorf("write seeded identity: %w", err)
+		}
+
+		return nil
 	case "pack":
 		version := flags.String("version", "", "release version including v")
 		images := flags.String("images", "", "directory containing linux-amd64 and linux-arm64")

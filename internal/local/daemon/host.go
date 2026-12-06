@@ -29,6 +29,7 @@ import (
 	"github.com/albertsko/sbxr/internal/host/egress/policy"
 	"github.com/albertsko/sbxr/internal/host/fdkeeper"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/layout"
 	"github.com/albertsko/sbxr/internal/host/network/flows"
 	"github.com/albertsko/sbxr/internal/host/network/link"
 	"github.com/albertsko/sbxr/internal/host/network/resolver"
@@ -70,6 +71,7 @@ type host struct {
 	idleCommitting        bool
 	reconcileAfter        time.Time
 	unknownSpawn          bool
+	resolvingGuest        bool
 	wakes                 idle.WakeGroup
 	ready                 atomic.Bool
 	adminEpoch            atomic.Uint64
@@ -158,6 +160,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		idleCommitting:    false,
 		reconcileAfter:    time.Time{},
 		unknownSpawn:      false,
+		resolvingGuest:    false,
 		wakes:             idle.WakeGroup{},
 		ready:             atomic.Bool{},
 		adminEpoch:        atomic.Uint64{},
@@ -577,6 +580,15 @@ func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID)
 }
 
 func (actor *host) startLocked(ctx context.Context) error {
+	image, err := actor.launchImageLocked(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
+		return actor.failStartLocked(err)
+	}
+
 	actor.control = bootControl{}
 	actor.vm.ControlToken = [32]byte{}
 	actor.vm.GuestBootID = ""
@@ -591,7 +603,7 @@ func (actor *host) startLocked(ctx context.Context) error {
 		)
 	}
 
-	if err := actor.validateImage(); err != nil {
+	if err := validateImage(image); err != nil {
 		return actor.failStartLocked(err)
 	}
 
@@ -642,7 +654,7 @@ func (actor *host) startLocked(ctx context.Context) error {
 		return actor.failStartLocked(err)
 	}
 
-	vmProcess, err := actor.spawnVM(vmFile)
+	vmProcess, err := actor.spawnVM(vmFile, image)
 
 	_ = vmFile.Close()
 	if err != nil {
@@ -694,12 +706,47 @@ func (actor *host) failStartLocked(err error) error {
 	return err
 }
 
-func (actor *host) validateImage() error {
+func (actor *host) launchImageLocked(ctx context.Context) (layout.Paths, error) {
+	image := actor.daemon.image
+	if actor.daemon.guest == nil {
+		return image, nil
+	}
+
+	if actor.resolvingGuest || actor.closed || !actor.vm.DesiredRunning || len(actor.vm.Processes) != 0 {
+		return layout.Paths{}, context.Canceled
+	}
+
+	generation, intent, transition := actor.vm.Generation, actor.vm.Intent, actor.vm.TransitionID
+	actor.resolvingGuest = true
+	actor.mu.Unlock()
+	payload, err := actor.daemon.guest(ctx)
+	actor.mu.Lock()
+
+	actor.resolvingGuest = false
+	if actor.closed || !actor.vm.DesiredRunning || actor.vm.Generation != generation ||
+		actor.vm.Intent != intent || actor.vm.TransitionID != transition || len(actor.vm.Processes) != 0 {
+		return layout.Paths{}, context.Canceled
+	}
+
+	if err != nil {
+		return layout.Paths{}, err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return layout.Paths{}, fmt.Errorf("resolve launch guest: %w", err)
+	}
+
+	image.Kernel, image.RootImage = payload.Kernel, payload.Root
+
+	return image, nil
+}
+
+func validateImage(image layout.Paths) error {
 	for name, path := range map[string]string{
-		"libkrun directory": actor.daemon.image.LibDir,
-		"kernel":            actor.daemon.image.Kernel,
-		"initramfs":         actor.daemon.image.Initramfs,
-		"root image":        actor.daemon.image.RootImage,
+		"libkrun directory": image.LibDir,
+		"kernel":            image.Kernel,
+		"initramfs":         image.Initramfs,
+		"root image":        image.RootImage,
 	} {
 		if path == "" || !filepath.IsAbs(path) {
 			return fmt.Errorf("%s path is not configured: %q", name, path)
@@ -765,8 +812,8 @@ func (actor *host) spawnNetkeep(networkFile *os.File) (state.ProcessIdentity, er
 	return identity, nil
 }
 
-func (actor *host) spawnVM(networkFile *os.File) (state.ProcessIdentity, error) {
-	cfg, err := actor.vmmConfig()
+func (actor *host) spawnVM(networkFile *os.File, image layout.Paths) (state.ProcessIdentity, error) {
+	cfg, err := actor.vmmConfig(image)
 	if err != nil {
 		return state.ProcessIdentity{}, err
 	}
@@ -825,7 +872,7 @@ func (actor *host) reap(command *exec.Cmd, kind state.ProcessKind) {
 	}()
 }
 
-func (actor *host) vmmConfig() (vmm.Config, error) {
+func (actor *host) vmmConfig(image layout.Paths) (vmm.Config, error) {
 	if actor.effective == nil {
 		return vmm.Config{}, errors.New("effective config is unavailable")
 	}
@@ -849,14 +896,14 @@ func (actor *host) vmmConfig() (vmm.Config, error) {
 	}
 
 	return vmm.Config{
-		LibDir:    actor.daemon.image.LibDir,
-		Kernel:    actor.daemon.image.Kernel,
-		Initramfs: actor.daemon.image.Initramfs,
+		LibDir:    image.LibDir,
+		Kernel:    image.Kernel,
+		Initramfs: image.Initramfs,
 		Cmdline:   cmdline,
 		CPUs:      uint8(actor.effective.CPUs.Value),
 		MemoryMiB: uint32(memoryMiB),
 		Disks: []vmm.Disk{
-			{ID: vmm.RootBlockID, Path: actor.daemon.image.RootImage, ReadOnly: true},
+			{ID: vmm.RootBlockID, Path: image.RootImage, ReadOnly: true},
 			{ID: vmm.DataBlockID, Path: actor.paths.DataDisk, ReadOnly: false},
 		},
 		NetFD: 3,
@@ -1416,7 +1463,8 @@ func (actor *host) checkProcesses() {
 		return
 	}
 
-	if actor.closed || actor.unknownSpawn || actor.lifecycle == api.HostStateStopping || !actor.vm.DesiredRunning {
+	if actor.closed || actor.resolvingGuest || actor.unknownSpawn ||
+		actor.lifecycle == api.HostStateStopping || !actor.vm.DesiredRunning {
 		actor.mu.Unlock()
 		return
 	}
@@ -1452,7 +1500,7 @@ func (actor *host) checkProcesses() {
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
-	if actor.closed || !actor.vm.DesiredRunning || actor.vm.Generation != generation {
+	if actor.closed || actor.resolvingGuest || !actor.vm.DesiredRunning || actor.vm.Generation != generation {
 		return
 	}
 

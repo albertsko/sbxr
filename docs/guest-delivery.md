@@ -71,6 +71,48 @@ The cache, upgrade selection and CLI boot integration are separate consumers of
 this contract. The implementation is in
 [`internal/guestdist/artifact.go`](../internal/guestdist/artifact.go).
 
+## First use and upgrades
+
+Release binaries carry both `main.guestVersion` and `main.guestDigest` linker
+strings. A partial or malformed identity fails closed. Daemon startup and
+`sbxr doctor` select offline without downloading. Each new worker resolves the
+current selection and verifies its kernel and root before spawning. Existing
+workers keep their original files.
+
+Run `sbxr guest upgrade` to verify and select the newest release from `compat-1`.
+The command never stops workers. Future boots across all configured hosts share
+the selection. Restart a host explicitly when ready to use the upgrade.
+`sbxr doctor` reports the built-in and selected identities, architecture and
+verified cache availability without contacting the registry.
+
+The per-user cache stores raw files in `Cache/guest/blobs/<raw-sha256-hex>` and
+metadata in `Cache/guest/index/<index-hex>`. Selection survives cache cleanup in
+`State/guest-selection.json`. `Cache` and `State` are the directories reported by
+the local paths resolver. Missing or damaged files require connectivity on the
+next boot, without clearing selection or downgrading. Restore a verified cache
+backup for offline recovery. Never change or remove host data disks to repair
+the guest cache.
+
+For disposable verification users, import a local OCI layout without networking:
+
+```sh
+sbxr-guest-artifact seed --layout new-layout --digest sha256:<guest-index-hex>
+```
+
+`seed` uses the same metadata and payload verifiers as downloads. It does not
+change selection or override the binary's compiled identity.
+
+Only development binaries with both linker strings empty use installed local
+guest files or `SBXR_IMAGE_DIR`. That override changes only the kernel, root and
+manifest. Libkrun and initramfs remain installation-owned. `mise run build`
+builds this development mode. The release-shaped VM verification test compiles
+a separate binary with nonempty identity and a test-only loopback registry
+client. Production binaries contain no registry override.
+
+See [`guest_commands.go`](../cmd/sbxr/guest_commands.go),
+[`host.go`](../internal/local/daemon/host.go) and
+[`seed.go`](../internal/guestdist/seed.go).
+
 ## Maintainer setup
 
 GHCR packages are private by default. In the GitHub package settings for

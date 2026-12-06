@@ -169,7 +169,7 @@ func newDataInitHost(t *testing.T) *host {
 func assertDataFormatCmdline(t *testing.T, actor *host, want bool) {
 	t.Helper()
 
-	cfg, err := actor.vmmConfig()
+	cfg, err := actor.vmmConfig(actor.daemon.image)
 	if err != nil {
 		t.Fatal(err)
 	}
