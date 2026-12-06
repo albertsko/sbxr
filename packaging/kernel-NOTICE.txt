@@ -4,3 +4,8 @@ with the Linux-syscall-note exception for the userspace API.
 Complete corresponding source, configuration and build scripts:
 {source}
 SHA256: {sha256}
+
+In the complete release source set, see kernel/linux.tar.xz,
+kernel/{arm64,amd64}/kernel.config and kernel/{arm64,amd64}/kernel.release.
+Build scripts, defconfigs, fragments, pins and validator sources are under build/.
+See THIRD-PARTY.md and verify SHA256SUMS before using the source set.

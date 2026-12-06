@@ -1,0 +1,4 @@
+package	version	component	revision	license	url	sha256	notice
+# BLOCKED: no Docker package has a completed corresponding-source review.
+# Required coverage includes vendor packaging/patches and containerd.io's bundled runc.
+# Do not add upstream tags without evidence that they correspond to the shipped debs.

@@ -18,6 +18,7 @@ run = "scripts/guest-kernel/build.sh"
 [tools]
 rust = "1.100.0"
 go = "1.27.4"
+perl = "5.42.2.0"
 "github:golangci/golangci-lint" = "2.15.0"
 "github:goreleaser/goreleaser" = "2.20.3"
 "github:jdx/hk" = "2.14.0"

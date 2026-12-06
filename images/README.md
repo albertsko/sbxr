@@ -38,6 +38,57 @@ Each output directory holds:
 | `manifest.json`     | Architecture, kernel release, payload/config/source hashes and guest Ubuntu base.                     |
 | `SHA256SUMS`        | Hashes of the files above.                                                                            |
 
+## Corresponding sources
+
+Release builds also export `sources/{ubuntu,docker}/`, source checksums,
+a receipt binding sources to `packages.tsv`, and `THIRD-PARTY.md`.
+Development builds do not collect sources and are not release candidates.
+Collection mounts the installed solve's signed apt indexes and configuration before
+the shipping root removes the indexes. It never refreshes those indexes.
+Every exact Ubuntu source version and `Built-Using` pair is downloaded in an empty
+directory and checked against the Sources index's sizes and SHA-256 digests.
+Missing exact versions fail even when a newer source is available.
+
+**Release blocked:** Docker's corresponding-source review is incomplete.
+[`vendor-sources.tsv`](vendor-sources.tsv) deliberately contains no approved rows.
+Do not treat matching upstream version tags as proof of binary correspondence.
+The review must cover vendor packaging, patches, licenses and bundled components,
+including containerd.io's runc, before adding verified archive URLs and checksums.
+The collector rejects unreviewed packages or missing required components.
+
+The arm64 development root audit on 2026-12-06 reported Engine `29.10.1`
+(`54cd494`), CLI `29.10.1` (`c48360f`), containerd `2.4.2`
+(`b7a25261e029d68978bbf290df0a62fc819b3c51`), runc `1.5.3`
+(`v1.5.3-0-g46365c62`) and Buildx `0.39.1`
+(`334b63fe2bb0f0e89a8fd067704a0d113f57ec25`).
+Recheck these with the binaries' `--version` commands and `docker-buildx version`
+in the exact candidate. Only containerd.io supplied `/usr/share/doc/<package>/copyright`
+in that root. Its copyright points to the upstream repository but does not bind the
+bundled runc or packaging inputs. Docker's
+[old packaging README](https://github.com/docker/docker-ce-packaging) redirects to
+[docker/packaging](https://github.com/docker/packaging/tree/main/pkg/docker-engine).
+Neither repository's `v29.10.1` tag API lookup resolved during this review.
+No exact corresponding vendor artifact was fetched or approved.
+
+Merge the two native Actions outputs offline:
+
+```sh
+mise run image:sources IMAGE_OUT KERNEL_OUT NEW_DIR
+cd NEW_DIR
+sha256sum -c SHA256SUMS
+du -sh .
+```
+
+Both inputs contain `linux-arm64` and `linux-amd64` children.
+The merger checks each image's kernel against its candidate, binds resolved config
+and release metadata to the image manifest, and verifies both upstream tarballs
+against the checked-out Plan 3 pin. It deduplicates identical source filenames only
+when their digests match. It rejects divergent files, missing inputs and reused outputs.
+It writes `packages/{arm64,amd64}.tsv`, `ubuntu/`, `docker/`, `kernel/`,
+build inputs, notices and `SHA256SUMS`, then renames the temporary directory atomically.
+The merger performs no network lookup. Plan 7 must package that directory unchanged.
+Local Mac tests use native arm64 and a two-architecture fixture, not an amd64 build.
+
 ## Pins
 
 [`packages.env`](packages.env) holds the guest Ubuntu base digest and exact Docker package versions, including epochs.

@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Perl is part of the installed dpkg toolchain. Do not refresh apt indexes here.
+exec perl - "$@" <<'PERL'
+use strict;
+use warnings;
+use Digest::SHA qw(sha256_hex);
+use File::Temp qw(tempdir);
+use File::Path qw(make_path);
+use File::Copy qw(copy);
+use Cwd qw(abs_path getcwd);
+END { chdir '/'; }
+
+my ($manifest, $vendors, $out) = @ARGV;
+die "usage: collect-sources.sh PACKAGES VENDORS NEW_DIR\n" unless @ARGV == 3;
+die "output exists: $out\n" if -e $out || -l $out;
+$manifest = abs_path($manifest);
+$vendors = abs_path($vendors);
+my $cwd = getcwd();
+$out = "$cwd/$out" unless $out =~ m{^/};
+my $tmp = tempdir("$out.tmp.XXXXXX", CLEANUP => 1);
+make_path("$tmp/ubuntu", "$tmp/docker");
+
+sub read_file {
+    my ($path) = @_;
+    open my $fh, '<', $path or die "$path: $!\n";
+    local $/;
+    return <$fh>;
+}
+sub run {
+    system(@_) == 0 or die "command failed: @_\n";
+}
+sub digest {
+    my ($path) = @_;
+    open my $fh, '<', $path or die "$path: $!\n";
+    return Digest::SHA->new(256)->addfile($fh)->hexdigest;
+}
+sub capture {
+    open my $fh, '-|', @_ or die "execute @_: $!\n";
+    local $/;
+    my $text = <$fh>;
+    close $fh or die "command failed: @_\n";
+    return $text;
+}
+sub store {
+    my ($from, $to) = @_;
+    if (-e $to) {
+        die "source filename collision: $to\n" unless digest($from) eq digest($to);
+        return;
+    }
+    copy($from, $to) or die "copy $from: $!\n";
+}
+my %vendor;
+my @ledger = split /\n/, read_file($vendors);
+die "invalid vendor header\n" unless shift(@ledger) eq
+    "package\tversion\tcomponent\trevision\tlicense\turl\tsha256\tnotice";
+for (@ledger) {
+    next if /^#/ || /^\s*$/;
+    my @row = split /\t/, $_, -1;
+    die "invalid vendor row\n" unless @row == 8 && !grep { $_ eq '' } @row;
+    push @{$vendor{"$row[0]=$row[1]"}}, \@row;
+}
+my (%pairs, %selected);
+my @packages = split /\n/, read_file($manifest);
+die "invalid package header\n" unless shift(@packages) eq
+    "binary\tversion\tarch\tsource\tsource_version\tbuilt_using\torigin";
+die "empty package manifest\n" unless @packages;
+for (@packages) {
+    my @p = split /\t/, $_, -1;
+    die "invalid package row\n" unless @p == 7;
+    die "invalid origin\n" unless $p[6] eq 'ubuntu' || $p[6] eq 'docker';
+    $pairs{"$p[3]=$p[4]"} = 1 if $p[6] eq 'ubuntu';
+    $selected{"$p[0]=$p[1]"} = 1 if $p[6] eq 'docker';
+    for my $dep (split /,\s*/, $p[5]) {
+        die "invalid Built-Using: $dep\n" unless $dep =~ /^([a-z0-9][a-z0-9+.-]*) \(= ([^\s()]+)\)$/;
+        $pairs{"$1=$2"} = 1;
+    }
+}
+# An absent review is a hard release gate, not permission to use a similar upstream tag.
+my %components = (
+    'docker-ce' => [qw(moby docker-ce-packaging)],
+    'docker-ce-cli' => [qw(cli docker-ce-packaging)],
+    'containerd.io' => [qw(containerd runc docker-ce-packaging)],
+    'docker-buildx-plugin' => [qw(buildx docker-ce-packaging)],
+);
+for my $package (sort keys %selected) {
+    die "unreviewed Docker package: $package\n" unless $vendor{$package};
+    my ($name) = split /=/, $package, 2;
+    die "unknown Docker package: $name\n" unless $components{$name};
+    my %found = map { $_->[2] => 1 } @{$vendor{$package}};
+    for (@{$components{$name}}) {
+        die "unreviewed Docker component: $package $_\n" unless $found{$_};
+    }
+}
+for my $pair (sort keys %pairs) {
+    die "invalid source identity: $pair\n" unless $pair =~ /^([a-z0-9][a-z0-9+.-]*)=([A-Za-z0-9.+:~\-]+)$/;
+    my ($name, $version) = ($1, $2);
+    my $metadata = capture('apt-cache', 'showsrc', '--only-source', $name);
+    my %files;
+    for my $stanza (split /\n\n+/, $metadata) {
+        next unless $stanza =~ /^Package: \Q$name\E$/m && $stanza =~ /^Version: \Q$version\E$/m;
+        die "missing SHA-256 metadata: $pair\n" unless
+            $stanza =~ /^Checksums-Sha256:\n((?:[ \t]+[^\n]+\n?)+)/m;
+        for my $line (split /\n/, $1) {
+            die "invalid source checksum: $line\n" unless
+                $line =~ /^\s+([a-f0-9]{64})\s+([0-9]+)\s+([A-Za-z0-9][A-Za-z0-9.+:~_\-]*)$/;
+            my ($sha, $size, $file) = ($1, $2, $3);
+            die "conflicting source metadata: $file\n" if exists $files{$file} && $files{$file} ne "$sha $size";
+            $files{$file} = "$sha $size";
+        }
+    }
+    die "exact authenticated source unavailable: $pair\n" unless
+        keys(%files) >= 2 && grep { /\.dsc$/ } keys %files;
+    my $download = tempdir("$tmp/download.XXXXXX", CLEANUP => 1);
+    chdir $download or die "$download: $!\n";
+    run('apt-get', '-o', 'APT::Get::AllowUnauthenticated=false',
+        '-o', 'Acquire::AllowInsecureRepositories=false',
+        '-o', 'Acquire::AllowDowngradeToInsecureRepositories=false',
+        'source', '--download-only', '--only-source', $pair);
+    for my $file (sort keys %files) {
+        my ($sha, $size) = split / /, $files{$file};
+        die "incomplete source: $pair $file\n" unless -f $file && !-l $file && -s $file == $size;
+        die "source digest mismatch: $file\n" unless digest($file) eq $sha;
+        store($file, "$tmp/ubuntu/$file");
+    }
+    chdir $cwd or die "$cwd: $!\n";
+    File::Path::remove_tree($download);
+}
+for my $package (sort keys %selected) {
+    for my $r (@{$vendor{$package}}) {
+        my (undef, undef, $component, $revision, undef, $url, $sha, $notice) = @$r;
+        die "invalid vendor artifact\n" unless $url =~ m{^https://} && $sha =~ /^[a-f0-9]{64}$/ &&
+            "$component-$revision" =~ /^[A-Za-z0-9.+_\-]+$/;
+        die "missing vendor notice: $notice\n" unless $notice =~ m{^/usr/share/doc/[^/]+/copyright$} && -f $notice;
+        my $file = "$tmp/vendor-download";
+        run('/usr/lib/apt/apt-helper', 'download-file', $url, $file, "SHA256:$sha");
+        die "vendor digest mismatch: $url\n" unless digest($file) eq $sha;
+        store($file, "$tmp/docker/$component-$revision.source");
+        store($notice, "$tmp/docker/$component-$revision.NOTICE");
+        unlink $file or die "$file: $!\n";
+    }
+}
+open my $receipt, '>', "$tmp/packages.sha256" or die "$!\n";
+print $receipt sha256_hex(read_file($manifest)), "  packages.tsv\n";
+close $receipt or die "$!\n";
+chdir $tmp or die "$!\n";
+run('bash', '-c', 'find ubuntu docker -type f -print0 | sort -z | xargs -0 -r sha256sum >SHA256SUMS');
+chdir $cwd or die "$!\n";
+rename $tmp, $out or die "publish sources: $!\n";
+PERL

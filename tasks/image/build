@@ -129,6 +129,7 @@ build=(docker buildx build --platform "linux/$arch" --file images/Dockerfile --t
 	--build-context "guest-boot=$work/boot/linux-$arch"
 	--build-arg "GUEST_UNITS=${SBXR_GUEST_UNITS:-}")
 [[ "$release" != true ]] || build+=(--pull --no-cache)
+[[ "$release" != true ]] || build+=(--build-arg COLLECT_SOURCES=1)
 [[ "$no_cache" != true || "$release" == true ]] || build+=(--no-cache)
 for pin in UBUNTU_IMAGE DOCKER_CE_VERSION DOCKER_CE_CLI_VERSION CONTAINERD_IO_VERSION DOCKER_BUILDX_PLUGIN_VERSION; do
 	build+=(--build-arg "$pin=${!pin}")
@@ -136,6 +137,11 @@ done
 [[ -z "${DOCKERFILE_SYNTAX:-}" ]] || build+=(--build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX")
 "${build[@]}" --output "type=local,dest=$work/out" images >&2
 cp packaging/kernel-NOTICE.txt "$work/out/"
+cp packaging/THIRD-PARTY.md "$work/out/"
+if [[ "$release" == true ]]; then
+	[[ -s "$work/out/sources/packages.sha256" && -s "$work/out/sources/SHA256SUMS" ]] ||
+		die "release source collection is incomplete"
+fi
 cat >"$work/out/manifest.json" <<EOF
 {
   "arch": "$arch",
@@ -146,7 +152,7 @@ cat >"$work/out/manifest.json" <<EOF
   "ubuntu_image": "$UBUNTU_IMAGE"
 }
 EOF
-(cd "$work/out" && sha256sum kernel initramfs.cpio root.ext4 packages.tsv manifest.json kernel-NOTICE.txt >SHA256SUMS)
+(cd "$work/out" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS)
 mkdir -p "$(dirname "$dest")"
 rm -rf "$dest"
 mv "$work/out" "$dest"

@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+[[ -f images/collect-sources.sh ]] || {
+	echo "FAIL: exact source collector is missing" >&2
+	exit 1
+}
+mkdir "$work/bin"
+export SOURCE_FIXTURE="$work"
+export PATH="$work/bin:$PATH"
+cat >"$work/bin/apt-cache" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == showsrc && "$2" == --only-source ]]
+name=$3
+version=1
+[[ "$name" != epoch ]] || version=2:1-3
+[[ ! -f "$SOURCE_FIXTURE/missing" ]] || version=99
+printf 'Package: %s\nVersion: %s\nChecksums-Sha256:\n' "$name" "$version"
+for suffix in dsc tar.xz; do
+	file="$name.$suffix"
+	printf '%s' "$file" >"$SOURCE_FIXTURE/$file"
+	printf ' %s %s %s\n' "$(sha256sum "$SOURCE_FIXTURE/$file" | cut -d ' ' -f1)" \
+		"$(wc -c <"$SOURCE_FIXTURE/$file" | tr -d ' ')" "$file"
+done
+printf '\n'
+SH
+cat >"$work/bin/apt-get" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == *"source --download-only --only-source "* ]]
+pair="${!#}"
+printf '%s\n' "$pair" >>"$SOURCE_FIXTURE/requests"
+name="${pair%%=*}"
+cp "$SOURCE_FIXTURE/$name.dsc" "$SOURCE_FIXTURE/$name.tar.xz" .
+[[ ! -f "$SOURCE_FIXTURE/corrupt" ]] || printf broken >"$name.dsc"
+SH
+chmod +x "$work/bin/"*
+printf 'binary\tversion\tarch\tsource\tsource_version\tbuilt_using\torigin\n' >"$work/packages.tsv"
+printf 'base\t1\tall\tbase\t1\t\tubuntu\n' >>"$work/packages.tsv"
+printf 'binary\t2:1-3+b1\tarm64\tepoch\t2:1-3\tdep-a (= 1), dep-b (= 1)\tubuntu\n' >>"$work/packages.tsv"
+printf 'package\tversion\tcomponent\trevision\tlicense\turl\tsha256\tnotice\n' >"$work/vendors.tsv"
+bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/sources"
+printf 'base=1\ndep-a=1\ndep-b=1\nepoch=2:1-3\n' >"$work/want"
+sort "$work/requests" >"$work/got"
+diff -u "$work/want" "$work/got"
+[[ "$(find "$work/sources/ubuntu" -type f | wc -l | tr -d ' ')" == 8 ]]
+touch "$work/missing"
+if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad"; then
+	echo "FAIL: newer source accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+rm "$work/missing"
+touch "$work/corrupt"
+if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad"; then
+	echo "FAIL: corrupt source accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+rm "$work/corrupt"
+printf 'docker-ce\tunreviewed\tarm64\tdocker-ce\tunreviewed\tvendor-dep (= 1)\tdocker\n' >>"$work/packages.tsv"
+if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad"; then
+	echo "FAIL: unreviewed Docker accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+echo "PASS: exact source collection"
+[[ -f tasks/image/sources ]] || {
+	echo "FAIL: offline source merger is missing" >&2
+	exit 1
+}
+# A small checkout fixture supplies its own pin. Production has no pin override.
+repo="$work/repo"
+mkdir -p "$repo/tasks/image" "$repo/scripts/guest-kernel" "$repo/packaging"
+cp tasks/image/sources "$repo/tasks/image/"
+for path in images scripts/guest-kernel e2e/testdata/kernel internal cmd/sbxr-build cmd/sbxr-guest tasks/guest; do
+	mkdir -p "$repo/$path"
+	printf 'build input\n' >"$repo/$path/fixture"
+done
+for path in tasks/image/build scripts/_lib.sh go.mod go.sum mise.toml CONTRIBUTING.md LICENSE.md; do
+	printf 'build input\n' >"$repo/$path"
+done
+cp packaging/kernel-NOTICE.txt packaging/THIRD-PARTY.md "$repo/packaging/"
+printf 'kernel source fixture\n' >"$work/linux.tar.xz"
+printf 'GUEST_LINUX_SHA256=%s\n' "$(sha256sum "$work/linux.tar.xz" | cut -d ' ' -f1)" \
+	>"$repo/scripts/guest-kernel/source-pin.sh"
+# Remove the intentionally unreviewed package before creating completed image fixtures.
+head -n 3 "$work/packages.tsv" >"$work/clean.tsv"
+for arch in arm64 amd64; do
+	image="$work/images/linux-$arch"
+	kernel="$work/kernels/linux-$arch"
+	mkdir -p "$image" "$kernel"
+	sed "s/arm64/$arch/g" "$work/clean.tsv" >"$image/packages.tsv"
+	cp -R "$work/sources" "$image/sources"
+	(cd "$image" && sha256sum packages.tsv >sources/packages.sha256)
+	cp "$work/linux.tar.xz" "$kernel/linux.tar.xz"
+	printf '%s kernel\n' "$arch" >"$kernel/kernel"
+	printf 'CONFIG_%s=y\n' "$arch" >"$kernel/kernel.config"
+	printf '6.18.fixture\n' >"$kernel/kernel.release"
+	cp "$kernel/kernel" "$image/kernel"
+	cp packaging/THIRD-PARTY.md "$image/"
+	printf 'root\n' >"$image/root.ext4"
+	printf 'boot\n' >"$image/initramfs.cpio"
+	printf '{"arch":"%s","kernel_config_sha256":"%s","kernel_release":"6.18.fixture"}\n' \
+		"$arch" "$(sha256sum "$kernel/kernel.config" | cut -d ' ' -f1)" >"$image/manifest.json"
+	(cd "$image" && sha256sum kernel root.ext4 initramfs.cpio manifest.json packages.tsv THIRD-PARTY.md >SHA256SUMS)
+done
+bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/merged"
+[[ "$(find "$work/merged/ubuntu" -type f | wc -l | tr -d ' ')" == 8 ]]
+[[ -f "$work/merged/packages/arm64.tsv" && -f "$work/merged/packages/amd64.tsv" ]]
+[[ -f "$work/merged/packages/arm64.manifest.json" && -f "$work/merged/packages/amd64.manifest.json" ]]
+grep -q 'Linux 6.18.fixture' "$work/merged/kernel/arm64/NOTICE"
+(cd "$work/merged" && sha256sum -c SHA256SUMS >/dev/null)
+du -sh "$work/merged"
+printf 'different kernel\n' >"$work/kernels/linux-amd64/kernel"
+if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
+	echo "FAIL: mixed kernel accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+cp "$work/images/linux-amd64/kernel" "$work/kernels/linux-amd64/kernel"
+printf 'wrong upstream\n' >"$work/kernels/linux-amd64/linux.tar.xz"
+if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
+	echo "FAIL: wrong upstream pin accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+cp "$work/linux.tar.xz" "$work/kernels/linux-amd64/linux.tar.xz"
+printf 'changed config\n' >>"$work/kernels/linux-amd64/kernel.config"
+if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
+	echo "FAIL: mixed resolved config accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+printf 'CONFIG_amd64=y\n' >"$work/kernels/linux-amd64/kernel.config"
+cp "$work/images/linux-amd64/sources/packages.sha256" "$work/receipt"
+printf '%064d  packages.tsv\n' 0 >"$work/images/linux-amd64/sources/packages.sha256"
+if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
+	echo "FAIL: unrelated package receipt accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+cp "$work/receipt" "$work/images/linux-amd64/sources/packages.sha256"
+mv "$work/images/linux-amd64/sources/ubuntu/base.dsc" "$work/base.dsc"
+if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
+	echo "FAIL: incomplete source set accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+mv "$work/base.dsc" "$work/images/linux-amd64/sources/ubuntu/base.dsc"
+printf 'divergent source\n' >"$work/images/linux-amd64/sources/ubuntu/base.dsc"
+(cd "$work/images/linux-amd64/sources" && find ubuntu -type f -print0 | sort -z |
+	xargs -0 sha256sum >SHA256SUMS)
+if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
+	echo "FAIL: divergent same-name source accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+echo "PASS: offline source union and candidate binding"

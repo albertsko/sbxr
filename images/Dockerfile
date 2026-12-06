@@ -15,11 +15,11 @@ FROM base AS tools
 RUN <<EOF
 set -eux
 apt-get -o APT::Update::Error-Mode=any update
-apt-get install -y --no-install-recommends e2fsprogs acl libcap2-bin
+apt-get install -y --no-install-recommends e2fsprogs acl libcap2-bin perl
 : >/empty
 EOF
 
-FROM base AS rootfs
+FROM base AS installed
 ARG DOCKER_CE_VERSION
 ARG DOCKER_CE_CLI_VERSION
 ARG CONTAINERD_IO_VERSION
@@ -100,12 +100,29 @@ systemctl set-default multi-user.target
 mkdir -p /sbxr/data /dev /proc /sys /run /var/lib/docker /var/lib/containerd
 
 rm -f /usr/sbin/policy-rc.d /etc/apt/apt.conf.d/docker-*
-rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*-old /var/lib/dpkg/*-old \
+rm -rf /var/cache/apt/* /var/cache/debconf/*-old /var/lib/dpkg/*-old \
     /var/cache/ldconfig/aux-cache /var/log/apt /var/log/dpkg.log /var/log/alternatives.log \
     /tmp/* /var/tmp/*
 rm -f /var/lib/dbus/machine-id
 : >/etc/machine-id
 EOF
+# Collect against the installed solve's signed indexes, never a second apt update.
+FROM tools AS source-collection
+ARG COLLECT_SOURCES=0
+RUN --mount=type=bind,from=installed,source=/var/lib/apt/lists,target=/var/lib/apt/lists \
+    --mount=type=bind,from=installed,source=/etc/apt,target=/etc/apt \
+    --mount=type=bind,from=installed,source=/usr/share/doc,target=/usr/share/doc \
+    --mount=type=bind,from=installed,source=/var/lib/dpkg,target=/run/guest-dpkg \
+    --mount=type=bind,source=.,target=/run/sbxr-image <<EOF
+set -eux
+mkdir /out
+bash /run/sbxr-image/package-manifest.sh /run/guest-dpkg >/out/packages.tsv
+if [ "$COLLECT_SOURCES" = 1 ]; then
+    bash /run/sbxr-image/collect-sources.sh /out/packages.tsv /run/sbxr-image/vendor-sources.tsv /out/sources
+fi
+EOF
+FROM installed AS rootfs
+RUN rm -rf /var/lib/apt/lists/*
 
 # Drop generated Python bytecode only when a regular, non-symlink source file remains.
 RUN <<'SH'
@@ -166,13 +183,6 @@ if [ "$METADATA_TEST" = 1 ]; then
 fi
 EOF
 
-FROM tools AS manifest
-RUN --mount=type=bind,from=rootfs,target=/run/sbxr-rootfs \
-    --mount=type=bind,source=.,target=/run/sbxr-image <<EOF
-set -eux
-mkdir -p /out
-bash /run/sbxr-image/package-manifest.sh /run/sbxr-rootfs/var/lib/dpkg >/out/packages.tsv
-EOF
 
 # Import the final Linux directory directly. No archiver or root-tree COPY may drop its ACLs.
 FROM tools AS root-ext4-build
@@ -196,4 +206,4 @@ COPY --from=root-ext4-build /out/ /
 FROM root-ext4 AS image
 COPY --from=guest-kernel /kernel /kernel
 COPY --from=guest-boot /initramfs.cpio /initramfs.cpio
-COPY --from=manifest /out/ /
+COPY --from=source-collection /out/ /
