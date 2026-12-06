@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -253,12 +255,80 @@ func TestPackChecksumsAndDestination(t *testing.T) {
 		t.Fatal("accepted wrong raw checksum")
 	}
 
-	if _, err := Pack(t.Context(), "v1.2", images, out); err == nil {
+	validImages, freshOut := fixtures(t, "v1.2.3")
+	if _, err := Pack(t.Context(), "v1.2", validImages, freshOut); err == nil {
 		t.Fatal("accepted partial version")
 	}
 
 	if _, err := Resolve(t.Context(), "docker.io/other/guest", "compat-1", "arm64"); err == nil {
 		t.Fatal("accepted nonproduction repository")
+	}
+}
+
+type countingManifestTransport struct {
+	base      http.RoundTripper
+	bytesRead atomic.Int64
+	chunked   atomic.Bool
+}
+
+func (c *countingManifestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	response, err := c.base.RoundTrip(req)
+	if err != nil {
+		return nil, fmt.Errorf("test transport: %w", err)
+	}
+
+	if strings.Contains(req.URL.Path, "/manifests/") {
+		c.chunked.Store(len(response.TransferEncoding) == 1 && response.TransferEncoding[0] == "chunked")
+		response.Body = &countingManifestBody{ReadCloser: response.Body, count: &c.bytesRead}
+	}
+
+	return response, nil
+}
+
+type countingManifestBody struct {
+	io.ReadCloser
+	count *atomic.Int64
+}
+
+func (c *countingManifestBody) Read(data []byte) (int, error) {
+	n, err := c.ReadCloser.Read(data)
+	c.count.Add(int64(n))
+
+	return n, err //nolint:wrapcheck // Preserve the reader EOF contract.
+}
+
+func TestArtifactBoundsManifestReads(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/manifests/") {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/vnd.oci.image.index.v1+json")
+
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flush response: %v", err)
+			return
+		}
+		// Flushing before the body makes this a real chunked response.
+		_, _ = io.WriteString(w, strings.Repeat(" ", 2*maxMetadata))
+	}))
+	t.Cleanup(server.Close)
+	transport := &countingManifestTransport{base: server.Client().Transport}
+
+	c := client{repo: strings.TrimPrefix(server.URL, "http://") + "/guest", transport: transport}
+	if _, err := c.resolve(t.Context(), UpgradeTag, "arm64"); err == nil {
+		t.Fatal("accepted oversized manifest")
+	}
+
+	if !transport.chunked.Load() {
+		t.Fatal("test response was not chunked")
+	}
+
+	if got := transport.bytesRead.Load(); got != maxMetadata+1 {
+		t.Fatalf("read %d manifest bytes, want %d", got, maxMetadata+1)
 	}
 }
 

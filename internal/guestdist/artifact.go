@@ -359,13 +359,47 @@ func Resolve(ctx context.Context, repo, tagOrDigest, arch string) (Ref, error) {
 }
 
 func (c client) options(ctx context.Context) []remote.Option {
-	// go-containerregistry defaults to anonymous unless the publisher adds a keychain.
-	opts := []remote.Option{remote.WithContext(ctx)}
-	if c.transport != nil {
-		opts = append(opts, remote.WithTransport(c.transport))
+	base := c.transport
+	if base == nil {
+		base = remote.DefaultTransport
 	}
+	// go-containerregistry defaults to anonymous unless the publisher adds a keychain.
+	opts := []remote.Option{remote.WithContext(ctx), remote.WithTransport(manifestTransport{base: base})}
 
 	return opts
+}
+
+type manifestTransport struct {
+	base http.RoundTripper
+}
+
+func (t manifestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, fmt.Errorf("guest registry request: %w", err)
+	}
+
+	if strings.Contains(req.URL.Path, "/manifests/") {
+		response.Body = &manifestBody{ReadCloser: response.Body, remaining: maxMetadata + 1}
+	}
+
+	return response, nil
+}
+
+type manifestBody struct {
+	io.ReadCloser
+	remaining int64
+}
+
+func (b *manifestBody) Read(data []byte) (int, error) {
+	n, err := b.ReadCloser.Read(data[:min(int64(len(data)), b.remaining)])
+
+	b.remaining -= int64(n)
+	if b.remaining == 0 {
+		return n, errors.New("manifest exceeds 1 MiB")
+	}
+
+	return n, err //nolint:wrapcheck // Preserve the reader EOF contract.
 }
 
 func (c client) reference(value string) (name.Reference, error) {
