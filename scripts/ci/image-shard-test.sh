@@ -36,7 +36,7 @@ case "$*" in
 	;;
 'run test:e2e:images') ;;
 'run libkrun:build')
-	mkdir "$SHARD_TEMP/producer-active"
+	perl -e 'exit(mkdir($ARGV[0]) ? 0 : 1)' "$SHARD_TEMP/producer-active"
 	trap 'rmdir "$SHARD_TEMP/producer-active"' EXIT
 	printf build >>"$SHARD_TEMP/producer-calls"
 	sleep 1

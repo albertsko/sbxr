@@ -61,7 +61,8 @@ acquire_libkrun_lock() {
 
 	lock_held=false
 	lock_dir="$cache_root/.$version-$target.lock"
-	while ! mkdir "$lock_dir" 2>/dev/null; do
+	# The syscall must report EEXIST; some mkdir implementations hide concurrent creation.
+	while ! perl -e 'exit(mkdir($ARGV[0]) ? 0 : 1)' "$lock_dir"; do
 		owner=""
 		[[ ! -f "$lock_dir/pid" ]] || read -r owner <"$lock_dir/pid"
 		if [[ "$owner" =~ ^[0-9]+$ ]] && ! kill -0 "$owner" 2>/dev/null; then
