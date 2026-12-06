@@ -54,9 +54,8 @@ darwin) cp "$lib_cache/libkrun.1.dylib" "$work/lib/" ;;
 linux) cp "$lib_cache/libkrun.so.1" "$work/lib/" ;;
 esac
 
-guest_stage="$work/guest"
-timeout 5m mise run guest:build --arch "$arch" --out "$guest_stage"
-guest_root="$guest_stage/linux-$arch/root"
+guest_root="$work/guest"
+mkdir -p "$guest_root/usr/libexec/sbxr" "$guest_root/usr/lib/systemd/system"
 
 image_cache="$(timeout 20m mise run test:e2e:images)"
 trust_image_dir="$work/trust-images"
@@ -84,7 +83,7 @@ if [[ "$arch" == amd64 ]]; then foreign=arm64; fi
 CGO_ENABLED=0 GOOS=linux GOARCH="$foreign" go build -trimpath -o "$trust_image_dir/foreign" e2e/testdata/kernel/probe.go
 CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$trust_image_dir/seccomp" e2e/testdata/kernel/probe.go
 
-# Add the test service to a staged copy of the production guest tree.
+# Keep test instrumentation separate from the host boot archive.
 cat >"$guest_root/usr/libexec/sbxr/vm-test" <<'EOF'
 #!/bin/sh
 set -eu
@@ -170,13 +169,14 @@ prepare_candidate() {
 		ln -s "$image_dir/$name" "$candidate_dir/$name"
 	done
 	jq --arg release "$release" --arg sha "$kernel_sha" \
-		'{kernel_format, kernel_release: $release, kernel_payload_sha256: $sha}' \
+		'{kernel_release: $release, kernel_payload_sha256: $sha}' \
 		"$image_dir/manifest.json" >"$candidate_dir/manifest.json"
 	image_dir=$candidate_dir
 	printf 'Candidate kernel SHA-256: %s (release %s)\n' "$kernel_sha" "$release" |
 		tee "$artifact_dir/candidate-kernel.log"
 }
 prepare_candidate
+shasum -a 256 "$image_dir/kernel" "$image_dir/initramfs.cpio" | tee "$artifact_dir/boot-digests.log"
 exec 7>&-
 
 CGO_ENABLED=0 go build -o "$work/sbxr" ./cmd/sbxr
@@ -191,6 +191,7 @@ fi
 
 vm_tests=(
 	TestDockerOnBoot TestGuestPoweroffExitsVM TestNetworkRecovery TestPublishedPortReachesGuest
+	TestGuestBootRejectsUnsafeData
 	TestDockerEndpointRealVM TestDockerRelayResponseClose TestDockerRelayRequestReset TestImageSourceRealVM TestVMDockerPublishedPortLifecycle TestKernelAcceptance TestKernelLayoutRandomization TestInstalledUnitRecovery
 	TestRealVMBootAndPersistentData TestVMInfo
 	TestBuildHistoryAfterClientExit TestIdleAfterHealthyBuildInventories TestInternalFrontendExecutorAfterClientExit

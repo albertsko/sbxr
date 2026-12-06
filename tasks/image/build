@@ -66,9 +66,6 @@ done
 guest_root="${SBXR_GUEST_ROOT:-}"
 [[ -z "$guest_root" || -d "$guest_root" ]] || die "SBXR_GUEST_ROOT is not a directory: $guest_root"
 guest_units="${SBXR_GUEST_UNITS:-}"
-if [[ -z "$guest_root" && -z "$guest_units" ]]; then
-	guest_units="sbxr-guest.service sbxr-docker-proxy.service"
-fi
 
 epoch=$KERNEL_EPOCH
 
@@ -95,11 +92,6 @@ tree_digest() {
 guest_root_for_arch() {
 	local target_arch="$1"
 
-	if [[ -n "$guest_root" ]]; then
-		printf '%s\n' "$guest_root"
-		return
-	fi
-
 	printf '%s/linux-%s/root\n' "$guest_stage" "$target_arch"
 }
 
@@ -122,6 +114,7 @@ input_key() {
 			printf 'pin %s=%s\n' "$pin" "${!pin:?$pin is not set}"
 		done
 		printf 'units %s\n' "$guest_units"
+		printf 'cpio %s\n' "$(sha256_of "$guest_stage/linux-$target_arch/initramfs.cpio")"
 		printf 'kernel notice %s\n' "$(sha256_of packaging/kernel-NOTICE.txt)"
 		tree_digest scripts/guest-kernel/config
 		tree_digest cmd/sbxr-build
@@ -153,10 +146,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [[ -z "$guest_root" ]]; then
-	guest_stage="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-guest.XXXXXX")"
-	tasks/guest/build --arch "$arch" --out "$guest_stage" >/dev/null
-fi
+guest_stage="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-guest.XXXXXX")"
+tasks/guest/build --arch "$arch" --out "$guest_stage" >/dev/null
+for target_arch in "${arches[@]}"; do
+	staged_guest="$(guest_root_for_arch "$target_arch")"
+	mkdir -p "$staged_guest"
+	[[ -z "$guest_root" ]] || cp -a "$guest_root/." "$staged_guest/"
+	[[ "$target_arch" != amd64 ]] || cp -a images/guest-amd64/. "$staged_guest/"
+done
 
 if [[ "$print_dir" == true ]]; then
 	for target_arch in "${arches[@]}"; do
@@ -263,17 +260,14 @@ build_arch() {
 	"${build[@]}" --target root-ext4 --build-context "rootfs-tar=$work/rootfs" \
 		--output "type=local,dest=$work/ext4" images >&2
 
-	local kernel_format=raw
-	[[ "$target_arch" == arm64 ]] || kernel_format=elf
-
-	mv "$work/boot/kernel" "$work/boot/initramfs.cpio" "$work/boot/packages.tsv" "$dest/"
+	cp "$guest_stage/linux-$target_arch/initramfs.cpio" "$dest/"
+	mv "$work/boot/kernel" "$work/boot/packages.tsv" "$dest/"
 	mv "$work/boot/kernel-NOTICE.txt" "$dest/"
 	mv "$work/ext4/root.ext4" "$dest/"
 	cat >"$dest/manifest.json" <<-EOF
 		{
 		  "arch": "$target_arch",
 		  "kernel_release": "$kernel_release",
-		  "kernel_format": "$kernel_format",
 		  "kernel_version": "$KERNEL_VERSION",
 		  "kernel_revision": "$KERNEL_REVISION",
 		  "kernel_source_sha256": "$KERNEL_SOURCE_SHA256",

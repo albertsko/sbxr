@@ -2,10 +2,115 @@ package agent
 
 import (
 	"crypto/sha256"
+	"errors"
 	"io/fs"
 	"testing"
 	"testing/fstest"
+
+	"github.com/albertsko/sbxr/internal/guest/bootfiles"
 )
+
+func TestPristineUnitBaseline(t *testing.T) {
+	t.Parallel()
+
+	const (
+		vendor = "/usr/lib/systemd/system/docker.service"
+		dropIn = "/run/systemd/system/docker.service.d/sbxr.conf"
+		docker = "docker.service"
+	)
+
+	image := fstest.MapFS{
+		vendor[1:]:                             {Data: []byte("[Service]\nExecStart=/usr/bin/dockerd\n")},
+		dropIn[1:]:                             {Data: []byte("poison")},
+		"run/systemd/system/live-only.service": {Data: []byte("[Service]\nExecStart=/bin/true\n")},
+		"usr/lib/systemd/system/docker-alias.service": {Mode: fs.ModeSymlink, Data: []byte("docker.service")},
+	}
+	pristine := pristineUnitFS(image)
+
+	baseline, err := imageBaseline(t.Context(), pristine,
+		[]string{"/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hostDropIn, err := fs.ReadFile(bootfiles.Files, dropIn[1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, fragment, drops string
+		body, override        []byte
+		stock                 bool
+	}{
+		{docker, vendor, dropIn, image[vendor[1:]].Data, hostDropIn, true},
+		{docker, vendor, dropIn, image[vendor[1:]].Data, []byte("poison"), false},
+		{docker, "/etc/systemd/system/docker.service", dropIn, image[vendor[1:]].Data, hostDropIn, false},
+		{
+			docker, vendor, dropIn + " /etc/systemd/system/docker.service.d/extra.conf",
+			image[vendor[1:]].Data, hostDropIn, false,
+		},
+		{docker, "/dev/null", "", nil, nil, false},
+	} {
+		got, err := unitDigest(map[string]string{
+			"Id": tc.name, transientProperty: "no", fragmentProperty: tc.fragment,
+			sourceProperty: "", dropInProperty: tc.drops,
+		}, func(file string) ([sha256.Size]byte, error) {
+			if file == tc.fragment {
+				return sha256.Sum256(tc.body), nil
+			}
+
+			return sha256.Sum256(tc.override), nil
+		})
+		if err != nil || (got == baseline[tc.name]) != tc.stock {
+			t.Errorf("%s %s: stock = %t, want %t; %v", tc.fragment, tc.drops, got == baseline[tc.name], tc.stock, err)
+		}
+	}
+
+	for _, name := range []string{"sbxr-guest.service", "sbxr-docker-proxy.service"} {
+		file := "/run/systemd/system/" + name
+
+		body, err := fs.ReadFile(bootfiles.Files, file[1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want, err := unitDigest(map[string]string{
+			"Id": name, transientProperty: "no", fragmentProperty: file, sourceProperty: "", dropInProperty: "",
+		}, func(string) ([sha256.Size]byte, error) { return sha256.Sum256(body), nil })
+		if err != nil || baseline[name] != want {
+			t.Errorf("%s: wrong pristine identity: %v", name, err)
+		}
+	}
+
+	for _, name := range []string{"live-only.service", "docker-alias.service"} {
+		if _, ok := baseline[name]; ok {
+			t.Errorf("%s acquired a trusted digest", name)
+		}
+	}
+
+	if _, err := fs.Stat(pristine, "run/systemd/system/live-only.service"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("live-only path leaked: %v", err)
+	}
+
+	if _, err := fs.ReadLink(pristine, "run/systemd/system/live-only.service"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("live-only readlink: %v", err)
+	}
+
+	if _, err := fs.Lstat(pristine, "run/systemd/system/live-only.service"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("live-only lstat: %v", err)
+	}
+
+	target, err := fs.ReadLink(pristine, "usr/lib/systemd/system/docker-alias.service")
+	if err != nil || target != "docker.service" {
+		t.Fatalf("vendor alias = %q, %v", target, err)
+	}
+
+	info, err := fs.Lstat(pristine, "usr/lib/systemd/system/docker-alias.service")
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		t.Fatalf("vendor alias lstat = %v, %v", info, err)
+	}
+}
 
 func TestImageUnitBaseline(t *testing.T) {
 	t.Parallel()
@@ -94,7 +199,7 @@ func TestImageUnitAmbiguity(t *testing.T) {
 
 			tc.files["usr/"+name] = &fstest.MapFile{Data: []byte("unit")}
 
-			baseline, err := imageBaseline(t.Context(), tc.files, []string{"/etc", "/usr"})
+			baseline, err := imageBaseline(t.Context(), pristineUnitFS(tc.files), []string{"/etc", "/usr"})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-#MISE description="Cross-compile sbxr-guest and stage its guest root"
+#MISE description="Cross-compile sbxr-guest and package the host boot archive"
 #USAGE flag "--arch <arch>" default="all" help="arm64, amd64, or all"
-#USAGE flag "--out <dir>" help="Stage roots below <dir> instead of bin/guest"
+#USAGE flag "--out <dir>" help="Write archives below <dir> instead of bin/guest"
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
@@ -41,29 +41,20 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd -P)"
 [[ "$out" != "/" ]] || die "--out must not be /"
 
-stage=""
+stage="$(mktemp -d "$out/.build.XXXXXX")"
 cleanup() {
 	[[ -z "$stage" ]] || rm -rf -- "$stage"
 }
 trap cleanup EXIT
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$stage/sbxr-build" ./cmd/sbxr-build
 
 for target_arch in "${arches[@]}"; do
 	parent="$out/linux-$target_arch"
-	root="$parent/root"
 	mkdir -p "$parent"
-	stage="$(mktemp -d "$parent/.root.XXXXXX")"
-
-	cp -a images/guest/. "$stage/"
-	if [[ "$target_arch" == amd64 ]]; then
-		cp -a images/guest-amd64/. "$stage/"
-	fi
-	mkdir -p "$stage/usr/libexec/sbxr"
 	CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" \
 		go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" \
-		-o "$stage/usr/libexec/sbxr/sbxr-guest" ./cmd/sbxr-guest
-
-	rm -rf -- "$root"
-	mv "$stage" "$root"
-	stage=""
-	printf '%s\n' "$root"
+		-o "$stage/init" ./cmd/sbxr-guest
+	"$stage/sbxr-build" initramfs --init "$stage/init" --out "$stage/initramfs.cpio"
+	mv "$stage/initramfs.cpio" "$parent/initramfs.cpio"
+	printf '%s\n' "$parent/initramfs.cpio"
 done

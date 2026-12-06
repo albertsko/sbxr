@@ -33,9 +33,10 @@ FROM base AS tools
 RUN <<EOF
 set -eux
 apt-get -o APT::Update::Error-Mode=any update
-apt-get install -y --no-install-recommends e2fsprogs libarchive13t64 busybox-static
+apt-get install -y --no-install-recommends e2fsprogs libarchive13t64
 # mke2fs loads libarchive with dlopen, so a missing library only shows up as a failed tar import.
 test -e "/usr/lib/$(uname -m)-linux-gnu/libarchive.so.13"
+: >/empty
 EOF
 COPY --from=build-tools /sbxr-build /usr/local/bin/sbxr-build
 
@@ -85,7 +86,7 @@ test -e /usr/lib/binfmt.d/"$(basename "$emulator")".conf
 ldd "$emulator" 2>&1 | grep -E -q 'not a dynamic executable|statically linked'
 
 systemctl set-default multi-user.target
-mkdir -p /sbxr/data
+mkdir -p /sbxr/data /dev /proc /sys /run /var/lib/docker /var/lib/containerd
 
 rm -f /usr/sbin/policy-rc.d /etc/apt/apt.conf.d/docker-*
 rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/cache/debconf/*-old /var/lib/dpkg/*-old \
@@ -134,9 +135,8 @@ chown "$owner" "$journal"
 chmod "$mode" "$journal"
 EOF
 
-# tasks/image/build passes the directory in SBXR_GUEST_ROOT as the `guest` build context.
-# Its tree is copied onto / (for example usr/libexec/sbxr/sbxr-guest and usr/lib/systemd/system/sbxr-guest.service).
-# GUEST_UNITS names the units to enable. Both are empty until the guest agent exists.
+# The guest context contains only test instrumentation and the transitional amd64 shutdown hook.
+# Production agents and units come from the host archive, installed into /run by PID 1.
 ARG GUEST_UNITS=""
 COPY --from=guest / /
 RUN <<EOF
@@ -146,17 +146,9 @@ for unit in $GUEST_UNITS; do
 done
 EOF
 
-FROM tools AS initramfs
-ARG SOURCE_DATE_EPOCH
-RUN --mount=type=bind,source=initramfs,target=/run/sbxr-src <<EOF
-set -eux
-mkdir -p /out
-sbxr-build initramfs \
-    --busybox /usr/bin/busybox \
-    --init /run/sbxr-src/init \
-    --epoch "$SOURCE_DATE_EPOCH" \
-    --out /out/initramfs.cpio
-EOF
+# COPY avoids BuildKit's special /etc mounts hiding the empty bind targets.
+COPY --from=tools /empty /etc/hostname
+COPY --from=tools /empty /etc/resolv.conf
 
 FROM tools AS manifest
 RUN --mount=type=bind,from=rootfs,target=/run/sbxr-rootfs <<EOF
@@ -166,11 +158,10 @@ dpkg-query --admindir=/run/sbxr-rootfs/var/lib/dpkg -W -f '${Package}\t${Version
     LC_ALL=C sort >/out/packages.tsv
 EOF
 
-# Exported with the local exporter: kernel, initramfs, and the package list.
+# Exported with the local exporter: kernel and the package list.
 FROM scratch AS boot
 COPY --from=guest-kernel /kernel /kernel
 COPY --from=guest-kernel /kernel-NOTICE.txt /kernel-NOTICE.txt
-COPY --from=initramfs /out/ /
 COPY --from=manifest /out/ /
 
 # Converts the exported rootfs tar (named context `rootfs-tar`) into the read-only root disk.
