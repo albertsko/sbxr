@@ -27,7 +27,7 @@ for producer in guest-kernel libkrun; do
 	fi
 	inputs="scripts/ci/$producer-fixture.sh internal/host/vmm/symbols.go go.mod go.sum cmd/sbxr/main.go"
 	[[ $producer != guest-kernel ]] || inputs="mise.toml go.mod go.sum cmd/sbxr-build/main.go
-internal/build/kernel/fixture.go internal/build/oci/fixture.go scripts/guest-kernel/config/common.config
+internal/build/kernel/fixture.go internal/build/initramfs/fixture.go scripts/guest-kernel/config/common.config
 scripts/guest-kernel/source-pin.sh scripts/guest-kernel/build.sh scripts/guest-kernel/stage.sh
 scripts/guest-kernel/stable.gpg scripts/guest-kernel/config/amd64.defconfig scripts/guest-kernel/config/arm64.defconfig
 scripts/ci/guest-kernel-parity.sh scripts/ci/guest-kernel-sections.sh scripts/ci/guest-kernel-install.sh

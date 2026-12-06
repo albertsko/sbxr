@@ -16,10 +16,6 @@ mkdir -p "$work/bin"
 cat >"$work/bin/mise" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ "$*" == "run image:build --arch amd64 --print-dir" ]]; then
-	printf '/cache/image/input-digest/linux-amd64\n'
-	exit 0
-fi
 printf '%s\n' "$*" >>"$CALLS"
 printf 'prepare=%s\n' "${SBXR_VM_PREPARE_ONLY:-}" >>"$CALLS"
 EOF
@@ -27,9 +23,12 @@ chmod +x "$work/bin/mise"
 export PATH="$work/bin:$PATH"
 export CALLS="$work/calls"
 export GITHUB_OUTPUT="$work/output"
+export GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=2
 
 scripts/ci/image.sh key
-grep -qx 'key=image-linux-amd64-input-digest' "$GITHUB_OUTPUT"
+grep -qx 'key=image-linux-amd64-123-2' "$GITHUB_OUTPUT"
+GITHUB_RUN_ID=124 scripts/ci/image.sh key
+grep -qx 'key=image-linux-amd64-124-2' "$GITHUB_OUTPUT"
 scripts/ci/image.sh build
 grep -qx 'run image:build --arch amd64' "$CALLS"
 scripts/ci/image.sh vm

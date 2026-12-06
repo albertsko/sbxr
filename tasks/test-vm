@@ -145,8 +145,7 @@ EOF
 
 export SBXR_GUEST_ROOT="$guest_root"
 export SBXR_GUEST_UNITS="sbxr-vm-test.service"
-timeout 45m mise run image:build --arch "$arch"
-image_dir="$(mise run image:build --arch "$arch" --print-dir)"
+image_dir="$(timeout 60m mise run image:build --arch "$arch")"
 [[ "${SBXR_VM_PREPARE_ONLY:-0}" != 1 ]] || exit 0 # Warm the test image in the image job, without starting a VM.
 prepare_candidate() {
 	[[ -n ${SBXR_VM_KERNEL_DIR:-} ]] || return 0

@@ -122,3 +122,39 @@ if [[ $result != 1 || $output != *'--no-cache cannot be combined with BUILDX_BUI
 	exit 1
 fi
 printf 'PASS cold supplied builder rejected before Docker\n'
+
+reject_release() {
+	local expected=$1
+	shift
+	local output
+	if output=$(PATH="$temporary/bin:$PATH" DOCKER_CALLED="$temporary/docker-called" \
+		bash tasks/image/build "$@" 2>&1); then
+		echo "FAIL accepted release: $*" >&2
+		exit 1
+	fi
+	[[ "$output" == *"$expected"* && ! -e "$temporary/docker-called" ]] || {
+		printf 'FAIL expected %s, got %s\n' "$expected" "$output" >&2
+		exit 1
+	}
+}
+reject_release 'release requires --kernel-dir' --arch arm64 --release --out "$temporary/new"
+reject_release 'output already exists' --arch arm64 --release --kernel-dir "$temporary/guest" --out "$temporary/guest"
+SBXR_GUEST_ROOT="" reject_release 'release rejects guest overlays' \
+	--arch arm64 --release --kernel-dir "$temporary/guest" --out "$temporary/new"
+SBXR_GUEST_UNITS="" reject_release 'release rejects guest overlays' \
+	--arch arm64 --release --kernel-dir "$temporary/guest" --out "$temporary/new"
+case "$(uname -m)" in
+arm64 | aarch64) opposite=amd64 ;;
+*) opposite=arm64 ;;
+esac
+reject_release 'native architecture only' --arch "$opposite" --release \
+	--kernel-dir "$temporary/guest" --out "$temporary/new"
+printf 'PASS release guards\n'
+
+native=arm64
+[[ "$opposite" != arm64 ]] || native=amd64
+printed=$(PATH="$temporary/bin:$PATH" DOCKER_CALLED="$temporary/docker-called" \
+	XDG_CACHE_HOME="$temporary/cache" bash tasks/image/build --arch "$native" --print-dir)
+[[ "$printed" == "$temporary/cache/sbxr/deps/image/dev/linux-$native" &&
+	! -e "$temporary/cache" && ! -e "$temporary/docker-called" ]]
+printf 'PASS print-dir has no build or filesystem side effects\n'

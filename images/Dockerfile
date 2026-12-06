@@ -6,7 +6,6 @@ ARG UBUNTU_IMAGE
 
 FROM ${UBUNTU_IMAGE} AS base
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-ARG SOURCE_DATE_EPOCH
 ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8 \
     PERL_HASH_SEED=0 \
@@ -16,12 +15,9 @@ FROM base AS tools
 RUN <<EOF
 set -eux
 apt-get -o APT::Update::Error-Mode=any update
-apt-get install -y --no-install-recommends e2fsprogs libarchive13t64
-# mke2fs loads libarchive with dlopen, so a missing library only shows up as a failed tar import.
-test -e "/usr/lib/$(uname -m)-linux-gnu/libarchive.so.13"
+apt-get install -y --no-install-recommends e2fsprogs acl libcap2-bin
 : >/empty
 EOF
-COPY --from=build-tools /sbxr-build /usr/local/bin/sbxr-build
 
 FROM base AS rootfs
 ARG DOCKER_CE_VERSION
@@ -139,15 +135,6 @@ d /var/home 0755 root root -
 q /srv 0755 - - -
 CONF
 
-# mke2fs -d <tar> imports only the security.capability xattr, so it would drop this directory's POSIX ACLs.
-# systemd-tmpfiles sets them again at boot on the /var overlay. sbxr-build rootfs-verify rejects other dropped xattrs.
-journal=/var/log/journal
-mode=$(stat -c %a "$journal")
-owner=$(stat -c %u:%g "$journal")
-rmdir "$journal"
-mkdir "$journal"
-chown "$owner" "$journal"
-chmod "$mode" "$journal"
 EOF
 
 # The guest context contains only test instrumentation and the transitional amd64 shutdown hook.
@@ -165,6 +152,20 @@ EOF
 COPY --from=tools /empty /etc/hostname
 COPY --from=tools /empty /etc/resolv.conf
 
+# Test-only metadata is created in Linux before the same directory import used by releases.
+ARG METADATA_TEST=0
+RUN --mount=type=bind,from=tools,target=/run/tools <<EOF
+if [ "$METADATA_TEST" = 1 ]; then
+    export LD_LIBRARY_PATH="/run/tools/usr/lib/$(uname -m)-linux-gnu"
+    mkdir -m 755 -p /metadata-test/dir
+    touch /metadata-test/cap
+    chmod 644 /metadata-test/cap
+    /run/tools/usr/sbin/setcap cap_net_bind_service=ep /metadata-test/cap
+    /run/tools/usr/bin/setfacl -m u:12345:r /metadata-test/cap
+    /run/tools/usr/bin/setfacl -m d:u:12345:rx /metadata-test/dir
+fi
+EOF
+
 FROM tools AS manifest
 RUN --mount=type=bind,from=rootfs,target=/run/sbxr-rootfs \
     --mount=type=bind,source=.,target=/run/sbxr-image <<EOF
@@ -173,32 +174,26 @@ mkdir -p /out
 bash /run/sbxr-image/package-manifest.sh /run/sbxr-rootfs/var/lib/dpkg >/out/packages.tsv
 EOF
 
-# Exported with the local exporter: kernel and the package list.
-FROM scratch AS boot
-COPY --from=guest-kernel /kernel /kernel
-COPY --from=guest-kernel /kernel-NOTICE.txt /kernel-NOTICE.txt
-COPY --from=manifest /out/ /
-
-# Converts the exported rootfs tar (named context `rootfs-tar`) into the read-only root disk.
+# Import the final Linux directory directly. No archiver or root-tree COPY may drop its ACLs.
 FROM tools AS root-ext4-build
-ARG SOURCE_DATE_EPOCH
-ARG ROOT_UUID
-ARG ROOT_HASH_SEED
-RUN --mount=type=bind,from=rootfs-tar,target=/run/sbxr-in <<EOF
+RUN --mount=type=bind,from=rootfs,target=/run/sbxr-root <<EOF
 set -eux
 mkdir -p /out
-tar_bytes=$(stat -c %s /run/sbxr-in/rootfs.tar)
-# Headroom for ext4 metadata. Round to whole MiB so the size is a pure function of the tar size.
-mib=$(( (tar_bytes + tar_bytes / 4) / 1048576 + 128 ))
-truncate -s "${mib}M" /out/root.ext4
-E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" mke2fs -q -F -t ext4 \
-    -O ^has_journal -m 0 -b 4096 -L sbxr-root \
-    -U "$ROOT_UUID" \
-    -E "hash_seed=$ROOT_HASH_SEED,lazy_itable_init=0,nodiscard" \
-    -d /run/sbxr-in/rootfs.tar /out/root.ext4
+root=/run/sbxr-root
+blocks=$(du -sk "$root" | cut -f1)
+entries=$(find "$root" -printf '.\n' | wc -l)
+# Reserve data headroom and explicit inodes for many small package files.
+mib=$((blocks * 5 / 4 / 1024 + entries * 512 / 1048576 + 128))
+inodes=$((entries + entries / 4 + 1024))
+mke2fs -q -F -t ext4 -O ^has_journal -m 0 -b 4096 -N "$inodes" -L sbxr-root \
+    -d "$root" /out/root.ext4 "${mib}M"
 e2fsck -fn /out/root.ext4
-sbxr-build rootfs-verify /run/sbxr-in/rootfs.tar /out/root.ext4
 EOF
 
 FROM scratch AS root-ext4
 COPY --from=root-ext4-build /out/ /
+
+FROM root-ext4 AS image
+COPY --from=guest-kernel /kernel /kernel
+COPY --from=guest-boot /initramfs.cpio /initramfs.cpio
+COPY --from=manifest /out/ /

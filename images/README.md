@@ -9,15 +9,22 @@ This directory builds the three files a host VM boots, for `linux/arm64` and `li
 ## Build
 
 ```sh
-mise run image:build                 # both architectures
-mise run image:build --arch arm64    # one architecture
-mise run image:build --print-dir     # package the host archive and resolve the image cache directory
-mise run image:check-repro           # build twice in fresh BuildKit instances and compare hashes
+mise run image:build                 # native architecture
+mise run image:build --arch arm64    # on arm64 only
+mise run image:build --print-dir     # print the path, with no build or filesystem changes
+mise run image:build --arch arm64 --kernel-dir /absolute/candidate --out /absolute/new-output --release
 ```
 
-The task needs `docker` with `buildx` and any Docker context. It creates a `docker-container` builder named `sbxr-image` that runs the pinned `BUILDKIT_IMAGE`. To use another builder, for example a standalone `buildkitd` added with `docker buildx create --driver remote`, set `BUILDX_BUILDER`. A foreign architecture builds under the builder's binfmt emulation.
+The task needs `docker` with `buildx` and a native Linux builder. It uses the `sbxr-image-gc1`
+docker-container builder with `BUILDKIT_IMAGE`. Set `BUILDX_BUILDER` to select an existing builder.
+Foreign architectures are rejected. Linux amd64 builds run in Actions.
 
-Outputs go to `$XDG_CACHE_HOME/sbxr/deps/image/<key>/linux-<arch>/` (default `~/.cache`). `<key>` is the first 32 hex digits of a SHA-256 over local build inputs and pins: the files in `images/`, `tasks/image/build`, build tools, the pins, the host cpio digest, any test overlay and enabled test units, and the architecture. Both build and `--print-dir` package the same host archive. The key does not identify the live Ubuntu package selection. A cached directory is reused only when its `SHA256SUMS` still verifies. `--no-cache` uses a fresh builder and ignores the output cache. It rejects `BUILDX_BUILDER` so all exports reuse one package selection within the fresh builder.
+Development outputs go to `$XDG_CACHE_HOME/sbxr/deps/image/dev/linux-<arch>/` (default `~/.cache`).
+Test overlays use a separate `test-<digest>` directory. Builds always run the Docker solve and rebuild
+the host initramfs. They never return a previous root without a solve. CI image handoff keys are
+workflow-run-specific, so a previous run cannot skip image preparation.
+Release mode requires a native candidate, rejects even empty overlay environment variables and reused
+output paths, and runs one `docker buildx build --pull --no-cache` with one final `image` target.
 
 Each output directory holds:
 
@@ -28,15 +35,15 @@ Each output directory holds:
 | `root.ext4`         | Read-only ext4 root image without a journal, label `sbxr-root`.                                       |
 | `packages.tsv`      | Binary/source identities, Built-Using, architecture and origin of every installed package.            |
 | `kernel-NOTICE.txt` | Kernel license and historical corresponding-source attribution.                                       |
-| `manifest.json`     | Kernel release, pins, `SOURCE_DATE_EPOCH`, rootfs tar hash, OCI image digest.                         |
+| `manifest.json`     | Architecture, kernel release, payload/config/source hashes and guest Ubuntu base.                     |
 | `SHA256SUMS`        | Hashes of the files above.                                                                            |
 
 ## Pins
 
 [`packages.env`](packages.env) holds the guest Ubuntu base digest and exact Docker package versions, including epochs.
-`mise.toml` holds kernel source/build/release pins, BuildKit and the Dockerfile frontend.
-`KERNEL_EPOCH` sets `SOURCE_DATE_EPOCH` solely as the build's fixed normalization clock.
-It does not select or identify Ubuntu packages.
+[`source-pin.sh`](../scripts/guest-kernel/source-pin.sh) selects the native kernel source.
+`mise.toml` retains historical archive pins for release consumers, plus BuildKit and the Dockerfile frontend.
+Image builds do not normalize timestamps, UUIDs or directory hash seeds.
 
 [`docker.asc`](docker.asc) is Docker's [published release key](https://download.docker.com/linux/ubuntu/gpg),
 reviewed on 2026-12-06 using `gpg --show-keys --with-fingerprint`:
@@ -46,7 +53,8 @@ The key is scoped to Docker's source with `Signed-By`, following
 [Docker's apt installation instructions](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository).
 No Docker key is added to Ubuntu's trusted keyring.
 
-Ubuntu packages, including the build-only `e2fsprogs`, come from live signed archives. `packages.tsv` records installed versions. `image:check-repro` is a manual comparison, not an acceptance test of today's archives. Different package sets need not produce identical bytes.
+Ubuntu packages, including image-building tools, come from live signed archives.
+`packages.tsv` records installed versions. Byte reproducibility is not a release contract.
 
 The manifest has this tab-separated header:
 
@@ -103,15 +111,24 @@ Native amd64 image/KVM verification remains an Actions gate, not a local result.
 - Exports empty regular `/etc/hostname` and `/etc/resolv.conf` bind targets using COPY layers, outside BuildKit's special mounts.
 - Moves `/root` to `/var/roothome` and `/home` to `/var/home` and leaves symlinks, as Fedora CoreOS does, so home directories are writable and persistent. `/etc/tmpfiles.d/home.conf` replaces systemd's `Q /home` entry, which fails on the symlink.
 
-The task exports the stage with the BuildKit `tar` exporter, which sets every file time to `SOURCE_DATE_EPOCH`. It also exports the same stage as an OCI layout with `rewrite-timestamp=true` and records its digest in `manifest.json`. The stage `root-ext4` then converts the tar inside a Linux build container: `mke2fs -d rootfs.tar` from `e2fsprogs` with `libarchive13t64`, with fixed `-U`, `-E hash_seed=`, and `E2FSPROGS_FAKE_TIME`. `sbxr-build rootfs-verify /run/sbxr-in/rootfs.tar /out/root.ext4` then compares every tar entry with the ext4 image (type, mode with setuid bits, owner, size, mtime, device numbers, xattrs, and hardlinks). It also requires empty regular `/etc/machine-id`, `/etc/hostname`, and `/etc/resolv.conf` files. PID 1 binds the runtime hostname `sbxr` and resolver configuration over the lower placeholders. `e2fsck -fn` checks the file system.
+The `root-ext4-build` stage mounts the final Linux root read-only and imports that directory directly
+with `mke2fs -t ext4 -O ^has_journal -L sbxr-root -d`. Allocated blocks and entry counts determine
+data and inode headroom. `e2fsck -fn` must succeed. Tools stay outside the imported tree.
+No root tar, OCI export or intermediate tree copy is involved. Package-created journal directory ACLs remain intact.
 
-`mke2fs -d <tar>` imports only the `security.capability` and `gnu.translator` xattrs (`misc/create_inode_libarchive.c`, `set_inode_xattr_tar`, unchanged from 1.47.2 to 1.47.4). It drops POSIX ACLs and every other xattr. The only other xattrs in the image are the ACLs on `/var/log/journal`. The build removes them, and `systemd-tmpfiles` sets them again at boot on the writable `/var` overlay. If a future package adds another xattr, `sbxr-build rootfs-verify` fails the build.
+On native Linux with rootful Docker, run `bash scripts/ci/image-metadata-test.sh arm64` (or `amd64`).
+The test seeds a capability, named access ACL and directory default ACL in a test-only tree through
+the same Dockerfile import. It mounts the finished image with `mount -o loop,ro,noload` inside a
+privileged disposable container and checks exact metadata, label, journal absence and read-only state.
+Rootless Docker cannot perform the required loop mount. The test fails rather than skipping it.
 
 ## Kernel
 
-The [guest kernel](../docs/guest-kernel.md) uses a pinned binary release archive selected by guest architecture.
-The image builder verifies the archive digest, members, format and config before exposing the staged files
-through the read-only BuildKit named context `guest-kernel` for boot export only.
+The [native kernel producer](../scripts/guest-kernel/README.md) supplies `kernel`, `kernel.release`,
+`kernel.config` and `linux.tar.xz`. The image builder checks format, config and the pinned source digest.
+Without `--kernel-dir`, development builds obtain and reuse a candidate keyed by producer inputs.
+On macOS this producer runs in Lima `sbxr-linux`, with the configured Go version and distro LLVM.
+The candidate kernel and host-built cpio are exported alongside the root, never inside it.
 The external initramfs contains no modules.
 Boot, networking, confinement and Docker features are built in.
 
@@ -120,7 +137,10 @@ The `kmod` package is omitted because these features are built in.
 Read `/proc/config.gz` to inspect the running kernel. `packages.tsv` describes installed packages only.
 The image output keeps `kernel-NOTICE.txt` and does not export a `kernel.modules.builtin` sidecar.
 
-`manifest.json` keeps `kernel_release` and the existing image fields. It adds `kernel_version`, `kernel_revision`, `kernel_source_sha256` (upstream source), `kernel_archive_sha256` (target binary archive), `kernel_payload_sha256` (the installed `kernel`), `kernel_config_sha256` (resolved config), and `kernel_source_archive_url` and `kernel_source_archive_sha256` (complete corresponding source). Digests are lowercase SHA-256 hex with no prefix.
+`manifest.json` records `arch`, `kernel_release`, `kernel_source_sha256`, `kernel_payload_sha256`,
+`kernel_config_sha256` and `ubuntu_image`. `SHA256SUMS` covers the raw root, kernel and all sidecars.
+Digests are lowercase SHA-256 hex with no prefix. Source collection and release packaging add the
+corresponding-source set separately.
 
 The VMM selects the kernel loader from the host architecture: raw (0) for arm64, ELF (1) for amd64.
 Worker configuration and newly written manifests contain no loader format.
@@ -205,4 +225,4 @@ Each uncompressed newc archive contains exactly one regular `init`, mode `010075
 
 The production root contains no guest executable, host units, masks or sbxr tmpfiles rule. The transitional amd64-only shutdown hook remains. PID 1 installs pristine host units under `/run/systemd`, including wants links for both the agent and proxy in all guests.
 
-`tasks/test-vm` uses `SBXR_GUEST_ROOT` only for test probes, scripts and units. `SBXR_GUEST_UNITS` enables the test service, with no production default. The image key hashes this test overlay separately from the host cpio. It never replaces or disables production agents.
+`tasks/test-vm` uses `SBXR_GUEST_ROOT` only for test probes, scripts and units. `SBXR_GUEST_UNITS` enables the test service, with no production default. Test overlay contents select a separate development path. The test uses the exact path returned by its preparation build. It never replaces or disables production agents.

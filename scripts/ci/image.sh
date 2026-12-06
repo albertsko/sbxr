@@ -4,13 +4,13 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
 case "${1:-build}" in
 key)
-	dir="$(mise run image:build --arch amd64 --print-dir)"
-	printf 'key=image-linux-amd64-%s\n' "$(basename "$(dirname "$dir")")" >>"$GITHUB_OUTPUT"
+	# Images use live archives. Never restore a root from a previous workflow run.
+	printf 'key=image-linux-amd64-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
 	;;
 build) mise run image:build --arch amd64 ;;
 vm) SBXR_VM_PREPARE_ONLY=1 mise run test:vm ;;
 pack)
-	tar -C "$HOME/.cache/sbxr/deps" -cf "$RUNNER_TEMP/guest-image.tar" image
+	tar -C "$HOME/.cache/sbxr/deps" -cf "$RUNNER_TEMP/guest-image.tar" image guest-kernel
 	;;
 unpack)
 	mkdir -p "$HOME/.cache/sbxr/deps"

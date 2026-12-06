@@ -1,312 +1,153 @@
 #!/usr/bin/env bash
-#MISE description="Build the root image, kernel, and initramfs into the cache"
-#USAGE flag "--arch <arch>" default="all" help="arm64, amd64, or all"
-#USAGE flag "--no-cache" help="Build in a fresh BuildKit instance and ignore cached outputs"
-#USAGE flag "--out <dir>" help="Write to <dir>/linux-<arch> instead of the cache and keep rootfs.tar"
-#USAGE flag "--print-dir" help="Print the output directory of each architecture and exit"
+#MISE description="Build a native kernel, initramfs and journal-free root image"
+#USAGE flag "--arch <arch>" default="native" help="arm64 or amd64"
+#USAGE flag "--kernel-dir <dir>" help="Absolute native kernel candidate directory"
+#USAGE flag "--release" help="Cold single-solve release build into a new output directory"
+#USAGE flag "--no-cache" help="Ignore BuildKit layers"
+#USAGE flag "--out <dir>" help="Write to a new <dir>/linux-<arch>"
+#USAGE flag "--print-dir" help="Print the development output path without building"
 set -euo pipefail
-
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 # shellcheck disable=SC1091
 source scripts/_lib.sh
 # shellcheck disable=SC1091
 source images/packages.env
-
-# Fixed so that the ext4 image is a pure function of the rootfs tar. Changing them changes the image.
-ROOT_UUID=b656cc13-6b73-4080-ae13-5d40c3557bed
-ROOT_HASH_SEED=b7f7c968-3cd6-41b3-8e39-3cc0dca34e82
-
-PINS=(
-	UBUNTU_IMAGE KERNEL_VERSION KERNEL_REVISION KERNEL_EPOCH KERNEL_SOURCE_SHA256
-	KERNEL_SEED_COMMIT KERNEL_RELEASE_TAG
-	BUILDKIT_IMAGE DOCKERFILE_SYNTAX
-	DOCKER_CE_VERSION DOCKER_CE_CLI_VERSION CONTAINERD_IO_VERSION
-	DOCKER_BUILDX_PLUGIN_VERSION
-)
-
-arch=all
-no_cache=false
+case "$(uname -m)" in
+arm64 | aarch64) native=arm64 ;;
+x86_64) native=amd64 ;;
+*) die "unsupported native architecture" ;;
+esac
+arch=$native
+kernel_dir=""
 out=""
+release=false
+no_cache=false
 print_dir=false
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-	--arch) arch="${2:?--arch needs a value}" && shift ;;
+	--arch)
+		arch="${2:?--arch needs a value}"
+		shift
+		;;
 	--arch=*) arch="${1#*=}" ;;
-	--no-cache) no_cache=true ;;
-	--out) out="${2:?--out needs a value}" && shift ;;
+	--kernel-dir)
+		kernel_dir="${2:?--kernel-dir needs a value}"
+		shift
+		;;
+	--kernel-dir=*) kernel_dir="${1#*=}" ;;
+	--out)
+		out="${2:?--out needs a value}"
+		shift
+		;;
 	--out=*) out="${1#*=}" ;;
+	--release) release=true ;;
+	--no-cache) no_cache=true ;;
 	--print-dir) print_dir=true ;;
 	*) die "unknown argument: $1" ;;
 	esac
 	shift
 done
-
 [[ "$no_cache" != true || -z "${BUILDX_BUILDER:-}" ]] || die "--no-cache cannot be combined with BUILDX_BUILDER"
-
-case "$arch" in
-all) arches=(arm64 amd64) ;;
-arm64 | amd64) arches=("$arch") ;;
-*) die "--arch must be arm64, amd64, or all" ;;
-esac
-
-for pin in "${PINS[@]}"; do
-	[[ -n "${!pin:-}" ]] || die "$pin is not set. Run this task with: mise run image:build"
-done
-
-for target_arch in "${arches[@]}"; do
-	for pin in "KERNEL_SEED_SHA256_${target_arch^^}" "KERNEL_ARCHIVE_SHA256_${target_arch^^}" KERNEL_SOURCE_ARCHIVE_SHA256; do
-		# A development build can locate an empty cache before a kernel release is published.
-		[[ "$print_dir" == true && -z "${!pin:-}" ]] && continue
-		[[ "${!pin:-}" =~ ^[0-9a-f]{64}$ ]] || die "missing or invalid $pin"
-	done
-done
-for validator in cmd/sbxr-build/main.go internal/build/kernel/{config,format}.go; do
-	[[ -f "$validator" ]] || die "missing kernel validator: $validator"
-done
-
-guest_root="${SBXR_GUEST_ROOT:-}"
-[[ -z "$guest_root" || -d "$guest_root" ]] || die "SBXR_GUEST_ROOT is not a directory: $guest_root"
-guest_units="${SBXR_GUEST_UNITS:-}"
-
-epoch=$KERNEL_EPOCH
-
-sha256_of() {
-	sha256sum "$1" | cut -d ' ' -f 1
-}
-
-# Lists every file under a directory with its type, executable bit, and content or link hash, in a stable order.
-tree_digest() {
-	local root="$1" path
-
-	[[ -n "$root" ]] || return 0
-	(cd "$root" && find . \( -type f -o -type l \) -print | LC_ALL=C sort) | while IFS= read -r path; do
-		if [[ -L "$root/$path" ]]; then
-			printf 'link %s %s\n' "$path" "$(readlink "$root/$path")"
-		elif [[ -x "$root/$path" ]]; then
-			printf 'exec %s %s\n' "$path" "$(sha256_of "$root/$path")"
-		else
-			printf 'file %s %s\n' "$path" "$(sha256_of "$root/$path")"
+if [[ "$release" == true ]]; then
+	[[ -n "$kernel_dir" ]] || die "release requires --kernel-dir"
+	[[ -n "$out" ]] || die "release requires --out"
+	[[ ! -v SBXR_GUEST_ROOT && ! -v SBXR_GUEST_UNITS ]] || die "release rejects guest overlays"
+fi
+[[ -z "$out" || (! -e "$out" && ! -L "$out") ]] || die "output already exists: $out"
+[[ "$arch" == "$native" ]] || die "native architecture only: $native"
+[[ -z "$kernel_dir" || "$kernel_dir" == /* ]] || die "--kernel-dir must be absolute"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps"
+variant=dev
+if [[ -v SBXR_GUEST_ROOT || -v SBXR_GUEST_UNITS ]]; then
+	# Separate overlay inputs, independent of temporary staging directory names.
+	variant="test-$({
+		printf '%s\n' "${SBXR_GUEST_UNITS:-}"
+		if [[ -n "${SBXR_GUEST_ROOT:-}" ]]; then
+			(cd "$SBXR_GUEST_ROOT" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
 		fi
-	done
-}
-
-guest_root_for_arch() {
-	local target_arch="$1"
-
-	printf '%s/linux-%s/root\n' "$guest_stage" "$target_arch"
-}
-
-# The cache key covers local inputs and pins, not the live Ubuntu package selection.
-input_key() {
-	local target_arch="$1" pin staged_guest
-
-	staged_guest="$(guest_root_for_arch "$target_arch")"
-
-	{
-		printf 'arch %s\n' "$target_arch"
-		for pin in "${PINS[@]}"; do
-			printf 'pin %s=%s\n' "$pin" "${!pin}"
-		done
-		for pin in "KERNEL_ARCHIVE_SHA256_${target_arch^^}" "KERNEL_SEED_SHA256_${target_arch^^}" "KERNEL_BUILDER_${target_arch^^}" KERNEL_SOURCE_ARCHIVE_SHA256; do
-			printf 'pin %s=%s\n' "$pin" "${!pin:-unpublished}"
-		done
-		printf 'units %s\n' "$guest_units"
-		printf 'cpio %s\n' "$(sha256_of "$guest_stage/linux-$target_arch/initramfs.cpio")"
-		printf 'kernel notice %s\n' "$(sha256_of packaging/kernel-NOTICE.txt)"
-		tree_digest scripts/guest-kernel/config
-		tree_digest cmd/sbxr-build
-		tree_digest internal/build
-		tree_digest images | sed 's/^/images /'
-		printf 'task %s\n' "$(sha256_of tasks/image/build)"
-		tree_digest "$staged_guest" | sed 's/^/guest /'
-	} | sha256sum | cut -c 1-32
-}
-
-output_dir() {
-	local target_arch="$1"
-
-	if [[ -n "$out" ]]; then
-		printf '%s/linux-%s\n' "$out" "$target_arch"
-		return
-	fi
-	printf '%s/sbxr/deps/image/%s/linux-%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}" "$(input_key "$target_arch")" "$target_arch"
-}
-
-guest_stage=""
-temp_builder=""
-build_tools=""
-cleanup() {
-	[[ -z "$temp_builder" ]] || docker buildx rm --force "$temp_builder" >/dev/null 2>&1 || true
-	[[ -z "${work:-}" ]] || rm -rf "$work"
-	[[ -z "$guest_stage" ]] || rm -rf "$guest_stage"
-	[[ -z "$build_tools" ]] || rm -rf "$build_tools"
-}
-trap cleanup EXIT
-
-guest_stage="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-guest.XXXXXX")"
-tasks/guest/build --arch "$arch" --out "$guest_stage" >/dev/null
-for target_arch in "${arches[@]}"; do
-	staged_guest="$(guest_root_for_arch "$target_arch")"
-	mkdir -p "$staged_guest"
-	[[ -z "$guest_root" ]] || cp -a "$guest_root/." "$staged_guest/"
-	[[ "$target_arch" != amd64 ]] || cp -a images/guest-amd64/. "$staged_guest/"
-done
-
+	} | sha256sum | cut -c1-16)"
+fi
+dest="${out:-$cache/image/$variant}/linux-$arch"
 if [[ "$print_dir" == true ]]; then
-	for target_arch in "${arches[@]}"; do
-		output_dir "$target_arch"
-	done
+	printf '%s\n' "$dest"
 	exit 0
 fi
-
-command -v docker >/dev/null || die "docker is not installed"
-docker buildx version >/dev/null || die "docker buildx is not available"
-build_tools="$(mktemp -d "${TMPDIR:-/tmp}/sbxr-build.XXXXXX")"
-go build -o "$build_tools/sbxr-build" ./cmd/sbxr-build
-export SBXR_BUILD="$build_tools/sbxr-build"
-
-# A fresh builder per --no-cache run makes the build independent of any earlier BuildKit state.
-# A builder in BUILDX_BUILDER is used only when layer reuse is allowed.
-if [[ -n "${BUILDX_BUILDER:-}" ]]; then
-	builder="$BUILDX_BUILDER"
-elif [[ "$no_cache" == true ]]; then
-	temp_builder="sbxr-image-nocache-$$"
-	builder="$temp_builder"
-	docker buildx create --name "$builder" --driver docker-container \
-		--driver-opt "image=$BUILDKIT_IMAGE" >/dev/null
-else
-	# The shared builder bounds its cache so repeated builds cannot fill the Docker host's disk.
-	# Change the name suffix when the BuildKit configuration changes, so the builder is recreated.
-	builder=sbxr-image-gc1
-	builder_info="$(docker buildx inspect "$builder" 2>/dev/null || true)"
-	if [[ "$builder_info" != *"image=\"$BUILDKIT_IMAGE\""* ]]; then
-		docker buildx rm --force "$builder" >/dev/null 2>&1 || true
-		buildkitd_config="$(mktemp "${TMPDIR:-/tmp}/sbxr-buildkitd.XXXXXX")"
-		cat >"$buildkitd_config" <<-'EOF'
-			[worker.oci]
-			  gc = true
-			  reservedSpace = "10GB"
-			  maxUsedSpace = "40GB"
-			  minFreeSpace = "15GB"
-		EOF
-		docker buildx create --name "$builder" --driver docker-container \
-			--driver-opt "image=$BUILDKIT_IMAGE" --buildkitd-config "$buildkitd_config" >/dev/null
-		rm -f "$buildkitd_config"
+work=$(mktemp -d)
+linux_work=""
+cleanup() {
+	rm -rf "$work"
+	[[ -z "$linux_work" ]] || limactl shell sbxr-linux rm -rf "$linux_work"
+}
+trap cleanup EXIT
+go build -o "$work/sbxr-build" ./cmd/sbxr-build
+if [[ -z "$kernel_dir" ]]; then
+	key=$(find scripts/guest-kernel -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+	kernel_dir="$cache/guest-kernel/$key/linux-$arch"
+	if [[ ! -d "$kernel_dir" ]]; then
+		mkdir -p "$(dirname "$kernel_dir")"
+		if [[ "$(uname -s)" == Darwin ]]; then
+			linux_work=$(limactl shell sbxr-linux mktemp -d /var/tmp/sbxr-kernel.XXXXXX)
+			COPYFILE_DISABLE=1 tar --no-xattrs -cf - \
+				scripts/guest-kernel e2e/testdata/kernel cmd/sbxr-build internal/build go.mod go.sum |
+				limactl shell sbxr-linux tar -xf - -C "$linux_work"
+			# shellcheck disable=SC2016 # Expanded by the Linux shell, not the host.
+			limactl shell sbxr-linux bash -c \
+				'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
+				export MISE_GO_VERSION="${3#go}"
+				cd "$1"; bash scripts/guest-kernel/build.sh "$2" "$1/candidate"' \
+				bash "$linux_work" "$arch" "$(go env GOVERSION)"
+			mkdir "$kernel_dir"
+			limactl shell sbxr-linux tar -cf - -C "$linux_work/candidate" . | tar -xf - -C "$kernel_dir"
+			limactl shell sbxr-linux rm -rf "$linux_work"
+			linux_work=""
+		else
+			mise run guest-kernel:build "$arch" "$kernel_dir"
+		fi
 	fi
 fi
-
-build_arch() {
-	local target_arch="$1" dest="$2"
-	local build=() pin
-
-	local release="$KERNEL_VERSION-$KERNEL_REVISION" kernel_release archive_sha source_url
-	local base_url="https://github.com/albertsko/sbxr/releases/download/$KERNEL_RELEASE_TAG"
-	local asset="sbxr-kernel-v$release-linux-$target_arch.tar.gz"
-	source_url="$base_url/sbxr-kernel-v$release-source.tar.gz"
-	pin="KERNEL_ARCHIVE_SHA256_${target_arch^^}"
-	archive_sha="${!pin:?$pin is not set}"
-	if [[ -n "${SBXR_KERNEL_ARCHIVES:-}" ]]; then
-		cp "$SBXR_KERNEL_ARCHIVES/$asset" "$work/kernel.tar.gz"
-	else
-		curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 "$base_url/$asset" -o "$work/kernel.tar.gz"
-	fi
-	kernel_release="$("$SBXR_BUILD" kernel-stage "$work/kernel.tar.gz" "$work/kernel" "$target_arch")"
-	mkdir -p "$work/build-tools"
-	CGO_ENABLED=0 GOOS=linux GOARCH="$target_arch" go build -trimpath -buildvcs=false \
-		-o "$work/build-tools/sbxr-build" ./cmd/sbxr-build
-
-	build=(
-		docker buildx build
-		--builder "$builder"
-		--platform "linux/$target_arch"
-		--file images/Dockerfile
-		--progress "${BUILDKIT_PROGRESS:-quiet}"
-		--provenance false
-		--build-context "guest=$guest"
-		--build-context "guest-kernel=$work/kernel"
-		--build-context "build-tools=$work/build-tools"
-		--build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX"
-		--build-arg "SOURCE_DATE_EPOCH=$epoch"
-		--build-arg "GUEST_UNITS=$guest_units"
-		--build-arg "ROOT_UUID=$ROOT_UUID"
-		--build-arg "ROOT_HASH_SEED=$ROOT_HASH_SEED"
-	)
-	for pin in "${PINS[@]}"; do
-		build+=(--build-arg "$pin=${!pin}")
-	done
-
-	mkdir -p "$work/rootfs" "$work/boot" "$work/ext4" "$dest"
-
-	printf 'image: %s: rootfs tar\n' "$target_arch" >&2
-	"${build[@]}" --target rootfs --output "type=tar,dest=$work/rootfs/rootfs.tar" images >&2
-
-	printf 'image: %s: rootfs OCI layout with rewrite-timestamp\n' "$target_arch" >&2
-	"${build[@]}" --target rootfs --output "type=oci,dest=$work/rootfs.oci.tar,rewrite-timestamp=true" images >&2
-	local oci_digest
-	oci_digest="$(tar -xOf "$work/rootfs.oci.tar" index.json | grep -o '"digest":"sha256:[0-9a-f]*"' | head -n 1 | cut -d '"' -f 4)"
-	rm -f "$work/rootfs.oci.tar"
-
-	printf 'image: %s: kernel and initramfs\n' "$target_arch" >&2
-	"${build[@]}" --target boot --output "type=local,dest=$work/boot" images >&2
-
-	printf 'image: %s: ext4 root image\n' "$target_arch" >&2
-	"${build[@]}" --target root-ext4 --build-context "rootfs-tar=$work/rootfs" \
-		--output "type=local,dest=$work/ext4" images >&2
-
-	cp "$guest_stage/linux-$target_arch/initramfs.cpio" "$dest/"
-	mv "$work/boot/kernel" "$work/boot/packages.tsv" "$dest/"
-	mv "$work/boot/kernel-NOTICE.txt" "$dest/"
-	mv "$work/ext4/root.ext4" "$dest/"
-	cat >"$dest/manifest.json" <<-EOF
-		{
-		  "arch": "$target_arch",
-		  "kernel_release": "$kernel_release",
-		  "kernel_version": "$KERNEL_VERSION",
-		  "kernel_revision": "$KERNEL_REVISION",
-		  "kernel_source_sha256": "$KERNEL_SOURCE_SHA256",
-		  "kernel_archive_sha256": "$archive_sha",
-		  "kernel_payload_sha256": "$(sha256_of "$dest/kernel")",
-		  "kernel_config_sha256": "$(sha256_of "$work/kernel/kernel.config")",
-		  "kernel_source_archive_url": "$source_url",
-		  "kernel_source_archive_sha256": "$KERNEL_SOURCE_ARCHIVE_SHA256",
-		  "root_uuid": "$ROOT_UUID",
-		  "source_date_epoch": $epoch,
-		  "ubuntu_image": "$UBUNTU_IMAGE",
-		  "rootfs_tar_sha256": "$(sha256_of "$work/rootfs/rootfs.tar")",
-		  "rootfs_oci_digest": "$oci_digest"
-		}
-	EOF
-	if [[ -n "$out" ]]; then
-		mv "$work/rootfs/rootfs.tar" "$dest/"
-	fi
-	(cd "$dest" && sha256sum kernel initramfs.cpio root.ext4 packages.tsv manifest.json kernel-NOTICE.txt >SHA256SUMS)
-}
-
-for target_arch in "${arches[@]}"; do
-	guest="$(cd "$(guest_root_for_arch "$target_arch")" && pwd)"
-	dest="$(output_dir "$target_arch")"
-
-	if [[ "$no_cache" == false && -z "$out" && -f "$dest/SHA256SUMS" ]]; then
-		if (cd "$dest" && sha256sum --check --quiet SHA256SUMS); then
-			touch "$(dirname "$dest")"
-			printf 'image: %s: cached\n' "$target_arch" >&2
-			printf '%s\n' "$dest"
-			continue
-		fi
-		printf 'image: %s: cached outputs fail SHA256SUMS, rebuilding\n' "$target_arch" >&2
-	fi
-
-	parent="$(dirname "$dest")"
-	mkdir -p "$parent"
-	work="$(mktemp -d "$parent/.build.XXXXXX")"
-	build_arch "$target_arch" "$work/out"
-	rm -rf "$dest"
-	mv "$work/out" "$dest"
-	rm -rf "$work"
-	work=""
-	touch "$parent"
-	if [[ -z "$out" ]]; then
-		"$SBXR_BUILD" image-prune "$parent"
-	fi
-	printf '%s\n' "$dest"
+"$work/sbxr-build" kernel-config "$arch" "$kernel_dir/kernel.config"
+"$work/sbxr-build" kernel-format "$arch" "$kernel_dir/kernel"
+# shellcheck disable=SC1091
+source scripts/guest-kernel/source-pin.sh
+printf '%s  %s\n' "$GUEST_LINUX_SHA256" "$kernel_dir/linux.tar.xz" >"$work/kernel.sha256"
+sha256sum -c "$work/kernel.sha256" >&2
+kernel_release=$(cat "$kernel_dir/kernel.release")
+[[ "$kernel_release" =~ ^[[:alnum:]._+-]+$ ]] || die "invalid kernel.release"
+tasks/guest/build --arch "$arch" --out "$work/boot" >/dev/null
+mkdir "$work/guest"
+[[ -z "${SBXR_GUEST_ROOT:-}" ]] || cp -a "$SBXR_GUEST_ROOT/." "$work/guest/"
+[[ "$arch" != amd64 ]] || cp -a images/guest-amd64/. "$work/guest/"
+builder="${BUILDX_BUILDER:-sbxr-image-gc1}"
+if ! docker buildx inspect "$builder" >/dev/null 2>&1; then
+	docker buildx create --name "$builder" --driver docker-container \
+		--driver-opt "image=${BUILDKIT_IMAGE:?}" >/dev/null
+fi
+build=(docker buildx build --platform "linux/$arch" --file images/Dockerfile --target image
+	--builder "$builder"
+	--progress "${BUILDKIT_PROGRESS:-quiet}" --provenance false
+	--build-context "guest=$work/guest" --build-context "guest-kernel=$kernel_dir"
+	--build-context "guest-boot=$work/boot/linux-$arch"
+	--build-arg "GUEST_UNITS=${SBXR_GUEST_UNITS:-}")
+[[ "$release" != true ]] || build+=(--pull --no-cache)
+[[ "$no_cache" != true || "$release" == true ]] || build+=(--no-cache)
+for pin in UBUNTU_IMAGE DOCKER_CE_VERSION DOCKER_CE_CLI_VERSION CONTAINERD_IO_VERSION DOCKER_BUILDX_PLUGIN_VERSION; do
+	build+=(--build-arg "$pin=${!pin}")
 done
+[[ -z "${DOCKERFILE_SYNTAX:-}" ]] || build+=(--build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX")
+"${build[@]}" --output "type=local,dest=$work/out" images >&2
+cp packaging/kernel-NOTICE.txt "$work/out/"
+cat >"$work/out/manifest.json" <<EOF
+{
+  "arch": "$arch",
+  "kernel_release": "$kernel_release",
+  "kernel_payload_sha256": "$(sha256sum "$work/out/kernel" | cut -d ' ' -f1)",
+  "kernel_config_sha256": "$(sha256sum "$kernel_dir/kernel.config" | cut -d ' ' -f1)",
+  "kernel_source_sha256": "$GUEST_LINUX_SHA256",
+  "ubuntu_image": "$UBUNTU_IMAGE"
+}
+EOF
+(cd "$work/out" && sha256sum kernel initramfs.cpio root.ext4 packages.tsv manifest.json kernel-NOTICE.txt >SHA256SUMS)
+mkdir -p "$(dirname "$dest")"
+rm -rf "$dest"
+mv "$work/out" "$dest"
+printf '%s\n' "$dest"

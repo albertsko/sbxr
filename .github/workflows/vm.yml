@@ -30,10 +30,14 @@ jobs:
           cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - id: image
         run: scripts/ci/image.sh key
+      - run: scripts/ci/guest-kernel-install.sh
+      - run: bash scripts/ci/image-metadata-test.sh amd64
       - id: image-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/sbxr/deps/image
+          path: |
+            ~/.cache/sbxr/deps/image
+            ~/.cache/sbxr/deps/guest-kernel
           key: >-
             ${{ steps.image.outputs.key }}-vm-${{
             hashFiles('tasks/test-vm', 'internal/host/vmtest/testdata/**') }}
@@ -44,7 +48,9 @@ jobs:
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.image-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/sbxr/deps/image
+          path: |
+            ~/.cache/sbxr/deps/image
+            ~/.cache/sbxr/deps/guest-kernel
           key: ${{ steps.image-cache.outputs.cache-primary-key }}
       - if: steps.image-cache.outputs.cache-hit != 'true'
         run: scripts/ci/image.sh pack
@@ -80,7 +86,9 @@ jobs:
       - if: needs.image.outputs.hit == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/sbxr/deps/image
+          path: |
+            ~/.cache/sbxr/deps/image
+            ~/.cache/sbxr/deps/guest-kernel
           key: ${{ needs.image.outputs.key }}
           fail-on-cache-miss: true
       - if: needs.image.outputs.hit != 'true'
