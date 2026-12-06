@@ -76,8 +76,10 @@ for stub in gh git curl; do
 done
 chmod +x "$tmp/bin/"*
 status=0
+count=0
 for scenario in fresh matching mismatch partial partial-mismatch post-upload invalid-candidate wrong-tag \
 	extra-asset draft lookup-error source-failed; do
+	count=$((count + 1))
 	export FIXTURE="$tmp/$scenario"
 	mkdir -p "$FIXTURE/candidate" "$FIXTURE/assets"
 	candidate="$FIXTURE/candidate"
@@ -217,5 +219,5 @@ for scenario in fresh matching mismatch partial partial-mismatch post-upload inv
 		status=1
 	}
 done
-printf 'release-publish fixtures: %s (11 cases)\n' "$status"
+printf 'release-publish fixtures: %s (%s cases)\n' "$status" "$count"
 exit "$status"

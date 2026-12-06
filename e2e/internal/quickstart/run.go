@@ -762,25 +762,7 @@ func (r *runner) checkStartup(ctx context.Context, name string, out result) erro
 			return err
 		}
 
-		info, err := r.command(ctx, true, "docker", "--context", "sbxr-dev", "info", "--format", "{{.ServerVersion}}")
-		if err != nil {
-			return err
-		}
-
-		if _, err := r.command(
-			ctx,
-			true,
-			"docker",
-			"--context",
-			"sbxr-dev",
-			"volume",
-			"inspect",
-			"release-persistence",
-		); err != nil {
-			return err
-		}
-
-		return require(strings.TrimSpace(info.stdout) != "", "cold docker info did not return a server version")
+		return r.restartOffline(ctx)
 	case stepEnvironment, stepContext:
 		if err := require(strings.Contains(out.stdout, "Hello from Docker!"), "hello-world did not run"); err != nil {
 			return err

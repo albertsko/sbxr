@@ -215,7 +215,7 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 	fi
 	case "$scenario" in
 	wrong-workflow | wrong-event | failed | wrong-repo | wrong-run | waiting-* | completed-failed-job | \
-		missing-matrix | missing-check | in_progress | queued | no-tag | tag-mismatch | noncommit | tag-depth)
+		missing-matrix | missing-check | in_progress | queued | no-tag | tag-mismatch | noncommit | tag-depth | missing-source)
 		if [[ -f $FIXTURE/downloaded ]]; then
 			echo "FAIL: $scenario downloaded before run validation" >&2
 			status=1
