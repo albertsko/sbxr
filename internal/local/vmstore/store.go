@@ -349,31 +349,45 @@ func (s Store) syncDir(path string) error {
 }
 
 func (s Store) ensureStateRoot() error {
+	missing, err := missingDirs(s.State)
+	if err != nil {
+		return err
+	}
+
 	if err := paths.EnsureRuntime(s.State); err != nil {
 		return fmt.Errorf("create state hierarchy: %w", err)
 	}
-	// Sync existing ancestors too: an earlier attempt may have created them but failed to sync.
-	// Stop after the first ancestor this user does not own: sbxr never creates entries above it.
-	// Skip search-only ancestors: they cannot be opened, and this user cannot list them anyway.
-	for dir := filepath.Dir(s.State); ; dir = filepath.Dir(dir) {
-		err := s.syncDir(dir)
-		if err != nil && !errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("sync state ancestor %s: %w", dir, err)
-		}
 
-		if filepath.Dir(dir) == dir || !ownedByUser(dir) {
-			return nil
+	// Persist only the entries this call created. Untouched ancestors may be search-only or
+	// reject directory sync. Accepted risk: a crash between mkdir and sync on an earlier call
+	// leaves those entries unsynced; the next create syncs everything below the state root.
+	for _, dir := range missing {
+		if err := s.syncDir(filepath.Dir(dir)); err != nil {
+			return fmt.Errorf("sync parent of new state directory %s: %w", dir, err)
 		}
 	}
+
+	return nil
 }
 
-func ownedByUser(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil {
-		return false
+// missingDirs lists path and its absent ancestors, deepest first.
+func missingDirs(path string) ([]string, error) {
+	var missing []string
+
+	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+		_, err := os.Lstat(dir)
+		if err == nil {
+			return missing, nil
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("inspect state directory %s: %w", dir, err)
+		}
+
+		missing = append(missing, dir)
+
+		if filepath.Dir(dir) == dir {
+			return missing, nil
+		}
 	}
-
-	stat, ok := info.Sys().(*syscall.Stat_t)
-
-	return ok && int(stat.Uid) == os.Geteuid()
 }

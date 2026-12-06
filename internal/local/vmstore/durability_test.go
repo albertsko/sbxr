@@ -114,3 +114,30 @@ func TestLockAcceptsSearchOnlyAncestor(t *testing.T) {
 
 	_ = lock.Close()
 }
+
+func TestLockFailsWhenNewEntryCannotBeSynced(t *testing.T) {
+	t.Parallel()
+	searchOnly := filepath.Join(t.TempDir(), "search-only")
+	store := Store{State: filepath.Join(searchOnly, "state"), Run: testRunDir}
+
+	if err := os.Mkdir(searchOnly, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(searchOnly, 0o311); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(searchOnly, 0o700) })
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can open search-only directories")
+	}
+
+	lock, err := store.Lock("alpha")
+	if err == nil {
+		_ = lock.Close()
+
+		t.Fatal("lock succeeded without persisting the new state directory entry")
+	}
+}
