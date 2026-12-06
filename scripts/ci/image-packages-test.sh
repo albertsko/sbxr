@@ -16,7 +16,7 @@ set -euo pipefail
 cd /fixture
 # shellcheck disable=SC1091
 source images/packages.env
-mkdir -p ubuntu docker lists/partial cache/archives/partial preferences.d
+mkdir -p ubuntu docker lists/partial cache/archives/partial preferences.d sources.list.d
 for selection in \
 	"docker-ce=$DOCKER_CE_VERSION" "docker-ce-cli=$DOCKER_CE_CLI_VERSION" \
 	"containerd.io=$CONTAINERD_IO_VERSION" "docker-buildx-plugin=$DOCKER_BUILDX_PLUGIN_VERSION" \
@@ -33,7 +33,13 @@ for selection in \
 	done
 done
 gzip -k ubuntu/Packages docker/Packages
-echo 'deb [trusted=yes] file:/fixture/docker ./' >sources.list
+touch sources.list
+cat >sources.list.d/docker.sources <<'SOURCE'
+Types: deb
+URIs: file:/fixture/docker
+Suites: ./
+Trusted: yes
+SOURCE
 cat >ubuntu.sources <<'SOURCE'
 Types: deb
 URIs: file:/fixture/ubuntu
@@ -41,7 +47,7 @@ Suites: ./
 Trusted: yes
 SOURCE
 options=(
-	-o Dir::Etc::sourcelist=/fixture/sources.list -o Dir::Etc::sourceparts=-
+	-o Dir::Etc::sourcelist=/fixture/sources.list -o Dir::Etc::sourceparts=/fixture/sources.list.d
 	-o Dir::Etc::preferences=/fixture/preferences -o Dir::Etc::preferencesparts=/fixture/preferences.d
 	-o Dir::State::status=/fixture/status -o Dir::State::lists=/fixture/lists
 	-o Dir::Cache=/fixture/cache -o APT::Get::List-Cleanup=0
@@ -60,7 +66,11 @@ if [[ "$result" != 1 ]] || ! grep -q '^Inst ubuntu-fixture ' pending; then
 fi
 test ! -s output
 sed -i '/^Package: ubuntu-fixture$/,/^$/s/^Version: 1$/Version: 1+newer/' status
-bash images/check-ubuntu-upgrades.sh "${options[@]}" >output 2>current
+if ! bash images/check-ubuntu-upgrades.sh "${options[@]}" >output 2>current; then
+	echo 'FAIL newer Docker releases must not count as pending Ubuntu upgrades' >&2
+	cat current >&2
+	exit 1
+fi
 test ! -s output
 test ! -s current
 printf 'PASS newer Docker releases are ignored; pending Ubuntu upgrade fails\n'
