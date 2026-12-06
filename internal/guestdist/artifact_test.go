@@ -1,0 +1,331 @@
+package guestdist
+
+import (
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/registry"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+)
+
+const (
+	kernelFile = "kernel"
+	rootFile   = "root.ext4"
+)
+
+func localManifests(t *testing.T, dir, digest string) (*v1.IndexManifest, *v1.Manifest) {
+	t.Helper()
+
+	read := func(digest string, into any) {
+		t.Helper()
+
+		data, err := os.ReadFile(filepath.Join(dir, "blobs", "sha256", strings.TrimPrefix(digest, "sha256:")))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := json.Unmarshal(data, into); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var index v1.IndexManifest
+	read(digest, &index)
+
+	var manifest v1.Manifest
+	read(index.Manifests[0].Digest.String(), &manifest)
+
+	return &index, &manifest
+}
+
+func fixtures(t *testing.T, version string) (string, string) {
+	t.Helper()
+
+	images := t.TempDir()
+	for _, arch := range []string{"amd64", "arm64"} {
+		dir := filepath.Join(images, "linux-"+arch)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		var sums strings.Builder
+
+		for _, name := range []string{kernelFile, rootFile, "THIRD-PARTY.md"} {
+			data := []byte(version + ":" + arch + ":" + name)
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			fmt.Fprintf(&sums, "%x  ./%s\n", sha256.Sum256(data), name)
+		}
+
+		if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(sums.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return images, filepath.Join(t.TempDir(), "layout")
+}
+
+func TestArtifactRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(registry.New())
+	t.Cleanup(server.Close)
+	client := client{repo: strings.TrimPrefix(server.URL, "http://") + "/guest", transport: server.Client().Transport}
+	images, out := fixtures(t, "v1.2.3")
+
+	digest, err := Pack(t.Context(), "v1.2.3", images, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := client.push(t.Context(), out, "compat-1", authn.NewMultiKeychain()); err != nil {
+		t.Fatal(err)
+	}
+
+	ref, err := client.resolve(t.Context(), "compat-1", runtime.GOARCH)
+	if err != nil || ref != (Ref{Version: "v1.2.3", Compatibility: 1, Digest: digest}) {
+		t.Fatalf("resolve: %+v, %v", ref, err)
+	}
+	// A moving tag cannot change the bytes behind the already resolved reference.
+	newImages, newOut := fixtures(t, "v1.2.4")
+	if _, err := Pack(t.Context(), "v1.2.4", newImages, newOut); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := client.push(t.Context(), newOut, "compat-1", authn.NewMultiKeychain()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, arch := range []string{"amd64", "arm64"} {
+		artifact, err := client.read(t.Context(), ref.Digest, arch)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for i, name := range []string{kernelFile, rootFile} {
+			layer, err := artifact.image.LayerByDigest(artifact.manifest.Layers[i].Digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			stream, err := layer.Compressed()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var reader io.Reader = stream
+			if i == 1 {
+				z, err := gzip.NewReader(stream)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				t.Cleanup(func() { _ = z.Close() })
+
+				reader = z
+			}
+
+			data, err := io.ReadAll(reader)
+			if closeErr := stream.Close(); err != nil || closeErr != nil {
+				t.Fatalf("read: %v, close: %v", err, closeErr)
+			}
+
+			if string(data) != "v1.2.3:"+arch+":"+name {
+				t.Fatalf("wrong pinned %s: %q", name, data)
+			}
+		}
+	}
+}
+
+func TestArtifactRejectsInvalidManifest(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]func(*v1.IndexManifest, *v1.Manifest){
+		"missing arch": func(i *v1.IndexManifest, _ *v1.Manifest) { i.Manifests = i.Manifests[:1] },
+		"duplicate arch": func(i *v1.IndexManifest, _ *v1.Manifest) {
+			i.Manifests[1].Platform = i.Manifests[0].Platform
+		},
+		"wrong os":       func(i *v1.IndexManifest, _ *v1.Manifest) { i.Manifests[0].Platform.OS = "darwin" },
+		"missing role":   func(_ *v1.IndexManifest, m *v1.Manifest) { m.Layers = m.Layers[:1] },
+		"duplicate role": func(_ *v1.IndexManifest, m *v1.Manifest) { m.Layers[1] = m.Layers[0] },
+		"size":           func(_ *v1.IndexManifest, m *v1.Manifest) { m.Layers[0].Size = 0 },
+		"hash":           func(_ *v1.IndexManifest, m *v1.Manifest) { m.Layers[0].Digest.Hex = "bad" },
+		"raw hash": func(_ *v1.IndexManifest, m *v1.Manifest) {
+			m.Layers[0].Annotations[rawSHA] = "sha256:BAD"
+		},
+		"raw size":            func(_ *v1.IndexManifest, m *v1.Manifest) { m.Layers[0].Annotations[rawSize] = "-1" },
+		"annotation mismatch": func(_ *v1.IndexManifest, m *v1.Manifest) { m.Annotations[versionKey] = "v2.0.0" },
+		"external URL": func(_ *v1.IndexManifest, m *v1.Manifest) {
+			m.Layers[0].URLs = []string{"https://example.com/blob"}
+		},
+		"index URL": func(i *v1.IndexManifest, _ *v1.Manifest) {
+			i.Manifests[0].URLs = []string{"https://example.com/blob"}
+		},
+		"unsupported media": func(_ *v1.IndexManifest, m *v1.Manifest) { m.Layers[0].MediaType = "application/tar" },
+		"compat integer":    func(i *v1.IndexManifest, _ *v1.Manifest) { i.Annotations[compatKey] = "01" },
+		"semver":            func(i *v1.IndexManifest, _ *v1.Manifest) { i.Annotations[versionKey] = "1.2.3" },
+	}
+	for name, damage := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			images, out := fixtures(t, "v1.2.3")
+
+			digest, err := Pack(t.Context(), "v1.2.3", images, out)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			index, manifest := localManifests(t, out, digest)
+			damage(index, manifest)
+
+			if err := validate(index, manifest, "amd64"); err == nil {
+				t.Fatal("accepted invalid artifact")
+			}
+			// Publish the damaged document under its real digest, rather than only
+			// checking the validator in isolation from the registry reader.
+			child, err := writeJSON(out, manifest, index.Manifests[0].MediaType)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			index.Manifests[0].Digest, index.Manifests[0].Size = child.Digest, child.Size
+
+			guest, err := writeJSON(out, index, index.MediaType)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var top v1.IndexManifest
+
+			top.SchemaVersion, top.MediaType = 2, index.MediaType
+			top.Manifests = []v1.Descriptor{guest}
+
+			data, err := json.Marshal(top)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(filepath.Join(out, "index.json"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			server := httptest.NewServer(registry.New())
+			t.Cleanup(server.Close)
+
+			c := client{
+				repo:      strings.TrimPrefix(server.URL, "http://") + "/guest",
+				transport: server.Client().Transport,
+			}
+			if err := c.push(t.Context(), out, UpgradeTag, authn.NewMultiKeychain()); err != nil {
+				// Invalid blob references can also be rejected by the publisher.
+				t.Logf("publisher rejected invalid artifact: %v", err)
+				return
+			}
+
+			if _, err := c.resolve(t.Context(), UpgradeTag, "amd64"); err == nil {
+				t.Fatal("registry reader accepted invalid artifact")
+			}
+		})
+	}
+}
+
+func TestPackChecksumsAndDestination(t *testing.T) {
+	t.Parallel()
+
+	images, out := fixtures(t, "v1.2.3")
+	if err := os.WriteFile(filepath.Join(images, "linux-arm64", rootFile), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Pack(t.Context(), "v1.2.3", images, out); err == nil {
+		t.Fatal("accepted wrong raw checksum")
+	}
+
+	if _, err := Pack(t.Context(), "v1.2", images, out); err == nil {
+		t.Fatal("accepted partial version")
+	}
+
+	if _, err := Resolve(t.Context(), "docker.io/other/guest", "compat-1", "arm64"); err == nil {
+		t.Fatal("accepted nonproduction repository")
+	}
+}
+
+func TestArtifactReferenceCannotEscapeRepository(t *testing.T) {
+	t.Parallel()
+
+	c := client{repo: Repository, transport: nil}
+	for _, value := range []string{
+		"", "compat-1@sha256:" + strings.Repeat("a", 64),
+		"sha256:" + strings.Repeat("A", 64), "compat-1/other", "https://example.com/image",
+	} {
+		if _, err := c.reference(value); err == nil {
+			t.Errorf("accepted reference %q", value)
+		}
+	}
+}
+
+func TestPackExistingDestination(t *testing.T) {
+	t.Parallel()
+	images, out := fixtures(t, "v1.2.3")
+
+	digest, err := Pack(t.Context(), "v1.2.3", images, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Pack(t.Context(), "v1.2.4", images, out); err == nil {
+		t.Fatal("overwrote existing layout")
+	}
+
+	index, _ := localManifests(t, out, digest)
+	if index.Annotations[versionKey] != "v1.2.3" {
+		t.Fatal("changed original layout")
+	}
+}
+
+func TestPackRejectsUnusableNotices(t *testing.T) {
+	t.Parallel()
+
+	for _, notices := range []string{"", strings.Repeat("\x00", maxMetadata/2)} {
+		t.Run(fmt.Sprint(len(notices)), func(t *testing.T) {
+			t.Parallel()
+			images, out := fixtures(t, "v1.2.3")
+
+			dir := filepath.Join(images, "linux-amd64")
+			if err := os.WriteFile(filepath.Join(dir, "THIRD-PARTY.md"), []byte(notices), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var sums strings.Builder
+
+			for _, name := range []string{kernelFile, rootFile, "THIRD-PARTY.md"} {
+				data, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(data), name)
+			}
+
+			if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(sums.String()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err := Pack(t.Context(), "v1.2.3", images, out); err == nil {
+				t.Fatal("packed notices that readers cannot accept")
+			}
+		})
+	}
+}
