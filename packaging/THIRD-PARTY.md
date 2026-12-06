@@ -6,7 +6,9 @@ packages and every `Built-Using` dependency, not only copyleft packages.
 `packages/{arm64,amd64}.manifest.json` preserves the image build identities.
 `ubuntu/` contains the exact source descriptors and archives. Sources still indexed
 are verified against the signed Ubuntu Sources indexes used by the binary installation.
-P5-T3-B3 permits exact older versions from Launchpad's Ubuntu primary archive over HTTPS.
+P5-T3-B3 permits exact older Built-Using versions from Launchpad's Ubuntu primary archive over HTTPS.
+Installed packages' primary sources must remain in the live indexes, even if also
+listed in Built-Using. A missing primary source fails without contacting Launchpad.
 For these, the collector verifies the descriptor's source/version and every source
 file's size and SHA-256 against the `.dsc`. The stable-file endpoint supplies no
 independent descriptor digest; the downloaded `.dsc` is retained and checksummed.

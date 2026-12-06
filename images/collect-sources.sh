@@ -102,7 +102,7 @@ for (@ledger) {
     die "invalid vendor row\n" unless @row == 8 && !grep { $_ eq '' } @row;
     push @{$vendor{"$row[0]=$row[1]"}}, \@row;
 }
-my (%pairs, %selected);
+my (%pairs, %primary, %selected);
 my @packages = split /\n/, read_file($manifest);
 die "invalid package header\n" unless shift(@packages) eq
     "binary\tversion\tarch\tsource\tsource_version\tbuilt_using\torigin";
@@ -111,7 +111,10 @@ for (@packages) {
     my @p = split /\t/, $_, -1;
     die "invalid package row\n" unless @p == 7;
     die "invalid origin\n" unless $p[6] eq 'ubuntu' || $p[6] eq 'docker';
-    $pairs{"$p[3]=$p[4]"} = 1 if $p[6] eq 'ubuntu';
+    if ($p[6] eq 'ubuntu') {
+        $pairs{"$p[3]=$p[4]"} = 1;
+        $primary{"$p[3]=$p[4]"} = 1;
+    }
     $selected{"$p[0]=$p[1]"} = 1 if $p[6] eq 'docker';
     for my $dep (split /,\s*/, $p[5]) {
         die "invalid Built-Using: $dep\n" unless $dep =~ /^([a-z0-9][a-z0-9+.-]*) \(= ([^\s()]+)\)$/;
@@ -162,6 +165,7 @@ for my $pair (sort keys %pairs) {
             '-o', 'Acquire::AllowDowngradeToInsecureRepositories=false',
             'source', '--download-only', '--only-source', $pair);
     } else {
+        die "exact primary source unavailable: $pair\n" if $primary{$pair};
         $origin = 'launchpad';
         %files = %{launchpad_source($name, $version)};
     }

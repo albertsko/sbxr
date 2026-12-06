@@ -84,7 +84,8 @@ if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$wor
 	exit 1
 fi
 [[ ! -e "$work/bad" ]]
-rm "$work/missing" "$work/launchpad-requests"
+[[ ! -e "$work/launchpad-requests" ]]
+rm "$work/missing"
 touch "$work/corrupt"
 if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad"; then
 	echo "FAIL: corrupt source accepted" >&2
@@ -119,6 +120,17 @@ printf '%s\n' \
 	'https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dep-a/1/dep-a_1.dsc' \
 	'https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dep-a/1/dep-a_1.tar.xz' >"$work/launchpad-want"
 diff -u "$work/launchpad-want" "$work/launchpad-requests"
+rm "$work/launchpad-requests"
+# A pair that is also an installed package's primary source must stay index-bound.
+cp "$work/packages.tsv" "$work/primary.tsv"
+printf 'dep-a\t1\tarm64\tdep-a\t1\t\tubuntu\n' >>"$work/primary.tsv"
+if bash images/collect-sources.sh "$work/primary.tsv" "$work/vendors.tsv" "$work/bad" \
+	>"$work/primary-error" 2>&1; then
+	echo "FAIL: missing primary source accepted through Launchpad" >&2
+	exit 1
+fi
+grep -q 'exact primary source unavailable: dep-a=1' "$work/primary-error"
+[[ ! -e "$work/bad" && ! -e "$work/launchpad-requests" ]]
 touch "$work/corrupt-launchpad"
 if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad" \
 	>"$work/launchpad-error" 2>&1; then

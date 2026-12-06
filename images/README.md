@@ -48,13 +48,15 @@ the shipping root removes the indexes. It never refreshes those indexes.
 Every exact Ubuntu source version and `Built-Using` pair is downloaded in an empty
 directory. Versions present in the installed solve's Sources indexes are checked
 against their signed sizes and SHA-256 digests.
-Under P5-T3-B3, a version absent from those indexes uses Launchpad's Ubuntu primary
+Under P5-T3-B3, a Built-Using version absent from those indexes uses Launchpad's Ubuntu primary
 archive at its exact `+sourcefiles/<source>/<version>/` URL. The collector checks the
 descriptor's source/version and every listed file's size and SHA-256 against the `.dsc`.
 The descriptor comes over HTTPS; the stable-file endpoint provides no independent
 descriptor checksum. The downloaded descriptor is retained and included in `SHA256SUMS`.
 `origins.tsv` records each exact source/version with origin `ubuntu` or `launchpad`.
 Bad live metadata or failed live downloads do not trigger this fallback.
+An installed package's primary source must exist in the live indexes, even when
+the same source/version also appears in Built-Using. Missing primary sources fail before contacting Launchpad.
 If the exact source is unavailable from both locations, collection fails, never substitutes a newer version.
 
 [`vendor-sources.tsv`](vendor-sources.tsv) records the reviewed Docker sources.
