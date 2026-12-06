@@ -11,10 +11,10 @@ import (
 	"testing"
 )
 
-func TestArchiveSingleInit(t *testing.T) {
+func TestArchiveReproducible(t *testing.T) {
 	t.Parallel()
 
-	data := append([]byte("\x7fELF\x02"), make([]byte, 60)...)
+	data := elfFixture()
 
 	init := filepath.Join(t.TempDir(), "init")
 	if err := os.WriteFile(init, data, 0o755); err != nil {
@@ -23,7 +23,7 @@ func TestArchiveSingleInit(t *testing.T) {
 
 	var first, second bytes.Buffer
 	for _, out := range []*bytes.Buffer{&first, &second} {
-		if err := Write(out, init); err != nil {
+		if err := Write(out, init, init, init); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -33,7 +33,11 @@ func TestArchiveSingleInit(t *testing.T) {
 	}
 
 	archive := first.Bytes()
-	offset := assertRecord(t, archive, "init", 0o100755, data)
+
+	offset := 0
+	for _, name := range []string{"init", "crun", "mke2fs"} {
+		offset += assertRecord(t, archive[offset:], name, 0o100755, data)
+	}
 
 	offset += assertRecord(t, archive[offset:], "TRAILER!!!", 0, nil)
 	if offset != len(archive) {
@@ -86,9 +90,9 @@ func assertRecord(t *testing.T, archive []byte, name string, mode uint64, data [
 func TestStaticELFProgramHeaders(t *testing.T) {
 	t.Parallel()
 
-	data := append([]byte("\x7fELF\x02"), make([]byte, 63)...)
+	data := elfFixture()
 	binary.LittleEndian.PutUint64(data[32:], 64)
-	binary.LittleEndian.PutUint16(data[54:], 4)
+	binary.LittleEndian.PutUint16(data[54:], 56)
 	binary.LittleEndian.PutUint16(data[56:], 1)
 
 	if !staticELF(data) {
@@ -110,11 +114,11 @@ func TestArchiveWriteError(t *testing.T) {
 	t.Parallel()
 
 	init := filepath.Join(t.TempDir(), "init")
-	if err := os.WriteFile(init, append([]byte("\x7fELF\x02"), make([]byte, 59)...), 0o755); err != nil {
+	if err := os.WriteFile(init, elfFixture(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := Write(failingWriter{}, init); !errors.Is(err, io.ErrClosedPipe) {
+	if err := Write(failingWriter{}, init, init, init); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatal("did not propagate writer failure", err)
 	}
 }
@@ -139,8 +143,85 @@ func TestRejectInvalidELF(t *testing.T) {
 		}
 
 		var out bytes.Buffer
-		if err := Write(&out, init); err == nil || out.Len() != 0 {
+		if err := Write(&out, init, init, init); err == nil || out.Len() != 0 {
 			t.Fatal("invalid input wrote archive bytes", err)
 		}
+	}
+}
+
+func TestArchiveIncludesStaticTools(t *testing.T) {
+	t.Parallel()
+
+	data := elfFixture()
+
+	executable := filepath.Join(t.TempDir(), "executable")
+	if err := os.WriteFile(executable, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := Write(&out, executable, executable, executable); err != nil {
+		t.Fatal(err)
+	}
+
+	archive := out.Bytes()
+	for _, name := range []string{"init", "crun", "mke2fs"} {
+		archive = archive[assertRecord(t, archive, name, 0o100755, data):]
+	}
+
+	assertRecord(t, archive, "TRAILER!!!", 0, nil)
+}
+
+func elfFixture() []byte {
+	data := make([]byte, 120)
+	copy(data, "\x7fELF\x02\x01\x01")
+	binary.LittleEndian.PutUint16(data[16:], 2)
+	binary.LittleEndian.PutUint16(data[18:], 183)
+	binary.LittleEndian.PutUint32(data[20:], 1)
+	binary.LittleEndian.PutUint64(data[32:], 64)
+	binary.LittleEndian.PutUint16(data[52:], 64)
+	binary.LittleEndian.PutUint16(data[54:], 56)
+	binary.LittleEndian.PutUint16(data[56:], 1)
+	binary.LittleEndian.PutUint32(data[64:], 1)
+
+	return data
+}
+
+func TestArchiveRejectsInvalidTools(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"dynamic", "foreign", "unsupported", "truncated"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			data := elfFixture()
+			dir := t.TempDir()
+			init := filepath.Join(dir, "init")
+			crun := filepath.Join(dir, "crun")
+
+			if err := os.WriteFile(init, data, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			switch kind {
+			case "dynamic":
+				binary.LittleEndian.PutUint32(data[64:], 2)
+			case "foreign":
+				binary.LittleEndian.PutUint16(data[18:], 62)
+			case "unsupported":
+				binary.LittleEndian.PutUint16(data[18:], 243)
+			case "truncated":
+				data = data[:68]
+			}
+
+			if err := os.WriteFile(crun, data, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			var out bytes.Buffer
+			if err := Write(&out, init, crun, init); err == nil || out.Len() != 0 {
+				t.Fatal("invalid tool accepted")
+			}
+		})
 	}
 }

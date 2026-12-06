@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+#MISE description="Build static crun and mke2fs in the pinned musl builder"
+#USAGE flag "--arch <arch>" default="arm64" help="arm64 or amd64"
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+arch=arm64
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--arch)
+		[[ -n "${2:-}" ]] || die "--arch needs a value"
+		arch=$2
+		shift
+		;;
+	--arch=*) arch=${1#*=} ;;
+	*) die "unknown argument: $1" ;;
+	esac
+	shift
+done
+[[ "$arch" == arm64 || "$arch" == amd64 ]] || die "--arch must be arm64 or amd64"
+image="sbxr-guest-tools:$arch"
+args=()
+for name in GUEST_TOOLS_BUILDER GUEST_TOOLS_PACKAGES GUEST_CRUN_VERSION GUEST_CRUN_SHA256 \
+	GUEST_E2FSPROGS_VERSION GUEST_E2FSPROGS_SHA256; do
+	[[ -n "${!name}" ]] || die "missing mise input: $name"
+	args+=(--build-arg "$name=${!name}")
+done
+docker build --platform "linux/$arch" "${args[@]}" -t "$image" -f scripts/guest-tools/Dockerfile .
+out="bin/guest-tools/linux-$arch"
+mkdir -p "$out"
+stage=$(mktemp -d "$out/.build.XXXXXX")
+container=""
+cleanup() {
+	[[ -z "$container" ]] || docker rm -f "$container" >/dev/null
+	rm -rf -- "$stage"
+}
+trap cleanup EXIT
+container=$(docker create --platform "linux/$arch" "$image")
+docker cp "$container:/out/crun" "$stage/crun"
+docker cp "$container:/out/mke2fs" "$stage/mke2fs"
+if [[ "${SBXR_GUEST_TOOLS_SKIP_TESTS:-0}" != 1 ]]; then
+	CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$stage/install.test" ./internal/guest/install
+	fixture="$(cd "$stage" && pwd -P)"
+	docker run --rm --privileged --platform "linux/$arch" -v "$fixture:/test:ro" "$image" sh -ec '
+		truncate -s 256M /tmp/fixture.ext4
+		/out/mke2fs -q -t ext4 -F /tmp/fixture.ext4
+		mkdir /fixture
+		mount -o loop /tmp/fixture.ext4 /fixture
+		trap "umount /fixture" EXIT
+		TMPDIR=/fixture /test/install.test -test.v
+	'
+fi
+shasum -a 256 mise.toml scripts/guest-tools/Dockerfile tasks/guest/tools >"$stage/inputs"
+mv "$stage/crun" "$stage/mke2fs" "$stage/inputs" "$out/"
+printf '%s\n' "$out"

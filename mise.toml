@@ -53,3 +53,11 @@ LIBKRUN_MACOS_MIN = "14.0"
 LIBKRUN_GLIBC_FLOOR = "2.39"
 LIBKRUN_BUILD_IMAGE = "ubuntu:26.04"
 LIBKRUN_FLOOR_IMAGE = "ubuntu:24.04"
+
+# Static guest tool sources and musl builder.
+GUEST_TOOLS_BUILDER = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
+GUEST_TOOLS_PACKAGES = "argp-standalone=1.5.0-r1 git=2.49.1-r0 gperf=3.3-r0 bash=5.2.37-r0 build-base=0.5-r3 curl=8.14.1-r4 libcap-dev=2.78-r0 libcap-static=2.78-r0 linux-headers=6.14.2-r0 pkgconf=2.4.3-r0 python3=3.12.16-r0"
+GUEST_CRUN_VERSION = "1.24"
+GUEST_CRUN_SHA256 = "90b6e33a6400ba5355eed6efc46a4c890e48e6c96d99d2bbc7fe92803bdfce52"
+GUEST_E2FSPROGS_VERSION = "1.47.3"
+GUEST_E2FSPROGS_SHA256 = "857e6ef800feaa2bb4578fbc810214be5d3c88b072ea53c5384733a965737329"

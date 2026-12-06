@@ -3,25 +3,39 @@ package initramfs
 
 import (
 	"bytes"
-	"encoding/binary"
+	"debug/elf"
 	"fmt"
 	"io"
 	"os"
 )
 
-// Write builds an uncompressed newc archive containing only the static init executable.
-func Write(w io.Writer, init string) error {
-	data, err := os.ReadFile(init)
-	if err != nil {
-		return fmt.Errorf("read init: %w", err)
+// Write builds a reproducible archive containing the three static guest executables.
+func Write(w io.Writer, init, crun, mke2fs string) error {
+	var (
+		buffer  bytes.Buffer
+		machine elf.Machine
+	)
+
+	for i, member := range []struct{ name, path string }{{"init", init}, {"crun", crun}, {"mke2fs", mke2fs}} {
+		data, err := os.ReadFile(member.path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", member.name, err)
+		}
+
+		if !staticELF(data) {
+			return fmt.Errorf("%s is not a static 64-bit ELF", member.path)
+		}
+
+		file, _ := elf.NewFile(bytes.NewReader(data))
+		if machine != elf.EM_NONE && file.Machine != machine {
+			return fmt.Errorf("%s architecture differs from init", member.name)
+		}
+
+		machine = file.Machine
+
+		record(&buffer, i+1, member.name, 0o100755, data)
 	}
 
-	if !staticELF(data) {
-		return fmt.Errorf("%s is not a static 64-bit ELF", init)
-	}
-
-	var buffer bytes.Buffer
-	record(&buffer, 1, "init", 0o100755, data)
 	record(&buffer, 0, "TRAILER!!!", 0, nil)
 
 	if _, err := w.Write(buffer.Bytes()); err != nil {
@@ -32,20 +46,24 @@ func Write(w io.Writer, init string) error {
 }
 
 func staticELF(data []byte) bool {
-	if len(data) < 64 || string(data[:5]) != "\x7fELF\x02" {
+	file, err := elf.NewFile(bytes.NewReader(data))
+	if err != nil {
 		return false
 	}
 
-	offset := binary.LittleEndian.Uint64(data[32:40])
-	size := uint64(binary.LittleEndian.Uint16(data[54:56]))
+	if file.Class != elf.ELFCLASS64 || file.Data != elf.ELFDATA2LSB || file.Type != elf.ET_EXEC ||
+		(file.Machine != elf.EM_AARCH64 && file.Machine != elf.EM_X86_64) || len(file.Progs) == 0 {
+		return false
+	}
 
-	count := uint64(binary.LittleEndian.Uint16(data[56:58]))
-	for range count {
-		if offset > uint64(len(data))-4 || binary.LittleEndian.Uint32(data[offset:offset+4]) == 3 {
+	for _, program := range file.Progs {
+		if program.Type == elf.PT_INTERP || program.Type == elf.PT_DYNAMIC {
 			return false
 		}
 
-		offset += size
+		if program.Off > uint64(len(data)) || program.Filesz > uint64(len(data))-program.Off {
+			return false
+		}
 	}
 
 	return true

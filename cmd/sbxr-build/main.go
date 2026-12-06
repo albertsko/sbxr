@@ -66,17 +66,20 @@ func writeInitramfs(args []string) error {
 	flags.SetOutput(io.Discard)
 	init := flags.String("init", "", "static 64-bit init ELF")
 
+	crun := flags.String("crun", "", "static crun ELF")
+	mke2fs := flags.String("mke2fs", "", "static mke2fs ELF")
+
 	out := flags.String("out", "", "output archive")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 
-	if flags.NArg() != 0 || *init == "" || *out == "" {
+	if flags.NArg() != 0 || *init == "" || *crun == "" || *mke2fs == "" || *out == "" {
 		return errUsage
 	}
 
 	var archive bytes.Buffer
-	if err := initramfs.Write(&archive, *init); err != nil {
+	if err := initramfs.Write(&archive, *init, *crun, *mke2fs); err != nil {
 		return fmt.Errorf("initramfs: %w", err)
 	}
 

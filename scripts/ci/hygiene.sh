@@ -30,7 +30,7 @@ trap 'rm -f "$tracked_files"' EXIT
 git ls-files -z -- ':(glob)scripts/**' >"$tracked_files"
 while IFS= read -r -d '' path; do
 	case "$path" in
-	*.sh | scripts/libkrun/README.md | scripts/guest-kernel/stable.gpg) continue ;;
+	*.sh | scripts/libkrun/README.md | scripts/guest-kernel/stable.gpg | scripts/guest-tools/Dockerfile) continue ;;
 	esac
 	directory=${path%/*}
 	name=${path##*/}
@@ -62,16 +62,20 @@ if [[ -n "$tracked" ]]; then
 fi
 python_pattern="python""3|${boundary}uv (run|pip)|pip""x|wheels\\.lock|\\.p""y${end}"
 grep_rule python -nE "$python_pattern" -- . \
-	':!images/Dockerfile'
+	':!images/Dockerfile' ':!mise.toml'
 result=0
 docker_matches=$(git grep -nE "$python_pattern" -- \
-	images/Dockerfile) || result=$?
+	images/Dockerfile mise.toml) || result=$?
 [[ $result -le 1 ]] || exit "$result"
 package_exclusion="^[[:space:]]*\\| grep -vE '\\^\\(python""3\\)\\$' \\\\$"
+builder_packages='^GUEST_TOOLS_PACKAGES = "([a-z0-9+_.-]+=[a-zA-Z0-9+_.:-]+ ?)+"$'
 while IFS= read -r match; do
 	[[ -n "$match" ]] || continue
 	line=${match#*:}
 	line=${line#*:}
+	if [[ $match == mise.toml:* && $line =~ $builder_packages ]]; then
+		continue # Upstream guest tool build dependencies are not project Python code.
+	fi
 	if [[ $match == images/Dockerfile:* ]]; then
 		[[ $line =~ $package_exclusion ]] && continue
 		bytecode_source="    source=\${directory%/*}/\${name%%.*}.p""y"

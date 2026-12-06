@@ -11,8 +11,10 @@ import (
 )
 
 const (
-	initFlag = "--init"
-	outFlag  = "--out"
+	crunFlag   = "--crun"
+	mke2fsFlag = "--mke2fs"
+	initFlag   = "--init"
+	outFlag    = "--out"
 )
 
 func TestCommand(t *testing.T) {
@@ -68,7 +70,8 @@ func TestCommand(t *testing.T) {
 		{"unknown", []string{"unknown"}, 2},
 		{"initramfs missing flags", []string{"initramfs"}, 2},
 		{"initramfs invalid ELF", []string{
-			"initramfs", initFlag, config, outFlag, filepath.Join(t.TempDir(), "archive"),
+			"initramfs", crunFlag, config, mke2fsFlag, config,
+			initFlag, config, outFlag, filepath.Join(t.TempDir(), "archive"),
 		}, 1},
 		{"stage missing args", []string{"kernel-stage"}, 2},
 		{"missing argument", []string{configCommand, arm64}, 2},
@@ -124,12 +127,12 @@ func TestInitramfsFailurePreservesOutput(t *testing.T) {
 	}
 
 	if err := writeInitramfs([]string{
-		initFlag, out + ".missing", outFlag, out,
+		crunFlag, out, mke2fsFlag, out, initFlag, out + ".missing", outFlag, out,
 	}); err == nil || !strings.Contains(err.Error(), "read init") {
 		t.Fatal("expected missing init error", err)
 	}
 
-	if err := writeInitramfs([]string{initFlag, out, outFlag, out}); err == nil ||
+	if err := writeInitramfs([]string{crunFlag, out, mke2fsFlag, out, initFlag, out, outFlag, out}); err == nil ||
 		!strings.Contains(err.Error(), "not a static 64-bit ELF") {
 		t.Fatal("expected invalid ELF error", err)
 	}
@@ -146,12 +149,22 @@ func TestInitramfsSuccess(t *testing.T) {
 	init := filepath.Join(t.TempDir(), "init")
 	out := filepath.Join(t.TempDir(), "archive")
 
-	data := append([]byte("\x7fELF\x02"), make([]byte, 59)...)
+	data := make([]byte, 120)
+	copy(data, "\x7fELF\x02\x01\x01")
+	binary.LittleEndian.PutUint16(data[16:], 2)
+	binary.LittleEndian.PutUint16(data[18:], 183)
+	binary.LittleEndian.PutUint32(data[20:], 1)
+	binary.LittleEndian.PutUint64(data[32:], 64)
+	binary.LittleEndian.PutUint16(data[52:], 64)
+	binary.LittleEndian.PutUint16(data[54:], 56)
+	binary.LittleEndian.PutUint16(data[56:], 1)
+	binary.LittleEndian.PutUint32(data[64:], 1)
+
 	if err := os.WriteFile(init, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := writeInitramfs([]string{initFlag, init, outFlag, out}); err != nil {
+	if err := writeInitramfs([]string{crunFlag, init, mke2fsFlag, init, initFlag, init, outFlag, out}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -160,9 +173,9 @@ func TestInitramfsSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(archive) != 304 || string(archive[:6]) != "070701" ||
-		string(archive[110:115]) != "init\x00" || !bytes.Equal(archive[116:180], data) ||
-		string(archive[290:301]) != "TRAILER!!!\x00" {
+	if len(archive) != 836 || string(archive[:6]) != "070701" ||
+		string(archive[110:115]) != "init\x00" || !bytes.Equal(archive[116:236], data) ||
+		string(archive[822:833]) != "TRAILER!!!\x00" {
 		t.Fatalf("unexpected archive: %x", archive)
 	}
 }

@@ -140,11 +140,20 @@ for interpreter in /bin/bash bash; do
 	done
 	for fixture in stray uv_run uv_pip interpreter installer lock reference excluded_promote excluded_receipts \
 		excluded_release excluded_artifacts self_file package package_extra domains \
-		bytecode env_result; do
+		bytecode env_result guest_builder_package guest_builder_command; do
 		path=check.txt
 		content=
 		expected=1
 		case "$fixture" in
+		guest_builder_package)
+			path=mise.toml
+			content='GUEST_TOOLS_PACKAGES = "python''3=1.2.3-r0"'
+			expected=0
+			;;
+		guest_builder_command)
+			path=mise.toml
+			content='run = "python''3 tool"'
+			;;
 		stray) path=check.p'y' ;;
 		uv_run) content='u''v run tool' ;;
 		uv_pip) content='u''v pip install tool' ;;
@@ -213,7 +222,7 @@ for interpreter in /bin/bash bash; do
 		scripts/libkrun/canary/unlisted/main.c scripts/guest-kernel/config/unlisted/arm64 \
 		scripts/libkrun/canary/main.c scripts/libkrun/packages.txt scripts/libkrun/bundle.mk \
 		scripts/guest-kernel/config/arm64 scripts/guest-kernel/README.md scripts/libkrun/README.md \
-		scripts/guest-kernel/stable.gpg \
+		scripts/guest-kernel/stable.gpg scripts/guest-tools/Dockerfile \
 		scripts/libkrun/bundle.mk/x.go \
 		scripts/guest-kernel/stable.gpg/x.go scripts/libkrun/allowed.txt/x.go \
 		scripts/guest-kernel/allowed.md/x.go scripts/allowed.sh/x.go; do
