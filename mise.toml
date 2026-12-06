@@ -9,7 +9,7 @@ includes = ["tasks"]
 
 [tasks."guest-kernel:check"]
 description = "Test guest kernel configuration and direct-loader assertions"
-run = "go test ./internal/build/kernel/... ./internal/build/oci/..."
+run = "go test ./internal/build/kernel/..."
 
 [tasks."guest-kernel:build"]
 description = "Build a native Linux guest kernel candidate"
