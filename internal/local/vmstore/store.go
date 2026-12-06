@@ -18,7 +18,11 @@ import (
 )
 
 // Store holds the resolved per-user roots.
-type Store struct{ State, Cache, Run string }
+type Store struct {
+	State, Cache, Run string
+	//exhaustruct:optional
+	afterSync func(string)
+}
 
 // Create installs and publishes a VM while holding its disk lock.
 func (s Store) Create(name string, config vm.Config, install func(stage string, lock *os.File) error) error {
@@ -45,11 +49,11 @@ func (s Store) Create(name string, config vm.Config, install func(stage string, 
 		return fmt.Errorf("create VM root: %w", err)
 	}
 
-	if err := state.SyncDirectory(s.State); err != nil {
+	if err := s.syncDir(s.State); err != nil {
 		return fmt.Errorf("sync VM state root: %w", err)
 	}
 
-	if err := cleanStages(root, name); err != nil {
+	if err := s.cleanAbandoned(root, name); err != nil {
 		return err
 	}
 
@@ -98,7 +102,7 @@ func (s Store) Create(name string, config vm.Config, install func(stage string, 
 		return fmt.Errorf("close VM disk: %w", err)
 	}
 
-	if err := state.SyncDirectory(stage); err != nil {
+	if err := s.syncDir(stage); err != nil {
 		return fmt.Errorf("sync VM stage: %w", err)
 	}
 
@@ -106,7 +110,7 @@ func (s Store) Create(name string, config vm.Config, install func(stage string, 
 		return fmt.Errorf("publish VM: %w", err)
 	}
 
-	if err := state.SyncDirectory(root); err != nil {
+	if err := s.syncDir(root); err != nil {
 		return fmt.Errorf("sync VM root: %w", err)
 	}
 
@@ -150,7 +154,7 @@ func (s Store) Lock(name string) (*os.File, error) {
 		return nil, fmt.Errorf("lock VM: %w", err)
 	}
 
-	if err := paths.EnsureRuntime(s.State); err != nil {
+	if err := s.ensureStateRoot(); err != nil {
 		return nil, fmt.Errorf("ensure VM state root: %w", err)
 	}
 
@@ -194,7 +198,7 @@ func (s Store) Remove(name string) error {
 		return err
 	}
 
-	if err := cleanStages(filepath.Join(s.State, "vms"), name); err != nil {
+	if err := s.cleanAbandoned(filepath.Join(s.State, "vms"), name); err != nil {
 		return err
 	}
 
@@ -202,11 +206,22 @@ func (s Store) Remove(name string) error {
 		return err
 	}
 
-	if err := os.RemoveAll(filepath.Join(s.State, "vms", name)); err != nil {
-		return fmt.Errorf("remove VM: %w", err)
+	root := filepath.Join(s.State, "vms")
+
+	hidden := filepath.Join(root, "."+name+".removing")
+	if err := os.Rename(filepath.Join(root, name), hidden); err != nil {
+		return fmt.Errorf("unpublish VM: %w", err)
 	}
 
-	if err := state.SyncDirectory(filepath.Join(s.State, "vms")); err != nil {
+	if err := s.syncDir(root); err != nil {
+		return fmt.Errorf("sync unpublished VM: %w", err)
+	}
+
+	if err := os.RemoveAll(hidden); err != nil {
+		return fmt.Errorf("clean removed VM: %w", err)
+	}
+
+	if err := s.syncDir(filepath.Join(s.State, "vms")); err != nil {
 		return fmt.Errorf("sync removed VM directory: %w", err)
 	}
 
@@ -272,19 +287,28 @@ func checkDirectory(path string) error {
 	return nil
 }
 
-func cleanStages(root, name string) error {
+func (s Store) cleanAbandoned(root, name string) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return fmt.Errorf("list VM stages: %w", err)
 	}
 
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), "."+name+".stage-") {
+		if !strings.HasPrefix(entry.Name(), "."+name+".stage-") && entry.Name() != "."+name+".removing" {
 			continue
 		}
 
+		// Persist an earlier unpublish before deleting any leftover VM contents.
+		if err := s.syncDir(root); err != nil {
+			return fmt.Errorf("sync cleanup parent: %w", err)
+		}
+
 		if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
-			return fmt.Errorf("remove abandoned VM stage: %w", err)
+			return fmt.Errorf("remove abandoned VM directory: %w", err)
+		}
+
+		if err := s.syncDir(root); err != nil {
+			return fmt.Errorf("sync cleaned VM directory: %w", err)
 		}
 	}
 
@@ -310,4 +334,32 @@ func (s Store) checkRoot() error {
 	}
 
 	return checkDirectory(filepath.Join(s.State, "vms"))
+}
+
+func (s Store) syncDir(path string) error {
+	if err := state.SyncDirectory(path); err != nil {
+		return fmt.Errorf("sync directory %s: %w", path, err)
+	}
+
+	if s.afterSync != nil {
+		s.afterSync(path)
+	}
+
+	return nil
+}
+
+func (s Store) ensureStateRoot() error {
+	if err := paths.EnsureRuntime(s.State); err != nil {
+		return fmt.Errorf("create state hierarchy: %w", err)
+	}
+	// Sync existing ancestors too: an earlier attempt may have created them but failed to sync.
+	for dir := filepath.Dir(s.State); ; dir = filepath.Dir(dir) {
+		if err := s.syncDir(dir); err != nil {
+			return fmt.Errorf("sync state ancestor %s: %w", dir, err)
+		}
+
+		if filepath.Dir(dir) == dir {
+			return nil
+		}
+	}
 }

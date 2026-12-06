@@ -699,3 +699,75 @@ func TestInheritedLockSurvivesParentClose(t *testing.T) {
 
 	released.Close()
 }
+
+func TestInterruptedRemoveStaysUnpublished(t *testing.T) {
+	t.Parallel()
+
+	for _, operation := range []string{"remove", "create"} {
+		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
+
+			s := newStore(t)
+			if err := s.Create("alpha", config(), noInstall); err != nil {
+				t.Fatal(err)
+			}
+
+			published := filepath.Join(s.State, "vms", "alpha")
+			hidden := filepath.Join(s.State, "vms", ".alpha.removing")
+
+			blocked := filepath.Join(published, "blocked")
+			if err := os.Mkdir(blocked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(filepath.Join(blocked, "keep"), []byte("partial cleanup"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() { _ = os.Chmod(blocked, 0o700); _ = os.Chmod(filepath.Join(hidden, "blocked"), 0o700) })
+
+			if err := os.Chmod(blocked, 0o500); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := s.Remove("alpha"); !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("Remove = %v, want interrupted cleanup permission error", err)
+			}
+
+			names, err := s.Names()
+			if err != nil || len(names) != 0 {
+				t.Fatalf("interrupted removal still published: %v, %v", names, err)
+			}
+
+			if _, err := s.Read("alpha"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("Read removed VM = %v", err)
+			}
+
+			if err := os.Chmod(filepath.Join(hidden, "blocked"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			interrupted := errors.New("installer interrupted")
+
+			if operation == "remove" {
+				if err := s.Remove("alpha"); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("retry Remove = %v", err)
+				}
+			} else {
+				err := s.Create("alpha", config(), func(string, *os.File) error { return interrupted })
+				if !errors.Is(err, interrupted) {
+					t.Fatalf("retry Create = %v", err)
+				}
+			}
+
+			if _, err := os.Stat(hidden); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("cleanup directory remains: %v", err)
+			}
+
+			names, err = s.Names()
+			if err != nil || len(names) != 0 {
+				t.Fatalf("cleanup recovery republished VM: %v, %v", names, err)
+			}
+		})
+	}
+}
