@@ -1,0 +1,313 @@
+// Package vmstore publishes VM definitions and serializes persistent disk operations.
+package vmstore
+
+import (
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+
+	"github.com/albertsko/sbxr/internal/local/paths"
+	"github.com/albertsko/sbxr/internal/local/state"
+	"github.com/albertsko/sbxr/internal/vm"
+)
+
+// Store holds the resolved per-user roots.
+type Store struct{ State, Cache, Run string }
+
+// Create installs and publishes a VM while holding its disk lock.
+func (s Store) Create(name string, config vm.Config, install func(stage string, lock *os.File) error) error {
+	if err := config.Validate(runtime.GOARCH); err != nil {
+		return fmt.Errorf("validate VM config: %w", err)
+	}
+
+	for _, socket := range []string{"ctl.sock", "docker.sock"} {
+		if err := paths.CheckSocketPath(filepath.Join(s.Run, "vms", name, socket)); err != nil {
+			return fmt.Errorf("VM runtime path: %w", err)
+		}
+	}
+
+	lock, err := s.Lock(name)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = lock.Close() }()
+
+	root := filepath.Join(s.State, "vms")
+
+	if err := paths.EnsureRuntime(root); err != nil {
+		return fmt.Errorf("create VM root: %w", err)
+	}
+
+	if err := state.SyncDirectory(s.State); err != nil {
+		return fmt.Errorf("sync VM state root: %w", err)
+	}
+
+	if err := cleanStages(root, name); err != nil {
+		return err
+	}
+
+	if _, err := os.Lstat(filepath.Join(root, name)); err == nil {
+		return fmt.Errorf("VM %q: %w", name, os.ErrExist)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect VM: %w", err)
+	}
+
+	stage, err := os.MkdirTemp(root, "."+name+".stage-*")
+	if err != nil {
+		return fmt.Errorf("create VM stage: %w", err)
+	}
+
+	defer func() { _ = os.RemoveAll(stage) }()
+
+	disk, err := os.OpenFile(filepath.Join(stage, "disk.raw"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("create VM disk: %w", err)
+	}
+
+	defer func() { _ = disk.Close() }()
+
+	if err := disk.Truncate(config.DiskGiB << 30); err != nil {
+		return fmt.Errorf("size VM disk: %w", err)
+	}
+
+	if err := install(stage, lock); err != nil {
+		return fmt.Errorf("install VM: %w", err)
+	}
+
+	data, err := json.Marshal(config)
+	if err != nil {
+		return fmt.Errorf("encode VM config: %w", err)
+	}
+
+	if err := state.AtomicWrite(filepath.Join(stage, "vm.json"), append(data, '\n')); err != nil {
+		return fmt.Errorf("write VM config: %w", err)
+	}
+
+	if err := disk.Sync(); err != nil {
+		return fmt.Errorf("sync VM disk: %w", err)
+	}
+
+	if err := disk.Close(); err != nil {
+		return fmt.Errorf("close VM disk: %w", err)
+	}
+
+	if err := state.SyncDirectory(stage); err != nil {
+		return fmt.Errorf("sync VM stage: %w", err)
+	}
+
+	if err := os.Rename(stage, filepath.Join(root, name)); err != nil {
+		return fmt.Errorf("publish VM: %w", err)
+	}
+
+	if err := state.SyncDirectory(root); err != nil {
+		return fmt.Errorf("sync VM root: %w", err)
+	}
+
+	return nil
+}
+
+// Names lists published VM names in sorted order.
+func (s Store) Names() ([]string, error) {
+	if err := s.checkRoot(); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+
+	entries, err := os.ReadDir(filepath.Join(s.State, "vms"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("list VMs: %w", err)
+	}
+
+	var names []string
+
+	for _, entry := range entries {
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+			names = append(names, entry.Name())
+		}
+	}
+
+	return names, nil
+}
+
+// ErrBusy means another operation owns the VM's persistent disk.
+var ErrBusy = errors.New("VM is busy")
+
+// Lock acquires the stable nonblocking disk lock. Close the file to release it.
+func (s Store) Lock(name string) (*os.File, error) {
+	if err := paths.ValidateVMName(name); err != nil {
+		return nil, fmt.Errorf("lock VM: %w", err)
+	}
+
+	if err := paths.EnsureRuntime(s.State); err != nil {
+		return nil, fmt.Errorf("ensure VM state root: %w", err)
+	}
+
+	root := filepath.Join(s.State, "locks")
+	if err := paths.EnsureRuntime(root); err != nil {
+		return nil, fmt.Errorf("create lock root: %w", err)
+	}
+
+	file, err := os.OpenFile(filepath.Join(root, name+".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open VM lock: %w", err)
+	}
+
+	if err := checkFile(file); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%w: %s", ErrBusy, name)
+		}
+
+		return nil, fmt.Errorf("lock VM: %w", err)
+	}
+
+	return file, nil
+}
+
+// Remove removes a VM while holding its disk lock.
+func (s Store) Remove(name string) error {
+	lock, err := s.Lock(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
+	if err := s.checkRoot(); err != nil {
+		return err
+	}
+
+	if err := cleanStages(filepath.Join(s.State, "vms"), name); err != nil {
+		return err
+	}
+
+	if err := checkDirectory(filepath.Join(s.State, "vms", name)); err != nil {
+		return err
+	}
+
+	if err := os.RemoveAll(filepath.Join(s.State, "vms", name)); err != nil {
+		return fmt.Errorf("remove VM: %w", err)
+	}
+
+	if err := state.SyncDirectory(filepath.Join(s.State, "vms")); err != nil {
+		return fmt.Errorf("sync removed VM directory: %w", err)
+	}
+
+	return nil
+}
+
+// Read reads a strict VM definition.
+func (s Store) Read(name string) (vm.Config, error) {
+	if err := paths.ValidateVMName(name); err != nil {
+		return vm.Config{}, fmt.Errorf("read VM: %w", err)
+	}
+
+	if err := s.checkRoot(); err != nil {
+		return vm.Config{}, err
+	}
+
+	if err := checkDirectory(filepath.Join(s.State, "vms", name)); err != nil {
+		return vm.Config{}, err
+	}
+
+	file, err := os.OpenFile(
+		filepath.Join(s.State, "vms", name, "vm.json"),
+		os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK,
+		0,
+	)
+	if err != nil {
+		return vm.Config{}, fmt.Errorf("open VM config: %w", err)
+	}
+
+	defer func() { _ = file.Close() }()
+
+	if err := checkFile(file); err != nil {
+		return vm.Config{}, err
+	}
+
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return vm.Config{}, fmt.Errorf("read VM config: %w", err)
+	}
+
+	var config vm.Config
+	if err := json.Unmarshal(data, &config, json.RejectUnknownMembers(true)); err != nil {
+		return vm.Config{}, fmt.Errorf("decode VM config: %w", err)
+	}
+
+	if err := config.Validate(runtime.GOARCH); err != nil {
+		return vm.Config{}, fmt.Errorf("validate VM config: %w", err)
+	}
+
+	return config, nil
+}
+
+func checkDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("inspect VM directory: %w", err)
+	}
+
+	if !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return fmt.Errorf("VM directory %s must be a real directory with mode 0700", path)
+	}
+
+	return nil
+}
+
+func cleanStages(root, name string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return fmt.Errorf("list VM stages: %w", err)
+	}
+
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "."+name+".stage-") {
+			continue
+		}
+
+		if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
+			return fmt.Errorf("remove abandoned VM stage: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func checkFile(file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect VM file: %w", err)
+	}
+
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		return fmt.Errorf("VM file %s must be regular with mode 0600", file.Name())
+	}
+
+	return nil
+}
+
+func (s Store) checkRoot() error {
+	if err := checkDirectory(s.State); err != nil {
+		return err
+	}
+
+	return checkDirectory(filepath.Join(s.State, "vms"))
+}

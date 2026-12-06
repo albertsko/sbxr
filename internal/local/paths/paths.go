@@ -192,3 +192,24 @@ func checkSocketPath(goos, path string) error {
 
 	return nil
 }
+
+// ValidateVMName requires a single DNS label suitable for a VM name and hostname.
+func ValidateVMName(name string) error {
+	if len(name) < 1 || len(name) > 63 {
+		return errors.New("VM name must contain 1-63 lowercase letters, digits or internal hyphens")
+	}
+
+	for i, c := range []byte(name) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			continue
+		}
+
+		if c == '-' && i > 0 && i < len(name)-1 {
+			continue
+		}
+
+		return errors.New("VM name must contain 1-63 lowercase letters, digits or internal hyphens")
+	}
+
+	return nil
+}

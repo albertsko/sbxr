@@ -214,7 +214,7 @@ func (repository VMs) CreateDataDisk(ctx context.Context, name string, capBytes 
 		return DataDiskIdentity{}, cleanupDataDisk(nil, paths.DataDisk, fmt.Errorf("close data disk: %w", err))
 	}
 
-	if err := syncDirectory(paths.Dir); err != nil {
+	if err := SyncDirectory(paths.Dir); err != nil {
 		return DataDiskIdentity{}, cleanupDataDisk(nil, paths.DataDisk, fmt.Errorf("sync data disk directory: %w", err))
 	}
 
@@ -292,7 +292,7 @@ func (repository VMs) Write(ctx context.Context, name string, vm VM) error {
 	}
 
 	data = append(data, '\n')
-	if err := atomicWrite(paths.State, data); err != nil {
+	if err := AtomicWrite(paths.State, data); err != nil {
 		return fmt.Errorf("write host VM state for %q: %w", name, err)
 	}
 
@@ -360,7 +360,7 @@ func (repository VMs) Remove(ctx context.Context, name string) error {
 		return fmt.Errorf("remove host VM state %s: %w", paths.Dir, err)
 	}
 
-	if err := syncDirectory(repository.dir); err != nil {
+	if err := SyncDirectory(repository.dir); err != nil {
 		return fmt.Errorf("sync host VM state root: %w", err)
 	}
 
@@ -598,7 +598,8 @@ func ensurePrivateDirectory(path string) error {
 	return nil
 }
 
-func atomicWrite(path string, data []byte) error {
+// AtomicWrite replaces a file with synced contents and syncs its parent directory.
+func AtomicWrite(path string, data []byte) error {
 	dir := filepath.Dir(path)
 
 	temp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
@@ -640,7 +641,7 @@ func atomicWrite(path string, data []byte) error {
 
 	removeTemp = false
 
-	if err := syncDirectory(dir); err != nil {
+	if err := SyncDirectory(dir); err != nil {
 		return fmt.Errorf("sync state directory: %w", err)
 	}
 
@@ -664,7 +665,8 @@ func writeFull(writer io.Writer, data []byte) error {
 	return nil
 }
 
-func syncDirectory(path string) error {
+// SyncDirectory persists changes to directory entries.
+func SyncDirectory(path string) error {
 	dir, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open directory for sync: %w", err)
