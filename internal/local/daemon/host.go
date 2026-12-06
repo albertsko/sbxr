@@ -565,8 +565,6 @@ func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID)
 		return fmt.Errorf("host VM config is not valid: %s", actor.configError)
 	}
 
-	actor.vm.DesiredRunning = true
-
 	image, err := actor.launchImageLocked(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -576,6 +574,7 @@ func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID)
 		return actor.failStartLocked(err)
 	}
 
+	actor.vm.DesiredRunning = true
 	actor.vm.Intent = state.IntentWake
 
 	actor.vm.TransitionID = uint64(id)
@@ -742,11 +741,12 @@ func (actor *host) launchImageLocked(ctx context.Context) (layout.Paths, error) 
 		return image, nil
 	}
 
-	if actor.resolvingGuest || actor.closed || !actor.vm.DesiredRunning || len(actor.vm.Processes) != 0 {
+	if actor.resolvingGuest || actor.closed || len(actor.vm.Processes) != 0 {
 		return layout.Paths{}, context.Canceled
 	}
 
 	generation, intent, transition := actor.vm.Generation, actor.vm.Intent, actor.vm.TransitionID
+	desired := actor.vm.DesiredRunning
 	authority := actor.adminEpoch.Load()
 	acquireCtx, cancel := context.WithCancel(ctx)
 	stopShutdown := context.AfterFunc(actor.ctx, cancel)
@@ -766,7 +766,7 @@ func (actor *host) launchImageLocked(ctx context.Context) (layout.Paths, error) 
 	actor.guestCancel = nil
 
 	actor.resolvingGuest = false
-	if actor.closed || actor.adminEpoch.Load() != authority || !actor.vm.DesiredRunning ||
+	if actor.closed || actor.adminEpoch.Load() != authority || actor.vm.DesiredRunning != desired ||
 		actor.vm.Generation != generation ||
 		actor.vm.Intent != intent || actor.vm.TransitionID != transition ||
 		len(actor.vm.Processes) != 0 {

@@ -173,6 +173,32 @@ func TestGuestAcquisitionHasNoBootDeadline(t *testing.T) {
 	})
 }
 
+func TestGuestAcquisitionFailedManualWakeDoesNotRetry(t *testing.T) {
+	t.Parallel()
+
+	actor := newDataInitHost(t)
+	actor.ctx = t.Context()
+	actor.logger = slog.New(slog.NewTextHandler(t.Output(), nil))
+	actor.lifecycle = api.HostStateStopped
+	actor.network = nil
+	actor.vm.DesiredRunning = false
+	actor.vm.Intent = ""
+	actor.daemon.restartBackoff = time.Nanosecond
+	acquisitions := 0
+	actor.daemon.guest = func(context.Context) (guestdist.Payload, error) {
+		acquisitions++
+		return guestdist.Payload{}, errors.New("offline guest unavailable")
+	}
+
+	actor.runWake(1, time.Now(), actor.adminEpoch.Load(), audit.Manual)
+	actor.checkProcesses()
+
+	if acquisitions != 1 || actor.vm.DesiredRunning || actor.vm.Intent != "" {
+		t.Fatalf("failed manual wake retried: acquisitions=%d desired=%v intent=%q",
+			acquisitions, actor.vm.DesiredRunning, actor.vm.Intent)
+	}
+}
+
 func TestGuestAcquisitionCanceledByStopOrShutdown(t *testing.T) {
 	t.Parallel()
 
