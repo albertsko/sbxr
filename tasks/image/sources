@@ -10,6 +10,7 @@ use File::Temp qw(tempdir);
 use File::Path qw(make_path);
 use File::Copy qw(copy);
 use File::Find qw(find);
+use File::Basename qw(dirname basename);
 use Cwd qw(abs_path getcwd);
 use JSON::PP qw(decode_json);
 
@@ -21,6 +22,20 @@ $images = abs_path($images);
 $kernels = abs_path($kernels);
 die "missing input directory\n" unless defined($images) && defined($kernels);
 $out = "$repo/$out" unless $out =~ m{^/};
+my @build_trees = qw(images scripts/guest-kernel e2e/testdata/kernel internal cmd/sbxr-build cmd/sbxr-guest tasks/guest);
+my @recursive_inputs = map { "$repo/$_" } @build_trees;
+for my $arch (qw(arm64 amd64)) {
+    push @recursive_inputs, map { "$images/linux-$arch/sources/$_" } qw(ubuntu docker);
+}
+my $parent = abs_path(dirname($out));
+die "missing output parent\n" unless defined($parent) && -d $parent;
+for my $input (@recursive_inputs) {
+    my $path = abs_path($input);
+    next unless defined $path;
+    die "output parent overlaps recursive input: $input\n" if
+        $parent eq $path || index("$parent/", "$path/") == 0;
+}
+$out = "$parent/" . basename($out);
 my $tmp = tempdir("$out.tmp.XXXXXX", CLEANUP => 1);
 make_path(map { "$tmp/$_" } qw(packages ubuntu docker kernel build));
 
@@ -77,7 +92,8 @@ for my $arch (qw(arm64 amd64)) {
     my $image = "$images/linux-$arch";
     my $kernel = "$kernels/linux-$arch";
     my $listed = checksums($image, 'SHA256SUMS');
-    for (qw(kernel root.ext4 initramfs.cpio manifest.json packages.tsv THIRD-PARTY.md)) {
+    for (qw(kernel root.ext4 initramfs.cpio manifest.json packages.tsv THIRD-PARTY.md
+            sources/SHA256SUMS sources/packages.sha256)) {
         die "incomplete image checksums: $_\n" unless $listed->{$_};
     }
     die "mixed kernel candidate: $arch\n" unless digest("$image/kernel") eq digest("$kernel/kernel");
@@ -99,6 +115,9 @@ for my $arch (qw(arm64 amd64)) {
     die "sources do not match packages: $arch\n" unless
         $receipt eq digest("$image/packages.tsv") . "  packages.tsv\n";
     my $sources = checksums("$image/sources", 'SHA256SUMS');
+    for my $name (keys %$sources) {
+        die "source not covered by image checksums: $name\n" unless $listed->{"sources/$name"};
+    }
     for my $kind (qw(ubuntu docker)) {
         die "missing $kind source directory\n" unless -d "$image/sources/$kind";
         find({ no_chdir => 1, wanted => sub {
@@ -129,7 +148,7 @@ store("$repo/packaging/THIRD-PARTY.md", "$tmp/THIRD-PARTY.md");
 make_path("$tmp/build/packaging");
 store("$repo/packaging/kernel-NOTICE.txt", "$tmp/build/packaging/kernel-NOTICE.txt");
 store("$repo/packaging/THIRD-PARTY.md", "$tmp/build/packaging/THIRD-PARTY.md");
-for (qw(images scripts/guest-kernel e2e/testdata/kernel internal cmd/sbxr-build cmd/sbxr-guest tasks/guest)) {
+for (@build_trees) {
     tree("$repo/$_", "$tmp/build/$_");
 }
 for (qw(tasks/image/build tasks/image/sources scripts/_lib.sh go.mod go.sum mise.toml CONTRIBUTING.md LICENSE.md)) {

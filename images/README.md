@@ -51,10 +51,13 @@ Missing exact versions fail even when a newer source is available.
 
 [`vendor-sources.tsv`](vendor-sources.tsv) records the reviewed Docker sources.
 P5-T3-B1 accepts upstream tags or commits. The approved rows cover Engine, CLI,
-containerd, bundled runc, Buildx and bundled Tini (`docker-init`).
-All six source revisions match embedded binary commit identifiers.
+containerd, bundled runc and Buildx.
+All five vendor source revisions match embedded binary commit identifiers.
 Moby uses a commit archive because its `v29.10.1` tag does not resolve.
-The other five archives use tags checked against their embedded commits.
+The other four archives use tags checked against their embedded commits.
+Docker's static `docker-init` is removed and replaced with a symlink to Ubuntu's
+`/usr/bin/tini-static`. Ubuntu's split `tini` and `tini-static` packages record their glibc in `Built-Using`,
+so the collector requires both exact Ubuntu sources. The VM acceptance test exercises `docker run --init`.
 RootlessKit, rootless extras and Compose are absent.
 See [`THIRD-PARTY.md`](../packaging/THIRD-PARTY.md) for the review evidence and licenses.
 The full imported upstream and dependency notices in `vendor-notices/` ship in
@@ -76,6 +79,10 @@ The merger checks each image's kernel against its candidate, binds resolved conf
 and release metadata to the image manifest, and verifies both upstream tarballs
 against the checked-out Plan 3 pin. It deduplicates identical source filenames only
 when their digests match. It rejects divergent files, missing inputs and reused outputs.
+The image checksum inventory must cover both source metadata files and every entry
+in the inner source inventory. Independently added source directories are rejected.
+The output parent must exist outside every recursively copied input, including through
+symlink aliases, so staging cannot copy itself.
 It writes `packages/{arm64,amd64}.tsv`, `ubuntu/`, `docker/`, `kernel/`,
 build inputs, notices and `SHA256SUMS`, then renames the temporary directory atomically.
 The merger performs no network lookup. Plan 7 must package that directory unchanged.

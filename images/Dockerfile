@@ -70,13 +70,17 @@ PREFERENCES
 apt-get -o APT::Update::Error-Mode=any update
 apt-get dist-upgrade -y --no-remove
 apt-get install -y --no-install-recommends \
-    systemd systemd-sysv iptables ca-certificates e2fsprogs \
+    systemd systemd-sysv iptables ca-certificates e2fsprogs tini tini-static \
     udev dbus apparmor procps \
     qemu-user qemu-user-binfmt \
     "docker-ce=$DOCKER_CE_VERSION" \
     "docker-ce-cli=$DOCKER_CE_CLI_VERSION" \
     "containerd.io=$CONTAINERD_IO_VERSION" \
     "docker-buildx-plugin=$DOCKER_BUILDX_PLUGIN_VERSION"
+# Use Ubuntu's static init, whose Built-Using records its libc source identity.
+test -x /usr/bin/tini-static
+rm /usr/libexec/docker/docker-init
+ln -s /usr/bin/tini-static /usr/libexec/docker/docker-init
 # Refuse held packages or any remaining upgrades, including phased security updates.
 test -z "$(apt-mark showhold)"
 apt-get -s dist-upgrade > /run/remaining-upgrades

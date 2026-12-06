@@ -30,10 +30,8 @@ to its upstream revision, archive URL, downloaded SHA-256 and notice file.
   runc links dynamically to Ubuntu's `libseccomp2`; its source is collected with Ubuntu.
 - Buildx `0.39.1`: tag `v0.39.1` resolves to
   `334b63fe2bb0f0e89a8fd067704a0d113f57ec25`, matching `docker-buildx version`.
-- Bundled `docker-init`: `tini version 0.19.0 - git.de40ad0`.
-  Tag `v0.19.0` resolves to `de40ad007797e0dcd8b7126f27bb87401d224240`.
 
-All six mappings match embedded commit identifiers. None relies only on an inferred
+All five vendor mappings match embedded commit identifiers. None relies only on an inferred
 version-to-tag mapping. Tag resolution can be checked with GitHub's
 `/repos/OWNER/REPO/commits/TAG` API, using the repositories in the ledger.
 The package changelogs separately identify Engine/CLI `v29.10.1`, containerd `v2.4.2`
@@ -43,7 +41,17 @@ RootlessKit, `docker-ce-rootless-extras` and Compose are not installed.
 The Ubuntu AppArmor `rootlesskit` profile is not a RootlessKit executable.
 No source row is needed for an absent vendor package.
 
-The five Go projects above use Apache-2.0 for their own code; Tini uses MIT.
+Docker's bundled static `docker-init` is removed. Under P5-T3-B2, the guest installs
+Ubuntu's `tini` and `tini-static` packages. It replaces `/usr/libexec/docker/docker-init`
+with a symlink to `/usr/bin/tini-static`. Docker's existing init lookup therefore uses the Ubuntu
+binary, including for `docker run --init`. Ubuntu splits the static executable into
+`tini-static`; both binary packages come from the `tini` source.
+The package manifest records Tini and its `Built-Using` glibc source identity.
+The Ubuntu collector requires both exact sources and rejects a release if either is unavailable.
+Tini's MIT notice and the applicable glibc notices remain in Ubuntu's package
+copyright files and corresponding source packages. There is no vendor Tini source row.
+
+The five Go projects above use Apache-2.0 for their own code.
 Bundled dependencies retain their individual licenses. Full upstream license,
 copyright and NOTICE files, including those in the source archives' dependency
 trees, are reproduced in `images/vendor-notices/*.txt`. These files and the ledger

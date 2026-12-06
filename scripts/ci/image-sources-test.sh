@@ -147,7 +147,7 @@ for arch in arm64 amd64; do
 	printf 'boot\n' >"$image/initramfs.cpio"
 	printf '{"arch":"%s","kernel_config_sha256":"%s","kernel_release":"6.18.fixture"}\n' \
 		"$arch" "$(sha256sum "$kernel/kernel.config" | cut -d ' ' -f1)" >"$image/manifest.json"
-	(cd "$image" && sha256sum kernel root.ext4 initramfs.cpio manifest.json packages.tsv THIRD-PARTY.md >SHA256SUMS)
+	(cd "$image" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS)
 done
 bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/merged"
 [[ "$(find "$work/merged/ubuntu" -type f | wc -l | tr -d ' ')" == 8 ]]
@@ -156,6 +156,48 @@ bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/merged"
 grep -q 'Linux 6.18.fixture' "$work/merged/kernel/arm64/NOTICE"
 (cd "$work/merged" && sha256sum -c SHA256SUMS >/dev/null)
 du -sh "$work/merged"
+image="$work/images/linux-amd64"
+cp "$image/SHA256SUMS" "$work/image-sums"
+for omitted in all sources/SHA256SUMS sources/packages.sha256 sources/ubuntu/base.dsc; do
+	if [[ $omitted == all ]]; then
+		grep -v '  ./sources/' "$work/image-sums" >"$image/SHA256SUMS"
+	else
+		grep -v "  ./$omitted\$" "$work/image-sums" >"$image/SHA256SUMS"
+	fi
+	if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
+		echo "FAIL: side-loaded source inventory accepted ($omitted)" >&2
+		exit 1
+	fi
+	[[ ! -e "$work/bad" ]]
+done
+cp "$work/image-sums" "$image/SHA256SUMS"
+# Break an input so an unfixed merger fails before reaching a recursive copy.
+mv "$work/images/linux-arm64/sources/ubuntu/base.dsc" "$work/base.dsc"
+ln -s "$repo/internal" "$work/input-alias"
+for parent in "$repo/images" "$repo/scripts/guest-kernel" "$repo/e2e/testdata/kernel" \
+	"$repo/internal" "$repo/cmd/sbxr-build" "$repo/cmd/sbxr-guest" "$repo/tasks/guest" \
+	"$work/images/linux-arm64/sources/ubuntu" "$work/images/linux-arm64/sources/docker" \
+	"$work/images/linux-amd64/sources/ubuntu" "$work/images/linux-amd64/sources/docker" "$work/input-alias"; do
+	mkdir -p "$parent/nested"
+	if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$parent/nested/merged" \
+		>"$work/overlap-error" 2>&1; then
+		echo "FAIL: recursive output parent accepted: $parent" >&2
+		exit 1
+	fi
+	grep -q 'output parent overlaps recursive input:' "$work/overlap-error" || {
+		cat "$work/overlap-error" >&2
+		echo "FAIL: output overlap was not rejected before reading source files" >&2
+		exit 1
+	}
+	[[ ! -e "$parent/nested/merged" ]]
+	if compgen -G "$parent/nested/merged.tmp.*" >/dev/null; then
+		echo "FAIL: rejected output left staging files: $parent" >&2
+		exit 1
+	fi
+	rmdir "$parent/nested"
+done
+mv "$work/base.dsc" "$work/images/linux-arm64/sources/ubuntu/base.dsc"
+bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$repo/images-neighbor"
 printf 'different kernel\n' >"$work/kernels/linux-amd64/kernel"
 if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
 	echo "FAIL: mixed kernel accepted" >&2
@@ -179,12 +221,14 @@ fi
 printf 'CONFIG_amd64=y\n' >"$work/kernels/linux-amd64/kernel.config"
 cp "$work/images/linux-amd64/sources/packages.sha256" "$work/receipt"
 printf '%064d  packages.tsv\n' 0 >"$work/images/linux-amd64/sources/packages.sha256"
+(cd "$image" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS)
 if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
 	echo "FAIL: unrelated package receipt accepted" >&2
 	exit 1
 fi
 [[ ! -e "$work/bad" ]]
 cp "$work/receipt" "$work/images/linux-amd64/sources/packages.sha256"
+cp "$work/image-sums" "$image/SHA256SUMS"
 mv "$work/images/linux-amd64/sources/ubuntu/base.dsc" "$work/base.dsc"
 if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
 	echo "FAIL: incomplete source set accepted" >&2
@@ -195,6 +239,7 @@ mv "$work/base.dsc" "$work/images/linux-amd64/sources/ubuntu/base.dsc"
 printf 'divergent source\n' >"$work/images/linux-amd64/sources/ubuntu/base.dsc"
 (cd "$work/images/linux-amd64/sources" && find ubuntu -type f -print0 | sort -z |
 	xargs -0 sha256sum >SHA256SUMS)
+(cd "$image" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS)
 if bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/bad"; then
 	echo "FAIL: divergent same-name source accepted" >&2
 	exit 1

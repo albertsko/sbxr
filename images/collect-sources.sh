@@ -80,7 +80,7 @@ for (@packages) {
 }
 # P5-T3-B1 accepts reviewed upstream tags/commits as corresponding vendor sources.
 my %components = (
-    'docker-ce' => [qw(moby tini)],
+    'docker-ce' => [qw(moby)],
     'docker-ce-cli' => [qw(cli)],
     'containerd.io' => [qw(containerd runc)],
     'docker-buildx-plugin' => [qw(buildx)],

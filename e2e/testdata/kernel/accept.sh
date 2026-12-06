@@ -51,6 +51,11 @@ x86_64) emulator=aarch64 foreign=arm64 ;;
 *) exit 1 ;;
 esac
 grep -Eq '^flags: [A-Z]*F[A-Z]*$' "/proc/sys/fs/binfmt_misc/qemu-$emulator"
+test "$(readlink /usr/libexec/docker/docker-init)" = /usr/bin/tini-static
+test -x /usr/bin/tini-static
+# shellcheck disable=SC2016 # dpkg-query expands the installed package field.
+dpkg-query -W -f='${Built-Using}\n' tini-static | grep -E '(^|, )glibc \(= [^)]*\)'
+docker run --rm --init kernel-alpine true
 test "$(docker run --rm -v "$PWD/foreign:/foreign:ro" kernel-alpine /foreign)" = "$foreign"
 docker run --rm -v "$PWD/seccomp:/seccomp:ro" kernel-alpine /seccomp check-filter
 docker run --rm --memory 64m --pids-limit 32 kernel-alpine sh -ec '

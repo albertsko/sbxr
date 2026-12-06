@@ -1,6 +1,5 @@
 package	version	component	revision	license	url	sha256	notice
 docker-ce	5:29.10.1-1~ubuntu.26.04~resolute	moby	54cd494d0b39abfc7a958fcc876f706271f8b909	Apache-2.0	https://github.com/moby/moby/archive/54cd494d0b39abfc7a958fcc876f706271f8b909.tar.gz	5ff26d7e4dc45d883426b2729d105f6ac0f817853257d967b491806551da3e92	vendor-notices/moby.txt
-docker-ce	5:29.10.1-1~ubuntu.26.04~resolute	tini	de40ad007797e0dcd8b7126f27bb87401d224240	MIT	https://github.com/krallin/tini/archive/refs/tags/v0.19.0.tar.gz	0fd35a7030052acd9f58948d1d900fe1e432ee37103c5561554408bdac6bbf0d	vendor-notices/tini.txt
 docker-ce-cli	5:29.10.1-1~ubuntu.26.04~resolute	cli	c48360f51c53d2029ab6721ad4d012f9e14df846	Apache-2.0	https://github.com/docker/cli/archive/refs/tags/v29.10.1.tar.gz	64701a1a4a2d3906f43809cd7b8636246e73432715d1fb279c35b18bca0e4b76	vendor-notices/cli.txt
 containerd.io	2.4.2-4~ubuntu.26.04~resolute	containerd	b7a25261e029d68978bbf290df0a62fc819b3c51	Apache-2.0	https://github.com/containerd/containerd/archive/refs/tags/v2.4.2.tar.gz	02cbbecd0ef78a521d124afa791b843ba5458ef206e1f7f017999ff45c80c0b4	vendor-notices/containerd.txt
 containerd.io	2.4.2-4~ubuntu.26.04~resolute	runc	46365c62967c76a765a5e347f48f0c7b3b571fe9	Apache-2.0	https://github.com/opencontainers/runc/archive/refs/tags/v1.5.3.tar.gz	22e3e29e93c71b9d56caa95fed66b6448dd2db282129067ead987b2003837d1a	vendor-notices/runc.txt
