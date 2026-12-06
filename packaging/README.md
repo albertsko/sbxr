@@ -87,5 +87,5 @@ Manual dispatch is a dry run and never publishes, even when dispatched on a tag.
    Qualify a new tag if different bytes are required.
 
 The protected environment and local verification replace the hand-copied receipt document.
-Image reproducibility remains available manually with `mise run image:check-repro`; it is not a release job.
+Image metadata is checked by `scripts/ci/image-metadata-test.sh` on native Linux with rootful Docker.
 Linux arm64 archive layout, ABI, payload and checksums are checked. **Linux arm64 runtime remains deferred.**

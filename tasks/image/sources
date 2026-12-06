@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+#MISE description="Merge complete native image and kernel source candidates without network access"
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+exec perl - "$@" <<'PERL'
+use strict;
+use warnings;
+use Digest::SHA;
+use File::Temp qw(tempdir);
+use File::Path qw(make_path);
+use File::Copy qw(copy);
+use File::Find qw(find);
+use File::Basename qw(dirname basename);
+use Cwd qw(abs_path getcwd);
+use JSON::PP qw(decode_json);
+
+my ($images, $kernels, $out) = @ARGV;
+die "usage: image:sources IMAGE_OUT KERNEL_OUT NEW_DIR\n" unless @ARGV == 3;
+die "output exists: $out\n" if -e $out || -l $out;
+my $repo = getcwd();
+$images = abs_path($images);
+$kernels = abs_path($kernels);
+die "missing input directory\n" unless defined($images) && defined($kernels);
+$out = "$repo/$out" unless $out =~ m{^/};
+my @build_trees = qw(images scripts/guest-kernel e2e/testdata/kernel internal cmd/sbxr-build cmd/sbxr-guest tasks/guest);
+my @recursive_inputs = map { "$repo/$_" } @build_trees;
+for my $arch (qw(arm64 amd64)) {
+    push @recursive_inputs, map { "$images/linux-$arch/sources/$_" } qw(ubuntu docker);
+}
+my $parent = abs_path(dirname($out));
+die "missing output parent\n" unless defined($parent) && -d $parent;
+for my $input (@recursive_inputs) {
+    my $path = abs_path($input);
+    next unless defined $path;
+    die "output parent overlaps recursive input: $input\n" if
+        $parent eq $path || index("$parent/", "$path/") == 0;
+}
+$out = "$parent/" . basename($out);
+my $tmp = tempdir("$out.tmp.XXXXXX", CLEANUP => 1);
+make_path(map { "$tmp/$_" } qw(packages ubuntu docker kernel build));
+
+sub digest {
+    my ($path) = @_;
+    die "missing regular file: $path\n" unless -f $path && !-l $path;
+    open my $fh, '<', $path or die "$path: $!\n";
+    return Digest::SHA->new(256)->addfile($fh)->hexdigest;
+}
+sub text {
+    my ($path) = @_;
+    open my $fh, '<', $path or die "$path: $!\n";
+    local $/;
+    return <$fh>;
+}
+sub store {
+    my ($from, $to) = @_;
+    my $sha = digest($from);
+    if (-e $to) {
+        die "source filename collision: $to\n" unless $sha eq digest($to);
+        return;
+    }
+    copy($from, $to) or die "copy $from: $!\n";
+    chmod((stat($from))[2] & 0777, $to) or die "chmod $to: $!\n";
+}
+sub checksums {
+    my ($dir, $file) = @_;
+    my %listed;
+    for (split /\n/, text("$dir/$file")) {
+        die "invalid checksum entry\n" unless /^([a-f0-9]{64})  ([A-Za-z0-9_.+\/:~\-]+)$/;
+        my ($sha, $name) = ($1, $2);
+        $name =~ s{^\./}{};
+        die "unsafe checksum path\n" if $name =~ m{^/|(?:^|/)\.\.(?:/|$)};
+        die "duplicate checksum entry\n" if $listed{$name}++;
+        die "checksum mismatch: $dir/$name\n" unless digest("$dir/$name") eq $sha;
+    }
+    die "empty checksum inventory: $dir/$file\n" unless keys %listed;
+    return \%listed;
+}
+sub tree {
+    my ($from, $to) = @_;
+    die "missing source directory: $from\n" unless -d $from && !-l $from;
+    find({ no_chdir => 1, wanted => sub {
+        die "source symlink: $File::Find::name\n" if -l $File::Find::name;
+        my $relative = substr($File::Find::name, length($from));
+        if (-d $File::Find::name) { make_path("$to$relative"); return; }
+        store($File::Find::name, "$to$relative");
+    }}, $from);
+}
+my $pin = text("$repo/scripts/guest-kernel/source-pin.sh");
+die "missing checked-out kernel pin\n" unless $pin =~ /^GUEST_LINUX_SHA256=([a-f0-9]{64})$/m;
+my $kernel_sha = $1;
+for my $arch (qw(arm64 amd64)) {
+    my $image = "$images/linux-$arch";
+    my $kernel = "$kernels/linux-$arch";
+    my $listed = checksums($image, 'SHA256SUMS');
+    for (qw(kernel root.ext4 initramfs.cpio manifest.json packages.tsv THIRD-PARTY.md
+            sources/SHA256SUMS sources/packages.sha256 sources/origins.tsv)) {
+        die "incomplete image checksums: $_\n" unless $listed->{$_};
+    }
+    die "mixed kernel candidate: $arch\n" unless digest("$image/kernel") eq digest("$kernel/kernel");
+    die "kernel source pin mismatch: $arch\n" unless digest("$kernel/linux.tar.xz") eq $kernel_sha;
+    my $identity = decode_json(text("$image/manifest.json"));
+    my $release = text("$kernel/kernel.release");
+    chomp $release;
+    die "mixed kernel metadata: $arch\n" unless $identity->{arch} eq $arch &&
+        $identity->{kernel_config_sha256} eq digest("$kernel/kernel.config") &&
+        $identity->{kernel_release} eq $release;
+    my $manifest = text("$image/packages.tsv");
+    die "empty package manifest: $arch\n" unless $manifest =~ /^binary\tversion\tarch\t.*\n.+/s;
+    for (split /\n/, $manifest) {
+        next if /^binary\tversion\t/;
+        my @row = split /\t/, $_, -1;
+        die "wrong package architecture: $arch\n" unless @row == 7 && ($row[2] eq $arch || $row[2] eq 'all');
+    }
+    my $receipt = text("$image/sources/packages.sha256");
+    die "sources do not match packages: $arch\n" unless
+        $receipt eq digest("$image/packages.tsv") . "  packages.tsv\n";
+    my $sources = checksums("$image/sources", 'SHA256SUMS');
+    for my $name (keys %$sources) {
+        die "source not covered by image checksums: $name\n" unless $listed->{"sources/$name"};
+    }
+    for my $kind (qw(ubuntu docker)) {
+        die "missing $kind source directory\n" unless -d "$image/sources/$kind";
+        find({ no_chdir => 1, wanted => sub {
+            return if -d $File::Find::name && !-l $File::Find::name;
+            my $relative = substr($File::Find::name, length("$image/sources/"));
+            die "unlisted source: $relative\n" unless $sources->{$relative};
+        }}, "$image/sources/$kind");
+        tree("$image/sources/$kind", "$tmp/$kind");
+    }
+    store("$image/packages.tsv", "$tmp/packages/$arch.tsv");
+    store("$image/sources/origins.tsv", "$tmp/packages/$arch.sources.tsv");
+    store("$image/manifest.json", "$tmp/packages/$arch.manifest.json");
+    store("$image/THIRD-PARTY.md", "$tmp/THIRD-PARTY.md");
+    make_path("$tmp/kernel/$arch");
+    for (qw(kernel.config kernel.release)) {
+        die "empty kernel metadata: $arch $_\n" unless -s "$kernel/$_";
+        store("$kernel/$_", "$tmp/kernel/$arch/$_");
+    }
+    my $notice = text("$repo/packaging/kernel-NOTICE.txt");
+    $notice =~ s/\{release\}/$release/g;
+    $notice =~ s/\{source\}/kernel\/linux.tar.xz/g;
+    $notice =~ s/\{sha256\}/$kernel_sha/g;
+    open my $notice_file, '>', "$tmp/kernel/$arch/NOTICE" or die "$!\n";
+    print $notice_file $notice;
+    close $notice_file or die "$!\n";
+    store("$kernel/linux.tar.xz", "$tmp/kernel/linux.tar.xz");
+}
+store("$repo/packaging/THIRD-PARTY.md", "$tmp/THIRD-PARTY.md");
+make_path("$tmp/build/packaging");
+store("$repo/packaging/kernel-NOTICE.txt", "$tmp/build/packaging/kernel-NOTICE.txt");
+store("$repo/packaging/THIRD-PARTY.md", "$tmp/build/packaging/THIRD-PARTY.md");
+for (@build_trees) {
+    tree("$repo/$_", "$tmp/build/$_");
+}
+for (qw(tasks/image/build tasks/image/sources scripts/_lib.sh scripts/image-dir.sh go.mod go.sum mise.toml CONTRIBUTING.md LICENSE.md)) {
+    my $target = "$tmp/build/$_";
+    (my $parent = $target) =~ s{/[^/]+$}{};
+    make_path($parent);
+    store("$repo/$_", $target);
+}
+my @files;
+find({ no_chdir => 1, wanted => sub { push @files, $File::Find::name if -f $File::Find::name; }}, $tmp);
+open my $sums, '>', "$tmp/SHA256SUMS" or die "$!\n";
+for my $file (sort @files) {
+    print $sums digest($file), "  ", substr($file, length($tmp) + 1), "\n";
+}
+close $sums or die "$!\n";
+rename $tmp, $out or die "publish source set: $!\n";
+print "$out\n";
+PERL

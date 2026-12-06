@@ -18,6 +18,9 @@ scripts/ci/release-publish-test.sh
 scripts/ci/hygiene.sh
 scripts/ci/test-hygiene.sh
 bash scripts/ci/image-build-test.sh
+bash scripts/ci/image-sources-test.sh
+bash scripts/ci/image-handoff-test.sh
+bash scripts/ci/image-shard-test.sh
 scripts/ci/build-lint-test.sh
 scripts/ci/release-snapshot-version-test.sh
 scripts/ci/verify-release-local-test.sh

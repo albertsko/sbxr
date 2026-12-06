@@ -9,7 +9,7 @@ includes = ["tasks"]
 
 [tasks."guest-kernel:check"]
 description = "Test guest kernel configuration and direct-loader assertions"
-run = "go test ./internal/build/kernel/... ./internal/build/oci/..."
+run = "go test ./internal/build/kernel/..."
 
 [tasks."guest-kernel:build"]
 description = "Build a native Linux guest kernel candidate"
@@ -18,6 +18,7 @@ run = "scripts/guest-kernel/build.sh"
 [tools]
 rust = "1.100.0"
 go = "1.27.4"
+perl = "5.42.2.0"
 "github:golangci/golangci-lint" = "2.15.0"
 "github:goreleaser/goreleaser" = "2.20.3"
 "github:jdx/hk" = "2.14.0"
@@ -72,23 +73,7 @@ KERNEL_ARCHIVE_SHA256_AMD64 = "081b3bbbed3bd14cc3dcefde079d286e1499a93616409d590
 KERNEL_SOURCE_ARCHIVE_SHA256 = "afb49dd113af693b61e05fb41f7e287a410fbcb865428416e0f6608b467bd92f"
 # end guest kernel
 
-# image: pins read by tasks/image/build. KERNEL_EPOCH is the fixed normalization clock.
-UBUNTU_IMAGE = "ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
+# Image build tools. Guest package selection is in images/packages.env.
 BUILDKIT_IMAGE = "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
 DOCKERFILE_SYNTAX = "docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183"
-DOCKER_CE_VERSION = "29.10.1-1~ubuntu.26.04~resolute"
-DOCKER_CE_SHA256_LINUX_AMD64 = "0cec06fead1cfeb293609d3cf0989c8498096ff7392e4266d2faf8f2dfe28e3a"
-DOCKER_CE_SHA256_LINUX_ARM64 = "b2e0ae9a80cc7b65e0849a7703975358ebfd85403eeb2f7c2c0c5cce5e3a6c7e"
-DOCKER_CE_CLI_VERSION = "29.10.1-1~ubuntu.26.04~resolute"
-DOCKER_CE_CLI_SHA256_LINUX_AMD64 = "c051d6e212de9ab3b7bbe3d25119303b968f6ba701fe2bc4a74f2b09eef52d6c"
-DOCKER_CE_CLI_SHA256_LINUX_ARM64 = "d964e76fe14f57f185890628137a722bb41c98d03a49138fc922efde45eccfb3"
-CONTAINERD_IO_VERSION = "2.4.2-4~ubuntu.26.04~resolute"
-CONTAINERD_IO_SHA256_LINUX_AMD64 = "47921d44c78dcaa8c490025b1602655eed448a3ce3f8df104aeb1ec6025db96c"
-CONTAINERD_IO_SHA256_LINUX_ARM64 = "b32ffb2a9152e8fe38a4035292fe044c117a2328498fee9513133fc449b5351b"
-DOCKER_BUILDX_PLUGIN_VERSION = "0.39.1-1~ubuntu.26.04~resolute"
-DOCKER_BUILDX_PLUGIN_SHA256_LINUX_AMD64 = "969bbbb85df032d7a3f79153e009fb42ad1e659fafcc2d15a8f73420bbde78a4"
-DOCKER_BUILDX_PLUGIN_SHA256_LINUX_ARM64 = "be64ebeab8719c48135002b5d46c97e40a5e182c9b8471f659598473582a972b"
-DOCKER_COMPOSE_PLUGIN_VERSION = "5.8.1-1~ubuntu.26.04~resolute"
-DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_AMD64 = "c15670304afafe04c69459d8f1be629fbc398607d53fe8db4938af663ebf3210"
-DOCKER_COMPOSE_PLUGIN_SHA256_LINUX_ARM64 = "b06912fc4a2e1e648944ce2a1605768955412f615ca8a02221158d177a8750d0"
 # end image

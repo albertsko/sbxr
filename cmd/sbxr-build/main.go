@@ -11,19 +11,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/albertsko/sbxr/internal/build/imagecache"
 	"github.com/albertsko/sbxr/internal/build/initramfs"
 	"github.com/albertsko/sbxr/internal/build/kernel"
-	"github.com/albertsko/sbxr/internal/build/oci"
 	"github.com/albertsko/sbxr/internal/build/release"
-	"github.com/albertsko/sbxr/internal/build/rootfs"
 )
 
 var errUsage = errors.New(
-	"usage: sbxr-build <kernel-config|kernel-format|kernel-manifest|oci-normalize|" +
-		"initramfs|kernel-stage|rootfs-verify|image-prune|release-check-archives|release-check-candidate> <arguments>",
+	"usage: sbxr-build <kernel-config|kernel-format|kernel-manifest|" +
+		"initramfs|kernel-stage|release-check-archives|release-check-candidate> <arguments>",
 )
 
 func main() {
@@ -41,11 +37,9 @@ func main() {
 		err = checkFormat(os.Args[2:])
 	case "kernel-manifest":
 		err = writeManifest(os.Args[2:])
-	case "oci-normalize":
-		err = normalize(os.Args[2:])
 	case "initramfs":
 		err = writeInitramfs(os.Args[2:])
-	case "kernel-stage", "rootfs-verify", "image-prune":
+	case "kernel-stage":
 		err = imageCommand(os.Args[1], os.Args[2:])
 	case "release-check-archives", "release-check-candidate":
 		err = releaseCommand(os.Args[1], os.Args[2:])
@@ -92,28 +86,6 @@ func imageCommand(command string, args []string) error {
 		}
 
 		fmt.Println(os.Getenv("KERNEL_VERSION") + "-" + os.Getenv("KERNEL_REVISION"))
-
-		return nil
-	case command == "rootfs-verify" && len(args) == 2:
-		if err := rootfs.Verify(args[0], args[1]); err != nil {
-			return fmt.Errorf("rootfs verify: %w", err)
-		}
-
-		return nil
-	case command == "image-prune" && len(args) == 1:
-		home := os.Getenv("XDG_CACHE_HOME")
-		if home == "" {
-			userHome, err := os.UserHomeDir()
-			if err != nil {
-				return fmt.Errorf("user home: %w", err)
-			}
-
-			home = userHome + "/.cache"
-		}
-
-		if err := imagecache.Prune(home, args[0], time.Now()); err != nil {
-			return fmt.Errorf("image prune: %w", err)
-		}
 
 		return nil
 	default:
@@ -265,29 +237,6 @@ func writeManifest(args []string) error {
 
 	if err := kernel.WriteManifest(os.Stdout, args[0], args[1], os.DirFS(".")); err != nil {
 		return fmt.Errorf("manifest: %w", err)
-	}
-
-	return nil
-}
-
-func normalize(args []string) error {
-	args, err := parseFlags(flag.NewFlagSet("oci-normalize", flag.ContinueOnError), args, 3)
-	if err != nil {
-		return err
-	}
-
-	destination := ""
-	if len(args) == 3 {
-		destination = args[2]
-	}
-
-	digest, err := oci.Normalize(args[0], args[1], destination)
-	if err != nil {
-		return fmt.Errorf("normalize: %w", err)
-	}
-
-	if _, err := fmt.Fprintln(os.Stdout, digest); err != nil {
-		return fmt.Errorf("write digest: %w", err)
 	}
 
 	return nil
