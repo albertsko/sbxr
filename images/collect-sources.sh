@@ -18,6 +18,7 @@ die "usage: collect-sources.sh PACKAGES VENDORS NEW_DIR\n" unless @ARGV == 3;
 die "output exists: $out\n" if -e $out || -l $out;
 $manifest = abs_path($manifest);
 $vendors = abs_path($vendors);
+my $launchpad_ledger = dirname($vendors) . '/launchpad-sources.tsv';
 my $cwd = getcwd();
 $out = "$cwd/$out" unless $out =~ m{^/};
 my $tmp = tempdir("$out.tmp.XXXXXX", CLEANUP => 1);
@@ -72,12 +73,12 @@ sub url_segment {
     return $value;
 }
 sub launchpad_source {
-    my ($name, $version) = @_;
+    my ($name, $version, $dsc_sha) = @_;
     my $base = "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/$name/" . url_segment($version) . '/';
     (my $file_version = $version) =~ s/^[0-9]+://;
     my $dsc = "${name}_${file_version}.dsc";
-    # Stable primary-archive URLs supply the exact descriptor over HTTPS, not a newer source.
-    run('apt-helper', 'download-file', $base . url_segment($dsc), $dsc);
+    run('apt-helper', 'download-file', $base . url_segment($dsc), $dsc, "SHA256:$dsc_sha");
+    die "Launchpad descriptor digest mismatch: $name=$version\n" unless digest($dsc) eq $dsc_sha;
     my $metadata = read_file($dsc);
     $metadata =~ s/\r\n/\n/g;
     die "Launchpad source identity mismatch: $name=$version\n" unless
@@ -88,10 +89,21 @@ sub launchpad_source {
         my ($sha) = split / /, $files->{$file};
         run('apt-helper', 'download-file', $base . url_segment($file), $file, "SHA256:$sha");
     }
-    # No separate descriptor digest is published by this stable-file endpoint.
-    $files->{$dsc} = digest($dsc) . ' ' . (-s $dsc);
+    $files->{$dsc} = $dsc_sha . ' ' . (-s $dsc);
     return $files;
 }
+my %launchpad;
+my @launchpad_rows = split /\n/, read_file($launchpad_ledger);
+die "invalid Launchpad header\n" unless shift(@launchpad_rows) eq "source\tversion\tdsc_sha256";
+for (@launchpad_rows) {
+    next if /^#/ || /^\s*$/;
+    die "invalid Launchpad row\n" unless
+        /^([a-z0-9][a-z0-9+.-]*)\t([A-Za-z0-9.+:~\-]+)\t([a-f0-9]{64})$/;
+    my ($pair, $sha) = ("$1=$2", $3);
+    die "duplicate Launchpad source: $pair\n" if exists $launchpad{$pair};
+    $launchpad{$pair} = $sha;
+}
+my $used_launchpad = 0;
 my %vendor;
 my @ledger = split /\n/, read_file($vendors);
 die "invalid vendor header\n" unless shift(@ledger) eq
@@ -166,8 +178,11 @@ for my $pair (sort keys %pairs) {
             'source', '--download-only', '--only-source', $pair);
     } else {
         die "exact primary source unavailable: $pair\n" if $primary{$pair};
+        die "Launchpad source requires explicit approval in images/launchpad-sources.tsv: $pair\n"
+            unless exists $launchpad{$pair};
         $origin = 'launchpad';
-        %files = %{launchpad_source($name, $version)};
+        %files = %{launchpad_source($name, $version, $launchpad{$pair})};
+        $used_launchpad = 1;
     }
     for my $file (sort keys %files) {
         my ($sha, $size) = split / /, $files{$file};
@@ -196,6 +211,7 @@ for my $package (sort keys %selected) {
     }
 }
 store($vendors, "$tmp/docker/vendor-sources.tsv") if keys %selected;
+store($launchpad_ledger, "$tmp/ubuntu/launchpad-sources.tsv") if $used_launchpad;
 open my $origins, '>', "$tmp/origins.tsv" or die "$!\n";
 print $origins @origins;
 close $origins or die "$!\n";

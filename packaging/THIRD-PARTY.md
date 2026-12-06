@@ -9,9 +9,10 @@ are verified against the signed Ubuntu Sources indexes used by the binary instal
 P5-T3-B3 permits exact older Built-Using versions from Launchpad's Ubuntu primary archive over HTTPS.
 Installed packages' primary sources must remain in the live indexes, even if also
 listed in Built-Using. A missing primary source fails without contacting Launchpad.
-For these, the collector verifies the descriptor's source/version and every source
-file's size and SHA-256 against the `.dsc`. The stable-file endpoint supplies no
-independent descriptor digest; the downloaded `.dsc` is retained and checksummed.
+Under P5-T3-B4, fallback pairs must be approved in `images/launchpad-sources.tsv`.
+The collector verifies the `.dsc` against its committed SHA-256 pin before trusting
+its source/version and source-file checksums. Unlisted pairs and descriptor mismatches
+fail closed. The downloaded `.dsc` is retained and checksummed.
 `packages/{arm64,amd64}.sources.tsv` records origin `ubuntu` or `launchpad` for each
 source/version. A failure to verify a live-index source does not trigger a fallback.
 Package copyright and license files remain under `/usr/share/doc` in the guest.
