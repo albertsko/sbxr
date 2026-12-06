@@ -85,7 +85,7 @@ func TestRuntimeDynamicTable(t *testing.T) {
 		"dynamic-offset", "dynamic-unmapped", "dynamic-ambiguous", "strings-ambiguous", "strings-oversized",
 	} {
 		t.Run(mutation, func(t *testing.T) {
-			t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.35")
+			t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.39")
 
 			data := elfFixture("amd64", true, "")
 			offset := binary.LittleEndian.Uint64(data[128:])
@@ -222,7 +222,7 @@ func TestPartialLoadOverlap(t *testing.T) {
 	for _, table := range []string{"dynamic", "string"} {
 		for _, side := range []string{"start", "end"} {
 			t.Run(table+"-"+side, func(t *testing.T) {
-				t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.35")
+				t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.39")
 
 				data := elfFixture("amd64", true, "")
 				offset := binary.LittleEndian.Uint64(data[128:])
@@ -270,7 +270,7 @@ func TestLoadRangeFileOffset(t *testing.T) {
 }
 
 func TestRepeatedRuntimeReferences(t *testing.T) {
-	t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.35")
+	t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.39")
 
 	data := elfFixture("amd64", true, "")
 	offset := binary.LittleEndian.Uint64(data[128:])
@@ -361,9 +361,9 @@ func elfFixture(arch string, library bool, mutation string) []byte {
 		loader = "/wrong"
 	}
 
-	strtab := []byte("\x00libc.so.6\x00libkrun.so.1\x00GLIBC_2.35\x00symbol\x00evil.so\x00")
+	strtab := []byte("\x00libc.so.6\x00libkrun.so.1\x00GLIBC_2.39\x00symbol\x00evil.so\x00")
 	if mutation == "glibc" {
-		strtab = bytes.ReplaceAll(strtab, []byte("GLIBC_2.35"), []byte("GLIBC_9.99"))
+		strtab = bytes.ReplaceAll(strtab, []byte("GLIBC_2.39"), []byte("GLIBC_2.40"))
 	}
 
 	var dynamic []byte
@@ -526,7 +526,7 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 		"KERNEL_VERSION": "6.18", "KERNEL_REVISION": "sbxr.2", "KERNEL_RELEASE_TAG": "guest-kernel-test",
 		"KERNEL_ARCHIVE_SHA256_ARM64": "arm-archive", "KERNEL_ARCHIVE_SHA256_AMD64": "amd-archive",
 		"KERNEL_SOURCE_SHA256": "source", "KERNEL_SOURCE_ARCHIVE_SHA256": "source-archive",
-		"UBUNTU_IMAGE": "ubuntu", "UBUNTU_SNAPSHOT": "snapshot", "LIBKRUN_GLIBC_FLOOR": "2.35",
+		"UBUNTU_IMAGE": "ubuntu", "UBUNTU_SNAPSHOT": "snapshot", "LIBKRUN_GLIBC_FLOOR": "2.39",
 	} {
 		t.Setenv(key, value)
 	}
@@ -587,7 +587,8 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 		for name, data := range map[string][]byte{
 			"kernel": kernel, "root.ext4": rootfs, "initramfs.cpio": []byte("070701"),
 			"manifest.json": manifestJSON, library: lib,
-			"kernel-NOTICE.txt": []byte("GPL-2.0-only 6.18-sbxr.2 " + sourceURL + " source-archive"),
+			"kernel-NOTICE.txt":   []byte("GPL-2.0-only 6.18-sbxr.2 " + sourceURL + " source-archive"),
+			"libkrun-LICENSE.txt": []byte("Apache License\nVersion 2.0, January 2004\n"),
 		} {
 			f.payloads[target+"/libexec/sbxr/"+name] = data
 		}
@@ -639,7 +640,7 @@ func (f *archiveFixture) write(t *testing.T) {
 				data = nil
 			}
 
-			if name == "bin/sbxr" || strings.Contains(name, "libkrun") ||
+			if name == "bin/sbxr" || name == "libexec/sbxr/libkrun.1.dylib" || name == "libexec/sbxr/libkrun.so.1" ||
 				strings.HasSuffix(name, "sbxr-keychain-helper") {
 				mode = 0o755
 			}
@@ -712,6 +713,8 @@ func TestCheckArchives(t *testing.T) {
 		{"mode", "mode/size"},
 		{"empty", "mode/size"},
 		{"missing-member", "missing members"},
+		{"missing-libkrun-license", "missing members"},
+		{"executable-libkrun-license", "mode/size"},
 		{"macho", "Mach-O"},
 		{"bundle", "MH_BUNDLE"},
 		{"bundle-truncated", "MH_BUNDLE"},
@@ -882,6 +885,10 @@ func mutateArchive(t *testing.T, f *archiveFixture, name string) {
 		f.payloads[prefix+"kernel"] = nil
 	case "missing-member":
 		delete(f.payloads, prefix+"root.ext4")
+	case "missing-libkrun-license":
+		delete(f.payloads, prefix+"libkrun-LICENSE.txt")
+	case "executable-libkrun-license":
+		f.modes[prefix+"libkrun-LICENSE.txt"] = 0o755
 	case "macho":
 		f.payloads["darwin-arm64/bin/sbxr"][0] = 0
 	case "bundle":

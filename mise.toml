@@ -16,6 +16,7 @@ description = "Build one guest architecture twice and verify reproducibility"
 run = "scripts/guest-kernel/release.sh"
 
 [tools]
+rust = "1.100.0"
 go = "1.27.4"
 "github:golangci/golangci-lint" = "2.15.0"
 "github:goreleaser/goreleaser" = "2.20.3"
@@ -45,24 +46,11 @@ SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64 = "d998ce723e7dd87389f544ed7f736c5a9d7e
 LIBKRUN_VERSION = "1.19.8"
 LIBKRUN_REVISION = "sbxr.5"
 LIBKRUN_COMMIT = "c4d283c233bc0ae1993c289ec2a1b4da2242f1f8"
-LIBKRUN_RUST_VERSION = "1.100.0"
 LIBKRUN_MACOS_MIN = "14.0"
-LIBKRUN_GLIBC_FLOOR = "2.35"
+LIBKRUN_GLIBC_FLOOR = "2.39"
 LIBKRUN_SHA256_DARWIN_ARM64 = "b8ecf357c08b03e937e9fde9ec259261e2995e8d6e2f61b2d590392428edfc12"
 LIBKRUN_SHA256_LINUX_AMD64 = "0b9248cc3bdc5c15f0ed6c6927a21d3e70464bccbce96d640350f901b5d68a7e"
 LIBKRUN_SHA256_LINUX_ARM64 = "9dce9ede2f9243c8f77cf3812bb8a2d7b2c2a7a95aa0136b818111f9595ad189"
-LIBKRUN_LINUX_BUILDER = "docker.io/library/ubuntu:jammy-20261110@sha256:9abcaffc92a5279fff3a6a41635c0800ea33e528425fb389658806476e7defde"
-LIBKRUN_LINUX_APT_SNAPSHOT = "20261115T000000Z"
-LIBKRUN_RUSTUP_VERSION = "1.29.3"
-LIBKRUN_RUSTUP_SHA256_LINUX_AMD64 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
-LIBKRUN_RUSTUP_SHA256_LINUX_ARM64 = "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"
-LIBKRUN_DARWIN_SYSROOT_SNAPSHOT = "20261115T000000Z"
-LIBKRUN_DARWIN_SYSROOT_DEBS = """
-pool/main/g/glibc/libc6_2.36-9+deb12u14_arm64.deb 01f4330719fd4f65580e16ea5a0527f372fca750e8f588d26deaf09f2d3b1cf4
-pool/main/g/glibc/libc6-dev_2.36-9+deb12u14_arm64.deb 8bc395bf2ee9939f1a6ae395f974cffdcf541d98f99adfe89ce7e4bef36d159e
-pool/main/g/gcc-12/libgcc-12-dev_12.2.0-14+deb12u1_arm64.deb c83d28b7c3397c25f15ae17783fce78716a3d7cd415940940cc2af8dc4db8d6d
-pool/main/l/linux/linux-libc-dev_6.1.176-1_arm64.deb eeca5ec13bed7206f8171fab9a48e84119dcc20cc79557f104628447a524ad10
-"""
 # end libkrun
 # Guest kernel source, configuration and published release pins.
 KERNEL_VERSION = "6.18.65"

@@ -29,19 +29,20 @@ host_target() {
 	printf '%s-%s\n' "$os" "$arch"
 }
 
+validate_target() {
+	local target="$1" host="$2"
+	case "$target" in
+	darwin-arm64 | linux-amd64 | linux-arm64) [[ "$host" == "$target" ]] || die "$target requires a native $target host" ;;
+	*) die "unsupported target: $target" ;;
+	esac
+}
+
 sha256_of() {
 	if command -v sha256sum >/dev/null; then
 		sha256sum -- "$1" | cut -d ' ' -f 1
 		return
 	fi
 	shasum -a 256 -- "$1" | cut -d ' ' -f 1
-}
-
-verify_sha256() {
-	local file="$1" want="$2" got
-
-	got="$(sha256_of "$file")"
-	[[ "$got" == "$want" ]] || die "checksum mismatch for $file: got $got, want $want"
 }
 
 download() {

@@ -214,14 +214,16 @@ for interpreter in /bin/bash bash; do
 		scripts/libkrun/unlisted/notes.txt scripts/guest-kernel/unlisted/notes.md \
 		scripts/libkrun/canary/unlisted/main.c scripts/guest-kernel/config/unlisted/arm64 \
 		scripts/libkrun/canary/main.c scripts/libkrun/packages.txt scripts/libkrun/bundle.mk \
-		scripts/guest-kernel/config/arm64 scripts/guest-kernel/README.md \
+		scripts/guest-kernel/config/arm64 scripts/guest-kernel/README.md scripts/libkrun/README.md \
 		scripts/guest-kernel/Dockerfile scripts/guest-kernel/stable.gpg \
 		scripts/libkrun/bundle.mk/x.go scripts/guest-kernel/Dockerfile/x.go \
 		scripts/guest-kernel/stable.gpg/x.go scripts/libkrun/allowed.txt/x.go \
 		scripts/guest-kernel/allowed.md/x.go scripts/allowed.sh/x.go; do
 		expected=0
 		case "$path" in
-		*.go | */unlisted/*) expected=1 ;;
+		*.go | */unlisted/* | scripts/libkrun/bundle.mk | scripts/libkrun/canary/main.c | scripts/libkrun/packages.txt)
+			expected=1
+			;;
 		esac
 		mkdir -p "$(dirname "$path")"
 		touch "$path"
