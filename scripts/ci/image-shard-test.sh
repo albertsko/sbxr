@@ -38,8 +38,8 @@ case "$*" in
 'env GOOS') echo linux ;;
 'env GOARCH') echo arm64 ;;
 'list -m') echo example.test/sbxr ;;
-'build -o bin/sbxr ./cmd/sbxr') printf host >bin/sbxr ;;
-*) exit 1 ;;
+'build '*'-o bin/sbxr ./cmd/sbxr') printf host >bin/sbxr ;;
+*) echo "unexpected go: $*" >&2; exit 1 ;;
 esac
 SH
 cat >"$work/bin/sudo" <<'SH'

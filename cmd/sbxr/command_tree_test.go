@@ -53,6 +53,7 @@ func TestCommandTree(t *testing.T) {
 		"doctor",
 		"egress",
 		"env",
+		"guest",
 		testHostCommand,
 		"init",
 	}

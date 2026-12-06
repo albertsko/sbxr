@@ -16,7 +16,8 @@ name="$(_name_of "$(go list -m)")"
 
 mkdir -p bin
 
-CGO_ENABLED=0 go build -o "bin/$name" "./cmd/$name"
+# Development builds deliberately leave both guest linker identities empty.
+CGO_ENABLED=0 go build -ldflags="-X main.guestDigest= -X main.guestVersion=" -o "bin/$name" "./cmd/$name"
 
 if [[ "$(go env GOOS)" == darwin && "${SBXR_SKIP_DARWIN_SIGNING:-}" != "1" ]]; then
 	codesign --force --sign - --entitlements packaging/entitlements.plist "bin/$name"

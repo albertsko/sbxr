@@ -194,6 +194,7 @@ func newRootCommand(deps *commandDeps) (*cobra.Command, *globalFlags) {
 		newConfigCommand(deps, flags),
 		newDaemonCommand(deps, flags),
 		newDoctorCommand(deps, flags),
+		newGuestCommand(deps, flags),
 	)
 
 	return root, flags

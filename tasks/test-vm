@@ -189,6 +189,7 @@ EOF
 fi
 
 vm_tests=(
+	TestGuestDeliveryUpgradeRealVM
 	TestDockerOnBoot TestGuestPoweroffExitsVM TestNetworkRecovery TestPublishedPortReachesGuest
 	TestGuestBootRejectsUnsafeData
 	TestDockerEndpointRealVM TestDockerRelayResponseClose TestDockerRelayRequestReset TestImageSourceRealVM TestVMDockerPublishedPortLifecycle TestKernelAcceptance TestKernelLayoutRandomization TestInstalledUnitRecovery
