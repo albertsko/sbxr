@@ -21,7 +21,9 @@ name=$3
 version=1
 [[ "$name" != epoch ]] || version=2:1-3
 [[ ! -f "$SOURCE_FIXTURE/missing" ]] || version=99
+[[ ! -f "$SOURCE_FIXTURE/missing-$name" ]] || version=99
 printf 'Package: %s\nVersion: %s\nChecksums-Sha256:\n' "$name" "$version"
+[[ ! -f "$SOURCE_FIXTURE/incomplete-$name" ]] || exit 0
 for suffix in dsc tar.xz; do
 	file="$name.$suffix"
 	printf '%s' "$file" >"$SOURCE_FIXTURE/$file"
@@ -40,6 +42,31 @@ name="${pair%%=*}"
 cp "$SOURCE_FIXTURE/$name.dsc" "$SOURCE_FIXTURE/$name.tar.xz" .
 [[ ! -f "$SOURCE_FIXTURE/corrupt" ]] || printf broken >"$name.dsc"
 SH
+cat >"$work/bin/apt-helper" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == download-file ]]
+[[ "$2" != https://launchpad.net/* ]] || printf '%s\n' "$2" >>"$SOURCE_FIXTURE/launchpad-requests"
+case "$2" in
+https://example.test/cli.tar.gz)
+	[[ "$4" == SHA256:* ]]
+	cp "$SOURCE_FIXTURE/vendor-source" "$3"
+	[[ ! -f "$SOURCE_FIXTURE/corrupt-vendor" ]] || printf broken >"$3"
+	;;
+https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dep-a/1/dep-a_1.dsc)
+	cp "$SOURCE_FIXTURE/launchpad.dsc" "$3"
+	;;
+https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dep-a/1/dep-a_1.tar.xz)
+	[[ "$4" == SHA256:* ]]
+	cp "$SOURCE_FIXTURE/launchpad.tar.xz" "$3"
+	[[ ! -f "$SOURCE_FIXTURE/corrupt-launchpad" ]] || printf 'Launchpad source fixture\n' >"$3"
+	;;
+*)
+	echo "fixture source unavailable: $2" >&2
+	exit 1
+	;;
+esac
+SH
 chmod +x "$work/bin/"*
 printf 'binary\tversion\tarch\tsource\tsource_version\tbuilt_using\torigin\n' >"$work/packages.tsv"
 printf 'base\t1\tall\tbase\t1\t\tubuntu\n' >>"$work/packages.tsv"
@@ -50,20 +77,66 @@ printf 'base=1\ndep-a=1\ndep-b=1\nepoch=2:1-3\n' >"$work/want"
 sort "$work/requests" >"$work/got"
 diff -u "$work/want" "$work/got"
 [[ "$(find "$work/sources/ubuntu" -type f | wc -l | tr -d ' ')" == 8 ]]
+[[ ! -e "$work/launchpad-requests" ]]
 touch "$work/missing"
 if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad"; then
 	echo "FAIL: newer source accepted" >&2
 	exit 1
 fi
 [[ ! -e "$work/bad" ]]
-rm "$work/missing"
+rm "$work/missing" "$work/launchpad-requests"
 touch "$work/corrupt"
 if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad"; then
 	echo "FAIL: corrupt source accepted" >&2
 	exit 1
 fi
 [[ ! -e "$work/bad" ]]
+[[ ! -e "$work/launchpad-requests" ]]
 rm "$work/corrupt"
+touch "$work/incomplete-base"
+if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad"; then
+	echo "FAIL: incomplete signed metadata accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" && ! -e "$work/launchpad-requests" ]]
+rm "$work/incomplete-base"
+# Only the missing Built-Using pair may use Launchpad, never a newer indexed version.
+touch "$work/missing-dep-a"
+printf 'launchpad source fixture\n' >"$work/launchpad.tar.xz"
+cat >"$work/launchpad.dsc" <<EOF
+Format: 3.0 (native)
+Source: dep-a
+Version: 1
+Checksums-Sha256:
+ $(sha256sum "$work/launchpad.tar.xz" | cut -d ' ' -f1) 25 dep-a_1.tar.xz
+EOF
+bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/launchpad-sources"
+grep -Fx $'dep-a\t1\tlaunchpad' "$work/launchpad-sources/origins.tsv"
+grep -Fx $'base\t1\tubuntu' "$work/launchpad-sources/origins.tsv"
+cmp "$work/launchpad.dsc" "$work/launchpad-sources/ubuntu/dep-a_1.dsc"
+cmp "$work/launchpad.tar.xz" "$work/launchpad-sources/ubuntu/dep-a_1.tar.xz"
+printf '%s\n' \
+	'https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dep-a/1/dep-a_1.dsc' \
+	'https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dep-a/1/dep-a_1.tar.xz' >"$work/launchpad-want"
+diff -u "$work/launchpad-want" "$work/launchpad-requests"
+touch "$work/corrupt-launchpad"
+if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad" \
+	>"$work/launchpad-error" 2>&1; then
+	echo "FAIL: corrupt Launchpad source accepted" >&2
+	exit 1
+fi
+grep -q 'source digest mismatch:' "$work/launchpad-error"
+[[ ! -e "$work/bad" ]]
+rm "$work/corrupt-launchpad"
+sed 's/^Version: 1$/Version: 99/' "$work/launchpad.dsc" >"$work/wrong.dsc"
+mv "$work/wrong.dsc" "$work/launchpad.dsc"
+if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad"; then
+	echo "FAIL: wrong Launchpad version accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+rm "$work/missing-dep-a" "$work/launchpad-requests"
+echo "PASS: exact Launchpad fallback and checksum rejection"
 printf 'docker-ce\tunreviewed\tarm64\tdocker-ce\tunreviewed\tvendor-dep (= 1)\tdocker\n' >>"$work/packages.tsv"
 if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad"; then
 	echo "FAIL: unreviewed Docker accepted" >&2
@@ -75,14 +148,6 @@ echo "PASS: exact source collection"
 mkdir "$work/vendor-notices"
 printf 'upstream license and notice\n' >"$work/vendor-notices/cli.txt"
 printf 'upstream source\n' >"$work/vendor-source"
-cat >"$work/bin/apt-helper" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-[[ "$1" == download-file && "$2" == https://example.test/cli.tar.gz && "$4" == SHA256:* ]]
-cp "$SOURCE_FIXTURE/vendor-source" "$3"
-[[ ! -f "$SOURCE_FIXTURE/corrupt-vendor" ]] || printf broken >"$3"
-SH
-chmod +x "$work/bin/apt-helper"
 head -n 3 "$work/packages.tsv" >"$work/reviewed.tsv"
 printf 'docker-ce-cli\treviewed\tarm64\tcli\treviewed\tvendor-a (= 1), vendor-b (= 1)\tdocker\n' \
 	>>"$work/reviewed.tsv"
@@ -153,12 +218,13 @@ bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/merged"
 [[ "$(find "$work/merged/ubuntu" -type f | wc -l | tr -d ' ')" == 8 ]]
 [[ -f "$work/merged/packages/arm64.tsv" && -f "$work/merged/packages/amd64.tsv" ]]
 [[ -f "$work/merged/packages/arm64.manifest.json" && -f "$work/merged/packages/amd64.manifest.json" ]]
+cmp "$work/sources/origins.tsv" "$work/merged/packages/arm64.sources.tsv"
 grep -q 'Linux 6.18.fixture' "$work/merged/kernel/arm64/NOTICE"
 (cd "$work/merged" && sha256sum -c SHA256SUMS >/dev/null)
 du -sh "$work/merged"
 image="$work/images/linux-amd64"
 cp "$image/SHA256SUMS" "$work/image-sums"
-for omitted in all sources/SHA256SUMS sources/packages.sha256 sources/ubuntu/base.dsc; do
+for omitted in all sources/SHA256SUMS sources/packages.sha256 sources/origins.tsv sources/ubuntu/base.dsc; do
 	if [[ $omitted == all ]]; then
 		grep -v '  ./sources/' "$work/image-sums" >"$image/SHA256SUMS"
 	else

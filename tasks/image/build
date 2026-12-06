@@ -139,7 +139,8 @@ done
 cp packaging/kernel-NOTICE.txt "$work/out/"
 cp packaging/THIRD-PARTY.md "$work/out/"
 if [[ "$release" == true ]]; then
-	[[ -s "$work/out/sources/packages.sha256" && -s "$work/out/sources/SHA256SUMS" ]] ||
+	[[ -s "$work/out/sources/packages.sha256" && -s "$work/out/sources/SHA256SUMS" &&
+		-s "$work/out/sources/origins.tsv" ]] ||
 		die "release source collection is incomplete"
 fi
 cat >"$work/out/manifest.json" <<EOF

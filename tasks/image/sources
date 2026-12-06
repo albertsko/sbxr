@@ -93,7 +93,7 @@ for my $arch (qw(arm64 amd64)) {
     my $kernel = "$kernels/linux-$arch";
     my $listed = checksums($image, 'SHA256SUMS');
     for (qw(kernel root.ext4 initramfs.cpio manifest.json packages.tsv THIRD-PARTY.md
-            sources/SHA256SUMS sources/packages.sha256)) {
+            sources/SHA256SUMS sources/packages.sha256 sources/origins.tsv)) {
         die "incomplete image checksums: $_\n" unless $listed->{$_};
     }
     die "mixed kernel candidate: $arch\n" unless digest("$image/kernel") eq digest("$kernel/kernel");
@@ -128,6 +128,7 @@ for my $arch (qw(arm64 amd64)) {
         tree("$image/sources/$kind", "$tmp/$kind");
     }
     store("$image/packages.tsv", "$tmp/packages/$arch.tsv");
+    store("$image/sources/origins.tsv", "$tmp/packages/$arch.sources.tsv");
     store("$image/manifest.json", "$tmp/packages/$arch.manifest.json");
     store("$image/THIRD-PARTY.md", "$tmp/THIRD-PARTY.md");
     make_path("$tmp/kernel/$arch");

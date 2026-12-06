@@ -41,13 +41,21 @@ Each output directory holds:
 ## Corresponding sources
 
 Release builds also export `sources/{ubuntu,docker}/`, source checksums,
-a receipt binding sources to `packages.tsv`, and `THIRD-PARTY.md`.
+a receipt binding sources to `packages.tsv`, `sources/origins.tsv`, and `THIRD-PARTY.md`.
 Development builds do not collect sources and are not release candidates.
 Collection mounts the installed solve's signed apt indexes and configuration before
 the shipping root removes the indexes. It never refreshes those indexes.
 Every exact Ubuntu source version and `Built-Using` pair is downloaded in an empty
-directory and checked against the Sources index's sizes and SHA-256 digests.
-Missing exact versions fail even when a newer source is available.
+directory. Versions present in the installed solve's Sources indexes are checked
+against their signed sizes and SHA-256 digests.
+Under P5-T3-B3, a version absent from those indexes uses Launchpad's Ubuntu primary
+archive at its exact `+sourcefiles/<source>/<version>/` URL. The collector checks the
+descriptor's source/version and every listed file's size and SHA-256 against the `.dsc`.
+The descriptor comes over HTTPS; the stable-file endpoint provides no independent
+descriptor checksum. The downloaded descriptor is retained and included in `SHA256SUMS`.
+`origins.tsv` records each exact source/version with origin `ubuntu` or `launchpad`.
+Bad live metadata or failed live downloads do not trigger this fallback.
+If the exact source is unavailable from both locations, collection fails, never substitutes a newer version.
 
 [`vendor-sources.tsv`](vendor-sources.tsv) records the reviewed Docker sources.
 P5-T3-B1 accepts upstream tags or commits. The approved rows cover Engine, CLI,
@@ -79,11 +87,12 @@ The merger checks each image's kernel against its candidate, binds resolved conf
 and release metadata to the image manifest, and verifies both upstream tarballs
 against the checked-out Plan 3 pin. It deduplicates identical source filenames only
 when their digests match. It rejects divergent files, missing inputs and reused outputs.
-The image checksum inventory must cover both source metadata files and every entry
+The image checksum inventory must cover the source metadata and origin receipt, plus every entry
 in the inner source inventory. Independently added source directories are rejected.
 The output parent must exist outside every recursively copied input, including through
 symlink aliases, so staging cannot copy itself.
-It writes `packages/{arm64,amd64}.tsv`, `ubuntu/`, `docker/`, `kernel/`,
+It writes `packages/{arm64,amd64}.tsv`, per-architecture `*.sources.tsv` origin receipts,
+`ubuntu/`, `docker/`, `kernel/`,
 build inputs, notices and `SHA256SUMS`, then renames the temporary directory atomically.
 The merger performs no network lookup. Plan 7 must package that directory unchanged.
 Local Mac tests use native arm64 and a two-architecture fixture, not an amd64 build.

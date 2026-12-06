@@ -52,6 +52,46 @@ sub store {
     }
     copy($from, $to) or die "copy $from: $!\n";
 }
+sub source_checksums {
+    my ($metadata) = @_;
+    die "missing SHA-256 metadata\n" unless
+        $metadata =~ /^Checksums-Sha256:\n((?:[ \t]+[^\n]+\n?)+)/m;
+    my %files;
+    for my $line (split /\n/, $1) {
+        die "invalid source checksum: $line\n" unless
+            $line =~ /^\s+([a-f0-9]{64})\s+([0-9]+)\s+([A-Za-z0-9][A-Za-z0-9.+:~_\-]*)$/;
+        my ($sha, $size, $file) = ($1, $2, $3);
+        die "conflicting source metadata: $file\n" if exists $files{$file} && $files{$file} ne "$sha $size";
+        $files{$file} = "$sha $size";
+    }
+    return \%files;
+}
+sub url_segment {
+    my ($value) = @_;
+    $value =~ s/([^A-Za-z0-9._~-])/sprintf("%%%02X", ord($1))/ge;
+    return $value;
+}
+sub launchpad_source {
+    my ($name, $version) = @_;
+    my $base = "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/$name/" . url_segment($version) . '/';
+    (my $file_version = $version) =~ s/^[0-9]+://;
+    my $dsc = "${name}_${file_version}.dsc";
+    # Stable primary-archive URLs supply the exact descriptor over HTTPS, not a newer source.
+    run('apt-helper', 'download-file', $base . url_segment($dsc), $dsc);
+    my $metadata = read_file($dsc);
+    $metadata =~ s/\r\n/\n/g;
+    die "Launchpad source identity mismatch: $name=$version\n" unless
+        $metadata =~ /^Source: \Q$name\E$/m && $metadata =~ /^Version: \Q$version\E$/m;
+    my $files = source_checksums($metadata);
+    die "invalid Launchpad source inventory\n" unless keys(%$files) && !exists $files->{$dsc};
+    for my $file (sort keys %$files) {
+        my ($sha) = split / /, $files->{$file};
+        run('apt-helper', 'download-file', $base . url_segment($file), $file, "SHA256:$sha");
+    }
+    # No separate descriptor digest is published by this stable-file endpoint.
+    $files->{$dsc} = digest($dsc) . ' ' . (-s $dsc);
+    return $files;
+}
 my %vendor;
 my @ledger = split /\n/, read_file($vendors);
 die "invalid vendor header\n" unless shift(@ledger) eq
@@ -94,37 +134,44 @@ for my $package (sort keys %selected) {
         die "unreviewed Docker component: $package $_\n" unless $found{$_};
     }
 }
+my @origins = ("source\tversion\torigin\n");
 for my $pair (sort keys %pairs) {
     die "invalid source identity: $pair\n" unless $pair =~ /^([a-z0-9][a-z0-9+.-]*)=([A-Za-z0-9.+:~\-]+)$/;
     my ($name, $version) = ($1, $2);
     my $metadata = capture('apt-cache', 'showsrc', '--only-source', $name);
     my %files;
+    my $found = 0;
     for my $stanza (split /\n\n+/, $metadata) {
         next unless $stanza =~ /^Package: \Q$name\E$/m && $stanza =~ /^Version: \Q$version\E$/m;
-        die "missing SHA-256 metadata: $pair\n" unless
-            $stanza =~ /^Checksums-Sha256:\n((?:[ \t]+[^\n]+\n?)+)/m;
-        for my $line (split /\n/, $1) {
-            die "invalid source checksum: $line\n" unless
-                $line =~ /^\s+([a-f0-9]{64})\s+([0-9]+)\s+([A-Za-z0-9][A-Za-z0-9.+:~_\-]*)$/;
-            my ($sha, $size, $file) = ($1, $2, $3);
-            die "conflicting source metadata: $file\n" if exists $files{$file} && $files{$file} ne "$sha $size";
-            $files{$file} = "$sha $size";
+        $found = 1;
+        my $checksums = source_checksums($stanza);
+        for my $file (keys %$checksums) {
+            die "conflicting source metadata: $file\n" if
+                exists $files{$file} && $files{$file} ne $checksums->{$file};
+            $files{$file} = $checksums->{$file};
         }
     }
-    die "exact authenticated source unavailable: $pair\n" unless
-        keys(%files) >= 2 && grep { /\.dsc$/ } keys %files;
     my $download = tempdir("$tmp/download.XXXXXX", CLEANUP => 1);
     chdir $download or die "$download: $!\n";
-    run('apt-get', '-o', 'APT::Get::AllowUnauthenticated=false',
-        '-o', 'Acquire::AllowInsecureRepositories=false',
-        '-o', 'Acquire::AllowDowngradeToInsecureRepositories=false',
-        'source', '--download-only', '--only-source', $pair);
+    my $origin = 'ubuntu';
+    if ($found) {
+        die "incomplete authenticated source metadata: $pair\n" unless
+            keys(%files) >= 2 && grep { /\.dsc$/ } keys %files;
+        run('apt-get', '-o', 'APT::Get::AllowUnauthenticated=false',
+            '-o', 'Acquire::AllowInsecureRepositories=false',
+            '-o', 'Acquire::AllowDowngradeToInsecureRepositories=false',
+            'source', '--download-only', '--only-source', $pair);
+    } else {
+        $origin = 'launchpad';
+        %files = %{launchpad_source($name, $version)};
+    }
     for my $file (sort keys %files) {
         my ($sha, $size) = split / /, $files{$file};
         die "incomplete source: $pair $file\n" unless -f $file && !-l $file && -s $file == $size;
         die "source digest mismatch: $file\n" unless digest($file) eq $sha;
         store($file, "$tmp/ubuntu/$file");
     }
+    push @origins, "$name\t$version\t$origin\n";
     chdir $cwd or die "$cwd: $!\n";
     File::Path::remove_tree($download);
 }
@@ -145,11 +192,14 @@ for my $package (sort keys %selected) {
     }
 }
 store($vendors, "$tmp/docker/vendor-sources.tsv") if keys %selected;
+open my $origins, '>', "$tmp/origins.tsv" or die "$!\n";
+print $origins @origins;
+close $origins or die "$!\n";
 open my $receipt, '>', "$tmp/packages.sha256" or die "$!\n";
 print $receipt sha256_hex(read_file($manifest)), "  packages.tsv\n";
 close $receipt or die "$!\n";
 chdir $tmp or die "$!\n";
-run('bash', '-c', 'find ubuntu docker -type f -print0 | sort -z | xargs -0 -r sha256sum >SHA256SUMS');
+run('bash', '-c', 'find ubuntu docker origins.tsv -type f -print0 | sort -z | xargs -0 -r sha256sum >SHA256SUMS');
 chdir $cwd or die "$!\n";
 rename $tmp, $out or die "publish sources: $!\n";
 PERL

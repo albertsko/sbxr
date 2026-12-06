@@ -4,8 +4,14 @@ Release source sets contain all Ubuntu source packages, including inherited base
 packages and every `Built-Using` dependency, not only copyleft packages.
 `packages/arm64.tsv` and `packages/amd64.tsv` identify the installed versions.
 `packages/{arm64,amd64}.manifest.json` preserves the image build identities.
-`ubuntu/` contains the exact source descriptors and archives verified against the
-signed Ubuntu Sources indexes used by the binary installation.
+`ubuntu/` contains the exact source descriptors and archives. Sources still indexed
+are verified against the signed Ubuntu Sources indexes used by the binary installation.
+P5-T3-B3 permits exact older versions from Launchpad's Ubuntu primary archive over HTTPS.
+For these, the collector verifies the descriptor's source/version and every source
+file's size and SHA-256 against the `.dsc`. The stable-file endpoint supplies no
+independent descriptor digest; the downloaded `.dsc` is retained and checksummed.
+`packages/{arm64,amd64}.sources.tsv` records origin `ubuntu` or `launchpad` for each
+source/version. A failure to verify a live-index source does not trigger a fallback.
 Package copyright and license files remain under `/usr/share/doc` in the guest.
 
 ## Docker source and notice review
