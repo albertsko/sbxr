@@ -31,6 +31,7 @@ for name in release-snapshot-version-test verify-release-local-test producer-inp
 done
 cp "$tmp/bin/noop" "$tmp/bin/hk"
 cp "$tmp/bin/noop" "$tmp/scripts/ci/libkrun-verify-linux-test.sh"
+cp "$tmp/bin/noop" "$tmp/scripts/ci/image-build-test.sh"
 export PATH="$tmp/bin:$PATH"
 status=0
 "$BASH" "$tmp/scripts/ci/build.sh"

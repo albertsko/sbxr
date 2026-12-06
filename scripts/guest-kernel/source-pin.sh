@@ -1,0 +1,3 @@
+# shellcheck shell=bash disable=SC2034
+GUEST_LINUX_VERSION=6.18.65
+GUEST_LINUX_SHA256=c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d

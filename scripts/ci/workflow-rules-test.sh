@@ -27,7 +27,7 @@ jobs:
           key: fixture
 YAML
 
-sed 's|jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78|./.github/actions/apt-index-cache|' \
+sed 's|jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78|./.github/actions/fixture|' \
 	"$temp/pass.yml" >"$temp/pass-local-action.yml"
 sed "s/github.ref == 'refs\\/heads\\/main'/startsWith(github.ref, 'refs\\/tags\\/')/g" \
 	"$temp/pass.yml" >"$temp/pass-tags.yml"

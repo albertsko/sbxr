@@ -12,6 +12,13 @@ git init -q
 touch docs/exists.md docs/check.md
 git add docs
 
+printf 'URIs: https://%s/ubuntu/\n' 'snapshot.''ubuntu.com' >bad.sources
+git add bad.sources
+result=0
+output=$("$BASH" "$root/scripts/ci/hygiene.sh" 2>&1) || result=$?
+[[ $result == 1 && $output == *'hygiene: ubuntu-archive: bad.sources:'* ]]
+git rm -qf bad.sources
+
 cat >"$temporary/fenced" <<'EOF'
 ```markdown
 [example](missing.md)
@@ -132,7 +139,7 @@ for interpreter in /bin/bash bash; do
 		fi
 	done
 	for fixture in stray uv_run uv_pip interpreter installer lock reference excluded_promote excluded_receipts \
-		excluded_release excluded_artifacts self_file package package_extra domains kernel_package kernel_extra \
+		excluded_release excluded_artifacts self_file package package_extra domains \
 		bytecode env_result; do
 		path=check.txt
 		content=
@@ -178,15 +185,6 @@ for interpreter in /bin/bash bash; do
 			content='pypi.org files.pythonhosted.org'
 			expected=0
 			;;
-		kernel_package)
-			path=scripts/guest-kernel/install-builder.sh
-			content=$'\tpython''3=3.14.3-0ubuntu2 xz-utils=5.8.3-1ubuntu0.1 zstd=1.5.7+dfsg-3'
-			expected=0
-			;;
-		kernel_extra)
-			path=scripts/guest-kernel/install-builder.sh
-			content='python''3 tool'
-			;;
 		bytecode | env_result)
 			path=images/Dockerfile
 			content="    source=\${directory%/*}/\${name%%.*}.p"'y'
@@ -215,8 +213,8 @@ for interpreter in /bin/bash bash; do
 		scripts/libkrun/canary/unlisted/main.c scripts/guest-kernel/config/unlisted/arm64 \
 		scripts/libkrun/canary/main.c scripts/libkrun/packages.txt scripts/libkrun/bundle.mk \
 		scripts/guest-kernel/config/arm64 scripts/guest-kernel/README.md scripts/libkrun/README.md \
-		scripts/guest-kernel/Dockerfile scripts/guest-kernel/stable.gpg \
-		scripts/libkrun/bundle.mk/x.go scripts/guest-kernel/Dockerfile/x.go \
+		scripts/guest-kernel/stable.gpg \
+		scripts/libkrun/bundle.mk/x.go \
 		scripts/guest-kernel/stable.gpg/x.go scripts/libkrun/allowed.txt/x.go \
 		scripts/guest-kernel/allowed.md/x.go scripts/allowed.sh/x.go; do
 		expected=0

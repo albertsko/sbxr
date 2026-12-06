@@ -526,7 +526,7 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 		"KERNEL_VERSION": "6.18", "KERNEL_REVISION": "sbxr.2", "KERNEL_RELEASE_TAG": "guest-kernel-test",
 		"KERNEL_ARCHIVE_SHA256_ARM64": "arm-archive", "KERNEL_ARCHIVE_SHA256_AMD64": "amd-archive",
 		"KERNEL_SOURCE_SHA256": "source", "KERNEL_SOURCE_ARCHIVE_SHA256": "source-archive",
-		"UBUNTU_IMAGE": "ubuntu", "UBUNTU_SNAPSHOT": "snapshot", "LIBKRUN_GLIBC_FLOOR": "2.39",
+		"UBUNTU_IMAGE": "ubuntu", "LIBKRUN_GLIBC_FLOOR": "2.39",
 	} {
 		t.Setenv(key, value)
 	}
@@ -575,7 +575,7 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 			"kernel_archive_sha256": os.Getenv("KERNEL_ARCHIVE_SHA256_" + strings.ToUpper(arch)),
 			"kernel_source_sha256":  "source", "kernel_source_archive_url": sourceURL,
 			"kernel_source_archive_sha256": "source-archive", "kernel_config_sha256": strings.Repeat("a", 64),
-			"ubuntu_image": "ubuntu", "ubuntu_snapshot": "snapshot", "rootfs_tar_sha256": strings.Repeat("b", 64),
+			"ubuntu_image": "ubuntu", "rootfs_tar_sha256": strings.Repeat("b", 64),
 			"rootfs_oci_digest": "sha256:" + strings.Repeat("c", 64),
 		}
 
@@ -744,7 +744,6 @@ func TestCheckArchives(t *testing.T) {
 		{"notice-url", "source notice"},
 		{"notice-sha", "source notice"},
 		{"ubuntu_image", "image provenance"},
-		{"ubuntu_snapshot", "image provenance"},
 		{"rootfs_tar_sha256", "image provenance"},
 		{"rootfs_oci_digest", "image provenance"},
 		{"main-loader", "loader"},
