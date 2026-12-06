@@ -19,7 +19,7 @@ func inspectProcess(pid int) (uint64, string, string, error) {
 
 	procDir := filepath.Join(string(filepath.Separator), "proc", strconv.Itoa(pid))
 
-	stat, err := readLinuxProcessStat(procDir)
+	stat, err := readLinuxProcessStat(procDir, pid)
 	if err != nil {
 		return 0, "", "", fmt.Errorf("read process start time: %w", err)
 	}
@@ -33,7 +33,7 @@ func inspectProcess(pid int) (uint64, string, string, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			// The process may have exited since the first stat read.
-			if _, statErr := readLinuxProcessStat(procDir); errors.Is(statErr, syscall.ESRCH) {
+			if _, statErr := readLinuxProcessStat(procDir, pid); errors.Is(statErr, syscall.ESRCH) {
 				return 0, "", "", fmt.Errorf("read process executable: %w", statErr)
 			}
 		}
@@ -59,9 +59,9 @@ func inspectProcess(pid int) (uint64, string, string, error) {
 	return startTime, executable, bootSession, nil
 }
 
-func readLinuxProcessStat(procDir string) ([]byte, error) {
+func readLinuxProcessStat(procDir string, pid int) ([]byte, error) {
 	stat, err := os.ReadFile(filepath.Join(procDir, "stat"))
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 		return nil, syscall.ESRCH
 	}
 
@@ -69,12 +69,7 @@ func readLinuxProcessStat(procDir string) ([]byte, error) {
 		return nil, fmt.Errorf("read process stat: %w", err)
 	}
 
-	// Zombies retain their PID but have exited and no longer have an executable.
-	closingName := strings.LastIndex(string(stat), ") ")
-	if closingName >= 0 && strings.HasPrefix(string(stat[closingName+2:]), "Z ") {
-		return nil, syscall.ESRCH
-	}
-
+	// A zombie leader can still have live sibling threads. Wait for the process to be reaped.
 	return stat, nil
 }
 
