@@ -389,8 +389,12 @@ func TestUpgradeRejectsWrongIdentityAndPreservesSelection(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := store.Current(builtin); err == nil {
+		if _, err := store.cached(ref); err == nil {
 			t.Fatalf("tampered %s accepted", name)
+		}
+
+		if got, err := store.Current(builtin); err != nil || got != ref {
+			t.Fatalf("cache damage changed ordering: %+v, %v", got, err)
 		}
 
 		if err := os.WriteFile(path, good, 0o600); err != nil {
@@ -406,8 +410,35 @@ func TestUpgradeRejectsWrongIdentityAndPreservesSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if _, err := store.Current(builtin); err == nil {
+		t.Fatal("unauthenticated compatibility accepted")
+	}
+
+	indexData, err := os.ReadFile(store.selectionIndex(ref.Digest))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var index v1.IndexManifest
+	if err := json.Unmarshal(indexData, &index); err != nil {
+		t.Fatal(err)
+	}
+
+	index.Annotations[compatKey] = "2"
+	indexData, _ = json.Marshal(index)
+
+	wrong.Digest = fmt.Sprintf("sha256:%x", sha256.Sum256(indexData))
+	if err := os.WriteFile(store.selectionIndex(wrong.Digest), indexData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	data, _ = json.Marshal(wrong)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	if got, err := store.Current(builtin); err != nil || got != builtin {
-		t.Fatalf("incompatible selection = %+v, %v", got, err)
+		t.Fatalf("authenticated incompatible selection = %+v, %v", got, err)
 	}
 }
 
@@ -566,5 +597,99 @@ func TestEnsureInterruptedAtomicWrite(t *testing.T) {
 	files, err := os.ReadDir(filepath.Dir(path))
 	if err != nil || len(files) != 0 {
 		t.Fatalf("partial files remain: %v, %v", files, err)
+	}
+}
+
+func TestCurrentAuthenticatesOrderingAfterEviction(t *testing.T) {
+	t.Parallel()
+
+	for _, damage := range []bool{false, true} {
+		t.Run(fmt.Sprint(damage), func(t *testing.T) {
+			t.Parallel()
+			store, _, _ := testStore(t)
+			builtin := publishGuest(t, store, "v1.9.9")
+
+			selected := publishGuest(t, store, "v1.12.0")
+			if _, _, err := store.Upgrade(t.Context(), builtin); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.RemoveAll(store.Cache); err != nil {
+				t.Fatal(err)
+			}
+
+			if damage {
+				wrong := selected
+				wrong.Version = "v1.0.0"
+
+				data, _ := json.Marshal(wrong)
+				if err := os.WriteFile(filepath.Join(store.State, "guest-selection.json"), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			current, err := store.Current(builtin)
+			if damage && err != nil {
+				return
+			}
+
+			if err != nil || current != selected {
+				t.Fatalf("eviction changed winner: %+v, %v", current, err)
+			}
+
+			if _, err := store.Ensure(t.Context(), current); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestUpgradeDoesNotFetchOldPayload(t *testing.T) {
+	t.Parallel()
+
+	handler := registry.New()
+
+	var denied atomic.Value
+	denied.Store("")
+
+	var requests atomic.Int64
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == denied.Load().(string) {
+			requests.Add(1)
+			http.Error(w, "old root unavailable", http.StatusNotFound)
+
+			return
+		}
+
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	store := NewStore(t.TempDir(), t.TempDir())
+	store.client = client{
+		repo: strings.TrimPrefix(server.URL, "http://") + "/guest", transport: server.Client().Transport,
+	}
+	builtin := publishGuest(t, store, "v1.0.0")
+
+	old := publishGuest(t, store, "v1.9.9")
+	if _, _, err := store.Upgrade(t.Context(), builtin); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := store.cached(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	denied.Store("/v2/guest/blobs/" + a.manifest.Layers[1].Digest.String())
+
+	newer := publishGuest(t, store, "v1.10.0")
+	if err := os.RemoveAll(filepath.Join(store.Cache, "guest", "blobs")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, changed, err := store.Upgrade(t.Context(), builtin)
+	if err != nil || !changed || got != newer || requests.Load() != 0 {
+		t.Fatalf("upgrade fetched old payload: %+v, %v, %v, requests=%d", got, changed, err, requests.Load())
 	}
 }

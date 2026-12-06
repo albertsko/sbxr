@@ -38,7 +38,7 @@ func validRef(ref Ref) bool {
 }
 
 // Current selects offline without changing durable state or fetching any bytes.
-// Missing cache metadata preserves the selected identity for Ensure to authenticate by digest.
+// Ordering uses digest-verified durable index bytes, never evictable cache metadata.
 func (s *Store) Current(builtin Ref) (Ref, error) {
 	if !validRef(builtin) || builtin.Compatibility != Compatibility {
 		return Ref{}, errors.New("invalid built-in guest identity")
@@ -49,12 +49,16 @@ func (s *Store) Current(builtin Ref) (Ref, error) {
 		return Ref{}, err
 	}
 
-	if selected == builtin || selected.Compatibility != builtin.Compatibility {
+	if selected == builtin {
 		return builtin, nil
 	}
 
-	if _, err := s.cached(selected); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Ref{}, fmt.Errorf("verify selected guest metadata: %w", err)
+	if err := s.verifySelection(selected); err != nil {
+		return Ref{}, err
+	}
+
+	if selected.Compatibility != builtin.Compatibility {
+		return builtin, nil
 	}
 
 	if semver.Compare(selected.Version, builtin.Version) > 0 {
@@ -62,6 +66,32 @@ func (s *Store) Current(builtin Ref) (Ref, error) {
 	}
 
 	return builtin, nil
+}
+
+func (s *Store) selectionIndex(digest string) string {
+	return filepath.Join(s.State, "guest-index-"+digest[7:]+".json")
+}
+
+func (s *Store) verifySelection(ref Ref) error {
+	data, err := readSmall(s.selectionIndex(ref.Digest))
+	if err != nil {
+		return fmt.Errorf("read durable guest index (restore state or remove guest-selection.json): %w", err)
+	}
+
+	if fmt.Sprintf("sha256:%x", sha256.Sum256(data)) != ref.Digest {
+		return errors.New("durable guest index digest mismatch")
+	}
+
+	var index v1.IndexManifest
+	if err := json.Unmarshal(data, &index); err != nil {
+		return fmt.Errorf("decode durable guest index: %w", err)
+	}
+
+	if index.Annotations[versionKey] != ref.Version || index.Annotations[compatKey] != strconv.Itoa(ref.Compatibility) {
+		return errors.New("selected identity does not match durable guest index")
+	}
+
+	return nil
 }
 
 func (s *Store) selection(builtin Ref) (Ref, error) {
@@ -121,17 +151,6 @@ func (s *Store) Upgrade(ctx context.Context, builtin Ref) (ref Ref, changed bool
 
 	defer func() { err = errors.Join(err, lock.Close()) }()
 
-	selected, err := s.selection(builtin)
-	if err != nil {
-		return Ref{}, false, err
-	}
-	// State is not authority for ordering: recover and authenticate evicted metadata first.
-	if selected != builtin && selected.Compatibility == builtin.Compatibility {
-		if _, err := s.ensure(ctx, selected); err != nil {
-			return Ref{}, false, err
-		}
-	}
-
 	current, err := s.Current(builtin)
 	if err != nil {
 		return Ref{}, false, err
@@ -142,6 +161,22 @@ func (s *Store) Upgrade(ctx context.Context, builtin Ref) (ref Ref, changed bool
 	}
 
 	if _, err := s.ensure(ctx, candidate); err != nil {
+		return Ref{}, false, err
+	}
+
+	a, err := s.cached(candidate)
+	if err != nil {
+		return Ref{}, false, err
+	}
+	// Install digest-keyed ordering evidence before publishing the selection that references it.
+	if err := atomicFile(s.selectionIndex(candidate.Digest), func(file *os.File) error {
+		_, err := io.Copy(file, contextReader{ctx: ctx, reader: bytes.NewReader(a.indexData)})
+		if err != nil {
+			return fmt.Errorf("write durable guest index: %w", err)
+		}
+
+		return nil
+	}); err != nil {
 		return Ref{}, false, err
 	}
 
