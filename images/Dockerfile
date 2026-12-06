@@ -43,7 +43,7 @@ Architectures: $arch
 Signed-By: /etc/apt/keyrings/docker.asc
 SOURCE
 apt-get -o APT::Update::Error-Mode=any update
-apt-get upgrade -y
+apt-get upgrade -y --with-new-pkgs
 apt-get install -y --no-install-recommends \
     systemd systemd-sysv iptables ca-certificates e2fsprogs tini-static \
     udev dbus apparmor procps \

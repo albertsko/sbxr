@@ -64,6 +64,35 @@ bash images/check-ubuntu-upgrades.sh "${options[@]}" >output 2>current
 test ! -s output
 test ! -s current
 printf 'PASS newer Docker releases are ignored; pending Ubuntu upgrade fails\n'
+sed -i '/^Version: 1+newer$/a Depends: ubuntu-dep' ubuntu/Packages
+printf 'Package: ubuntu-dep\nVersion: 1\nArchitecture: all\nFilename: ./dep.deb\nSize: 1\nDescription: fixture\n\n' \
+	>>ubuntu/Packages
+gzip -kf ubuntu/Packages
+rm -rf lists
+mkdir -p lists/partial
+apt-get "${options[@]}" -o Dir::Etc::sourcelist="$UBUNTU_SOURCES" \
+	-o APT::Update::Error-Mode=any update >/dev/null
+sed -i '/^Package: ubuntu-fixture$/,/^$/s/^Version: 1+newer$/Version: 1/' status
+result=0
+bash images/check-ubuntu-upgrades.sh "${options[@]}" >output 2>pending || result=$?
+test "$result" = 1
+grep -q '^Inst ubuntu-fixture ' pending
+grep -q '^Inst ubuntu-dep ' pending
+test ! -s output
+printf 'PASS pending Ubuntu upgrade requiring a new dependency fails\n'
+sed -i '/^Package: ubuntu-dep$/a Conflicts: docker-ce' ubuntu/Packages
+gzip -kf ubuntu/Packages
+rm -rf lists
+mkdir -p lists/partial
+apt-get "${options[@]}" -o Dir::Etc::sourcelist="$UBUNTU_SOURCES" \
+	-o APT::Update::Error-Mode=any update >/dev/null
+result=0
+bash images/check-ubuntu-upgrades.sh "${options[@]}" >output 2>pending || result=$?
+test "$result" = 1
+grep -q '^The following packages have been kept back:$' pending
+grep -q '^  ubuntu-fixture' pending
+test ! -s output
+printf 'PASS kept-back Ubuntu upgrade fails\n'
 SH
 tar --no-xattrs -C "$temporary" -cf - images check.sh |
 	docker run --rm -i "$UBUNTU_IMAGE" bash -euo pipefail -c \
