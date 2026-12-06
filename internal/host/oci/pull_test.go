@@ -32,15 +32,17 @@ type resource struct {
 }
 
 type registry struct {
-	objects  map[string]resource
-	config   map[string]any
-	manifest map[string]any
-	index    map[string]any
-	layers   [][]byte
-	diffIDs  []string
-	media    []string
-	blocked  chan struct{}
-	tagReads atomic.Int64
+	objects   map[string]resource
+	config    map[string]any
+	manifest  map[string]any
+	index     map[string]any
+	layers    [][]byte
+	diffIDs   []string
+	media     []string
+	blocked   chan struct{}
+	excess    bool
+	tagReads  atomic.Int64
+	blobReads atomic.Int64
 }
 
 func digest(b []byte) string { return fmt.Sprintf("sha256:%x", sha256.Sum256(b)) }
@@ -185,6 +187,10 @@ func (r *registry) serve(t *testing.T) string {
 	t.Helper()
 
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.URL.Path, "/blobs/") {
+			r.blobReads.Add(1)
+		}
+
 		if req.URL.Path == "/v2/image/manifests/latest" {
 			r.tagReads.Add(1)
 		}
@@ -202,7 +208,13 @@ func (r *registry) serve(t *testing.T) string {
 
 		if r.blocked != nil && req.URL.Path == "/v2/image/blobs/"+digest(r.layers[0]) {
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(obj.body[:1])
+
+			body := obj.body[:1]
+			if r.excess {
+				body = append(bytes.Clone(obj.body), 0)
+			}
+
+			_, _ = w.Write(body)
 			w.(http.Flusher).Flush()
 			close(r.blocked)
 			<-req.Context().Done()
@@ -421,9 +433,11 @@ func TestPullRepairsDamagedCacheConcurrently(t *testing.T) {
 }
 
 func TestPullDoesNotPublishCorruptBlob(t *testing.T) {
+	const manifestTarget = "manifest"
+
 	t.Parallel()
 
-	for _, target := range []string{"layer", configKey, "manifest"} {
+	for _, target := range []string{"layer", configKey, manifestTarget} {
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
 			r := fixture(t)
@@ -432,18 +446,51 @@ func TestPullDoesNotPublishCorruptBlob(t *testing.T) {
 			switch target {
 			case configKey:
 				path = "/v2/image/blobs/" + r.manifest[configKey].(map[string]any)[digestKey].(string)
-			case "manifest":
+			case manifestTarget:
 				path = "/v2/image/manifests/" + r.index["manifests"].([]any)[1].(map[string]any)[digestKey].(string)
 			}
 
 			obj := r.objects[path]
-			obj.body = bytes.Repeat([]byte("x"), len(obj.body))
+			original := obj.body
+
+			switch target {
+			case configKey:
+				obj.body = bytes.Replace(original, []byte("/probe"), []byte("/pr0be"), 1)
+			case manifestTarget:
+				obj.body = bytes.Clone(original)
+
+				i := bytes.Index(obj.body, []byte("sha256:")) + len("sha256:")
+				if obj.body[i] == '0' {
+					obj.body[i] = '1'
+				} else {
+					obj.body[i] = '0'
+				}
+			default:
+				obj.body = bytes.Repeat([]byte("x"), len(original))
+			}
+
+			if len(obj.body) != len(original) || bytes.Equal(obj.body, original) {
+				t.Fatal("corruption must change bytes without changing size")
+			}
+
+			if target != "layer" && !json.Valid(obj.body) {
+				t.Fatal("corruption fixture must preserve valid JSON")
+			}
+
 			r.objects[path] = obj
 			cache := t.TempDir()
 
 			_, _, err := oci.Pull(t.Context(), cache, r.serve(t), "arm64")
 			if err == nil {
 				t.Fatal("corrupt content accepted")
+			}
+
+			if target == configKey && !strings.Contains(err.Error(), "error verifying sha256 checksum") {
+				t.Fatalf("expected digest rejection, got %v", err)
+			}
+
+			if target == manifestTarget && !strings.Contains(err.Error(), "does not match requested digest") {
+				t.Fatalf("expected digest rejection, got %v", err)
 			}
 
 			_, err = os.Stat(
@@ -572,5 +619,103 @@ func TestPullRejectsManifestBodyTypeMismatch(t *testing.T) {
 	_, _, err := oci.Pull(t.Context(), t.TempDir(), r.serve(t), "arm64")
 	if err == nil {
 		t.Fatal("manifest body type mismatch accepted")
+	}
+}
+
+func TestPullRejectsExcessStreamPromptly(t *testing.T) {
+	t.Parallel()
+	r := fixture(t)
+	r.blocked = make(chan struct{})
+	r.excess = true
+	cache := t.TempDir()
+	ref := r.serve(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() { _, _, err := oci.Pull(ctx, cache, ref, "arm64"); done <- err }()
+
+	select {
+	case <-r.blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not start")
+	}
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("excess stream accepted")
+		}
+	case <-time.After(time.Second):
+		cancel()
+		<-done
+		t.Fatal("pull waited for EOF after excess bytes")
+	}
+
+	wantNoTemporaryBlobs(t, cache)
+
+	files, err := os.ReadDir(filepath.Join(cache, "blobs", "sha256"))
+	if err != nil || len(files) != 0 {
+		t.Fatalf("failed stream left files: %v, %v", files, err)
+	}
+}
+
+func TestPullRejectsInvalidBlobDescriptor(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"negative_size", "algorithm", "overflow_size"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			r := fixture(t)
+			layer := r.manifest["layers"].([]any)[0].(map[string]any)
+
+			switch kind {
+			case "negative_size":
+				layer[sizeKey] = -1
+			case "algorithm":
+				layer[digestKey] = "sha512:" + strings.Repeat("a", 128)
+			case "overflow_size":
+				layer[sizeKey] = int64(1<<63 - 1)
+			}
+
+			r.tag(t, r.manifest, manifestType)
+
+			_, _, err := oci.Pull(t.Context(), t.TempDir(), r.serve(t), "arm64")
+			if err == nil || !strings.Contains(err.Error(), "invalid blob descriptor") {
+				t.Fatalf("descriptor not rejected before fetch: %v", err)
+			}
+
+			if got := r.blobReads.Load(); got != 1 {
+				t.Fatalf("got %d blob requests, want only the config request", got)
+			}
+		})
+	}
+}
+
+func TestPullRejectsIndexBodyTypeMismatch(t *testing.T) {
+	t.Parallel()
+	r := fixture(t)
+	r.index[mediaKey] = tarType
+	r.tag(t, r.index, indexType)
+
+	_, _, err := oci.Pull(t.Context(), t.TempDir(), r.serve(t), "arm64")
+	if err == nil {
+		t.Fatal("index body type mismatch accepted")
+	}
+}
+
+func TestPullRejectsNonSHA256DiffID(t *testing.T) {
+	t.Parallel()
+	r := fixture(t)
+	r.diffIDs[0] = "sha512:" + strings.Repeat("a", 128)
+	r.config["rootfs"].(map[string]any)["diff_ids"] = r.diffIDs
+	r.manifest[configKey] = r.add(t, r.config, configType, false)
+	r.tag(t, r.manifest, manifestType)
+
+	_, _, err := oci.Pull(t.Context(), t.TempDir(), r.serve(t), "arm64")
+	if err == nil {
+		t.Fatal("non-sha256 DiffID accepted")
 	}
 }

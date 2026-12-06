@@ -41,7 +41,7 @@ func Pull(ctx context.Context, cache, ref, arch string) (vm.Image, []proto.Layer
 
 	layers := make([]proto.Layer, 0, len(manifest.Layers))
 	for i, layer := range manifest.Layers {
-		if err := cacheBlob(cache, parsed, layer, opts); err != nil {
+		if err := cacheBlob(ctx, cache, parsed, layer, opts); err != nil {
 			return vm.Image{}, nil, err
 		}
 
@@ -83,6 +83,10 @@ func selectManifest(
 
 	if index.SchemaVersion != 2 {
 		return nil, fmt.Errorf("unsupported index schema %d", index.SchemaVersion)
+	}
+
+	if index.MediaType != "" && index.MediaType != desc.MediaType {
+		return nil, fmt.Errorf("index body media type mismatch")
 	}
 
 	for _, child := range index.Manifests {
@@ -161,6 +165,12 @@ func readImage(desc *remote.Descriptor, arch string) (*v1.Manifest, *v1.ConfigFi
 
 	if config.RootFS.Type != "layers" || len(config.RootFS.DiffIDs) != len(manifest.Layers) {
 		return nil, nil, fmt.Errorf("rootfs must pair each layer with a DiffID")
+	}
+
+	for _, diffID := range config.RootFS.DiffIDs {
+		if diffID.Algorithm != digestAlgorithm {
+			return nil, nil, fmt.Errorf("unsupported DiffID algorithm %q", diffID.Algorithm)
+		}
 	}
 
 	for _, layer := range manifest.Layers {

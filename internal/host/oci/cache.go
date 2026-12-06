@@ -1,9 +1,11 @@
 package oci
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 
@@ -14,11 +16,21 @@ import (
 
 const digestAlgorithm = "sha256"
 
-func cacheBlob(cache string, ref name.Reference, desc v1.Descriptor, opts []remote.Option) error {
+func cacheBlob(ctx context.Context, cache string, ref name.Reference, desc v1.Descriptor, opts []remote.Option) error {
+	if desc.Size < 0 || desc.Size == math.MaxInt64 || desc.Digest.Algorithm != digestAlgorithm {
+		return fmt.Errorf("invalid blob descriptor for %s", desc.Digest)
+	}
+
 	dir := filepath.Join(cache, "blobs", digestAlgorithm)
 
 	path := filepath.Join(dir, desc.Digest.Hex)
-	if validCachedBlob(path, desc) {
+
+	valid, err := validCachedBlob(ctx, path, desc)
+	if err != nil {
+		return err
+	}
+
+	if valid {
 		return nil
 	}
 
@@ -46,7 +58,7 @@ func cacheBlob(cache string, ref name.Reference, desc v1.Descriptor, opts []remo
 
 	hash := sha256.New()
 
-	size, err := io.Copy(io.MultiWriter(file, hash), stream)
+	size, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(stream, desc.Size+1))
 	if err != nil {
 		return fmt.Errorf("copy blob: %w", err)
 	}
@@ -71,23 +83,48 @@ func cacheBlob(cache string, ref name.Reference, desc v1.Descriptor, opts []remo
 	return nil
 }
 
-func validCachedBlob(path string, desc v1.Descriptor) bool {
+func validCachedBlob(ctx context.Context, path string, desc v1.Descriptor) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("verify cached blob: %w", err)
+	}
+
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() != desc.Size {
-		return false
+		return false, nil
 	}
 
 	file, err := os.Open(path)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	defer func() { _ = file.Close() }()
 
 	hash := sha256.New()
-	size, err := io.Copy(hash, file)
 
-	return err == nil && size == desc.Size && desc.Digest.Algorithm == digestAlgorithm &&
-		fmt.Sprintf("%x", hash.Sum(nil)) == desc.Digest.Hex
+	var size int64
+
+	buffer := make([]byte, 32*1024)
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("verify cached blob: %w", err)
+		}
+
+		n, err := file.Read(buffer)
+		_, _ = hash.Write(buffer[:n])
+		size += int64(n)
+
+		if err == io.EOF {
+			break
+		}
+
+		if err != nil {
+			return false, nil
+		}
+	}
+
+	return size == desc.Size && desc.Digest.Algorithm == digestAlgorithm &&
+		fmt.Sprintf("%x", hash.Sum(nil)) == desc.Digest.Hex, nil
 }
 
 func verifyBytes(data []byte, desc v1.Descriptor) error {
