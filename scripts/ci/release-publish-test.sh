@@ -90,7 +90,18 @@ for scenario in fresh matching mismatch partial partial-mismatch post-upload inv
 	jq -n --argjson archives "$archives" --arg digest "$digest" --arg commit "$GITHUB_SHA" \
 		'{version:"1.2.3",tag:"v1.2.3",archives:$archives,formula_sha256:$digest,
 		commit:$commit,run:"123",signer:"linux-rcodesign"}' >"$candidate/record.json"
-	expected=0 uploads=6
+	printf 'sha256:%s  ghcr.io/albertsko/sbxr-guest:v1.2.3\nsha256:%s  ghcr.io/albertsko/sbxr-guest:v1.2.3-source\n' \
+		"$digest" "$digest" >"$candidate/guest-checksums.txt"
+	for file in linux-{amd64,arm64}/{kernel,root.ext4}; do
+		printf '%s  %s\n' "$digest" "$file" >>"$candidate/guest-checksums.txt"
+	done
+	guest_sha=$(shasum -a 256 "$candidate/guest-checksums.txt" | cut -d ' ' -f 1)
+	jq --arg hash "$digest" --arg sum "$guest_sha" \
+		'. + {guest_digest:("sha256:"+$hash),source_digest:("sha256:"+$hash),guest_checksums_sha256:$sum,
+		guest_hashes:({"linux-amd64/kernel":$hash,"linux-amd64/root.ext4":$hash,
+		"linux-arm64/kernel":$hash,"linux-arm64/root.ext4":$hash})}' "$candidate/record.json" >"$candidate/new.json"
+	mv "$candidate/new.json" "$candidate/record.json"
+	expected=0 uploads=7
 	case "$scenario" in
 	matching | mismatch | extra-asset | draft)
 		touch "$FIXTURE/release"
@@ -100,7 +111,7 @@ for scenario in fresh matching mismatch partial partial-mismatch post-upload inv
 	partial | partial-mismatch)
 		touch "$FIXTURE/release"
 		cp "$candidate/record.json" "$FIXTURE/assets/"
-		uploads=5
+		uploads=6
 		;;
 	esac
 	case "$scenario" in

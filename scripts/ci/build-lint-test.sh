@@ -38,6 +38,7 @@ cp "$tmp/bin/noop" "$tmp/scripts/ci/image-shard-test.sh"
 cp "$tmp/bin/noop" "$tmp/scripts/ci/release-tag-test.sh"
 cp "$tmp/bin/noop" "$tmp/scripts/ci/release-payload-test.sh"
 cp "$tmp/bin/noop" "$tmp/scripts/ci/release-staging-test.sh"
+cp "$tmp/bin/noop" "$tmp/scripts/ci/release-floor-test.sh"
 export PATH="$tmp/bin:$PATH"
 status=0
 "$BASH" "$tmp/scripts/ci/build.sh"

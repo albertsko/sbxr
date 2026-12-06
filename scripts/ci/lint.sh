@@ -28,5 +28,6 @@ scripts/ci/producer-inputs-test.sh
 bash scripts/ci/release-tag-test.sh
 bash scripts/ci/release-payload-test.sh
 bash scripts/ci/release-staging-test.sh
+bash scripts/ci/release-floor-test.sh
 scripts/ci/release-verify-linux-test.sh
 scripts/ci/libkrun-verify-linux-test.sh

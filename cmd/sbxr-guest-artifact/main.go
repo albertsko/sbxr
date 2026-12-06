@@ -27,13 +27,15 @@ func main() {
 
 func run(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return fmt.Errorf("expected pack, push or seed")
+		return fmt.Errorf("expected pack, pack-source, push or seed")
 	}
 
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 
 	switch args[0] {
+	case "pack-source":
+		return packSource(ctx, flags, args[1:], out)
 	case "seed":
 		dir := flags.String("layout", "", "local OCI layout directory")
 
@@ -105,4 +107,30 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+func packSource(ctx context.Context, flags *flag.FlagSet, args []string, out io.Writer) error {
+	version := flags.String("version", "", "release version including v")
+	dir := flags.String("dir", "", "verified merged source directory")
+	digest := flags.String("guest-digest", "", "guest index digest")
+
+	dest := flags.String("out", "", "new source OCI layout")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("pack-source flags: %w", err)
+	}
+
+	if *version == "" || *dir == "" || *digest == "" || *dest == "" || flags.NArg() != 0 {
+		return fmt.Errorf("pack-source requires --version, --dir, --guest-digest and --out")
+	}
+
+	result, err := guestdist.PackSource(ctx, *version, *dir, *digest, *dest)
+	if err != nil {
+		return fmt.Errorf("pack source: %w", err)
+	}
+
+	if _, err := fmt.Fprintln(out, result); err != nil {
+		return fmt.Errorf("write source digest: %w", err)
+	}
+
+	return nil
 }

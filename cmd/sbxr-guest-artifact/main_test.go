@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/google/go-containerregistry/pkg/v1/layout"
 )
 
 func TestCommandRejectsInvalidArguments(t *testing.T) {
@@ -18,6 +20,135 @@ func TestCommandRejectsInvalidArguments(t *testing.T) {
 		if err := run(t.Context(), args, &bytes.Buffer{}); err == nil {
 			t.Fatalf("accepted %v", args)
 		}
+	}
+}
+
+func TestPackSource(t *testing.T) {
+	t.Parallel()
+
+	for _, mutation := range []string{"", "missing", "hash", "symlink", "no-notices"} {
+		t.Run(mutation, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "packages"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			var sums strings.Builder
+
+			for _, name := range []string{
+				"packages/amd64.tsv", "packages/arm64.tsv", "THIRD-PARTY.md", "source.tar.xz",
+			} {
+				data := []byte(name)
+				if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(data), name)
+			}
+
+			if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(sums.String()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			switch mutation {
+			case "no-notices":
+				if err := os.Remove(filepath.Join(dir, "THIRD-PARTY.md")); err != nil {
+					t.Fatal(err)
+				}
+
+				var filtered strings.Builder
+
+				for line := range strings.SplitSeq(sums.String(), "\n") {
+					if line != "" && !strings.HasSuffix(line, "  THIRD-PARTY.md") {
+						fmt.Fprintln(&filtered, line)
+					}
+				}
+
+				if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(filtered.String()), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "missing":
+				if err := os.Remove(filepath.Join(dir, "source.tar.xz")); err != nil {
+					t.Fatal(err)
+				}
+			case "hash":
+				if err := os.WriteFile(filepath.Join(dir, "source.tar.xz"), []byte("wrong"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				if err := os.Symlink("/etc/passwd", filepath.Join(dir, "escape")); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			dest := filepath.Join(t.TempDir(), "source")
+
+			var stdout bytes.Buffer
+
+			binding := "sha256:" + strings.Repeat("a", 64)
+
+			err := run(t.Context(), []string{
+				"pack-source", "--version", "v1.2.3", "--dir", dir,
+				"--guest-digest", binding, "--out", dest,
+			}, &stdout)
+			if mutation != "" {
+				if err == nil {
+					t.Fatal("accepted invalid source tree")
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			lp, err := layout.FromPath(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			index, err := lp.ImageIndex()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			top, err := index.IndexManifest()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			image, err := lp.Image(top.Manifests[0].Digest)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			manifest, err := image.Manifest()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if stdout.String() != top.Manifests[0].Digest.String()+"\n" ||
+				manifest.Annotations["io.sbxr.guest.digest"] != binding || len(manifest.Layers) != 3 {
+				t.Fatalf("invalid source manifest: %+v", manifest)
+			}
+
+			for i, arch := range []string{"amd64", "arm64"} {
+				desc := manifest.Layers[i]
+
+				data, err := os.ReadFile(filepath.Join(dest, "blobs", "sha256", desc.Digest.Hex))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if string(data) != "packages/"+arch+".tsv" || desc.Annotations["io.sbxr.arch"] != arch ||
+					string(desc.MediaType) != "application/vnd.sbxr.packages.v1+tsv" {
+					t.Fatalf("wrong manifest layer: %+v %q", desc, data)
+				}
+			}
+		})
 	}
 }
 

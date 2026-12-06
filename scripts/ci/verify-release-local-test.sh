@@ -90,6 +90,18 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 	jq -n --argjson archives "$archives" --arg digest "$digest" --arg commit "$commit" \
 		'{version:"1.2.3",tag:"v1.2.3",archives:$archives,formula_sha256:$digest,
 		commit:$commit,run:"123",signer:"linux-rcodesign"}' >"$FIXTURE/candidate/record.json"
+	printf 'sha256:%s  ghcr.io/albertsko/sbxr-guest:v1.2.3\nsha256:%s  ghcr.io/albertsko/sbxr-guest:v1.2.3-source\n' \
+		"$digest" "$digest" >"$FIXTURE/candidate/guest-checksums.txt"
+	for file in linux-{amd64,arm64}/{kernel,root.ext4}; do
+		printf '%s  %s\n' "$digest" "$file" >>"$FIXTURE/candidate/guest-checksums.txt"
+	done
+	guest_sha=$(shasum -a 256 "$FIXTURE/candidate/guest-checksums.txt" | cut -d ' ' -f 1)
+	jq --arg hash "$digest" --arg sum "$guest_sha" \
+		'. + {guest_digest:("sha256:"+$hash),source_digest:("sha256:"+$hash),guest_checksums_sha256:$sum,
+		guest_hashes:({"linux-amd64/kernel":$hash,"linux-amd64/root.ext4":$hash,
+		"linux-arm64/kernel":$hash,"linux-arm64/root.ext4":$hash})}' \
+		"$FIXTURE/candidate/record.json" >"$FIXTURE/candidate/new.json"
+	mv "$FIXTURE/candidate/new.json" "$FIXTURE/candidate/record.json"
 	path=.github/workflows/release.yml event=push conclusion=success repo=albertsko/sbxr run=123 tag=v1.2.3
 	run_status=completed
 	case "$scenario" in

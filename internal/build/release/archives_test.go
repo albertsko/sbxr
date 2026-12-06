@@ -69,7 +69,25 @@ func TestReleaseCommands(t *testing.T) { //nolint:paralleltest // Archive fixtur
 	}
 
 	dir := t.TempDir()
-	candidateFixture(t, dir, "1.2.3")
+
+	record := candidateFixture(t, dir, "1.2.3")
+	for name := range digests {
+		writeFixture(t, filepath.Join(dir, name), readFixture(t, filepath.Join(f.dist, name)))
+	}
+
+	formula := readFixture(t, filepath.Join(dir, "sbxr.rb"))
+
+	old, ok := record["archives"].(map[string]string)
+	if !ok {
+		t.Fatal("fixture archives")
+	}
+
+	darwin := "sbxr_1.2.3_darwin_arm64.tar.gz"
+	formula = bytes.ReplaceAll(formula, []byte(old[darwin]), []byte(digests[darwin]))
+	writeFixture(t, filepath.Join(dir, "sbxr.rb"), formula)
+	record["archives"], record["formula_sha256"] = digests, fixtureDigest(formula)
+	writeChecksumsFixture(t, dir, digests)
+	writeJSON(t, filepath.Join(dir, "record.json"), record)
 	command = exec.CommandContext(t.Context(), executable, "release-check-candidate", dir)
 
 	output, err = command.CombinedOutput()
@@ -522,14 +540,7 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 	root := t.TempDir()
 	t.Chdir(root)
 
-	for key, value := range map[string]string{
-		"KERNEL_VERSION": "6.18", "KERNEL_REVISION": "sbxr.2", "KERNEL_RELEASE_TAG": "guest-kernel-test",
-		"KERNEL_ARCHIVE_SHA256_ARM64": "arm-archive", "KERNEL_ARCHIVE_SHA256_AMD64": "amd-archive",
-		"KERNEL_SOURCE_SHA256": "source", "KERNEL_SOURCE_ARCHIVE_SHA256": "source-archive",
-		"UBUNTU_IMAGE": "ubuntu", "LIBKRUN_GLIBC_FLOOR": "2.39",
-	} {
-		t.Setenv(key, value)
-	}
+	t.Setenv("LIBKRUN_GLIBC_FLOOR", "2.39")
 
 	f := &archiveFixture{
 		root: root, dist: filepath.Join(root, "dist"), payloads: map[string][]byte{},
@@ -553,39 +564,9 @@ func newArchiveFixture(t *testing.T) *archiveFixture {
 			t.Setenv("SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64", fixtureDigest(main))
 		}
 
-		kernel := make([]byte, 64)
-
-		if arch == "arm64" {
-			copy(kernel[56:], "ARM\x64")
-		} else {
-			copy(kernel, "\x7fELF")
-			kernel[18] = 62
-		}
-
-		rootfs := make([]byte, 1082)
-		copy(rootfs[1080:], "\x53\xef")
-
-		sourceURL := "https://github.com/albertsko/sbxr/releases/download/guest-kernel-test/" +
-			"sbxr-kernel-v6.18-sbxr.2-source.tar.gz"
-		manifest := map[string]string{
-			"arch": arch, "kernel_payload_sha256": fixtureDigest(kernel),
-			"kernel_release": "6.18-sbxr.2", "kernel_version": "6.18", "kernel_revision": "sbxr.2",
-			"kernel_archive_sha256": os.Getenv("KERNEL_ARCHIVE_SHA256_" + strings.ToUpper(arch)),
-			"kernel_source_sha256":  "source", "kernel_source_archive_url": sourceURL,
-			"kernel_source_archive_sha256": "source-archive", "kernel_config_sha256": strings.Repeat("a", 64),
-			"ubuntu_image": "ubuntu", "rootfs_tar_sha256": strings.Repeat("b", 64),
-			"rootfs_oci_digest": "sha256:" + strings.Repeat("c", 64),
-		}
-
-		manifestJSON, err := json.Marshal(manifest)
-		if err != nil {
-			t.Fatal(err)
-		}
-
 		for name, data := range map[string][]byte{
-			"kernel": kernel, "root.ext4": rootfs, "initramfs.cpio": []byte("070701"),
-			"manifest.json": manifestJSON, library: lib,
-			"kernel-NOTICE.txt":   []byte("GPL-2.0-only 6.18-sbxr.2 " + sourceURL + " source-archive"),
+			"initramfs.cpio": []byte("070701"), library: lib,
+			"THIRD-PARTY.md":      []byte("Third party notices"),
 			"libkrun-LICENSE.txt": []byte("Apache License\nVersion 2.0, January 2004\n"),
 		} {
 			f.payloads[target+"/libexec/sbxr/"+name] = data
@@ -719,30 +700,10 @@ func TestCheckArchives(t *testing.T) {
 		{"main-truncated", "Mach-O"},
 		{"elf-amd64", "ELF target"},
 		{"elf-arm64", "ELF target"},
-		{"kernel-arm64", "arm64 kernel"},
-		{"kernel-amd64", "amd64 kernel"},
-		{"ext4", "ext4 header"},
 		{"cpio", "cpio header"},
 		{"digest", "payload digest"},
 		{"staged-symlink", "payload digest"},
 		{"helper-pin", "helper pin"},
-		{"arch", "image target"},
-		{"kernel_payload_sha256", "kernel provenance"},
-		{"kernel_release", "kernel provenance"},
-		{"kernel_version", "kernel provenance"},
-		{"kernel_revision", "kernel provenance"},
-		{"kernel_archive_sha256", "kernel provenance"},
-		{"kernel_source_sha256", "kernel provenance"},
-		{"kernel_source_archive_url", "kernel provenance"},
-		{"kernel_source_archive_sha256", "kernel provenance"},
-		{"kernel_config_sha256", "kernel provenance"},
-		{"notice-license", "source notice"},
-		{"notice-release", ""}, // The required URL already contains the release.
-		{"notice-url", "source notice"},
-		{"notice-sha", "source notice"},
-		{"ubuntu_image", "image provenance"},
-		{"rootfs_tar_sha256", "image provenance"},
-		{"rootfs_oci_digest", "image provenance"},
 		{"main-loader", "loader"},
 		{"main-rpath", "RPATH"},
 		{"main-runpath", "RPATH"},
@@ -763,28 +724,11 @@ func TestCheckArchives(t *testing.T) {
 		{"archive-missing", "archive"},
 		{"archive-corrupt", "archive"},
 		{"staged-missing", "payload digest"},
-		{"manifest-invalid-json", "manifest.json"},
-		{"notice-invalid-utf8", "kernel-NOTICE.txt"},
-		{"missing-env", "UBUNTU_IMAGE"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newArchiveFixture(t)
 			mutateArchive(t, f, tt.name)
-
-			if tt.name == "kernel-arm64" || tt.name == "kernel-amd64" || tt.name == "empty" {
-				target := "darwin-arm64"
-				if tt.name == "kernel-amd64" {
-					target = "linux-amd64"
-				}
-
-				prefix := target + "/libexec/sbxr/"
-
-				key := prefix + "manifest.json"
-				f.payloads[key] = mutateManifestFixture(t, f.payloads[key], func(manifest map[string]string) {
-					manifest["kernel_payload_sha256"] = fixtureDigest(f.payloads[prefix+"kernel"])
-				})
-			}
 
 			f.write(t)
 
@@ -810,10 +754,6 @@ func TestCheckArchives(t *testing.T) {
 				}
 			case "helper-pin":
 				t.Setenv("SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64", "bad")
-			case "missing-env":
-				if err := os.Unsetenv("UBUNTU_IMAGE"); err != nil {
-					t.Fatal(err)
-				}
 			case "artifact-extra-fields", "artifact-missing-type", "artifact-nonmatching-platform":
 				var artifacts []map[string]any
 				if err := json.Unmarshal(
@@ -870,17 +810,17 @@ func mutateArchive(t *testing.T, f *archiveFixture, name string) {
 			"traversal": "../escape", "absolute": "/escape", "duplicate": "bin/sbxr", "directory-duplicate": "bin",
 		}[name]}
 	case "symlink", "hardlink", "device":
-		f.types[prefix+"kernel"] = map[string]byte{
+		f.types[prefix+"initramfs.cpio"] = map[string]byte{
 			"symlink": tar.TypeSymlink, "hardlink": tar.TypeLink, "device": tar.TypeChar,
 		}[name]
 	case "directory-mode":
 		f.modes["darwin-arm64/bin"] = 0o777
 	case "mode":
-		f.modes[prefix+"kernel"] = 0o755
+		f.modes[prefix+"initramfs.cpio"] = 0o755
 	case "empty":
-		f.payloads[prefix+"kernel"] = nil
+		f.payloads[prefix+"initramfs.cpio"] = nil
 	case "missing-member":
-		delete(f.payloads, prefix+"root.ext4")
+		delete(f.payloads, prefix+"THIRD-PARTY.md")
 	case "missing-libkrun-license":
 		delete(f.payloads, prefix+"libkrun-LICENSE.txt")
 	case "executable-libkrun-license":
@@ -896,34 +836,8 @@ func mutateArchive(t *testing.T, f *archiveFixture, name string) {
 	case "elf-amd64", "elf-arm64":
 		arch := strings.TrimPrefix(name, "elf-")
 		f.payloads["linux-"+arch+"/libexec/sbxr/libkrun.so.1"][18] = 0
-	case "kernel-arm64":
-		f.payloads[prefix+"kernel"][56] = 0
-	case "kernel-amd64":
-		f.payloads["linux-amd64/libexec/sbxr/kernel"][18] = 0
-	case "ext4":
-		f.payloads[prefix+"root.ext4"][1080] = 0
 	case "cpio":
 		f.payloads[prefix+"initramfs.cpio"][0] = 0
-	case "manifest-invalid-json":
-		f.payloads[prefix+"manifest.json"] = []byte("{")
-	case "notice-invalid-utf8":
-		f.payloads[prefix+"kernel-NOTICE.txt"] = append(f.payloads[prefix+"kernel-NOTICE.txt"], 0xff)
-	case "missing-env":
-		for key, data := range f.payloads {
-			if strings.HasSuffix(key, "/manifest.json") {
-				f.payloads[key] = bytes.ReplaceAll(data, []byte(`"ubuntu_image":"ubuntu"`), []byte(`"ubuntu_image":""`))
-			}
-		}
-	case "notice-release":
-		f.payloads[prefix+"kernel-NOTICE.txt"] = bytes.Replace(
-			f.payloads[prefix+"kernel-NOTICE.txt"], []byte("6.18-sbxr.2 "), nil, 1)
-	case "notice-license", "notice-url", "notice-sha":
-		text := map[string]string{
-			"notice-license": "GPL-2.0-only",
-			"notice-url":     "https://", "notice-sha": "source-archive",
-		}[name]
-		f.payloads[prefix+"kernel-NOTICE.txt"] = bytes.ReplaceAll(
-			f.payloads[prefix+"kernel-NOTICE.txt"], []byte(text), []byte("wrong"))
 	default:
 		if strings.HasPrefix(name, "main-") || strings.HasPrefix(name, "lib-") {
 			library := strings.HasPrefix(name, "lib-")
@@ -939,11 +853,5 @@ func mutateArchive(t *testing.T, f *archiveFixture, name string) {
 			return
 		}
 
-		key := prefix + "manifest.json"
-		f.payloads[key] = mutateManifestFixture(t, f.payloads[key], func(manifest map[string]string) {
-			if _, ok := manifest[name]; ok {
-				manifest[name] = "wrong"
-			}
-		})
 	}
 }

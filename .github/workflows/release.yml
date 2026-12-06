@@ -75,6 +75,10 @@ jobs:
         with:
           pattern: library-*
           path: payloads
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kernel-*
+          path: payloads
       - run: scripts/ci/release-assemble.sh
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -85,6 +89,41 @@ jobs:
           path: candidate/
           compression-level: 0
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-layout
+          path: guest-layout/
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-layout
+          path: source-layout/
+          compression-level: 0
+          if-no-files-found: error
+  floor-linux:
+    needs: assemble
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *mise
+      - *build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: candidate
+      - run: scripts/ci/release-floor.sh
+        env:
+          ARCH: ${{ matrix.arch }}
   verify-darwin:
     needs: assemble
     runs-on: macos-15
@@ -122,7 +161,7 @@ jobs:
           path: artifacts/quickstart/
           if-no-files-found: warn
   publish:
-    needs: [check, payload, assemble, verify-darwin, verify-linux]
+    needs: [check, payload, assemble, floor-linux, verify-darwin, verify-linux]
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     environment: release
     permissions:

@@ -20,7 +20,7 @@ check_asset() {
 }
 
 names=$(jq -er '.archives | keys[]' "$candidate/record.json")
-names=$(printf '%s\nchecksums.txt\nrecord.json\nsbxr.rb\n' "$names" | LC_ALL=C sort)
+names=$(printf '%s\nchecksums.txt\nguest-checksums.txt\nrecord.json\nsbxr.rb\n' "$names" | LC_ALL=C sort)
 result=0
 gh release view "$tag" --json assets,isDraft >"$tmp/release.json" 2>"$tmp/lookup-error" || result=$?
 if [[ $result != 0 ]]; then
