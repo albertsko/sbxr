@@ -20,6 +20,13 @@ if [[ $# != 2 || ! $2 =~ ^[0-9a-f]{64}$ ]]; then
 	exit 2
 fi
 umask 077
+if [[ -n ${QUICKSTART_GUEST_LAYOUT:-}${QUICKSTART_GUEST_DIGEST:-}${QUICKSTART_GUEST_TOOL:-} ]]; then
+	[[ ${QUICKSTART_GUEST_LAYOUT:-} == /* && ${QUICKSTART_GUEST_TOOL:-} == /* &&
+		${QUICKSTART_GUEST_DIGEST:-} =~ ^sha256:[0-9a-f]{64}$ ]] || {
+		echo 'Exact candidate verification requires layout, verifier, and index digest together.' >&2
+		exit 1
+	}
+fi
 prefix="$(mktemp -d "$HOME/.qs-XXXXXX")"
 trap 'rm -rf -- "$prefix"' EXIT
 cp -- "$1" "$prefix/input.tar.gz"

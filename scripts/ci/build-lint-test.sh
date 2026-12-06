@@ -26,7 +26,7 @@ done
 for name in workflow-rules workflow-rules-test shards-test release-publish-test hygiene test-hygiene build-lint-test; do
 	cp "$tmp/bin/noop" "$tmp/scripts/ci/$name.sh"
 done
-for name in release-snapshot-version-test verify-release-local-test producer-inputs-test release-verify-linux-test; do
+for name in release-snapshot-version-test verify-release-local-test release-verify-linux-test; do
 	cp "$tmp/bin/noop" "$tmp/scripts/ci/$name.sh"
 done
 cp "$tmp/bin/noop" "$tmp/bin/hk"
@@ -35,6 +35,10 @@ cp "$tmp/bin/noop" "$tmp/scripts/ci/image-build-test.sh"
 cp "$tmp/bin/noop" "$tmp/scripts/ci/image-sources-test.sh"
 cp "$tmp/bin/noop" "$tmp/scripts/ci/image-handoff-test.sh"
 cp "$tmp/bin/noop" "$tmp/scripts/ci/image-shard-test.sh"
+cp "$tmp/bin/noop" "$tmp/scripts/ci/release-tag-test.sh"
+cp "$tmp/bin/noop" "$tmp/scripts/ci/release-payload-test.sh"
+cp "$tmp/bin/noop" "$tmp/scripts/ci/release-staging-test.sh"
+cp "$tmp/bin/noop" "$tmp/scripts/ci/release-floor-test.sh"
 export PATH="$tmp/bin:$PATH"
 status=0
 "$BASH" "$tmp/scripts/ci/build.sh"

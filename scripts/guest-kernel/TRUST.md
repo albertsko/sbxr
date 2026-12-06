@@ -14,10 +14,12 @@ Record the signature result and fingerprint in the bump PR. Do not fetch keys by
 Negative verification must identify a checksum or signer-fingerprint mismatch and leave no extracted source tree.
 Test a different fingerprint by mutating a scratch copy of the verifier, not by overriding the environment.
 
-The OCI producer is retired. Published assets and their admitted consumer pins remain valid.
+The standalone producer is retired. Historical published assets remain available, but consumer pins are retired.
 Historical source retrieval is documented in [README.md](README.md).
-Candidates use the captured full configs, distro LLVM and one native build, with no reproducibility epoch
-or cache lookup. A candidate is not a published archive or a corresponding-source offer.
+Candidates use maintained defconfigs and distro LLVM, with no reproducibility epoch or byte-repeatability promise.
+The release train may reuse validated kernel outputs keyed to their complete native producer inputs.
+It never reuses a release root. Sources and notices are published before guests.
+See [release source retrieval](../../docs/guest-delivery.md#sources-and-package-alerts).
 
 ## amd64 direct-loader contract
 

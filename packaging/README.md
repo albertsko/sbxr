@@ -2,6 +2,10 @@
 
 GoReleaser builds three archives with the same install layout:
 
+Archives contain the host binary, libkrun, host initramfs, licenses/notices and the Darwin helper.
+The kernel and root disk live in a separate digest-pinned guest OCI index, not the host archive.
+Sources use a second manifest bound to that index. See [guest delivery](../docs/guest-delivery.md).
+
 ```text
 bin/sbxr
 libexec/sbxr/
@@ -72,15 +76,16 @@ Manual dispatch is a dry run and never publishes, even when dispatched on a tag.
    and deployment limited to release tags (`v*`). Restrict creation, movement and deletion of tags to maintainers.
    Only `publish` receives `contents: write`.
 2. Give the public `albertsko/homebrew-tap` repository a write-enabled SSH deploy key allowed to push `main`.
-   Save the private key as `TAP_DEPLOY_KEY` in the `release` environment, not as a repository secret.
+   Save the private key as `TAP_DEPLOY_KEY` in the `release-promotion` environment, not as a repository secret.
 3. Create and push an annotated tag from the reviewed commit when authorized.
    The tag message supplies the release notes. Never move a tag to repair a failed release.
 4. While the `publish` job waits for approval, run
    `mise exec -- scripts/ci/verify-release-local.sh RUN_ID` on physical Apple Silicon.
    The script downloads the candidate, validates it and runs the exact Darwin archive through quickstart.
    Review its success message, the assembly record digest, hosted checks and the tagged workflow before approval.
-5. Approve the `release` environment. Publication verifies candidate provenance and all existing assets,
-   uploads only missing files, downloads and checks all six public assets, then updates the tap.
+5. Approve the `release-promotion` environment. Publication verifies candidate provenance and all existing assets,
+   publishes sources before the guest, verifies anonymous digest reads, promotes `compat-1`,
+   publishes the checked host assets, then updates the tap.
    The `install` job checks public Homebrew installation, bytes, CDHash, version and helper integrity.
 6. If interrupted, rerun failed jobs in the same run without rebuilding the candidate.
    Matching public bytes are accepted. Conflicting assets, extra assets, draft releases or tap drift fail closed.
@@ -89,3 +94,8 @@ Manual dispatch is a dry run and never publishes, even when dispatched on a tag.
 The protected environment and local verification replace the hand-copied receipt document.
 Image metadata is checked by `scripts/ci/image-metadata-test.sh` on native Linux with rootful Docker.
 Linux arm64 archive layout, ABI, payload and checksums are checked. **Linux arm64 runtime remains deferred.**
+
+First publication may stop with a private GHCR package. Make `albertsko/sbxr-guest` public in package settings,
+then resume failed jobs with the same approved candidate. Do not rebuild or retag to repair visibility.
+Before approval, retain a successful tini/libc relinking demonstration with the source and boot evidence.
+Keep old binary/source assets and digest manifests available. See [CONTRIBUTING.md](../CONTRIBUTING.md#releases).

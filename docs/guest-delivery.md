@@ -118,5 +118,33 @@ See [`guest_commands.go`](../cmd/sbxr/guest_commands.go),
 GHCR packages are private by default. In the GitHub package settings for
 `sbxr-guest`, set package visibility to **Public** before distributing a release.
 Verify anonymous pulls of the published digest. Repository visibility alone
-does not make the package public. Do the same for separately published source
-packages. Do not solve a private package by adding end-user credentials.
+does not make the package public. Sources use the same package with a separate immutable manifest.
+Do not solve a private package by adding end-user credentials. Resume only failed publication jobs with
+the original candidate after changing visibility. See the [release checklist](../CONTRIBUTING.md#releases).
+
+## Sources and package alerts
+
+The GitHub release's `guest-checksums.txt` binds the guest index and source manifest digests.
+Use the source digest, not a moving tag, to retrieve the source OCI image from
+`ghcr.io/albertsko/sbxr-guest@sha256:<source-hex>`. Its compressed source layer contains the merged
+Ubuntu, Docker and kernel sources, build inputs, `SHA256SUMS`, and `THIRD-PARTY.md`.
+Retain old source manifests while matching binaries remain available. Never remove historical source assets.
+
+To read one verified package inventory without downloading the source archive or guest disk:
+
+```sh
+go run ./cmd/sbxr-guest-artifact packages \
+  --ref ghcr.io/albertsko/sbxr-guest@sha256:<source-hex> \
+  --guest-digest sha256:<guest-index-hex> --arch arm64
+```
+
+The daily/manual [update workflow](../.github/workflows/update.yml) compares both published inventories
+with fresh signed Ubuntu `resolute-security` and Docker stable indexes. Ubuntu updates-only versions do
+not trigger alerts. Every newer Docker version triggers review because Docker has no security-only pocket.
+One issue per published guest digest lists affected binary versions and architectures. Identical runs do not
+rewrite the issue. Failed authentication, metadata or network reads fail the job, not report a clean result.
+Only known pre-OCI releases `v0.1.0` through `v0.1.3` may skip missing guest checksums.
+
+Review the issue, update Docker pins and corresponding sources/notices when needed, and cut a patch `v*`
+release through the normal exact-candidate gates. Ubuntu fixes enter the fresh signed release solve.
+The alert does not build, upgrade users, or publish a release.

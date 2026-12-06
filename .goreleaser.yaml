@@ -12,7 +12,7 @@ builds:
     goarch: [arm64]
     flags: [-trimpath]
     ldflags:
-      - -s -w -X main.version={{ .Version }}
+      - -s -w -X main.version={{ .Version }} -X main.guestDigest={{ .Env.SBXR_GUEST_DIGEST }} -X main.guestVersion={{ .Env.SBXR_GUEST_VERSION }}
   - id: sbxr-linux
     main: ./cmd/sbxr
     binary: bin/sbxr
@@ -22,7 +22,7 @@ builds:
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags:
-      - -s -w -X main.version={{ .Version }}
+      - -s -w -X main.version={{ .Version }} -X main.guestDigest={{ .Env.SBXR_GUEST_DIGEST }} -X main.guestVersion={{ .Env.SBXR_GUEST_VERSION }}
 binary_signs:
   - id: darwin-adhoc
     cmd: packaging/sign-darwin

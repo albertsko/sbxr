@@ -1487,6 +1487,10 @@ func (actor *host) process(kind state.ProcessKind) (state.ProcessIdentity, bool)
 
 func signalVerified(identity state.ProcessIdentity, signal syscall.Signal) error {
 	if err := state.VerifyProcess(identity); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+
 		return fmt.Errorf("verify %s process %d before signaling: %w", identity.Kind, identity.PID, err)
 	}
 
@@ -1495,7 +1499,8 @@ func signalVerified(identity state.ProcessIdentity, signal syscall.Signal) error
 		return fmt.Errorf("find %s process %d: %w", identity.Kind, identity.PID, err)
 	}
 
-	if err := process.Signal(signal); err != nil {
+	if err := process.Signal(signal); err != nil && !errors.Is(err, os.ErrProcessDone) &&
+		!errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("signal %s process %d: %w", identity.Kind, identity.PID, err)
 	}
 

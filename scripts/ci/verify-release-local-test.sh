@@ -11,6 +11,12 @@ cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1 $2" in
+'api --paginate') cat "$FIXTURE/artifacts.json" ;;
+'api repos/albertsko/sbxr/actions/artifacts/'*)
+	id=${2%/zip}
+	cat "$FIXTURE/${id##*/}.zip"
+	touch "$FIXTURE/downloaded"
+	;;
 'run view')
 	if [[ ${@: -1} == jobs ]]; then
 		cat "$FIXTURE/jobs.json"
@@ -48,7 +54,13 @@ STUB
 cat >"$tmp/bin/go" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $1 == build && $2 == -o && $4 == ./cmd/sbxr-build ]] || exit 2
+[[ $1 == build && $2 == -o ]] || exit 2
+if [[ $4 == ./cmd/sbxr-guest-artifact ]]; then
+	printf '#!/usr/bin/env bash\n[[ ! -e "$FIXTURE/bad-layout" ]]\n' >"$3"
+	chmod +x "$3"
+	exit
+fi
+[[ $4 == ./cmd/sbxr-build ]] || exit 2
 cp "$REAL_BUILD" "$3"
 STUB
 cat >"$tmp/bin/mise" <<'STUB'
@@ -69,7 +81,7 @@ status=0
 for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo wrong-run wrong-tag \
 	waiting waiting-failed waiting-missing waiting-cancelled waiting-skipped completed-failed-job \
 	missing-matrix missing-check in_progress queued no-tag tag-mismatch lightweight annotated nested-annotated \
-	noncommit tag-depth; do
+	noncommit tag-depth bad-digest missing-source wrong-attempt bad-layout wrong-archive; do
 	export FIXTURE="$tmp/$scenario"
 	mkdir -p "$FIXTURE/candidate"
 	archives='{}'
@@ -89,7 +101,19 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 	commit=0123456789012345678901234567890123456789
 	jq -n --argjson archives "$archives" --arg digest "$digest" --arg commit "$commit" \
 		'{version:"1.2.3",tag:"v1.2.3",archives:$archives,formula_sha256:$digest,
-		commit:$commit,run:"123",signer:"linux-rcodesign"}' >"$FIXTURE/candidate/record.json"
+		commit:$commit,run:"123",attempt:"1",signer:"linux-rcodesign"}' >"$FIXTURE/candidate/record.json"
+	printf 'sha256:%s  ghcr.io/albertsko/sbxr-guest:v1.2.3\nsha256:%s  ghcr.io/albertsko/sbxr-guest:v1.2.3-source\n' \
+		"$digest" "$digest" >"$FIXTURE/candidate/guest-checksums.txt"
+	for file in linux-{amd64,arm64}/{kernel,root.ext4}; do
+		printf '%s  %s\n' "$digest" "$file" >>"$FIXTURE/candidate/guest-checksums.txt"
+	done
+	guest_sha=$(shasum -a 256 "$FIXTURE/candidate/guest-checksums.txt" | cut -d ' ' -f 1)
+	jq --arg hash "$digest" --arg sum "$guest_sha" \
+		'. + {guest_digest:("sha256:"+$hash),source_digest:("sha256:"+$hash),guest_checksums_sha256:$sum,
+		guest_hashes:({"linux-amd64/kernel":$hash,"linux-amd64/root.ext4":$hash,
+		"linux-arm64/kernel":$hash,"linux-arm64/root.ext4":$hash})}' \
+		"$FIXTURE/candidate/record.json" >"$FIXTURE/candidate/new.json"
+	mv "$FIXTURE/candidate/new.json" "$FIXTURE/candidate/record.json"
 	path=.github/workflows/release.yml event=push conclusion=success repo=albertsko/sbxr run=123 tag=v1.2.3
 	run_status=completed
 	case "$scenario" in
@@ -103,11 +127,11 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 	filter='.'
 	case "$scenario" in
 	waiting-failed | completed-failed-job) filter='.jobs[-1].conclusion = "failure"' ;;
-	waiting-missing) filter='del(.jobs[-1])' ;;
+	waiting-missing) filter='.jobs[-1].status = "queued"' ;;
 	waiting-cancelled) filter='.jobs[-1].conclusion = "cancelled"' ;;
 	waiting-skipped) filter='.jobs[-1].conclusion = "skipped"' ;;
-	missing-matrix) filter='del(.jobs[5])' ;;
-	missing-check) filter='del(.jobs[3])' ;;
+	missing-matrix) filter='.jobs[5].status = "queued"' ;;
+	missing-check) filter='.jobs[3].status = "queued"' ;;
 	esac
 	jq "$filter" "$FIXTURE/jobs.json" >"$FIXTURE/filtered.json"
 	mv "$FIXTURE/filtered.json" "$FIXTURE/jobs.json"
@@ -147,15 +171,42 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 		mv "$FIXTURE/ref-next.json" "$FIXTURE/ref.json"
 		;;
 	esac
+	if [[ $scenario != lightweight && $scenario != no-tag && $scenario != noncommit &&
+		$scenario != tag-depth && $scenario != nested-annotated && $scenario != annotated ]]; then
+		cp "$FIXTURE/ref.json" "$FIXTURE/tag.json"
+		jq '.object = {type:"tag",sha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' \
+			"$FIXTURE/ref.json" >"$FIXTURE/ref-next.json"
+		mv "$FIXTURE/ref-next.json" "$FIXTURE/ref.json"
+	fi
 	[[ $scenario != tag-depth ]] || cp "$FIXTURE/ref.json" "$FIXTURE/tag.json"
 	if [[ $scenario == nested-annotated ]]; then
 		jq '.object.sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"' \
 			"$FIXTURE/ref.json" >"$FIXTURE/outer-tag.json"
 	fi
+	[[ $scenario != bad-layout ]] || touch "$FIXTURE/bad-layout"
+	[[ $scenario != wrong-archive ]] || echo tampered >>"$FIXTURE/candidate/sbxr_1.2.3_darwin_arm64.tar.gz"
+	if [[ $scenario == wrong-attempt ]]; then
+		jq '.attempt = "2"' "$FIXTURE/candidate/record.json" >"$FIXTURE/record"
+		mv "$FIXTURE/record" "$FIXTURE/candidate/record.json"
+	fi
+	mkdir "$FIXTURE/guest-layout" "$FIXTURE/source-layout"
+	touch "$FIXTURE/guest-layout/index.json" "$FIXTURE/source-layout/index.json"
+	metadata='[]'
+	id=0
+	for name in candidate guest-layout source-layout; do
+		id=$((id + 1))
+		(cd "$FIXTURE/$name" && zip -qr "$FIXTURE/$id.zip" .)
+		hash=$(shasum -a 256 "$FIXTURE/$id.zip" | cut -d ' ' -f 1)
+		[[ $scenario != bad-digest ]] || hash=$(printf '%064d' 0)
+		[[ $scenario != missing-source || $name != source-layout ]] || continue
+		metadata=$(jq -cn --argjson items "$metadata" --arg name "$name-1" --arg hash "$hash" --argjson id "$id" \
+			'$items + [{id:$id,name:$name,digest:("sha256:"+$hash),expired:false,workflow_run:{id:123}}]')
+	done
+	jq -n --argjson items "$metadata" '[{artifacts:$items}]' >"$FIXTURE/artifacts.json"
 	result=0
 	"$BASH" "$root/scripts/ci/verify-release-local.sh" 123 >"$FIXTURE/log" 2>&1 || result=$?
 	expected=1
-	case "$scenario" in good | waiting | lightweight | annotated | nested-annotated) expected=0 ;; esac
+	case "$scenario" in good | waiting | annotated | nested-annotated) expected=0 ;; esac
 	if [[ $expected == 0 && ($result != 0 || ! -f $FIXTURE/executed) ]] ||
 		[[ $expected == 1 && ($result == 0 || -f $FIXTURE/executed) ]]; then
 		echo "FAIL: local verifier $scenario (status $result)" >&2
@@ -164,13 +215,13 @@ for scenario in good wrong-workflow wrong-event wrong-commit failed wrong-repo w
 	fi
 	case "$scenario" in
 	wrong-workflow | wrong-event | failed | wrong-repo | wrong-run | waiting-* | completed-failed-job | \
-		missing-matrix | missing-check | in_progress | queued | no-tag | tag-mismatch | noncommit | tag-depth)
+		missing-matrix | missing-check | in_progress | queued | no-tag | tag-mismatch | noncommit | tag-depth | missing-source)
 		if [[ -f $FIXTURE/downloaded ]]; then
 			echo "FAIL: $scenario downloaded before run validation" >&2
 			status=1
 		fi
 		;;
-	good | waiting | lightweight | annotated | nested-annotated)
+	good | waiting | annotated | nested-annotated)
 		if ! grep -q "Verifying tag v1.2.3, commit $commit, run https://github.com/albertsko/sbxr/actions/runs/123" \
 			"$FIXTURE/log"; then
 			echo 'FAIL: verified identity was not displayed' >&2

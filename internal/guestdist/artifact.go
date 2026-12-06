@@ -677,16 +677,11 @@ func (c client) push(ctx context.Context, dir, tag string, keychain authn.Keycha
 		return fmt.Errorf("read layout manifest: %w", err)
 	}
 
-	if len(manifest.Manifests) != 1 || manifest.Manifests[0].MediaType != types.OCIImageIndex {
-		return errors.New("layout must contain one guest index")
+	if len(manifest.Manifests) != 1 {
+		return errors.New("layout must contain one image or index")
 	}
 
 	digest := manifest.Manifests[0].Digest
-
-	index, err := top.ImageIndex(digest)
-	if err != nil {
-		return fmt.Errorf("open guest index: %w", err)
-	}
 
 	ref, err := name.NewTag(c.repo+":"+tag, name.StrictValidation)
 	if err != nil {
@@ -696,8 +691,27 @@ func (c client) push(ctx context.Context, dir, tag string, keychain authn.Keycha
 	opts := c.options(ctx)
 	opts = append(opts, remote.WithAuthFromKeychain(keychain))
 
-	if err := remote.WriteIndex(ref, index, opts...); err != nil {
-		return fmt.Errorf("push guest index: %w", err)
+	switch manifest.Manifests[0].MediaType { //nolint:exhaustive // Only OCI images and indexes are publishable.
+	case types.OCIImageIndex:
+		index, err := top.ImageIndex(digest)
+		if err != nil {
+			return fmt.Errorf("open guest index: %w", err)
+		}
+
+		if err := remote.WriteIndex(ref, index, opts...); err != nil {
+			return fmt.Errorf("push guest index: %w", err)
+		}
+	case types.OCIManifestSchema1:
+		image, err := top.Image(digest)
+		if err != nil {
+			return fmt.Errorf("open source image: %w", err)
+		}
+
+		if err := remote.Write(ref, image, opts...); err != nil {
+			return fmt.Errorf("push source image: %w", err)
+		}
+	default:
+		return errors.New("unsupported layout media type")
 	}
 
 	got, err := remote.Get(ref, opts...)

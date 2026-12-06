@@ -7,12 +7,6 @@ class Sbxr < Formula
   depends_on :macos
   depends_on arch: :arm
 
-  # Complete corresponding source for the bundled GPL-2.0-only guest kernel.
-  resource "guest-kernel-source" do
-    url "{{ .KernelSourceURL }}"
-    sha256 "{{ .KernelSourceSHA256 }}"
-  end
-
   def install
     prefix.install "bin", "libexec"
     odie "keychain helper digest mismatch" unless Digest::SHA256.file(libexec/"sbxr/sbxr-keychain-helper").hexdigest == "{{ .HelperSHA256 }}"

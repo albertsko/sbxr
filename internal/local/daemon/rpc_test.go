@@ -164,6 +164,10 @@ func TestDaemonSocketAndSingleInstanceLock(t *testing.T) {
 
 	first, firstDone := startTestDaemon(t)
 
+	// Dialing can succeed before listen finishes setting the socket mode.
+	var status api.DaemonStatusResult
+	callRPC(t, first.SocketPath(), 1, api.MethodDaemonStatus, api.DaemonStatusRequest{}, &status)
+
 	info, err := os.Stat(first.SocketPath())
 	if err != nil {
 		t.Fatal(err)

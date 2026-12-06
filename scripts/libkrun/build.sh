@@ -122,5 +122,4 @@ tar -czf "$dest/$name" -C "$stage" "$lib" LICENSE libkrun.h
 sum="$(sha256_of "$dest/$name")"
 printf '%s  %s\n' "$sum" "$name" >"$dest/SHA256SUMS"
 
-var="LIBKRUN_SHA256_$(tr '[:lower:]-' '[:upper:]_' <<<"$target")"
-printf '\n%s\n%s = "%s"\n' "$dest/$name" "$var" "$sum"
+printf '\n%s\nsha256: %s\n' "$dest/$name" "$sum"

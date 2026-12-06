@@ -19,7 +19,7 @@ import (
 
 var versionPattern = regexp.MustCompile(`^[0-9][0-9A-Za-z.+-]*$`)
 
-// CheckCandidate checks the six publication files against the candidate record.
+// CheckCandidate checks publication files against the candidate record.
 func CheckCandidate(dir string) error {
 	var record map[string]json.RawMessage
 	if err := readRecord(filepath.Join(dir, "record.json"), &record); err != nil {
@@ -72,6 +72,56 @@ func CheckCandidate(dir string) error {
 
 	if _, ok := record["tag"]; !ok {
 		return fmt.Errorf("missing tag")
+	}
+
+	return checkGuestChecksums(dir, version, record)
+}
+
+func checkGuestChecksums(dir, version string, record map[string]json.RawMessage) error {
+	var (
+		guest, source, digest string
+		hashes                map[string]string
+	)
+	if json.Unmarshal(record["guest_digest"], &guest) != nil || !ociPattern.MatchString(guest) ||
+		json.Unmarshal(record["source_digest"], &source) != nil || !ociPattern.MatchString(source) ||
+		json.Unmarshal(record["guest_hashes"], &hashes) != nil || len(hashes) != 4 {
+		return fmt.Errorf("invalid guest/source identity")
+	}
+
+	if json.Unmarshal(record["guest_checksums_sha256"], &digest) != nil || !shaPattern.MatchString(digest) {
+		return fmt.Errorf("invalid guest checksums digest")
+	}
+
+	if err := checkDigest(filepath.Join(dir, "guest-checksums.txt"), digest); err != nil {
+		return err
+	}
+
+	expected := []string{
+		guest + "  ghcr.io/albertsko/sbxr-guest:v" + version,
+		source + "  ghcr.io/albertsko/sbxr-guest:v" + version + "-source",
+	}
+
+	for _, arch := range []string{"amd64", "arm64"} {
+		for _, file := range []string{"kernel", "root.ext4"} {
+			name := "linux-" + arch + "/" + file
+			if !shaPattern.MatchString(hashes[name]) {
+				return fmt.Errorf("invalid guest raw hash: %s", name)
+			}
+
+			expected = append(expected, hashes[name]+"  "+name)
+		}
+	}
+
+	lines, err := readLines(filepath.Join(dir, "guest-checksums.txt"))
+	if err != nil {
+		return err
+	}
+
+	slices.Sort(expected)
+	slices.Sort(lines)
+
+	if !slices.Equal(lines, expected) {
+		return fmt.Errorf("guest checksums do not match candidate binding")
 	}
 
 	return nil

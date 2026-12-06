@@ -4,21 +4,29 @@ This walkthrough creates a Docker host VM named `dev`. Start with an unused host
 
 ## Install
 
-Choose the release archive for Apple Silicon or Linux (amd64 or arm64). Verify its SHA-256 against the trusted release checksum before extraction. Extract the entire archive into a private prefix you own and add its `bin` directory to `PATH`. Do not move the binary alone. The layout is:
+Supported runtimes are Apple Silicon on macOS 14.0 or newer and Linux amd64 with KVM and glibc 2.39
+or newer (Ubuntu 24.04 LTS). Older glibc is unsupported and may fail to load. Linux arm64 has build/load
+checks, not supported runtime coverage.
+
+Choose the matching release archive. Verify its SHA-256 against the release checksums, extract the entire
+archive into a private prefix you own, and add its `bin` directory to `PATH`. Do not move the binary alone.
+The host-only layout is:
 
 ```text
 bin/sbxr
-libexec/sbxr/kernel
 libexec/sbxr/initramfs.cpio
-libexec/sbxr/root.ext4
-libexec/sbxr/manifest.json
 libexec/sbxr/libkrun.1.dylib       (macOS)
 libexec/sbxr/sbxr-keychain-helper (macOS)
 libexec/sbxr/libkrun.so.1          (Linux)
 ```
 
-Alternatively, install the `sbxr` formula from the prepared local Homebrew tap with `brew install <local-tap>/sbxr`.
-Homebrew maintains the same relative layout. No public tap is published.
+Alternatively, install with `brew install albertsko/tap/sbxr`. Homebrew maintains the same relative layout.
+
+The first boot downloads and verifies the compiled guest digest from public GHCR. Later boots use the verified
+cache offline. `sbxr doctor` reports the selected digest and cache state without downloading.
+`sbxr guest upgrade` downloads and selects the newest compatible guest. Running workers keep their old guest.
+Restart the host to apply the selection. Missing or damaged cached files require connectivity on the next boot.
+See [guest delivery](guest-delivery.md#first-use-and-upgrades) for cache recovery.
 
 ## Initialize and create the VM
 

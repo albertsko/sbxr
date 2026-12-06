@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #MISE description="Inspect the signature, entitlement and loader closure of a digest-verified Darwin archive"
 set -euo pipefail
+# shellcheck disable=SC1091
+source "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/libkrun/inputs.sh"
 
 archive="${1:?expected archive}"
 sha="${2:?expected trusted SHA-256}"
