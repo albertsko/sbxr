@@ -1103,6 +1103,32 @@ func queryMessage(t *testing.T, name string, qtype uint16) []byte {
 	return wire
 }
 
+func TestRealDNSServerShutdownWithoutQueries(t *testing.T) {
+	t.Parallel()
+
+	startRealDNSServer(t, dns.HandlerFunc(func(dns.ResponseWriter, *dns.Msg) {}))
+}
+
+func TestRealDNSServerStartupFailure(t *testing.T) {
+	t.Parallel()
+
+	startRealDNSServer(t, dns.HandlerFunc(func(dns.ResponseWriter, *dns.Msg) {}))
+
+	result := make(chan error, 1)
+	go func() {
+		result <- serveRealDNSServer(t, &dns.Server{})
+	}()
+
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("server without listeners started successfully")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("server startup did not return its activation error")
+	}
+}
+
 func startRealDNSServer(t *testing.T, handler dns.Handler) netip.AddrPort {
 	t.Helper()
 
@@ -1123,34 +1149,50 @@ func startRealDNSServer(t *testing.T, handler dns.Handler) netip.AddrPort {
 		t.Fatal(err)
 	}
 
-	tcpServer := &dns.Server{Listener: tcpListener, Handler: handler}
-	udpServer := &dns.Server{PacketConn: udpConnection, Handler: handler}
+	t.Cleanup(func() {
+		_ = tcpListener.Close()   // Shutdown normally closes the sockets.
+		_ = udpConnection.Close() // Also close sockets when activation fails.
+	})
 
-	serverErrors := make(chan error, 2)
+	if err := serveRealDNSServer(t, &dns.Server{Listener: tcpListener, Handler: handler}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := serveRealDNSServer(t, &dns.Server{PacketConn: udpConnection, Handler: handler}); err != nil {
+		t.Fatal(err)
+	}
+
+	return netip.MustParseAddrPort(tcpListener.Addr().String())
+}
+
+func serveRealDNSServer(t *testing.T, server *dns.Server) error {
+	t.Helper()
+
+	started := make(chan struct{})
+	server.NotifyStartedFunc = func() { close(started) }
+
+	serverErrors := make(chan error, 1)
 	go func() {
-		serverErrors <- tcpServer.ActivateAndServe()
+		serverErrors <- server.ActivateAndServe()
 	}()
-	go func() {
-		serverErrors <- udpServer.ActivateAndServe()
-	}()
+
+	select {
+	case <-started:
+	case err := <-serverErrors:
+		return err
+	}
 
 	t.Cleanup(func() {
-		if err := udpServer.Shutdown(); err != nil {
-			t.Errorf("shut down UDP DNS server: %v", err)
+		if err := server.Shutdown(); err != nil {
+			t.Errorf("shut down DNS server: %v", err)
 		}
 
-		if err := tcpServer.Shutdown(); err != nil {
-			t.Errorf("shut down TCP DNS server: %v", err)
-		}
-
-		for range 2 {
-			if err := <-serverErrors; err != nil {
-				t.Errorf("serve DNS: %v", err)
-			}
+		if err := <-serverErrors; err != nil {
+			t.Errorf("serve DNS: %v", err)
 		}
 	})
 
-	return netip.MustParseAddrPort(tcpListener.Addr().String())
+	return nil
 }
 
 func aRecord(name, address string, ttl uint32) *dns.A {
