@@ -31,7 +31,6 @@ func Install(runDir string) error {
 
 	for _, link := range []struct{ name, target string }{
 		{"multi-user.target.wants/sbxr-guest.service", "../sbxr-guest.service"},
-		{"multi-user.target.wants/sbxr-docker-proxy.service", "../sbxr-docker-proxy.service"},
 		{"multi-user.target.wants/systemd-networkd.service", "/usr/lib/systemd/system/systemd-networkd.service"},
 		{"getty.target", null},
 		{"getty@.service", null},

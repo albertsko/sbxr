@@ -51,7 +51,7 @@ set -euo pipefail
 arch=arm64
 [[ ${FIXTURE_ARCH:-aarch64} != x86_64 ]] || arch=amd64
 [[ $* == *"--platform linux/$arch "* ]]
-[[ $* == *' ubuntu:24.04 '* ]]
+[[ $* == *" $LIBKRUN_FLOOR_IMAGE "* ]]
 touch "$FIXTURE/runtime"
 STUB
 printf '#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n' >"$tmp/scripts/libkrun/check-context.sh"

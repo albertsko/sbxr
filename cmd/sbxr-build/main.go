@@ -3,7 +3,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,12 +13,11 @@ import (
 
 	"github.com/albertsko/sbxr/internal/build/initramfs"
 	"github.com/albertsko/sbxr/internal/build/kernel"
-	"github.com/albertsko/sbxr/internal/build/release"
 )
 
 var errUsage = errors.New(
 	"usage: sbxr-build <kernel-config|kernel-format|kernel-manifest|" +
-		"initramfs|kernel-stage|release-check-archives|release-check-candidate> <arguments>",
+		"initramfs|kernel-stage> <arguments>",
 )
 
 func main() {
@@ -41,41 +39,11 @@ func main() {
 		err = writeInitramfs(os.Args[2:])
 	case "kernel-stage":
 		err = imageCommand(os.Args[1], os.Args[2:])
-	case "release-check-archives", "release-check-candidate":
-		err = releaseCommand(os.Args[1], os.Args[2:])
 	default:
 		err = errUsage
 	}
 
 	finish(err)
-}
-
-func releaseCommand(command string, args []string) error {
-	if command == "release-check-candidate" && len(args) == 1 {
-		if err := release.CheckCandidate(args[0]); err != nil {
-			return fmt.Errorf("release candidate: %w", err)
-		}
-
-		return nil
-	}
-
-	if command != "release-check-archives" || len(args) != 2 {
-		return errUsage
-	}
-
-	digests, err := release.CheckArchiveDigests(args[0], args[1])
-	if err != nil {
-		return fmt.Errorf("release archives: %w", err)
-	}
-
-	encoder := json.NewEncoder(os.Stdout)
-	encoder.SetIndent("", "  ")
-
-	if err := encoder.Encode(digests); err != nil {
-		return fmt.Errorf("write archive digests: %w", err)
-	}
-
-	return nil
 }
 
 func imageCommand(command string, args []string) error {

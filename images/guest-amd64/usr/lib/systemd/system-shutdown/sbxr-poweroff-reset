@@ -1,7 +1,0 @@
-#!/bin/sh
-set -eu
-
-[ "${1:-}" = poweroff ] || exit 0
-
-# The libkrun x86 machine exits on its i8042 reset device, not ACPI power-off.
-exec /usr/bin/systemctl --force --force reboot

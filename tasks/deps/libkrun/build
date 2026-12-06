@@ -20,7 +20,7 @@ stage_dir=$(mktemp -d "$cache_root/.inputs.XXXXXX")
 {
 	pwd -P
 	printf '%s\n' "$target" "${CC:-}" "${CXX:-}" "${CFLAGS:-}" "${CPPFLAGS:-}" "${LDFLAGS:-}"
-	grep -E '^(min_version|go|rust) = ' mise.toml
+	shasum -a 256 mise.toml
 	shasum -a 256 go.mod go.sum scripts/_lib.sh tasks/deps/libkrun/{build,_lib.sh}
 	find scripts/libkrun patches/libkrun tasks/libkrun internal/host/vmm -type f \
 		-exec shasum -a 256 {} + | LC_ALL=C sort

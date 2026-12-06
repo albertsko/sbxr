@@ -1,6 +1,5 @@
 [Unit]
 Description=sbxr guest agent
-Before=sbxr-docker-proxy.service
 
 [Service]
 Type=exec

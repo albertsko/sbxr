@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Generate versioned config JSON Schemas"
-set -euo pipefail
-
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-
-go run ./internal/local/config/schema/cmd schemas

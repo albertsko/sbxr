@@ -1,6 +1,6 @@
-# shellcheck shell=bash disable=SC2034
-LIBKRUN_VERSION=1.19.8
-LIBKRUN_REVISION=sbxr.5
-LIBKRUN_COMMIT=c4d283c233bc0ae1993c289ec2a1b4da2242f1f8
-LIBKRUN_MACOS_MIN=14.0
-LIBKRUN_GLIBC_FLOOR=2.39
+# shellcheck shell=bash
+: "${LIBKRUN_VERSION:?Run through mise to load build inputs from mise.toml}"
+: "${LIBKRUN_REVISION:?Run through mise to load build inputs from mise.toml}"
+: "${LIBKRUN_COMMIT:?Run through mise to load build inputs from mise.toml}"
+: "${LIBKRUN_MACOS_MIN:?Run through mise to load build inputs from mise.toml}"
+: "${LIBKRUN_GLIBC_FLOOR:?Run through mise to load build inputs from mise.toml}"

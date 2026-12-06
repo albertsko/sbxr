@@ -20,7 +20,6 @@ rust = "1.100.0"
 go = "1.27.4"
 perl = "5.42.2.0"
 "github:golangci/golangci-lint" = "2.15.0"
-"github:goreleaser/goreleaser" = "2.20.3"
 "github:jdx/hk" = "2.14.0"
 "github:jdx/jactionlint" = "2.6.0"
 "github:koalaman/shellcheck" = "0.11.0"
@@ -44,7 +43,13 @@ SBXR_KEYCHAIN_HELPER_PROTOCOL = "1"
 SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64 = "d998ce723e7dd87389f544ed7f736c5a9d7eac4844cdddeb89b5f73d66ae6b27"
 # end macOS keychain helper
 
-# Image build tools. Guest package selection is in images/packages.env.
-BUILDKIT_IMAGE = "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
-DOCKERFILE_SYNTAX = "docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183"
-# end image
+# Kernel and libkrun build inputs.
+GUEST_LINUX_VERSION = "6.18.65"
+GUEST_LINUX_SHA256 = "c92606f956f09dc50b5a0e2af9e86763fce27ada1647de97f8d1ac8cfc95801d"
+LIBKRUN_VERSION = "1.19.8"
+LIBKRUN_REVISION = "sbxr.5"
+LIBKRUN_COMMIT = "c4d283c233bc0ae1993c289ec2a1b4da2242f1f8"
+LIBKRUN_MACOS_MIN = "14.0"
+LIBKRUN_GLIBC_FLOOR = "2.39"
+LIBKRUN_BUILD_IMAGE = "ubuntu:26.04"
+LIBKRUN_FLOOR_IMAGE = "ubuntu:24.04"

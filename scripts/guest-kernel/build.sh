@@ -50,7 +50,6 @@ kmake=(env PATH="/usr/bin:$PATH" make -s --no-print-directory -C "$src" O="$obj"
 grep -Fxq '# CONFIG_VIRTIO_FS is not set' "$obj/.config"
 cd "$repo"
 go run ./cmd/sbxr-build kernel-config "$arch" "$obj/.config" --config-dir "$scripts/config"
-bash "$repo/e2e/testdata/kernel/check.sh" "$obj/.config"
 "${kmake[@]}" -j"$(nproc)" "$target"
 case "$arch" in
 amd64) /usr/bin/llvm-strip --strip-debug --strip-unneeded -o "$candidate/kernel" "$obj/vmlinux" ;;

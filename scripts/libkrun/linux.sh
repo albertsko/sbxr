@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 mise_version="$(sed -n 's/^min_version = "\(.*\)"/\1/p' mise.toml)"
 exec docker run --rm --pull always -i -v "$(pwd):/work" -w /work \
-	-e "MISE_VERSION=$mise_version" -e MISE_TRUSTED_CONFIG_PATHS=/work ubuntu:26.04 bash -s -- "$@" <<'BASH'
+	-e "MISE_VERSION=$mise_version" -e MISE_TRUSTED_CONFIG_PATHS=/work "${LIBKRUN_BUILD_IMAGE:?Run through mise}" bash -s -- "$@" <<'BASH'
 set -euo pipefail
 restore_output_owner() {
 	[[ ! -d dist ]] || chown --reference=/work dist

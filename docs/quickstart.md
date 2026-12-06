@@ -1,5 +1,7 @@
 # Quickstart
 
+These instructions describe v0.1. The v0.2 development branch currently exposes only help and version.
+
 This walkthrough creates a Docker host VM named `dev`. Start with an unused host name and a working Docker CLI. Run the commands on your physical host.
 
 ## Install
@@ -26,7 +28,6 @@ The first boot downloads and verifies the compiled guest digest from public GHCR
 cache offline. `sbxr doctor` reports the selected digest and cache state without downloading.
 `sbxr guest upgrade` downloads and selects the newest compatible guest. Running workers keep their old guest.
 Restart the host to apply the selection. Missing or damaged cached files require connectivity on the next boot.
-See [guest delivery](guest-delivery.md#first-use-and-upgrades) for cache recovery.
 
 ## Initialize and create the VM
 

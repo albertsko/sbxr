@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,12 +30,9 @@ type Config struct {
 	MaxConnections  int
 	BootIDPath      string
 	DockerSocket    string
-	TrustSocket     string
 	Shell           string
-	UnscopedShell   bool
 	Systemctl       string
 	InformationWait time.Duration
-	TrustWait       time.Duration
 }
 
 // DefaultConfig returns the production guest-agent options.
@@ -46,22 +42,15 @@ func DefaultConfig() Config {
 		MaxConnections:  defaultMaxConnections,
 		BootIDPath:      "/proc/sys/kernel/random/boot_id",
 		DockerSocket:    "/var/run/docker.sock",
-		TrustSocket:     "/run/sbxr/trust-control.sock",
 		Shell:           "/bin/bash",
-		UnscopedShell:   false,
 		Systemctl:       "/usr/bin/systemctl",
 		InformationWait: 2 * time.Second,
-		TrustWait:       30 * time.Second,
 	}
 }
 
 // Server serves control calls and shell streams.
 type Server struct {
 	cacheDropActive atomic.Bool
-	idleGate        agentGate
-	epochs          *observerEpochs
-	sequence        observationSequence
-	units           unitWatcher
 	controlKey      atomic.Pointer[[sha256.Size]byte]
 	clock           clockState
 	config          Config
@@ -69,7 +58,6 @@ type Server struct {
 	dockerClient    *dockerHTTPClient
 
 	sessionsMu    sync.Mutex
-	shellSequence uint64
 	sessions      map[string]*shellSession
 	sessionChange chan struct{}
 }
@@ -100,10 +88,6 @@ func New(config Config) *Server {
 		config.DockerSocket = defaults.DockerSocket
 	}
 
-	if config.TrustSocket == "" {
-		config.TrustSocket = defaults.TrustSocket
-	}
-
 	if config.Shell == "" {
 		config.Shell = defaults.Shell
 	}
@@ -116,23 +100,14 @@ func New(config Config) *Server {
 		config.InformationWait = defaults.InformationWait
 	}
 
-	if config.TrustWait <= 0 {
-		config.TrustWait = defaults.TrustWait
-	}
-
 	return &Server{
 		cacheDropActive: atomic.Bool{},
-		idleGate:        agentGate{},
-		epochs:          newObserverEpochs(filepath.Dir(config.TrustSocket)),
-		sequence:        observationSequence{},
-		units:           unitWatcher{},
 		controlKey:      atomic.Pointer[[sha256.Size]byte]{},
 		clock:           clockState{},
 		config:          config,
 		logger:          config.Logger,
 		dockerClient:    newDockerHTTPClient(config.DockerSocket, config.InformationWait),
 		sessionsMu:      sync.Mutex{},
-		shellSequence:   0,
 		sessions:        make(map[string]*shellSession),
 		sessionChange:   make(chan struct{}),
 	}
@@ -146,23 +121,6 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	defer stopClose()
 	defer func() { _ = listener.Close() }()
 	defer s.dockerClient.CloseIdleConnections()
-
-	if listener.Addr().Network() == "vsock" {
-		if _, err := s.epochs.allocate(observerSources{}); err != nil {
-			// Clock and shell service do not require a usable idle proof.
-			s.logger.WarnContext(ctx, "guest observer startup epoch unavailable", logKeyError, err)
-		}
-
-		watchCtx, cancel := context.WithCancel(ctx)
-
-		var watchers sync.WaitGroup
-		watchers.Go(func() { s.watchUnits(watchCtx) })
-
-		defer func() {
-			cancel()
-			watchers.Wait()
-		}()
-	}
 
 	slots := make(chan struct{}, s.config.MaxConnections)
 

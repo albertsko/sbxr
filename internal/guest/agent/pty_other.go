@@ -13,7 +13,7 @@ import (
 
 type ptyProcess struct{}
 
-func startPTY(context.Context, string, string, guestapi.ShellResize) (*ptyProcess, error) {
+func startPTY(context.Context, string, guestapi.ShellResize) (*ptyProcess, error) {
 	return nil, fmt.Errorf("start PTY: %w", errors.ErrUnsupported)
 }
 

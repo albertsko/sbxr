@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-bash scripts/ci/guest-security-test.sh
 
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT

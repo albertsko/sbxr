@@ -1,7 +1,7 @@
 # Kernel input authentication
 
 [`stage.sh`](stage.sh) accepts only Linux 6.18.y and checks the compressed source against the SHA-256
-in [`source-pin.sh`](source-pin.sh) before extraction. It fetches no seed config.
+in [`mise.toml`](../../mise.toml) before extraction. It fetches no seed config.
 Normal builds use this reviewed hash. For a source bump, `--verify-signature` also verifies the detached
 signature on the decompressed tar before extraction. The only keyring is [`stable.gpg`](stable.gpg).
 A successful signature must identify the primary fingerprint hardcoded in the verifier.
@@ -19,7 +19,7 @@ Historical source retrieval is documented in [README.md](README.md).
 Candidates use maintained defconfigs and distro LLVM, with no reproducibility epoch or byte-repeatability promise.
 The release train may reuse validated kernel outputs keyed to their complete native producer inputs.
 It never reuses a release root. Sources and notices are published before guests.
-See [release source retrieval](../../docs/guest-delivery.md#sources-and-package-alerts).
+Keep historical source assets available with their matching binaries.
 
 ## amd64 direct-loader contract
 

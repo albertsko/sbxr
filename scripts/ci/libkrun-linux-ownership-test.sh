@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 tmp="$(mktemp -d)"
 cleanup() {
-	docker run --rm -v "$tmp:/fixture" ubuntu:26.04 \
+	docker run --rm -v "$tmp:/fixture" "${LIBKRUN_BUILD_IMAGE:?Run through mise}" \
 		chown -R --reference=/fixture /fixture/work
 	rm -rf -- "$tmp"
 }
@@ -13,10 +13,10 @@ mkdir -p "$tmp/work/scripts/libkrun"
 cp scripts/libkrun/linux.sh "$tmp/work/scripts/libkrun/"
 cp mise.toml "$tmp/work/"
 # A non-root owner inside the container exercises rootful and rootless UID mappings.
-docker run --rm -v "$tmp:/fixture" ubuntu:26.04 chown 1234:2345 /fixture/work
+docker run --rm -v "$tmp:/fixture" "${LIBKRUN_BUILD_IMAGE:?Run through mise}" chown 1234:2345 /fixture/work
 bash "$tmp/work/scripts/libkrun/linux.sh" bash -c \
 	'mkdir -p dist/libkrun/test; printf "candidate\n" >dist/libkrun/test/archive'
-docker run --rm -v "$tmp/work:/work" ubuntu:26.04 bash -c '
+docker run --rm -v "$tmp/work:/work" "${LIBKRUN_BUILD_IMAGE:?Run through mise}" bash -c '
 set -euo pipefail
 want="$(stat -c %u:%g /work)"
 for path in /work/dist /work/dist/libkrun /work/dist/libkrun/test /work/dist/libkrun/test/archive; do

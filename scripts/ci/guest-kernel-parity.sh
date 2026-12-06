@@ -2,7 +2,7 @@
 set -euo pipefail
 # Check the maintained choices with Ubuntu 26.04's LLVM 21.
 if [[ ${1:-} != --inside ]]; then
-	exec docker run --rm -v "$PWD:/repo:ro" -w /repo ubuntu:26.04 \
+	exec docker run --rm -v "$PWD:/repo:ro" -w /repo -e GUEST_LINUX_VERSION -e GUEST_LINUX_SHA256 "${LIBKRUN_BUILD_IMAGE:?Run through mise}" \
 		bash scripts/ci/guest-kernel-parity.sh --inside
 fi
 [[ $(uname -m) == x86_64 ]]

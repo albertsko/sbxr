@@ -48,7 +48,7 @@ func TestMain(m *testing.M) {
 	case casePanic:
 		panic(panicMessage)
 	case caseAssert:
-		assert.That(false, "crash file test", "host", testHostName)
+		assert.That(false, "crash file test", "host", "dev")
 	}
 
 	os.Exit(exitReturned)

@@ -42,8 +42,6 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 			response = s.clockSample(conn, request)
 		case guestapi.MethodClockAdjust:
 			response = s.clockAdjust(conn, request)
-		case guestapi.MethodPrepareIdleStop, guestapi.MethodCommitIdleStop, guestapi.MethodAbortIdleStop:
-			response = s.idleStop(ctx, conn, request)
 		default:
 			response = s.dispatch(ctx, request)
 		}
@@ -85,32 +83,6 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 	}
 
 	switch request.Method {
-	case guestapi.MethodActivity:
-		return s.activity(ctx, request)
-	case guestapi.MethodEnginePeers:
-		return s.enginePeers(ctx, request)
-	case guestapi.MethodUnitActivity:
-		if err := decodeParams(request.Params, &struct{}{}); err != nil {
-			return errorResponse(request.ID, errorInvalidRequest, err.Error())
-		}
-
-		units, ok := s.units.observation()
-		if !ok {
-			return errorResponse(request.ID, errorInternal, "guest unit observation unavailable")
-		}
-
-		return resultResponse(request.ID, units)
-	case guestapi.MethodShellScopes:
-		if err := decodeParams(request.Params, &struct{}{}); err != nil {
-			return errorResponse(request.ID, errorInvalidRequest, err.Error())
-		}
-
-		count, err := shellScopeCount()
-		if err != nil || s.config.UnscopedShell {
-			return errorResponse(request.ID, errorInternal, "shell scope inventory is unavailable")
-		}
-
-		return resultResponse(request.ID, guestapi.ShellScopesResponse{Populated: count})
 	case guestapi.MethodPing:
 		var params guestapi.PingRequest
 		if err := decodeParams(request.Params, &params); err != nil {
@@ -137,14 +109,7 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 		}
 
 		return resultResponse(request.ID, guestapi.ShutdownResponse{Accepted: true})
-	case guestapi.MethodTrustUpdate, guestapi.MethodTrustReport:
-		response, err := s.forwardTrust(ctx, request)
-		if err != nil {
-			return errorResponse(request.ID, errorInternal, "guest trust manager is unavailable")
-		}
-
-		return response
-	case guestapi.MethodTrustSnapshot:
+	case guestapi.MethodTrustSnapshot, guestapi.MethodTrustUpdate, guestapi.MethodTrustReport:
 		return errorResponse(request.ID, errorUnknownMethod, fmt.Sprintf("unknown method %q", request.Method))
 	default:
 		return errorResponse(request.ID, errorUnknownMethod, fmt.Sprintf("unknown method %q", request.Method))
