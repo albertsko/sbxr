@@ -1103,6 +1103,12 @@ func queryMessage(t *testing.T, name string, qtype uint16) []byte {
 	return wire
 }
 
+func TestRealDNSServerShutdownWithoutQueries(t *testing.T) {
+	t.Parallel()
+
+	startRealDNSServer(t, dns.HandlerFunc(func(dns.ResponseWriter, *dns.Msg) {}))
+}
+
 func startRealDNSServer(t *testing.T, handler dns.Handler) netip.AddrPort {
 	t.Helper()
 
@@ -1123,8 +1129,10 @@ func startRealDNSServer(t *testing.T, handler dns.Handler) netip.AddrPort {
 		t.Fatal(err)
 	}
 
-	tcpServer := &dns.Server{Listener: tcpListener, Handler: handler}
-	udpServer := &dns.Server{PacketConn: udpConnection, Handler: handler}
+	started := make(chan struct{}, 2)
+	notifyStarted := func() { started <- struct{}{} }
+	tcpServer := &dns.Server{Listener: tcpListener, Handler: handler, NotifyStartedFunc: notifyStarted}
+	udpServer := &dns.Server{PacketConn: udpConnection, Handler: handler, NotifyStartedFunc: notifyStarted}
 
 	serverErrors := make(chan error, 2)
 	go func() {
@@ -1149,6 +1157,10 @@ func startRealDNSServer(t *testing.T, handler dns.Handler) netip.AddrPort {
 			}
 		}
 	})
+
+	for range 2 {
+		<-started // Both servers must start before cleanup can shut them down.
+	}
 
 	return netip.MustParseAddrPort(tcpListener.Addr().String())
 }
