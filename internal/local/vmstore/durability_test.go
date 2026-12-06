@@ -11,13 +11,15 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
+const testRunDir = "/tmp/sbxr-test"
+
 func TestFirstCreateSyncsMissingHierarchy(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
 
 	var synced []string
 
-	store := Store{State: filepath.Join(base, "missing", "state", "sbxr"), Run: "/tmp/sbxr-test"}
+	store := Store{State: filepath.Join(base, "missing", "state", "sbxr"), Run: testRunDir}
 	store.afterSync = func(path string) {
 		synced = append(synced, path)
 	}
@@ -46,7 +48,7 @@ func TestFirstCreateSyncsMissingHierarchy(t *testing.T) {
 
 func TestRemoveSyncsBeforeCleanup(t *testing.T) {
 	t.Parallel()
-	store := Store{State: filepath.Join(t.TempDir(), "state"), Run: "/tmp/sbxr-test"}
+	store := Store{State: filepath.Join(t.TempDir(), "state"), Run: testRunDir}
 
 	config := vm.DefaultConfig(
 		vm.Image{Ref: "example.test/workload:latest", Digest: "sha256:" + strings.Repeat("a", 64)},
@@ -88,4 +90,27 @@ func TestRemoveSyncsBeforeCleanup(t *testing.T) {
 	if !syncedBeforeCleanup {
 		t.Fatal("VM was not unpublished and synced before cleanup")
 	}
+}
+
+func TestLockAcceptsSearchOnlyAncestor(t *testing.T) {
+	t.Parallel()
+	searchOnly := filepath.Join(t.TempDir(), "search-only")
+	store := Store{State: filepath.Join(searchOnly, "state"), Run: testRunDir}
+
+	if err := os.MkdirAll(store.State, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(searchOnly, 0o311); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(searchOnly, 0o700) })
+
+	lock, err := store.Lock("alpha")
+	if err != nil {
+		t.Fatalf("lock below a search-only ancestor: %v", err)
+	}
+
+	_ = lock.Close()
 }

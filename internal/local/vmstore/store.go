@@ -353,13 +353,27 @@ func (s Store) ensureStateRoot() error {
 		return fmt.Errorf("create state hierarchy: %w", err)
 	}
 	// Sync existing ancestors too: an earlier attempt may have created them but failed to sync.
+	// Stop after the first ancestor this user does not own: sbxr never creates entries above it.
+	// Skip search-only ancestors: they cannot be opened, and this user cannot list them anyway.
 	for dir := filepath.Dir(s.State); ; dir = filepath.Dir(dir) {
-		if err := s.syncDir(dir); err != nil {
+		err := s.syncDir(dir)
+		if err != nil && !errors.Is(err, os.ErrPermission) {
 			return fmt.Errorf("sync state ancestor %s: %w", dir, err)
 		}
 
-		if filepath.Dir(dir) == dir {
+		if filepath.Dir(dir) == dir || !ownedByUser(dir) {
 			return nil
 		}
 	}
+}
+
+func ownedByUser(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+
+	stat, ok := info.Sys().(*syscall.Stat_t)
+
+	return ok && int(stat.Uid) == os.Geteuid()
 }
