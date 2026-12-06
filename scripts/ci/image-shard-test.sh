@@ -142,8 +142,10 @@ bash "$repo/tasks/deps/libkrun/build" >"$work/first" &
 first=$!
 bash "$repo/tasks/deps/libkrun/build" >"$work/second" &
 second=$!
-wait "$first"
-wait "$second"
+result=0
+wait "$first" || result=$?
+wait "$second" || result=$?
+[[ $result == 0 ]]
 [[ $(cat "$work/producer-calls") == build ]] || {
 	echo 'FAIL: concurrent callers rebuilt libkrun'
 	exit 1
@@ -152,6 +154,26 @@ printf '\n# changed producer input\n' >>"$repo/scripts/libkrun/inputs.sh"
 bash "$repo/tasks/deps/libkrun/build" >"$work/changed"
 [[ $(cat "$work/producer-calls") == buildbuild ]] || {
 	echo 'FAIL: stale producer inputs reused'
+	exit 1
+}
+: >"$work/producer-calls"
+XDG_CACHE_HOME="$work/cache-first" bash "$repo/tasks/deps/libkrun/build" >"$work/first" &
+first=$!
+XDG_CACHE_HOME="$work/cache-second" bash "$repo/tasks/deps/libkrun/build" >"$work/second" &
+second=$!
+result=0
+wait "$first" || result=$?
+wait "$second" || result=$?
+[[ $result == 0 ]]
+[[ $(cat "$work/producer-calls") == buildbuild ]] || {
+	echo 'FAIL: separate caches lost a producer'
+	exit 1
+}
+for cache in cache-first cache-second; do
+	XDG_CACHE_HOME="$work/$cache" bash "$repo/tasks/deps/libkrun/build" >"$work/reused"
+done
+[[ $(cat "$work/producer-calls") == buildbuild ]] || {
+	echo 'FAIL: separate cache payload was corrupted'
 	exit 1
 }
 printf 'run test:vm\nrun test:e2e\n' >"$work/want"

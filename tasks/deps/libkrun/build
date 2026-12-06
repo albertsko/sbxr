@@ -33,9 +33,20 @@ if [[ -f "$dest/.producer-key" && $(cat "$dest/.producer-key") == "$key" && -f "
 	printf '%s\n' "$dest"
 	exit 0
 fi
-mise run libkrun:build
-archive="dist/libkrun/$target/libkrun-v$version-$target.tar.gz"
-want=$(sha256_of "$archive")
-# Keep the outer build lock while the installer manages its own version lock.
-(install_libkrun_archive "$version" "$target" "$archive" "$want" "native source build $LIBKRUN_COMMIT")
-printf '%s\n' "$key" >"$dest/.producer-key"
+(
+	# Separate cache roots still share checkout-local producer output.
+	# shellcheck disable=SC2034 # Used by the sourced lock cleanup.
+	lock_held=false
+	# shellcheck disable=SC2034 # Used by the sourced lock cleanup.
+	lock_dir=""
+	stage_dir=""
+	trap cleanup_libkrun_cache EXIT
+	mkdir -p dist
+	acquire_libkrun_lock "$PWD/dist" native "$target" 1800
+	mise run libkrun:build
+	archive="dist/libkrun/$target/libkrun-v$version-$target.tar.gz"
+	want=$(sha256_of "$archive")
+	# Hold both build locks until the archive has been consumed.
+	(install_libkrun_archive "$version" "$target" "$archive" "$want" "native source build $LIBKRUN_COMMIT")
+	printf '%s\n' "$key" >"$dest/.producer-key"
+)
