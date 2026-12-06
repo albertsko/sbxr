@@ -84,7 +84,8 @@ done <<<"$docker_matches"
 stages="${boundary}stage[ _-]?[1-6]${end}|stage[1-6]|${boundary}g4[_A-Z]|${boundary}G4${end}"
 stages+="|${boundary}K10${end}|phase[ -]?[ab]${end}|waiver|${boundary}ADR${end}|pre-stage|by this stage"
 grep_rule stages -nIiE \
-	"$stages" -- . ':!scripts/ci/hygiene.sh' ':!internal/host/roots/mozilla.pem'
+	"$stages" -- . ':!scripts/ci/hygiene.sh' ':!internal/host/roots/mozilla.pem' \
+	':(glob,exclude)images/vendor-notices/*.txt'
 
 # Out of scope: multiline links, filename parentheses, nested 4-backtick fences and unequal inline delimiter runs.
 inline_link='\]\([[:space:]]*(<[^>]+>|[^[:space:]()]+)'

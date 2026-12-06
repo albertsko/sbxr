@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export PATH="$PATH:/usr/lib/apt"
 # Perl is part of the installed dpkg toolchain. Do not refresh apt indexes here.
 exec perl - "$@" <<'PERL'
 use strict;
@@ -8,6 +9,7 @@ use Digest::SHA qw(sha256_hex);
 use File::Temp qw(tempdir);
 use File::Path qw(make_path);
 use File::Copy qw(copy);
+use File::Basename qw(dirname);
 use Cwd qw(abs_path getcwd);
 END { chdir '/'; }
 
@@ -76,12 +78,12 @@ for (@packages) {
         $pairs{"$1=$2"} = 1;
     }
 }
-# An absent review is a hard release gate, not permission to use a similar upstream tag.
+# P5-T3-B1 accepts reviewed upstream tags/commits as corresponding vendor sources.
 my %components = (
-    'docker-ce' => [qw(moby docker-ce-packaging)],
-    'docker-ce-cli' => [qw(cli docker-ce-packaging)],
-    'containerd.io' => [qw(containerd runc docker-ce-packaging)],
-    'docker-buildx-plugin' => [qw(buildx docker-ce-packaging)],
+    'docker-ce' => [qw(moby tini)],
+    'docker-ce-cli' => [qw(cli)],
+    'containerd.io' => [qw(containerd runc)],
+    'docker-buildx-plugin' => [qw(buildx)],
 );
 for my $package (sort keys %selected) {
     die "unreviewed Docker package: $package\n" unless $vendor{$package};
@@ -131,15 +133,18 @@ for my $package (sort keys %selected) {
         my (undef, undef, $component, $revision, undef, $url, $sha, $notice) = @$r;
         die "invalid vendor artifact\n" unless $url =~ m{^https://} && $sha =~ /^[a-f0-9]{64}$/ &&
             "$component-$revision" =~ /^[A-Za-z0-9.+_\-]+$/;
-        die "missing vendor notice: $notice\n" unless $notice =~ m{^/usr/share/doc/[^/]+/copyright$} && -f $notice;
+        die "invalid vendor notice path: $notice\n" unless $notice =~ m{^vendor-notices/[a-z0-9-]+\.txt$};
+        $notice = dirname($vendors) . "/$notice";
+        die "missing vendor notice: $notice\n" unless -f $notice && !-l $notice;
         my $file = "$tmp/vendor-download";
-        run('/usr/lib/apt/apt-helper', 'download-file', $url, $file, "SHA256:$sha");
+        run('apt-helper', 'download-file', $url, $file, "SHA256:$sha");
         die "vendor digest mismatch: $url\n" unless digest($file) eq $sha;
         store($file, "$tmp/docker/$component-$revision.source");
         store($notice, "$tmp/docker/$component-$revision.NOTICE");
         unlink $file or die "$file: $!\n";
     }
 }
+store($vendors, "$tmp/docker/vendor-sources.tsv") if keys %selected;
 open my $receipt, '>', "$tmp/packages.sha256" or die "$!\n";
 print $receipt sha256_hex(read_file($manifest)), "  packages.tsv\n";
 close $receipt or die "$!\n";

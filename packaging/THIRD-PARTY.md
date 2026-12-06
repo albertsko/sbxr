@@ -8,22 +8,49 @@ packages and every `Built-Using` dependency, not only copyleft packages.
 signed Ubuntu Sources indexes used by the binary installation.
 Package copyright and license files remain under `/usr/share/doc` in the guest.
 
-## Docker release gate
+## Docker source and notice review
 
-**BLOCKED: Docker corresponding-source review is not complete.**
+Reviewed on 2026-12-06 against the installed arm64 debs from
+<https://download.docker.com/linux/ubuntu/>, using dpkg file lists, Debian changelogs
+and executable version output. P5-T3-B1 approves upstream tags or commits as the
+vendor source. `images/vendor-sources.tsv` binds each approved binary package version
+to its upstream revision, archive URL, downloaded SHA-256 and notice file.
 
-`images/vendor-sources.tsv` intentionally has no approved rows.
-An upstream tag alone does not establish correspondence to Docker's binary debs.
-The review must bind each installed package version to all bundled components,
-their licenses, exact revisions, verified source archives and shipped notices.
-This includes containerd.io's runc, vendor patches and packaging/build inputs.
-No release source set is eligible for publication until this review is complete.
-Do not replace an unavailable exact source with a newer version.
+- Docker Engine `29.10.1`: `dockerd --version` reports `54cd494`.
+  The Moby commit archive resolves that prefix to
+  `54cd494d0b39abfc7a958fcc876f706271f8b909`. The `v29.10.1` Moby tag does not resolve,
+  so the ledger uses the exact commit instead. This source also contains `docker-proxy`.
+- Docker CLI `29.10.1`: tag `v29.10.1` resolves to
+  `c48360f51c53d2029ab6721ad4d012f9e14df846`, matching binary prefix `c48360f`.
+- containerd `2.4.2`: tag `v2.4.2` resolves to
+  `b7a25261e029d68978bbf290df0a62fc819b3c51`, matching `containerd --version`.
+  The same source contains `ctr` and `containerd-shim-runc-v2`.
+- Bundled runc `1.5.3`: tag `v1.5.3` resolves to
+  `46365c62967c76a765a5e347f48f0c7b3b571fe9`, matching `v1.5.3-0-g46365c62`.
+  runc links dynamically to Ubuntu's `libseccomp2`; its source is collected with Ubuntu.
+- Buildx `0.39.1`: tag `v0.39.1` resolves to
+  `334b63fe2bb0f0e89a8fd067704a0d113f57ec25`, matching `docker-buildx version`.
+- Bundled `docker-init`: `tini version 0.19.0 - git.de40ad0`.
+  Tag `v0.19.0` resolves to `de40ad007797e0dcd8b7126f27bb87401d224240`.
 
-The binary repository is <https://download.docker.com/linux/ubuntu/>.
-Vendor packaging moved from <https://github.com/docker/docker-ce-packaging>
-to <https://github.com/docker/packaging/tree/main/pkg/docker-engine>.
-These locations are review starting points, not proof of correspondence.
+All six mappings match embedded commit identifiers. None relies only on an inferred
+version-to-tag mapping. Tag resolution can be checked with GitHub's
+`/repos/OWNER/REPO/commits/TAG` API, using the repositories in the ledger.
+The package changelogs separately identify Engine/CLI `v29.10.1`, containerd `v2.4.2`
+and Buildx `v0.39.1`.
+
+RootlessKit, `docker-ce-rootless-extras` and Compose are not installed.
+The Ubuntu AppArmor `rootlesskit` profile is not a RootlessKit executable.
+No source row is needed for an absent vendor package.
+
+The five Go projects above use Apache-2.0 for their own code; Tini uses MIT.
+Bundled dependencies retain their individual licenses. Full upstream license,
+copyright and NOTICE files, including those in the source archives' dependency
+trees, are reproduced in `images/vendor-notices/*.txt`. These files and the ledger
+are installed under `/usr/share/doc/sbxr-vendor/` in the guest and copied alongside
+the archives in `docker/`. Original license files also remain in the source archives.
+The collector rejects unreviewed versions, missing required components or notices,
+and archive digest mismatches. It does not substitute newer sources.
 
 ## Linux
 

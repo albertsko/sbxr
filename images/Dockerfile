@@ -15,7 +15,7 @@ FROM base AS tools
 RUN <<EOF
 set -eux
 apt-get -o APT::Update::Error-Mode=any update
-apt-get install -y --no-install-recommends e2fsprogs acl libcap2-bin perl
+apt-get install -y --no-install-recommends e2fsprogs acl libcap2-bin perl ca-certificates
 : >/empty
 EOF
 
@@ -25,6 +25,8 @@ ARG DOCKER_CE_CLI_VERSION
 ARG CONTAINERD_IO_VERSION
 ARG DOCKER_BUILDX_PLUGIN_VERSION
 COPY --chmod=0644 docker.asc /etc/apt/keyrings/docker.asc
+COPY --chmod=0644 vendor-notices/ /usr/share/doc/sbxr-vendor/
+COPY --chmod=0644 vendor-sources.tsv /usr/share/doc/sbxr-vendor/vendor-sources.tsv
 RUN <<EOF
 set -eux
 arch=$(dpkg --print-architecture)

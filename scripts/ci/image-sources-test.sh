@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+# Resolve the runtime before entering the intentionally incomplete checkout fixture.
+perl_dir=$(dirname "$(perl -e 'print $^X')")
+export PATH="$perl_dir:$PATH"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 [[ -f images/collect-sources.sh ]] || {
@@ -68,6 +71,44 @@ if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$wor
 fi
 [[ ! -e "$work/bad" ]]
 echo "PASS: exact source collection"
+# Reviewed upstream archives are sufficient under P5-T3-B1, without a packaging archive.
+mkdir "$work/vendor-notices"
+printf 'upstream license and notice\n' >"$work/vendor-notices/cli.txt"
+printf 'upstream source\n' >"$work/vendor-source"
+cat >"$work/bin/apt-helper" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == download-file && "$2" == https://example.test/cli.tar.gz && "$4" == SHA256:* ]]
+cp "$SOURCE_FIXTURE/vendor-source" "$3"
+[[ ! -f "$SOURCE_FIXTURE/corrupt-vendor" ]] || printf broken >"$3"
+SH
+chmod +x "$work/bin/apt-helper"
+head -n 3 "$work/packages.tsv" >"$work/reviewed.tsv"
+printf 'docker-ce-cli\treviewed\tarm64\tcli\treviewed\tvendor-a (= 1), vendor-b (= 1)\tdocker\n' \
+	>>"$work/reviewed.tsv"
+printf 'docker-ce-cli\treviewed\tcli\tabc123\tApache-2.0\thttps://example.test/cli.tar.gz\t%s\tvendor-notices/cli.txt\n' \
+	"$(sha256sum "$work/vendor-source" | cut -d ' ' -f1)" >>"$work/vendors.tsv"
+: >"$work/requests"
+bash images/collect-sources.sh "$work/reviewed.tsv" "$work/vendors.tsv" "$work/reviewed-sources"
+printf 'base=1\ndep-a=1\ndep-b=1\nepoch=2:1-3\nvendor-a=1\nvendor-b=1\n' >"$work/reviewed-want"
+sort "$work/requests" >"$work/got"
+diff -u "$work/reviewed-want" "$work/got"
+cmp "$work/vendor-source" "$work/reviewed-sources/docker/cli-abc123.source"
+cmp "$work/vendor-notices/cli.txt" "$work/reviewed-sources/docker/cli-abc123.NOTICE"
+cmp "$work/vendors.tsv" "$work/reviewed-sources/docker/vendor-sources.tsv"
+touch "$work/corrupt-vendor"
+if bash images/collect-sources.sh "$work/reviewed.tsv" "$work/vendors.tsv" "$work/bad"; then
+	echo "FAIL: corrupt upstream vendor source accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+rm "$work/corrupt-vendor" "$work/vendor-notices/cli.txt"
+if bash images/collect-sources.sh "$work/reviewed.tsv" "$work/vendors.tsv" "$work/bad"; then
+	echo "FAIL: missing upstream notice accepted" >&2
+	exit 1
+fi
+[[ ! -e "$work/bad" ]]
+echo "PASS: reviewed upstream vendor source, digest and notices"
 [[ -f tasks/image/sources ]] || {
 	echo "FAIL: offline source merger is missing" >&2
 	exit 1
