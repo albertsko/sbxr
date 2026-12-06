@@ -277,7 +277,7 @@ func (c *countingManifestTransport) RoundTrip(req *http.Request) (*http.Response
 		return nil, fmt.Errorf("test transport: %w", err)
 	}
 
-	if strings.Contains(req.URL.Path, "/manifests/") {
+	if response.StatusCode == http.StatusOK && req.URL.Path != "/v2/" {
 		c.chunked.Store(len(response.TransferEncoding) == 1 && response.TransferEncoding[0] == "chunked")
 		response.Body = &countingManifestBody{ReadCloser: response.Body, count: &c.bytesRead}
 	}
@@ -300,9 +300,30 @@ func (c *countingManifestBody) Read(data []byte) (int, error) {
 func TestArtifactBoundsManifestReads(t *testing.T) {
 	t.Parallel()
 
+	for _, redirected := range []bool{false, true} {
+		t.Run(fmt.Sprint(redirected), func(t *testing.T) {
+			t.Parallel()
+			testManifestReadLimit(t, redirected)
+		})
+	}
+}
+
+func testManifestReadLimit(t *testing.T, redirected bool) {
+	t.Helper()
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Path, "/manifests/") {
+		if r.URL.Path == "/v2/" {
 			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		if redirected && strings.Contains(r.URL.Path, "/manifests/") {
+			http.Redirect(w, r, "/objects/first", http.StatusTemporaryRedirect)
+			return
+		}
+
+		if r.URL.Path == "/objects/first" {
+			http.Redirect(w, r, "/objects/final", http.StatusTemporaryRedirect)
 			return
 		}
 
@@ -329,6 +350,38 @@ func TestArtifactBoundsManifestReads(t *testing.T) {
 
 	if got := transport.bytesRead.Load(); got != maxMetadata+1 {
 		t.Fatalf("read %d manifest bytes, want %d", got, maxMetadata+1)
+	}
+}
+
+func TestArtifactDoesNotLimitBlobReads(t *testing.T) {
+	t.Parallel()
+
+	body := strings.Repeat("x", 2*maxMetadata)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	client := server.Client()
+	client.Transport = manifestTransport{base: client.Transport}
+	path := "/v2/team/manifests/guest/blobs/sha256:" + strings.Repeat("a", 64)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, readErr := io.ReadAll(response.Body)
+	if closeErr := response.Body.Close(); readErr != nil || closeErr != nil {
+		t.Fatalf("read: %v, close: %v", readErr, closeErr)
+	}
+
+	if string(data) != body {
+		t.Fatalf("blob was truncated to %d bytes", len(data))
 	}
 }
 

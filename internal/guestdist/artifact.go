@@ -379,11 +379,33 @@ func (t manifestTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, fmt.Errorf("guest registry request: %w", err)
 	}
 
-	if strings.Contains(req.URL.Path, "/manifests/") {
+	if isManifestRequest(req) {
 		response.Body = &manifestBody{ReadCloser: response.Body, remaining: maxMetadata + 1}
 	}
 
 	return response, nil
+}
+
+func isManifestRequest(req *http.Request) bool {
+	for req.Response != nil && req.Response.Request != nil {
+		req = req.Response.Request
+	}
+
+	path, ok := strings.CutPrefix(req.URL.Path, "/v2/")
+	if !ok {
+		return false
+	}
+
+	const operation = "/manifests/"
+
+	position := strings.LastIndex(path, operation)
+	if position <= 0 {
+		return false
+	}
+
+	reference := path[position+len(operation):]
+
+	return reference != "" && !strings.Contains(reference, "/")
 }
 
 type manifestBody struct {
