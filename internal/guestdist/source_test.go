@@ -17,7 +17,39 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"golang.org/x/sys/unix"
 )
+
+func TestSourceRejectsMetadataFIFO(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"SHA256SUMS", sourceNotices} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			for _, metadata := range []string{"SHA256SUMS", sourceNotices} {
+				if metadata == name {
+					if err := unix.Mkfifo(filepath.Join(dir, metadata), 0o600); err != nil {
+						t.Fatal(err)
+					}
+
+					continue
+				}
+
+				if err := os.WriteFile(filepath.Join(dir, metadata), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			_, err := PackSource(t.Context(), "v1.2.3", dir,
+				"sha256:"+strings.Repeat("a", 64), filepath.Join(t.TempDir(), "layout"))
+			if err == nil || !strings.Contains(err.Error(), "special source file: "+name) {
+				t.Fatalf("PackSource() error = %v, want special source file rejection", err)
+			}
+		})
+	}
+}
 
 func TestSourcePushRoundTrip(t *testing.T) {
 	t.Parallel()

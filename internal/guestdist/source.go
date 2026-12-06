@@ -81,6 +81,17 @@ func PackSource(ctx context.Context, version, dir, guestDigest, out string) (str
 		return "", errors.New("invalid source version or guest digest")
 	}
 
+	for _, name := range []string{"SHA256SUMS", sourceNotices} {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil {
+			return "", fmt.Errorf("source stat: %w", err)
+		}
+
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("unverified or special source file: %s", name)
+		}
+	}
+
 	sums, err := checksums(dir)
 	if err != nil {
 		return "", err
