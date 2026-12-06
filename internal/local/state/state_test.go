@@ -117,9 +117,21 @@ func TestCreateDataDiskIsSparseAndExclusive(t *testing.T) {
 
 	repository := NewVMs(t.TempDir())
 
-	path, err := repository.CreateDataDisk(t.Context(), "disk", capBytes)
+	identity, err := repository.CreateDataDisk(t.Context(), "disk", capBytes)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	paths, err := repository.Paths("disk")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := paths.DataDisk
+
+	want, err := DataDiskIdentityOf(path)
+	if err != nil || identity != want {
+		t.Fatalf("created identity = %+v, want %+v (%v)", identity, want, err)
 	}
 
 	info, err := os.Stat(path)
@@ -133,6 +145,146 @@ func TestCreateDataDiskIsSparseAndExclusive(t *testing.T) {
 
 	if _, err := repository.CreateDataDisk(t.Context(), "disk", capBytes); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("second CreateDataDisk() error = %v, want os.ErrExist", err)
+	}
+}
+
+func TestFailedDataDiskPreparationWithOpenFileAllowsRetry(t *testing.T) {
+	t.Parallel()
+
+	repository := NewVMs(t.TempDir())
+
+	paths, err := repository.EnsureHost(t.Context(), "retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := os.OpenFile(paths.DataDisk, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = file.Close() })
+
+	cause := errors.New("preparation failed")
+	if err := cleanupDataDisk(file, paths.DataDisk, cause); !errors.Is(err, cause) {
+		t.Fatalf("cleanup error = %v, want preparation error", err)
+	}
+
+	assertDataDiskCleanupAllowsRetry(t, repository, file)
+}
+
+func TestFailedDataDiskPreparationWithClosedFileAllowsRetry(t *testing.T) {
+	t.Parallel()
+
+	repository := NewVMs(t.TempDir())
+
+	paths, err := repository.EnsureHost(t.Context(), "retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := os.OpenFile(paths.DataDisk, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = file.Close() })
+	closeDataDiskTestFile(t, file)
+
+	cause := errors.New("preparation failed")
+	if err := cleanupDataDisk(nil, paths.DataDisk, cause); !errors.Is(err, cause) {
+		t.Fatalf("cleanup error = %v, want preparation error", err)
+	}
+
+	assertDataDiskCleanupAllowsRetry(t, repository, file)
+}
+
+func assertDataDiskCleanupAllowsRetry(t *testing.T, repository VMs, file *os.File) {
+	t.Helper()
+
+	if _, err := file.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("file after cleanup = %v, want os.ErrClosed", err)
+	}
+
+	if _, err := os.Stat(file.Name()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disk after failed preparation = %v, want os.ErrNotExist", err)
+	}
+
+	if _, err := repository.CreateDataDisk(t.Context(), "retry", 1<<20); err != nil {
+		t.Fatalf("retry CreateDataDisk: %v", err)
+	}
+}
+
+func closeDataDiskTestFile(t *testing.T, file *os.File) {
+	t.Helper()
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDataDiskIdentityIsStableAndChangesOnReplace(t *testing.T) {
+	t.Parallel()
+	repository := NewVMs(t.TempDir())
+
+	_, err := repository.CreateDataDisk(t.Context(), "disk", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	paths, err := repository.Paths("disk")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	path := paths.DataDisk
+
+	first, err := DataDiskIdentityOf(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := DataDiskIdentityOf(path)
+	if err != nil || again != first {
+		t.Fatalf("second identity = %+v, %v, want %+v", again, err, first)
+	}
+
+	replacement := path + ".new" // Create first, then rename, so the old inode cannot be reused.
+	if err := os.WriteFile(replacement, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+
+	replaced, err := DataDiskIdentityOf(path)
+	if err != nil || replaced == first {
+		t.Fatalf("replaced identity = %+v, %v, want different from %+v", replaced, err, first)
+	}
+}
+
+func TestDataDiskIdentityOfMissingFileFails(t *testing.T) {
+	t.Parallel()
+
+	if _, err := DataDiskIdentityOf(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DataDiskIdentityOf(missing) error = %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestVMStateRoundTripsDataDiskInit(t *testing.T) {
+	t.Parallel()
+	repository := NewVMs(t.TempDir())
+	marker := &DataDiskIdentity{Device: 7, Inode: 42}
+	vm := VM{Generation: 1, Processes: []ProcessIdentity{}, DataDiskInit: marker}
+
+	if err := repository.Write(t.Context(), "disk", vm); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := repository.Load(t.Context(), "disk")
+	if err != nil || loaded.DataDiskInit == nil || *loaded.DataDiskInit != *marker {
+		t.Fatalf("loaded DataDiskInit = %+v, %v, want %+v", loaded.DataDiskInit, err, marker)
 	}
 }
 

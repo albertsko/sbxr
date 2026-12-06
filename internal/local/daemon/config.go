@@ -280,7 +280,8 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 		return api.HostCreateResult{}, err
 	}
 
-	if _, err := daemon.vms.CreateDataDisk(ctx, name, int64(diskCap)); err != nil {
+	identity, err := daemon.vms.CreateDataDisk(ctx, name, int64(diskCap))
+	if err != nil {
 		removeCreatedHostConfig(hostCreated, hostPath)
 
 		return api.HostCreateResult{}, fmt.Errorf("create host VM data disk: %w", err)
@@ -297,6 +298,7 @@ func (daemon *Daemon) createHost(ctx context.Context, name string) (api.HostCrea
 
 	initialState := state.VM{
 		HostID:                hostID,
+		DataDiskInit:          &identity,
 		CAProvisionPending:    true,
 		CAProvisionStore:      string(effective.CAKeyStore.Value),
 		Generation:            1,

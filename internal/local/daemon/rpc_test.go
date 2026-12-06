@@ -16,6 +16,7 @@ import (
 
 	"github.com/albertsko/sbxr/internal/local/jsonrpc"
 	"github.com/albertsko/sbxr/internal/local/paths"
+	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/proto/api"
 )
 
@@ -334,6 +335,16 @@ func TestCredentialAndCARPCsKeepLastGoodConfig(t *testing.T) {
 
 	if persisted.HostID == "" || persisted.CAProvisionPending || persisted.CAProvisionStore != "" {
 		t.Fatalf("created VM state = %+v", persisted)
+	}
+
+	paths, err := service.vms.Paths(testHostName)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	identity, err := state.DataDiskIdentityOf(paths.DataDisk)
+	if err != nil || persisted.DataDiskInit == nil || *persisted.DataDiskInit != identity {
+		t.Fatalf("created DataDiskInit = %+v, want %+v (%v)", persisted.DataDiskInit, identity, err)
 	}
 
 	secretPath := filepath.Join(testDirs(t, service).State, "credential")
