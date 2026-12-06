@@ -14,8 +14,8 @@ cat >"$repo/tasks/image/build" <<'SH'
 echo 'FAIL: shard invoked image build' >&2
 exit 42
 SH
-printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/tasks/deps/libkrun/download"
-cp "$repo/tasks/deps/libkrun/download" "$repo/tasks/test-e2e"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/tasks/deps/libkrun/build"
+cp "$repo/tasks/deps/libkrun/build" "$repo/tasks/test-e2e"
 cat >"$work/bin/mise" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -52,7 +52,7 @@ rm) rm -f -- "$3" ;;
 *) exit 1 ;;
 esac
 SH
-chmod +x "$work/bin/"* "$repo/tasks/image/build" "$repo/tasks/test-e2e" "$repo/tasks/deps/libkrun/download"
+chmod +x "$work/bin/"* "$repo/tasks/image/build" "$repo/tasks/test-e2e" "$repo/tasks/deps/libkrun/build"
 export PATH="$work/bin:$PATH" XDG_CACHE_HOME="$work/cache"
 export SHARD_TEMP="$work" SHARD_TEST_RUNS="$work/runs"
 PREPARED=$(bash scripts/image-dir.sh arm64)
