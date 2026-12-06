@@ -102,6 +102,20 @@ Local publication tests use only a loopback registry and never create releases, 
 The workflow `needs` graph replaces the old job-name mirror and producer tag gates.
 There is one producer train and one candidate assembly. No second assembly or installer may substitute checked bytes.
 
+Release roots always use fresh signed Ubuntu and Docker indexes. The guest Ubuntu base is digest-pinned in
+`images/packages.env`, unlike the intentionally unpinned libkrun build image. No archive snapshot or
+byte-repeatability promise applies. Keep old source manifests and historical source assets available.
+Before approval, demonstrate relinking Ubuntu's static tini against the supplied libc source and retain the
+commands and results. Source collection and `docker run --init` alone are not a relinking demonstration.
+
+The daily/manual `update.yml` security job files one issue per published guest digest for newer Ubuntu
+security-pocket packages or any newer Docker vendor build. Review the versions, update vendor sources and
+notices with any Docker pins, and cut a patch `v*` through the same release gates. A failed comparison is
+not a clean security result. See [guest delivery](docs/guest-delivery.md#sources-and-package-alerts).
+Kernel/library updates use one PR, not separate producer releases.
+The [image package-removal results](images/README.md#package-removal-results) record actual workload evidence.
+Keep the amd64 shutdown hook until native amd64 normal/idle shutdown and worker-exit evidence supports removal.
+
 ## Boundaries
 
 Keep the package boundaries enforced by depguard in [`.golangci.yml`](.golangci.yml).

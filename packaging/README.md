@@ -2,6 +2,10 @@
 
 GoReleaser builds three archives with the same install layout:
 
+Archives contain the host binary, libkrun, host initramfs, licenses/notices and the Darwin helper.
+The kernel and root disk live in a separate digest-pinned guest OCI index, not the host archive.
+Sources use a second manifest bound to that index. See [guest delivery](../docs/guest-delivery.md).
+
 ```text
 bin/sbxr
 libexec/sbxr/
@@ -80,7 +84,8 @@ Manual dispatch is a dry run and never publishes, even when dispatched on a tag.
    The script downloads the candidate, validates it and runs the exact Darwin archive through quickstart.
    Review its success message, the assembly record digest, hosted checks and the tagged workflow before approval.
 5. Approve the `release` environment. Publication verifies candidate provenance and all existing assets,
-   uploads only missing files, downloads and checks all six public assets, then updates the tap.
+   publishes sources before the guest, verifies anonymous digest reads, promotes `compat-1`,
+   publishes the checked host assets, then updates the tap.
    The `install` job checks public Homebrew installation, bytes, CDHash, version and helper integrity.
 6. If interrupted, rerun failed jobs in the same run without rebuilding the candidate.
    Matching public bytes are accepted. Conflicting assets, extra assets, draft releases or tap drift fail closed.
@@ -89,3 +94,8 @@ Manual dispatch is a dry run and never publishes, even when dispatched on a tag.
 The protected environment and local verification replace the hand-copied receipt document.
 Image metadata is checked by `scripts/ci/image-metadata-test.sh` on native Linux with rootful Docker.
 Linux arm64 archive layout, ABI, payload and checksums are checked. **Linux arm64 runtime remains deferred.**
+
+First publication may stop with a private GHCR package. Make `albertsko/sbxr-guest` public in package settings,
+then resume failed jobs with the same approved candidate. Do not rebuild or retag to repair visibility.
+Before approval, retain a successful tini/libc relinking demonstration with the source and boot evidence.
+Keep old binary/source assets and digest manifests available. See [CONTRIBUTING.md](../CONTRIBUTING.md#releases).

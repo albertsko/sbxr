@@ -30,8 +30,9 @@ SBXR_VM_KERNEL_DIR=/absolute/new-candidate SBXR_VM_TEST_RUN='^TestKernelAcceptan
 
 This creates a private test fixture, logs the copied kernel's SHA-256, requires a non-skipped acceptance pass
 and rechecks the bytes after boot. It never rewrites the cached image or its attribution.
-There is no kernel packaging or publication task. Published assets and all legacy `KERNEL_*` consumer pins
-in [`mise.toml`](../../mise.toml) remain unchanged. Producer pins live only in [`source-pin.sh`](source-pin.sh).
+There is no separate kernel publication task. The release train consumes the same-run native candidate.
+Historical published assets remain available, but their consumer pins are retired.
+Producer pins live only in [`source-pin.sh`](source-pin.sh).
 See the [one-PR bump procedure](../../docs/guest-kernel.md#update-a-618y-security-release).
 
 ## Maintained configuration
@@ -80,6 +81,10 @@ Run `olddefconfig` in a fresh object directory and require `scripts/diffconfig` 
 Do not filter compiler capability symbols or treat import identity alone as Kconfig equivalence.
 
 ## Corresponding source
+
+Current releases put kernel sources, resolved configs and build inputs in the
+[digest-bound source image](../../docs/guest-delivery.md#sources-and-package-alerts), published before the guest.
+The following instructions apply to historical producer releases. Keep these assets available.
 
 `sbxr-kernel-v<version>-<revision>-source.tar.gz` accompanies both binary archives at [the matching sbxr release](https://github.com/albertsko/sbxr/releases).
 Linux is distributed under GPL-2.0-only with the Linux syscall note where applicable.

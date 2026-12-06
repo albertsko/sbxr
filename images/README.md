@@ -48,11 +48,12 @@ the shipping root removes the indexes. It never refreshes those indexes.
 Every exact Ubuntu source version and `Built-Using` pair is downloaded in an empty
 directory. Versions present in the installed solve's Sources indexes are checked
 against their signed sizes and SHA-256 digests.
-Under P5-T3-B3, a Built-Using version absent from those indexes uses Launchpad's Ubuntu primary
+A Built-Using version absent from those indexes uses Launchpad's Ubuntu primary
 archive at its exact `+sourcefiles/<source>/<version>/` URL. The collector checks the
 descriptor's source/version and every listed file's size and SHA-256 against the `.dsc`.
 The descriptor comes over HTTPS; the stable-file endpoint provides no independent
-descriptor checksum. The downloaded descriptor is retained and included in `SHA256SUMS`.
+descriptor checksum. By maintainer decision, the `.dsc` is trusted over HTTPS without a pin.
+The downloaded descriptor is retained and included in `SHA256SUMS`.
 `origins.tsv` records each exact source/version with origin `ubuntu` or `launchpad`.
 Bad live metadata or failed live downloads do not trigger this fallback.
 An installed package's primary source must exist in the live indexes, even when
@@ -60,7 +61,7 @@ the same source/version also appears in Built-Using. Missing primary sources fai
 If the exact source is unavailable from both locations, collection fails, never substitutes a newer version.
 
 [`vendor-sources.tsv`](vendor-sources.tsv) records the reviewed Docker sources.
-P5-T3-B1 accepts upstream tags or commits. The approved rows cover Engine, CLI,
+Reviewed upstream tags or commits are accepted. The approved rows cover Engine, CLI,
 containerd, bundled runc and Buildx.
 All five vendor source revisions match embedded binary commit identifiers.
 Moby uses a commit archive because its `v29.10.1` tag does not resolve.
@@ -68,6 +69,8 @@ The other four archives use tags checked against their embedded commits.
 Docker's static `docker-init` is removed and replaced with a symlink to Ubuntu's
 `/usr/bin/tini-static`. Only Ubuntu's `tini-static` binary package is installed. It records glibc in `Built-Using`,
 so the collector requires both exact Ubuntu sources. The VM acceptance test exercises `docker run --init`.
+Before approving each release, demonstrate relinking tini against the supplied libc source and retain the
+commands and result with the release evidence. Source collection alone does not demonstrate relinking.
 RootlessKit, rootless extras and Compose are absent.
 See [`THIRD-PARTY.md`](../packaging/THIRD-PARTY.md) for the review evidence and licenses.
 The full imported upstream and dependency notices in `vendor-notices/` ship in
@@ -87,7 +90,7 @@ du -sh .
 Both inputs contain `linux-arm64` and `linux-amd64` children.
 The merger checks each image's kernel against its candidate, binds resolved config
 and release metadata to the image manifest, and verifies both upstream tarballs
-against the checked-out Plan 3 pin. It deduplicates identical source filenames only
+against the checked-out kernel source pin. It deduplicates identical source filenames only
 when their digests match. It rejects divergent files, missing inputs and reused outputs.
 The image checksum inventory must cover the source metadata and origin receipt, plus every entry
 in the inner source inventory. Independently added source directories are rejected.
@@ -96,14 +99,14 @@ symlink aliases, so staging cannot copy itself.
 It writes `packages/{arm64,amd64}.tsv`, per-architecture `*.sources.tsv` origin receipts,
 `ubuntu/`, `docker/`, `kernel/`,
 build inputs, notices and `SHA256SUMS`, then renames the temporary directory atomically.
-The merger performs no network lookup. Plan 7 must package that directory unchanged.
+The merger performs no network lookup. The release train packages that directory unchanged.
 Local Mac tests use native arm64 and a two-architecture fixture, not an amd64 build.
 
 ## Pins
 
 [`packages.env`](packages.env) holds the guest Ubuntu base digest and exact Docker package versions, including epochs.
 [`source-pin.sh`](../scripts/guest-kernel/source-pin.sh) selects the native kernel source.
-`mise.toml` retains historical archive pins for release consumers, plus BuildKit and the Dockerfile frontend.
+`mise.toml` pins BuildKit and the Dockerfile frontend, not historical kernel/library archives.
 Image builds do not normalize timestamps, UUIDs or directory hash seeds.
 
 [`docker.asc`](docker.asc) is Docker's [published release key](https://download.docker.com/linux/ubuntu/gpg),

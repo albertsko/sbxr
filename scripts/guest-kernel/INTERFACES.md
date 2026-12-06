@@ -50,3 +50,10 @@ the negotiated balloon reporting bit, live firewall operations, seccomp and AppA
 cgroup limits, foreign binaries and executable script entrypoints.
 Nested Docker must build and run a container, reach it over a bridge and reach its published port.
 Success emits `KERNEL_ACCEPTANCE=$(uname -r)`. No kmod operation is required.
+
+## Shutdown compatibility
+
+The production image retains the amd64 shutdown hook under `guest/`.
+Remove it only after Actions Linux amd64 proves normal shutdown, idle shutdown and worker exit without it.
+An arm64 Mac result does not establish amd64 behavior. See the release boot gates in
+[CONTRIBUTING.md](../../CONTRIBUTING.md#releases).

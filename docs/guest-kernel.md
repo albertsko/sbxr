@@ -6,8 +6,8 @@ The custom kernel replaces the Ubuntu kernel and loadable modules, not the host'
 ## Source and configuration
 
 [`source-pin.sh`](../scripts/guest-kernel/source-pin.sh) pins the native producer's Linux 6.18.y version and
-compressed SHA-256. All `KERNEL_*` pins in [`mise.toml`](../mise.toml) remain read-only legacy image/archive inputs.
-Do not update those pins to identify a new compiler's output. Do not import fork patches or ship libkrunfw.
+compressed SHA-256. Native candidates replace the retired producer archive pins.
+Do not import fork patches or ship libkrunfw.
 The [interface inventory](../scripts/guest-kernel/INTERFACES.md) records required kernel interfaces.
 
 The [native builder](../scripts/guest-kernel/build.sh) resolves the captured target config with `olddefconfig`,
@@ -47,9 +47,9 @@ Use one PR for authentication, source pins, config review and both exact-candida
    Do not change VM capacity or trim userspace to hide a regression.
    This candidate workflow does not publish binaries, tags or source offers.
 
-## Inputs for later cache keys
+## Producer cache inputs
 
-No producer cache key is implemented here. A normal build's hashable inputs include:
+[`producer-key.sh`](../scripts/ci/producer-key.sh) binds reusable native outputs to their inputs:
 
 - Version and compressed source hash, target architecture, build/stage scripts and target full config.
 - Shared config assertions, guest checker and its vendored checker, validator sources,
@@ -67,6 +67,9 @@ not a repeated signature fetch in every normal build.
 
 The binary distributor must provide equivalent access to the exact corresponding source under
 [GPLv2 section 3](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html#section3).
+Current releases publish sources first as a digest-bound OCI manifest.
+See [source retrieval](guest-delivery.md#sources-and-package-alerts). Kernel and libkrun bumps use one PR
+with source/config/patch changes and native checks. There are no separate producer tags to publish.
 For revision `sbxr.2` the prescribed source asset is `sbxr-kernel-v6.18.65-sbxr.2-source.tar.gz` beside the
 binary assets under `guest-kernel-v6.18.65-sbxr.2`. It contains the complete Linux source, licenses and notices,
 all applied patches, seeds, fragments, resolved configs, pin metadata, and build and installation scripts/instructions.

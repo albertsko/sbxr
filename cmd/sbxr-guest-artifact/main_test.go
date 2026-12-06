@@ -5,12 +5,22 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/layout"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+)
+
+const (
+	testAMD64 = "amd64"
+	testARM64 = "arm64"
 )
 
 func TestCommandRejectsInvalidArguments(t *testing.T) {
@@ -135,7 +145,50 @@ func TestPackSource(t *testing.T) {
 				t.Fatalf("invalid source manifest: %+v", manifest)
 			}
 
-			for i, arch := range []string{"amd64", "arm64"} {
+			registryHandler := registry.New()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, manifest.Layers[2].Digest.String()) {
+					t.Error("packages fetched full source archive")
+					http.Error(w, "source archive forbidden", http.StatusForbidden)
+
+					return
+				}
+
+				registryHandler.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+
+			ref, err := name.NewTag(strings.TrimPrefix(server.URL, "http://") + "/sources:test")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := remote.Write(ref, image, remote.WithContext(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, arch := range []string{testAMD64, testARM64} {
+				var output bytes.Buffer
+
+				args := []string{
+					"packages", "--ref", ref.Context().Name() + "@" + top.Manifests[0].Digest.String(),
+					"--guest-digest", binding, "--arch", arch,
+				}
+				if err := run(t.Context(), args, &output); err != nil {
+					t.Fatal(err)
+				}
+
+				if output.String() != "packages/"+arch+".tsv" {
+					t.Fatalf("wrong packages: %q", output.String())
+				}
+
+				args[4] = "sha256:" + strings.Repeat("b", 64)
+				if err := run(t.Context(), args, &output); err == nil {
+					t.Fatal("accepted wrong binding")
+				}
+			}
+
+			for i, arch := range []string{testAMD64, testARM64} {
 				desc := manifest.Layers[i]
 
 				data, err := os.ReadFile(filepath.Join(dest, "blobs", "sha256", desc.Digest.Hex))
@@ -156,7 +209,7 @@ func TestPackPrintsGuestIndexDigest(t *testing.T) {
 	t.Parallel()
 
 	images := t.TempDir()
-	for _, arch := range []string{"amd64", "arm64"} {
+	for _, arch := range []string{testAMD64, testARM64} {
 		dir := filepath.Join(images, "linux-"+arch)
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
