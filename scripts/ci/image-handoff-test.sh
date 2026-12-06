@@ -3,26 +3,28 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/bin" "$work/prepared"
+mkdir -p "$work/bin"
 cat >"$work/bin/mise" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ "$*" == 'run image:build --arch arm64 --print-dir' ]]; then
-	printf '%s\n' "$PREPARED"
-	exit 0
-fi
 echo 'unexpected build' >&2
 exit 42
 SH
 chmod +x "$work/bin/mise"
-export PATH="$work/bin:$PATH" PREPARED="$work/prepared" SBXR_VM_PREPARED=1
+export PATH="$work/bin:$PATH" XDG_CACHE_HOME="$work/cache" SBXR_VM_PREPARED=1
+PREPARED=$(bash scripts/image-dir.sh arm64)
+export PREPARED
+mkdir -p "$PREPARED"
 if bash scripts/ci/vm-image.sh arm64 >"$work/out" 2>"$work/error"; then
 	echo 'FAIL accepted missing prepared image' >&2
 	exit 1
 fi
 grep -q 'prepared VM image is missing' "$work/error"
 printf 'prepared root\n' >"$PREPARED/root.ext4"
-(cd "$PREPARED" && sha256sum root.ext4 >SHA256SUMS)
+for file in kernel initramfs.cpio manifest.json packages.tsv kernel-NOTICE.txt THIRD-PARTY.md; do
+	printf fixture >"$PREPARED/$file"
+done
+(cd "$PREPARED" && sha256sum ./* >SHA256SUMS)
 result=$(bash scripts/ci/vm-image.sh arm64)
 [[ "$result" == "$PREPARED" ]]
 printf 'changed root\n' >"$PREPARED/root.ext4"
@@ -36,7 +38,7 @@ echo 'PASS prepared VM image consumed without a solve; missing and corrupt outpu
 repo="$work/repo"
 mkdir -p "$repo"/{tasks/image,tasks/guest,scripts/guest-kernel,images,packaging}
 cp tasks/image/build "$repo/tasks/image/build"
-cp scripts/_lib.sh "$repo/scripts/"
+cp scripts/_lib.sh scripts/image-dir.sh "$repo/scripts/"
 cp images/packages.env "$repo/images/"
 cp packaging/*.md packaging/*.txt "$repo/packaging/"
 printf source >"$work/source"

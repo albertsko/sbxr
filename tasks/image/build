@@ -57,17 +57,8 @@ fi
 [[ "$arch" == "$native" ]] || die "native architecture only: $native"
 [[ -z "$kernel_dir" || "$kernel_dir" == /* ]] || die "--kernel-dir must be absolute"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps"
-variant=dev
-if [[ -v SBXR_GUEST_ROOT || -v SBXR_GUEST_UNITS ]]; then
-	# Separate overlay inputs, independent of temporary staging directory names.
-	variant="test-$({
-		printf '%s\n' "${SBXR_GUEST_UNITS:-}"
-		if [[ -n "${SBXR_GUEST_ROOT:-}" ]]; then
-			(cd "$SBXR_GUEST_ROOT" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
-		fi
-	} | sha256sum | cut -c1-16)"
-fi
-dest="${out:-$cache/image/$variant}/linux-$arch"
+dest=$(bash scripts/image-dir.sh "$arch")
+[[ -z "$out" ]] || dest="$out/linux-$arch"
 if [[ "$print_dir" == true ]]; then
 	printf '%s\n' "$dest"
 	exit 0

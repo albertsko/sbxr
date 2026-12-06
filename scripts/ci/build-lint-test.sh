@@ -34,6 +34,7 @@ cp "$tmp/bin/noop" "$tmp/scripts/ci/libkrun-verify-linux-test.sh"
 cp "$tmp/bin/noop" "$tmp/scripts/ci/image-build-test.sh"
 cp "$tmp/bin/noop" "$tmp/scripts/ci/image-sources-test.sh"
 cp "$tmp/bin/noop" "$tmp/scripts/ci/image-handoff-test.sh"
+cp "$tmp/bin/noop" "$tmp/scripts/ci/image-shard-test.sh"
 export PATH="$tmp/bin:$PATH"
 status=0
 "$BASH" "$tmp/scripts/ci/build.sh"

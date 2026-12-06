@@ -15,4 +15,8 @@ darwin-arm64 | linux-amd64 | linux-arm64) ;;
 esac
 
 tasks/deps/libkrun/download --target "$target"
-tasks/image/build --arch "${target##*-}"
+if [[ "${SBXR_VM_PREPARED:-0}" == 1 ]]; then
+	bash scripts/ci/vm-image.sh "${target##*-}"
+else
+	tasks/image/build --arch "${target##*-}"
+fi

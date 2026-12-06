@@ -27,7 +27,11 @@ target="$(go env GOOS)-$(go env GOARCH)"
 arch="${target##*-}"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps"
 lib_source="$cache/libkrun/current/$target"
-image_source="$(tasks/image/build --arch "$arch" --print-dir)"
+if [[ "${SBXR_VM_PREPARED:-0}" == 1 ]]; then
+	image_source="$(bash scripts/ci/vm-image.sh "$arch")"
+else
+	image_source="$(tasks/image/build --arch "$arch" --print-dir)"
+fi
 
 rm -rf -- libexec/sbxr
 mkdir -p libexec/sbxr
