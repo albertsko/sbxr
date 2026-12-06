@@ -78,7 +78,29 @@ Before approving the `release` environment, the approver runs this on a physical
 scripts/ci/verify-release-local.sh <run-id>
 ```
 
-The script downloads the exact candidate archive, checks it, and runs the quickstart with a real VM.
+The script downloads immutable artifact IDs, checks their ZIP digests and producing attempt, validates both OCI
+layouts, and runs the exact installed archive with a real VM. Retain its artifact IDs/digests, archive SHA-256,
+guest index digest, and the Linux KVM and physical Mac quickstart logs with the approval.
+Do not approve without both boot results. Linux arm64 has build/load checks only. Hosted macOS does static,
+signing, upgrade, and formula installation checks, not the physical Mac boot gate.
+
+The quickstart seeds the unpublished index inside its new private profile using the normal guest verifier.
+It checks the installed binary's doctor identity, a second boot with persisted Docker state, and process cleanup.
+The runtime has no development payload override or workspace binary substitute.
+
+Only the protected, serialized `publish` job has package write permission.
+It preflights immutable tag collisions and the compatibility version, pushes sources first, and verifies anonymous
+source and guest pulls before promoting `compat-1`, publishing host archives, and updating the tap last.
+For the first publication, GitHub may create the package as private. In GitHub package settings, change
+`albertsko/sbxr-guest` visibility to public, then rerun only failed jobs.
+Keep the original successful assemble and verification jobs: their immutable artifact IDs remain the inputs.
+Never rerun producers to fix visibility. Live roots are not reproducible.
+If candidates change, require new verification and approval. Never delete or retag a partially published version.
+An identical digest resumes safely. A different digest at the same version or an older compatibility promotion fails.
+Local publication tests use only a loopback registry and never create releases, tags, or tap commits.
+
+The workflow `needs` graph replaces the old job-name mirror and producer tag gates.
+There is one producer train and one candidate assembly. No second assembly or installer may substitute checked bytes.
 
 ## Boundaries
 

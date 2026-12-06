@@ -10,6 +10,13 @@ go build -o "$tmp/bin/sbxr-build" ./cmd/sbxr-build
 export PATH="$tmp/bin:$PATH"
 export GITHUB_SHA=0123456789012345678901234567890123456789 GITHUB_RUN_ID=123
 export TAP_DEPLOY_KEY=fixture
+cat >"$tmp/bin/sbxr-guest-artifact" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == publish-release && $2 == --record && $4 == --guest-layout && $6 == --source-layout ]]
+[[ ! -e "$FIXTURE/source-failed" ]] || exit 1
+touch "$FIXTURE/oci-published"
+STUB
 cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -24,6 +31,7 @@ view)
 		jq -Rn --argjson draft "$draft" '[inputs | {name:.}] | {assets:.,isDraft:$draft}'
 	;;
 create)
+	[[ -e "$FIXTURE/oci-published" ]]
 	touch "$FIXTURE/create"
 	[[ $3 == v1.2.3 && $4 == --verify-tag && $5 == --latest && $6 == --notes-file ]]
 	touch "$FIXTURE/release"
@@ -69,7 +77,7 @@ done
 chmod +x "$tmp/bin/"*
 status=0
 for scenario in fresh matching mismatch partial partial-mismatch post-upload invalid-candidate wrong-tag \
-	extra-asset draft lookup-error; do
+	extra-asset draft lookup-error source-failed; do
 	export FIXTURE="$tmp/$scenario"
 	mkdir -p "$FIXTURE/candidate" "$FIXTURE/assets"
 	candidate="$FIXTURE/candidate"
@@ -132,6 +140,10 @@ for scenario in fresh matching mismatch partial partial-mismatch post-upload inv
 		expected=1
 		;;
 	wrong-tag) expected=1 ;;
+	source-failed)
+		touch "$FIXTURE/source-failed"
+		expected=1
+		;;
 	lookup-error)
 		touch "$FIXTURE/lookup-error"
 		expected=1
@@ -169,6 +181,10 @@ for scenario in fresh matching mismatch partial partial-mismatch post-upload inv
 		continue
 	fi
 	if [[ $expected == 1 ]]; then
+		if [[ $scenario == mismatch && -e "$FIXTURE/oci-published" ]]; then
+			echo 'FAIL: immutable GitHub asset collision published OCI first' >&2
+			status=1
+		fi
 		case "$scenario" in
 		mismatch | partial-mismatch | post-upload)
 			grep -q 'FAILED' "$FIXTURE/log" || {

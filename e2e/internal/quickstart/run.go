@@ -165,6 +165,17 @@ func Run(ctx context.Context, steps []Step, env Env) (runErr error) {
 		return err
 	}
 
+	if digest := os.Getenv("QUICKSTART_GUEST_DIGEST"); digest != "" {
+		if err := r.seedRelease(
+			ctx,
+			os.Getenv("QUICKSTART_GUEST_TOOL"),
+			os.Getenv("QUICKSTART_GUEST_LAYOUT"),
+			digest,
+		); err != nil {
+			return err
+		}
+	}
+
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
 		defer cancel()
@@ -314,7 +325,7 @@ func (r *runner) process(args ...string) *exec.Cmd {
 		for _, dir := range filepath.SplitList(r.vars["PATH"]) {
 			candidate := filepath.Join(dir, args[0])
 
-			info, err := os.Stat(candidate)
+			info, err := os.Stat(candidate) //nolint:gosec // Harness-owned PATH and tool.
 			if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 				path = candidate
 				break
@@ -322,7 +333,8 @@ func (r *runner) process(args ...string) *exec.Cmd {
 		}
 	}
 
-	cmd := exec.Command(path, args[1:]...) //nolint:noctx // The owner handles cancellation through output EOF.
+	//nolint:noctx,gosec // Trusted harness tool; the owner handles cancellation through output EOF.
+	cmd := exec.Command(path, args[1:]...)
 	for key, value := range r.vars {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
@@ -733,8 +745,17 @@ func (r *runner) checkStartup(ctx context.Context, name string, out result) erro
 		return require(strings.Contains(state.stdout, filepath.Join(r.env.Prefix, "bin", "sbxr")) &&
 			strings.Contains(state.stdout, "ActiveState=active"), "release systemd service not running")
 	case stepCreate:
-		if runtime.GOOS != linux {
-			return nil
+		if _, err := r.command(
+			ctx,
+			true,
+			"docker",
+			"--context",
+			"sbxr-dev",
+			"volume",
+			"create",
+			"release-persistence",
+		); err != nil {
+			return err
 		}
 
 		if _, err := r.command(ctx, true, "sbxr", "host", "stop", "dev"); err != nil {
@@ -743,6 +764,19 @@ func (r *runner) checkStartup(ctx context.Context, name string, out result) erro
 
 		info, err := r.command(ctx, true, "docker", "--context", "sbxr-dev", "info", "--format", "{{.ServerVersion}}")
 		if err != nil {
+			return err
+		}
+
+		if _, err := r.command(
+			ctx,
+			true,
+			"docker",
+			"--context",
+			"sbxr-dev",
+			"volume",
+			"inspect",
+			"release-persistence",
+		); err != nil {
 			return err
 		}
 

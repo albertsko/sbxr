@@ -29,9 +29,7 @@ if [[ $result != 0 ]]; then
 		cat "$tmp/lookup-error" >&2
 		exit "$result"
 	}
-	git for-each-ref --format='%(contents)' "refs/tags/$tag" >"$tmp/notes"
-	gh release create "$tag" --verify-tag --latest --notes-file "$tmp/notes" >/dev/null
-	gh release view "$tag" --json assets,isDraft >"$tmp/release.json"
+	printf '%s\n' '{"assets":[],"isDraft":false}' >"$tmp/release.json"
 fi
 jq -e '.isDraft == false' "$tmp/release.json" >/dev/null
 existing=$(jq -er '.assets | map(.name) | sort | .[]?' "$tmp/release.json") || {
@@ -50,6 +48,12 @@ while IFS= read -r name; do
 	[[ -n "$name" ]] || continue
 	check_asset "$name" "$tmp/before"
 done <<<"$existing"
+sbxr-guest-artifact publish-release --record "$candidate/record.json" \
+	--guest-layout guest-layout --source-layout source-layout
+if [[ $result != 0 ]]; then
+	git for-each-ref --format='%(contents)' "refs/tags/$tag" >"$tmp/notes"
+	gh release create "$tag" --verify-tag --latest --notes-file "$tmp/notes" >/dev/null
+fi
 while IFS= read -r name; do
 	grep -Fxq -- "$name" <<<"$existing" && continue
 	gh release upload "$tag" "$candidate/$name" >/dev/null

@@ -34,6 +34,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.SetOutput(io.Discard)
 
 	switch args[0] {
+	case "verify-release", "publish-release":
+		return release(ctx, flags, args[1:], args[0] == "publish-release")
 	case "pack-source":
 		return packSource(ctx, flags, args[1:], out)
 	case "seed":

@@ -59,6 +59,10 @@ jobs:
           if-no-files-found: error
   assemble:
     needs: payload
+    outputs:
+      candidate: ${{ steps.candidate.outputs.artifact-id }}
+      guest: ${{ steps.guest.outputs.artifact-id }}
+      source: ${{ steps.source.outputs.artifact-id }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -84,20 +88,23 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: candidate
         with:
-          name: candidate
+          name: candidate-${{ github.run_attempt }}
           path: candidate/
           compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: guest
         with:
-          name: guest-layout
+          name: guest-layout-${{ github.run_attempt }}
           path: guest-layout/
           compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: source
         with:
-          name: source-layout
+          name: source-layout-${{ github.run_attempt }}
           path: source-layout/
           compression-level: 0
           if-no-files-found: error
@@ -119,8 +126,9 @@ jobs:
       - *build
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: candidate
+          artifact-ids: ${{ needs.assemble.outputs.candidate }}
           path: candidate
+          merge-multiple: true
       - run: scripts/ci/release-floor.sh
         env:
           ARCH: ${{ matrix.arch }}
@@ -135,21 +143,34 @@ jobs:
       - &candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: candidate
+          artifact-ids: ${{ needs.assemble.outputs.candidate }}
           path: candidate
+          merge-multiple: true
       - run: scripts/ci/release-verify-darwin.sh
         env:
           GH_TOKEN: ${{ github.token }}
           SBXR_DISPOSABLE_BREW: "1"
   verify-linux:
     needs: assemble
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - *checkout
       - *mise
       - *build
       - *candidate
+      - &guest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.guest }}
+          path: guest-layout
+          merge-multiple: true
+      - &source
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.source }}
+          path: source-layout
+          merge-multiple: true
       - run: scripts/ci/enable-kvm.sh
       - run: scripts/ci/start-user-systemd.sh
       - run: scripts/ci/release-verify-linux.sh
@@ -166,6 +187,7 @@ jobs:
     environment: release
     permissions:
       contents: write
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -173,13 +195,19 @@ jobs:
       - *mise
       - *build
       - *candidate
+      - *guest
+      - *source
+      - name: Authenticate only the publisher
+        run: scripts/ci/release-registry-login.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: scripts/ci/release-publish.sh candidate "$RELEASE_TAG"
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
   install:
-    needs: publish
+    needs: [publish, assemble]
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
