@@ -27,6 +27,10 @@ jq -e --arg run "$1" --slurpfile api "$tmp/api.json" '
 }
 tag=$(jq -er '.headBranch | @uri' "$tmp/run.json")
 gh api "repos/albertsko/sbxr/git/ref/tags/$tag" >"$tmp/tag.json"
+jq -e '.object.type == "tag"' "$tmp/tag.json" >/dev/null || {
+	echo 'Release requires an annotated tag.' >&2
+	exit 1
+}
 for ((depth = 0; depth < 5; depth++)); do
 	type=$(jq -er '.object.type' "$tmp/tag.json")
 	[[ $type == tag ]] || break
@@ -41,20 +45,15 @@ jq -e --slurpfile run "$tmp/run.json" '
 	exit 1
 }
 gh run view "$1" --repo albertsko/sbxr --json jobs >"$tmp/jobs.json"
-# Expand publish.needs from release.yml, including check.yml jobs and both payload matrix entries.
+# Workflow needs owns the prerequisite graph, including reusable and matrix jobs.
 jq -e '
-	.jobs as $jobs |
-	["check / lint", "check / test", "check / build", "check / keychain",
-	 "payload (amd64, ubuntu-24.04)", "payload (arm64, ubuntu-24.04-arm)",
-	 "assemble", "verify-darwin", "verify-linux"] |
-	all(.[]; . as $name |
-		[$jobs[] | select(.name == $name)] |
-		length == 1 and all(.[]; .conclusion == "success"))
+	[.jobs[] | select(.name != "publish" and .name != "install")] |
+	length > 0 and all(.[]; .status == "completed" and .conclusion == "success")
 ' "$tmp/jobs.json" >/dev/null || {
 	echo 'Rejecting release run with missing or unsuccessful prerequisite jobs.' >&2
 	exit 1
 }
-gh run download "$1" --repo albertsko/sbxr --name candidate --dir "$tmp/candidate"
+"$BASH" "$(dirname -- "${BASH_SOURCE[0]}")/release-download.sh" "$1" "$tmp"
 jq -e --slurpfile run "$tmp/run.json" '
 	.run == ($run[0].databaseId | tostring) and .tag == $run[0].headBranch and .commit == $run[0].headSha
 ' "$tmp/candidate/record.json" >/dev/null || {
@@ -63,7 +62,13 @@ jq -e --slurpfile run "$tmp/run.json" '
 }
 jq -r '"Verifying tag \(.headBranch), commit \(.headSha), run \(.url)"' "$tmp/run.json"
 go build -o "$tmp/sbxr-build" ./cmd/sbxr-build
+go build -o "$tmp/sbxr-guest-artifact" ./cmd/sbxr-guest-artifact
 "$tmp/sbxr-build" release-check-candidate "$tmp/candidate"
+"$tmp/sbxr-guest-artifact" verify-release --record "$tmp/candidate/record.json" \
+	--guest-layout "$tmp/guest-layout" --source-layout "$tmp/source-layout"
+export QUICKSTART_GUEST_LAYOUT="$tmp/guest-layout" QUICKSTART_GUEST_TOOL="$tmp/sbxr-guest-artifact"
+QUICKSTART_GUEST_DIGEST="$(jq -er .guest_digest "$tmp/candidate/record.json")"
+export QUICKSTART_GUEST_DIGEST
 archive=$(basename "$tmp/candidate/"*_darwin_arm64.tar.gz)
 sha=$(jq -er --arg name "$archive" '.archives[$name]' "$tmp/candidate/record.json")
 mise run test:quickstart prepare

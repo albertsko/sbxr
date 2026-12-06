@@ -2,16 +2,26 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: release
   cancel-in-progress: false
 jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/ci/release-tag.sh
   check:
+    needs: tag
     uses: ./.github/workflows/check.yml
   payload:
+    needs: check
     strategy:
       fail-fast: false
       matrix:
@@ -34,17 +44,25 @@ jobs:
           minimum_release_age: 7d
           cache: false
           install_args: go github:goreleaser/goreleaser github:indygreg/apple-platform-rs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-${{ matrix.arch }}
+          path: release-kernel
       - run: scripts/ci/release-payload.sh "$ARCH"
         env:
           ARCH: ${{ matrix.arch }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: payload-${{ matrix.arch }}
-          path: payload-${{ matrix.arch }}.tar
+          name: image-${{ matrix.arch }}
+          path: image-${{ matrix.arch }}.tar
           compression-level: 0
           if-no-files-found: error
   assemble:
     needs: payload
+    outputs:
+      candidate: ${{ steps.candidate.outputs.artifact-id }}
+      guest: ${{ steps.guest.outputs.artifact-id }}
+      source: ${{ steps.source.outputs.artifact-id }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -54,19 +72,75 @@ jobs:
         run: scripts/ci/release-tools.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: payload-*
-          merge-multiple: true
+          name: image-amd64
+          path: payloads
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-arm64
+          path: payloads
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: library-*
+          path: payloads
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kernel-*
           path: payloads
       - run: scripts/ci/release-assemble.sh
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: candidate
         with:
-          name: candidate
+          name: candidate-${{ github.run_attempt }}
           path: candidate/
           compression-level: 0
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: guest
+        with:
+          name: guest-layout-${{ github.run_attempt }}
+          path: guest-layout/
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: source
+        with:
+          name: source-layout-${{ github.run_attempt }}
+          path: source-layout/
+          compression-level: 0
+          if-no-files-found: error
+  floor-linux:
+    needs: assemble
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *mise
+      - *build
+      - &artifact-ids
+        run: bash scripts/ci/release-artifact-ids.sh
+        env:
+          CANDIDATE_ID: ${{ needs.assemble.outputs.candidate }}
+          GUEST_ID: ${{ needs.assemble.outputs.guest }}
+          SOURCE_ID: ${{ needs.assemble.outputs.source }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.candidate }}
+          path: candidate
+          merge-multiple: true
+      - run: scripts/ci/release-floor.sh
+        env:
+          ARCH: ${{ matrix.arch }}
   verify-darwin:
     needs: assemble
     runs-on: macos-15
@@ -75,24 +149,39 @@ jobs:
       - *checkout
       - *mise
       - *build
+      - *artifact-ids
       - &candidate
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: candidate
+          artifact-ids: ${{ needs.assemble.outputs.candidate }}
           path: candidate
+          merge-multiple: true
       - run: scripts/ci/release-verify-darwin.sh
         env:
           GH_TOKEN: ${{ github.token }}
           SBXR_DISPOSABLE_BREW: "1"
   verify-linux:
     needs: assemble
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - *checkout
       - *mise
       - *build
+      - *artifact-ids
       - *candidate
+      - &guest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.guest }}
+          path: guest-layout
+          merge-multiple: true
+      - &source
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.source }}
+          path: source-layout
+          merge-multiple: true
       - run: scripts/ci/enable-kvm.sh
       - run: scripts/ci/start-user-systemd.sh
       - run: scripts/ci/release-verify-linux.sh
@@ -104,29 +193,38 @@ jobs:
           path: artifacts/quickstart/
           if-no-files-found: warn
   publish:
-    needs: [check, payload, assemble, verify-darwin, verify-linux]
+    needs: [check, payload, assemble, floor-linux, verify-darwin, verify-linux]
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
-    environment: release
+    environment: release-promotion
     permissions:
       contents: write
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - *checkout
       - *mise
       - *build
+      - *artifact-ids
       - *candidate
+      - *guest
+      - *source
+      - name: Authenticate only the publisher
+        run: scripts/ci/release-registry-login.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: scripts/ci/release-publish.sh candidate "$RELEASE_TAG"
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
   install:
-    needs: publish
+    needs: [publish, assemble]
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
       - *checkout
+      - *artifact-ids
       - *candidate
       - run: scripts/ci/release-install.sh
         env:

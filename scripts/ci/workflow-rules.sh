@@ -29,10 +29,15 @@ function safe(value) {
 		value ~ /^startsWith\(github\.ref, \047refs\/tags\/\047\) && github\.event_name == \047push\047$/
 }
 function finish() {
+	if (cache && cachePath ~ /(release-root|root[.]ext4|release-image)/) fail("release-root-cache", stepLine)
+	if (cache && cachePath ~ /(dist\/libkrun|candidate\/kernel)/ &&
+		cacheKey !~ /(matrix[.](target|arch)|runner[.]arch)/) fail("producer-target-key", stepLine)
 	if (save && !safe(condition)) fail("cache-save", stepLine)
 	if (mise && !cachePolicy) fail("mise-cache-policy", stepLine)
 	if (checkout && !credentials) fail("checkout-credentials", stepLine)
 	save = checkout = credentials = mise = cachePolicy = 0
+	cache = 0
+	cachePath = cacheKey = cacheField = ""
 	withIndent = -1
 	condition = ""
 }
@@ -83,6 +88,7 @@ FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventInde
 			fail("action-pin", FNR)
 		if (line ~ /actions\/checkout@/) checkout = 1
 		if (line ~ /actions\/cache(\/save)?@/) save = 1
+		if (line ~ /actions\/cache(\/(save|restore))?@/) cache = 1
 		if (line ~ /jdx\/mise-action@/) mise = 1
 	}
 	if (withIndent >= 0 && indent <= withIndent) withIndent = -1
@@ -90,10 +96,17 @@ FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventInde
 		((indent == stepIndent + 2 && line ~ /^[[:space:]]*with:/) ||
 		(indent == stepIndent && line ~ /^[[:space:]]*-[[:space:]]+with:/))) withIndent = stepIndent + 2
 	if (withIndent >= 0 && indent == withIndent + 2) {
+		cacheField = ""
+		if (line ~ /^[[:space:]]*path:/) { cachePath = line; cacheField = "path" }
+		if (line ~ /^[[:space:]]*key:/) { cacheKey = line; cacheField = "key" }
 		if (line ~ /^[[:space:]]*cache:[[:space:]]*false[[:space:]]*$/) cachePolicy = 1
 		if (line ~ /^[[:space:]]*cache_save:/) cachePolicy = 1
 		if (line ~ /^[[:space:]]*cache_save:/ &&
 			line !~ /cache_save:[[:space:]]*false[[:space:]]*$/ && !safe(line)) fail("cache-save", FNR)
+	}
+	if (withIndent >= 0 && indent > withIndent + 2) {
+		if (cacheField == "path") cachePath = cachePath " " line
+		if (cacheField == "key") cacheKey = cacheKey " " line
 	}
 	if (line ~ /^[[:space:]]*persist-credentials:[[:space:]]*false[[:space:]]*$/) credentials = 1
 	if (line ~ /^[[:space:]]*(-[[:space:]]+)?run:/) {

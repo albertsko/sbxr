@@ -10,6 +10,8 @@ concurrency:
   group: check-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  native:
+    uses: ./.github/workflows/native.yml
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -36,7 +38,6 @@ jobs:
           key: >-
             go-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go
             }}-${{ hashFiles('go.sum', 'e2e/go.sum') }}
-          restore-keys: go-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.mise.outputs.go }}-
       - run: scripts/ci/lint.sh
       - &save
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

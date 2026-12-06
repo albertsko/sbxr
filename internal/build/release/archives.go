@@ -225,7 +225,7 @@ func checkArchive(path, target, binary string) error {
 func archiveMembers(library string, darwin bool) map[string]int64 {
 	members := map[string]int64{mainMember: 0o755}
 	for _, name := range []string{
-		"kernel", "initramfs.cpio", "root.ext4", "manifest.json", "kernel-NOTICE.txt", "libkrun-LICENSE.txt",
+		"initramfs.cpio", "THIRD-PARTY.md", "libkrun-LICENSE.txt",
 	} {
 		members["libexec/sbxr/"+name] = 0o644
 	}
@@ -275,10 +275,6 @@ func checkMember(stream io.Reader, name, staged, arch, library string, darwin bo
 		return fmt.Errorf("helper pin")
 	}
 
-	if strings.HasSuffix(name, "manifest.json") {
-		return checkImageManifest(staged, arch)
-	}
-
 	if strings.HasSuffix(name, library) && !darwin {
 		return inspectLinux(staged, arch, true)
 	}
@@ -295,20 +291,6 @@ func checkHeader(header []byte, name, arch, library string, darwin bool) error {
 		if err := checkExecutableHeader(has, name, arch, library, darwin); err != nil {
 			return err
 		}
-	}
-
-	if strings.HasSuffix(name, "/kernel") {
-		if arch == archARM64 && !has(56, "ARM\x64") {
-			return fmt.Errorf("arm64 kernel header")
-		}
-
-		if arch == archAMD64 && (!has(0, "\x7fELF") || !has(18, "\x3e\x00")) {
-			return fmt.Errorf("amd64 kernel header")
-		}
-	}
-
-	if strings.HasSuffix(name, "/root.ext4") && !has(1080, "\x53\xef") {
-		return fmt.Errorf("ext4 header")
 	}
 
 	if strings.HasSuffix(name, "/initramfs.cpio") && !has(0, "070701") {
@@ -339,77 +321,6 @@ func checkExecutableHeader(has func(int, string) bool, name, arch, library strin
 
 	if !has(0, "\x7fELF\x02\x01") || !has(18, machine) {
 		return fmt.Errorf("ELF target: %s", name)
-	}
-
-	return nil
-}
-
-func checkImageManifest(path, arch string) error {
-	for _, variable := range []string{
-		"KERNEL_VERSION", "KERNEL_REVISION", "KERNEL_RELEASE_TAG", "KERNEL_ARCHIVE_SHA256_" + strings.ToUpper(arch),
-		"KERNEL_SOURCE_SHA256", "KERNEL_SOURCE_ARCHIVE_SHA256", "UBUNTU_IMAGE",
-	} {
-		if _, ok := os.LookupEnv(variable); !ok {
-			return fmt.Errorf("missing %s", variable)
-		}
-	}
-
-	var manifest map[string]any
-	if err := readJSON(path, &manifest); err != nil {
-		return err
-	}
-
-	if manifest["arch"] != arch {
-		return fmt.Errorf("image target")
-	}
-
-	kernelDigest, err := fileDigest(filepath.Join(filepath.Dir(path), "kernel"))
-	if err != nil {
-		return err
-	}
-
-	release := os.Getenv("KERNEL_VERSION") + "-" + os.Getenv("KERNEL_REVISION")
-	sourceURL := "https://github.com/albertsko/sbxr/releases/download/" + os.Getenv("KERNEL_RELEASE_TAG") +
-		"/sbxr-kernel-v" + release + "-source.tar.gz"
-
-	expected := map[string]string{
-		"kernel_payload_sha256":        kernelDigest,
-		"kernel_release":               release,
-		"kernel_version":               os.Getenv("KERNEL_VERSION"),
-		"kernel_revision":              os.Getenv("KERNEL_REVISION"),
-		"kernel_archive_sha256":        os.Getenv("KERNEL_ARCHIVE_SHA256_" + strings.ToUpper(arch)),
-		"kernel_source_sha256":         os.Getenv("KERNEL_SOURCE_SHA256"),
-		"kernel_source_archive_url":    sourceURL,
-		"kernel_source_archive_sha256": os.Getenv("KERNEL_SOURCE_ARCHIVE_SHA256"),
-	}
-	for key, value := range expected {
-		if manifest[key] != value {
-			return fmt.Errorf("kernel provenance: %s", key)
-		}
-	}
-
-	config, _ := manifest["kernel_config_sha256"].(string)
-	if !shaPattern.MatchString(config) {
-		return fmt.Errorf("kernel provenance: kernel_config_sha256")
-	}
-
-	notice, err := readText(filepath.Join(filepath.Dir(path), "kernel-NOTICE.txt"))
-	if err != nil {
-		return err
-	}
-
-	for _, text := range []string{"GPL-2.0-only", release, sourceURL, os.Getenv("KERNEL_SOURCE_ARCHIVE_SHA256")} {
-		if !strings.Contains(notice, text) {
-			return fmt.Errorf("kernel corresponding source notice: %s", text)
-		}
-	}
-
-	rootfs, _ := manifest["rootfs_tar_sha256"].(string)
-
-	oci, _ := manifest["rootfs_oci_digest"].(string)
-	if manifest["ubuntu_image"] != os.Getenv("UBUNTU_IMAGE") ||
-		!shaPattern.MatchString(rootfs) || !ociPattern.MatchString(oci) {
-		return fmt.Errorf("image provenance")
 	}
 
 	return nil

@@ -56,24 +56,6 @@ func writeChecksumsFixture(t *testing.T, dir string, archives map[string]string)
 	writeFixture(t, filepath.Join(dir, "checksums.txt"), []byte(strings.Join(lines, "\n")+"\n"))
 }
 
-func mutateManifestFixture(t *testing.T, data []byte, change func(map[string]string)) []byte {
-	t.Helper()
-
-	var manifest map[string]string
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		t.Fatal(err)
-	}
-
-	change(manifest)
-
-	result, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return result
-}
-
 func candidateFixture(t *testing.T, dir, version string) map[string]any {
 	t.Helper()
 
@@ -96,7 +78,27 @@ func candidateFixture(t *testing.T, dir, version string) map[string]any {
 		"tag":            "v" + version,
 		"archives":       archives,
 		"formula_sha256": fixtureDigest([]byte(formula)),
+		"guest_digest":   "sha256:" + strings.Repeat("a", 64),
+		"source_digest":  "sha256:" + strings.Repeat("b", 64),
+		"guest_hashes": map[string]string{
+			"linux-amd64/kernel": strings.Repeat("c", 64), "linux-amd64/root.ext4": strings.Repeat("d", 64),
+			"linux-arm64/kernel": strings.Repeat("e", 64), "linux-arm64/root.ext4": strings.Repeat("f", 64),
+		},
 	}
+
+	guestSums := fmt.Sprintf("%s  ghcr.io/albertsko/sbxr-guest:v%s\n%s  ghcr.io/albertsko/sbxr-guest:v%s-source\n",
+		record["guest_digest"], version, record["source_digest"], version)
+	for _, entry := range []struct{ file, hash string }{
+		{"linux-amd64/kernel", "c"},
+		{"linux-amd64/root.ext4", "d"},
+		{"linux-arm64/kernel", "e"},
+		{"linux-arm64/root.ext4", "f"},
+	} {
+		guestSums += strings.Repeat(entry.hash, 64) + "  " + entry.file + "\n"
+	}
+
+	writeFixture(t, filepath.Join(dir, "guest-checksums.txt"), []byte(guestSums))
+	record["guest_checksums_sha256"] = fixtureDigest([]byte(guestSums))
 	writeJSON(t, filepath.Join(dir, "record.json"), record)
 
 	return record
@@ -144,6 +146,10 @@ func TestCheckCandidate(t *testing.T) {
 		{"record-utf16", ""},
 		{"record-utf32", ""},
 		{"record-invalid-utf8", "invalid UTF-8"},
+		{"guest-digest", "guest"},
+		{"source-digest", "guest"},
+		{"guest-checksums", "digest"},
+		{"guest-binding", "guest"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,6 +172,14 @@ func TestCheckCandidate(t *testing.T) {
 			formulaPath := filepath.Join(dir, "sbxr.rb")
 
 			switch tt.name {
+			case "guest-digest":
+				record["guest_digest"] = "invalid"
+			case "source-digest":
+				record["source_digest"] = "invalid"
+			case "guest-binding":
+				record["guest_digest"] = "sha256:" + strings.Repeat("1", 64)
+			case "guest-checksums":
+				writeFixture(t, filepath.Join(dir, "guest-checksums.txt"), []byte("tampered"))
 			case "extra-archive":
 				archives["extra.tar.gz"] = "bad"
 			case "missing-archive":

@@ -321,6 +321,9 @@ func confirmedExit(identity state.ProcessIdentity) bool {
 	}
 
 	current, err := state.CaptureProcess(identity.PID, identity.Kind, identity.Generation)
+	if errors.Is(err, syscall.ESRCH) {
+		return true
+	}
 
 	return err == nil && (current.StartTime != identity.StartTime || current.BootSession != identity.BootSession)
 }

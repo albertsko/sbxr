@@ -3,11 +3,13 @@
 package state
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 func inspectProcess(pid int) (uint64, string, string, error) {
@@ -17,7 +19,7 @@ func inspectProcess(pid int) (uint64, string, string, error) {
 
 	procDir := filepath.Join(string(filepath.Separator), "proc", strconv.Itoa(pid))
 
-	stat, err := os.ReadFile(filepath.Join(procDir, "stat"))
+	stat, err := readLinuxProcessStat(procDir, pid)
 	if err != nil {
 		return 0, "", "", fmt.Errorf("read process start time: %w", err)
 	}
@@ -29,6 +31,13 @@ func inspectProcess(pid int) (uint64, string, string, error) {
 
 	executable, err := os.Readlink(filepath.Join(procDir, "exe"))
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			// The process may have exited since the first stat read.
+			if _, statErr := readLinuxProcessStat(procDir, pid); errors.Is(statErr, syscall.ESRCH) {
+				return 0, "", "", fmt.Errorf("read process executable: %w", statErr)
+			}
+		}
+
 		return 0, "", "", fmt.Errorf("read process executable: %w", err)
 	}
 
@@ -48,6 +57,20 @@ func inspectProcess(pid int) (uint64, string, string, error) {
 	}
 
 	return startTime, executable, bootSession, nil
+}
+
+func readLinuxProcessStat(procDir string, pid int) ([]byte, error) {
+	stat, err := os.ReadFile(filepath.Join(procDir, "stat"))
+	if errors.Is(err, os.ErrNotExist) && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		return nil, syscall.ESRCH
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("read process stat: %w", err)
+	}
+
+	// A zombie leader can still have live sibling threads. Wait for the process to be reaped.
+	return stat, nil
 }
 
 func parseLinuxStartTime(stat string) (uint64, error) {

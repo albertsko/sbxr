@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+bash scripts/ci/guest-security-test.sh
 
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
@@ -93,6 +94,12 @@ sed 's/on: pull_request/on:\
   workflow_run:/' "$temp/pass.yml" >"$temp/unsafe-trigger-block.yml"
 
 status=0
+sed 's|actions/cache/save@|actions/cache/restore@|; s|path: cache|path: release-root|' \
+	"$temp/pass.yml" >"$temp/release-root-cache.yml"
+sed 's|path: cache|path: dist/libkrun|; s|key: fixture|key: library-shared|' \
+	"$temp/pass.yml" >"$temp/producer-target-key.yml"
+sed 's|path: release-root|path: \|\
+            release-root|' "$temp/release-root-cache.yml" >"$temp/release-root-cache-block.yml"
 for fixture in "$temp/"*.yml; do
 	name=${fixture##*/}
 	name=${name%.yml}
@@ -109,6 +116,7 @@ for fixture in "$temp/"*.yml; do
 	[[ "$name" != pass* ]] || continue
 	rule=$name
 	case "$name" in
+	release-root-cache-block) rule=release-root-cache ;;
 	mise-cache-policy-env | mise-cache-policy-env-cache | mise-cache-policy-nested) rule=mise-cache-policy ;;
 	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated | cache-save-next-step | \
 		cache-save-miss-or | cache-save-writer-or | cache-save-combined) rule=cache-save ;;
