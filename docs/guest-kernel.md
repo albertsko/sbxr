@@ -47,17 +47,20 @@ Use one PR for authentication, source pins, config review and both exact-candida
    Do not change VM capacity or trim userspace to hide a regression.
    This candidate workflow does not publish binaries, tags or source offers.
 
-## Producer cache inputs
+## Local producer reuse
 
-[`producer-key.sh`](../scripts/ci/producer-key.sh) binds reusable native outputs to their inputs:
+The [native workflow](../.github/workflows/native.yml) builds from fresh checkouts without a producer cache.
+Release roots are fresh, and assembly consumes same-run artifacts. No local reuse key authorizes a release root.
 
-- Version and compressed source hash, target architecture, build/stage scripts and target full config.
-- Shared config assertions, guest checker and its vendored checker, validator sources,
-  `cmd/sbxr-build`, `internal/build`, `go.mod`, `go.sum`, Go version and relevant Go build settings.
-- Runner distro and architecture, actual LLVM/Clang/LLD/llvm-strip versions, make, assembler, linker,
-  libc headers, binutils, bc, bison, flex, libelf, OpenSSL, pkg-config, tar, xz, curl and hash utilities.
-- Actual Kbuild environment and settings, including `ARCH`, `LLVM`, flags, local version and build metadata.
-  Builds do not set a reproducibility epoch or promise byte identity.
+The development [libkrun build task](../tasks/deps/libkrun/build) reuses installed output only when its input key
+and artifact hashes match. The key covers the physical checkout path, host target, configured Go/Rust/mise
+versions, compiler names and flags, module files, and the library producer, patches, tasks, and VMM sources.
+Locks serialize producers that share checkout-local output. The [shard fixture](../scripts/ci/image-shard-test.sh)
+exercises this actual build task, including reuse, changed inputs, corruption, and concurrent callers.
+
+This key does not fingerprint installed compiler or SDK bytes. After an in-place compiler, SDK, or OS upgrade,
+remove the affected version/target entry under `${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps/libkrun` before building.
+Kernel candidate builds use a new output directory. Neither workflow promises byte-identical rebuilds.
 
 Signature-bump verification additionally depends on `stable.gpg`, the reviewed signer policy in `stage.sh`,
 the detached signature, `gpgv` and decompression tools. These authenticate admission of a new source hash,

@@ -61,18 +61,20 @@ GitHub macOS runners can be hard to get. If you have access to a Mac, prefer loc
 
 ## Releases
 
-In GitHub settings, create the `release` environment once. Add required reviewers and its `TAP_DEPLOY_KEY` secret.
-Restrict deployment to tags matching `v*`.
+Use the existing `release-promotion` environment with required reviewers, its `TAP_DEPLOY_KEY` secret,
+and deployment restricted to tags matching `v*`. Do not replace it with an unprotected environment.
 
-Create and push an annotated `v*` tag:
+Create and push an annotated stable `vMAJOR.MINOR.PATCH` tag:
 
 ```bash
 git tag -a v1.2.3 -m "Summary."
 git push origin v1.2.3
 ```
 
-Lightweight tags fail. The tag message opens the release notes.
-Before approving the `release` environment, the approver runs this on a physical Apple Silicon Mac:
+Lightweight tags, prereleases (including RCs), build metadata, and leading-zero version components fail.
+Only stable versions may enter publication, compatibility promotion, and the security monitor.
+The tag message opens the release notes.
+Before approving the `release-promotion` environment, the approver runs this on a physical Apple Silicon Mac:
 
 ```bash
 scripts/ci/verify-release-local.sh <run-id>

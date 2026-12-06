@@ -76,14 +76,14 @@ Manual dispatch is a dry run and never publishes, even when dispatched on a tag.
    and deployment limited to release tags (`v*`). Restrict creation, movement and deletion of tags to maintainers.
    Only `publish` receives `contents: write`.
 2. Give the public `albertsko/homebrew-tap` repository a write-enabled SSH deploy key allowed to push `main`.
-   Save the private key as `TAP_DEPLOY_KEY` in the `release` environment, not as a repository secret.
+   Save the private key as `TAP_DEPLOY_KEY` in the `release-promotion` environment, not as a repository secret.
 3. Create and push an annotated tag from the reviewed commit when authorized.
    The tag message supplies the release notes. Never move a tag to repair a failed release.
 4. While the `publish` job waits for approval, run
    `mise exec -- scripts/ci/verify-release-local.sh RUN_ID` on physical Apple Silicon.
    The script downloads the candidate, validates it and runs the exact Darwin archive through quickstart.
    Review its success message, the assembly record digest, hosted checks and the tagged workflow before approval.
-5. Approve the `release` environment. Publication verifies candidate provenance and all existing assets,
+5. Approve the `release-promotion` environment. Publication verifies candidate provenance and all existing assets,
    publishes sources before the guest, verifies anonymous digest reads, promotes `compat-1`,
    publishes the checked host assets, then updates the tap.
    The `install` job checks public Homebrew installation, bytes, CDHash, version and helper integrity.

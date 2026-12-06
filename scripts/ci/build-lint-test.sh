@@ -26,7 +26,7 @@ done
 for name in workflow-rules workflow-rules-test shards-test release-publish-test hygiene test-hygiene build-lint-test; do
 	cp "$tmp/bin/noop" "$tmp/scripts/ci/$name.sh"
 done
-for name in release-snapshot-version-test verify-release-local-test producer-inputs-test release-verify-linux-test; do
+for name in release-snapshot-version-test verify-release-local-test release-verify-linux-test; do
 	cp "$tmp/bin/noop" "$tmp/scripts/ci/$name.sh"
 done
 cp "$tmp/bin/noop" "$tmp/bin/hk"

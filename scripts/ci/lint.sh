@@ -24,7 +24,6 @@ bash scripts/ci/image-shard-test.sh
 scripts/ci/build-lint-test.sh
 scripts/ci/release-snapshot-version-test.sh
 scripts/ci/verify-release-local-test.sh
-scripts/ci/producer-inputs-test.sh
 bash scripts/ci/release-tag-test.sh
 bash scripts/ci/release-payload-test.sh
 bash scripts/ci/release-staging-test.sh

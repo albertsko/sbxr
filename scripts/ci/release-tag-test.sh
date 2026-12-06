@@ -26,13 +26,11 @@ if GITHUB_REPOSITORY=other/sbxr bash "$repo/scripts/ci/release-tag.sh"; then exi
 if GITHUB_SHA=bad bash "$repo/scripts/ci/release-tag.sh"; then exit 1; fi
 git tag -a v1.2 -m fixture
 if GITHUB_REF_NAME=v1.2 bash "$repo/scripts/ci/release-tag.sh"; then exit 1; fi
-for tag in v1.2.3-01 v1.2.3-alpha.01 v01.2.3; do
+for tag in v1.2.3-01 v1.2.3-alpha.01 v01.2.3 v1.2.3-rc.1 v1.2.3+build.2 v1.2.3-rc.1+build.2; do
 	git tag -a "$tag" -m fixture
 	if GITHUB_REF_NAME="$tag" bash "$repo/scripts/ci/release-tag.sh"; then
-		echo "FAIL: invalid semver accepted: $tag"
+		echo "FAIL: non-stable release tag accepted: $tag"
 		exit 1
 	fi
 done
-git tag -a v1.2.3-rc.1+build.2 -m fixture
-GITHUB_REF_NAME=v1.2.3-rc.1+build.2 bash "$repo/scripts/ci/release-tag.sh"
 echo 'release-tag-test: PASS'

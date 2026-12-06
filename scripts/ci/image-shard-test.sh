@@ -156,6 +156,28 @@ bash "$repo/tasks/deps/libkrun/build" >"$work/changed"
 	echo 'FAIL: stale producer inputs reused'
 	exit 1
 }
+# Exercise the real key, not a second implementation of its input list.
+: >"$work/producer-calls"
+cp "$repo/mise.toml" "$work/mise"
+sed 's/^perl = .*/perl = "0.0.0"/' "$work/mise" >"$repo/mise.toml"
+bash "$repo/tasks/deps/libkrun/build" >"$work/unrelated"
+[[ ! -s "$work/producer-calls" ]] || {
+	echo 'FAIL: unrelated tool invalidated local reuse'
+	exit 1
+}
+sed 's/^rust = .*/rust = "0.0.0"/' "$work/mise" >"$repo/mise.toml"
+bash "$repo/tasks/deps/libkrun/build" >"$work/tool-pin"
+[[ $(cat "$work/producer-calls") == build ]] || {
+	echo 'FAIL: changed Rust pin reused local output'
+	exit 1
+}
+CFLAGS=-O1 bash "$repo/tasks/deps/libkrun/build" >"$work/flags"
+CFLAGS=-O1 bash "$repo/tasks/deps/libkrun/build" >"$work/flags-reused"
+[[ $(cat "$work/producer-calls") == buildbuild ]] || {
+	echo 'FAIL: compiler flag reuse boundary'
+	exit 1
+}
+cp "$work/mise" "$repo/mise.toml"
 : >"$work/producer-calls"
 XDG_CACHE_HOME="$work/cache-first" bash "$repo/tasks/deps/libkrun/build" >"$work/first" &
 first=$!
