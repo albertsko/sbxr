@@ -44,6 +44,10 @@ for arch in amd64 arm64; do
 		while IFS=$'\t' read -r package installed package_arch; do
 			awk -F '\t' -v package="$package" -v arch="$package_arch" \
 				'$1==package && $3==arch {print $2}' "$work/index" >"$work/versions"
+			if [[ $origin == docker && ! -s $work/versions ]]; then
+				printf 'Missing Docker binary %s for %s\n' "$package" "$package_arch" >&2
+				exit 1
+			fi
 			best=$installed
 			while IFS= read -r candidate; do
 				status=0

@@ -116,6 +116,14 @@ if bash scripts/ci/guest-security.sh >"$work/report"; then
 fi
 [[ ! -s "$work/report" ]]
 rm "$work/index-failure"
+cp "$work/docker-arm64" "$work/docker-saved"
+printf 'Package: unrelated\nVersion: 1\nArchitecture: arm64\n\n' >"$work/docker-arm64"
+if bash scripts/ci/guest-security.sh >"$work/report"; then
+	echo 'accepted missing installed vendor binary' >&2
+	exit 1
+fi
+[[ ! -s $work/report ]]
+mv "$work/docker-saved" "$work/docker-arm64"
 cp "$work/releases.json" "$work/stable"
 jq '.[0][0].assets=[]' "$work/stable" >"$work/releases.json"
 if bash scripts/ci/guest-security.sh; then
