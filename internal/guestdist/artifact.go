@@ -65,10 +65,13 @@ type client struct {
 }
 
 type artifact struct {
-	ref      Ref
-	index    *v1.IndexManifest
-	manifest *v1.Manifest
-	image    v1.Image
+	ref        Ref
+	index      *v1.IndexManifest
+	manifest   *v1.Manifest
+	image      v1.Image
+	indexData  []byte
+	childData  []byte
+	configData []byte
 }
 
 func annotations(version string) map[string]string {
@@ -540,26 +543,35 @@ func (c client) read(ctx context.Context, digest, arch string) (*artifact, error
 		return nil, err
 	}
 
-	var config v1.ConfigFile
-	if err := json.Unmarshal(configData, &config); err != nil {
-		return nil, fmt.Errorf("decode guest config: %w", err)
-	}
-
-	if config.OS != guestOS || config.Architecture != arch ||
-		config.Config.Labels[noticesKey] == "" || config.RootFS.Type != "layers" || len(config.RootFS.DiffIDs) != 2 {
-		return nil, errors.New("invalid guest config")
-	}
-
-	for i, layer := range manifest.Layers {
-		if config.RootFS.DiffIDs[i].String() != layer.Annotations[rawSHA] {
-			return nil, errors.New("config raw digest mismatch")
-		}
+	if err := validateConfig(configData, &manifest, arch); err != nil {
+		return nil, err
 	}
 
 	return &artifact{
 		ref:   Ref{Version: index.Annotations[versionKey], Compatibility: Compatibility, Digest: digest},
 		index: &index, manifest: &manifest, image: image,
+		indexData: indexDesc.Manifest, childData: childDesc.Manifest, configData: configData,
 	}, nil
+}
+
+func validateConfig(configData []byte, manifest *v1.Manifest, arch string) error {
+	var config v1.ConfigFile
+	if err := json.Unmarshal(configData, &config); err != nil {
+		return fmt.Errorf("decode guest config: %w", err)
+	}
+
+	if config.OS != guestOS || config.Architecture != arch ||
+		config.Config.Labels[noticesKey] == "" || config.RootFS.Type != "layers" || len(config.RootFS.DiffIDs) != 2 {
+		return errors.New("invalid guest config")
+	}
+
+	for i, layer := range manifest.Layers {
+		if config.RootFS.DiffIDs[i].String() != layer.Annotations[rawSHA] {
+			return errors.New("config raw digest mismatch")
+		}
+	}
+
+	return nil
 }
 
 func descriptorValid(desc v1.Descriptor, media types.MediaType, limit int64) bool {
