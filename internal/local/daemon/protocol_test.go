@@ -241,3 +241,69 @@ func TestAdoptProtocolReusedPIDIsNotFencedOrSignaled(t *testing.T) {
 		t.Fatal("exited identity was retained")
 	}
 }
+
+func TestStopPersistsConfirmedExitAfterShutdownError(t *testing.T) {
+	t.Parallel()
+
+	actor := newReadinessHost(t)
+	actor.daemon = newUnservedTestDaemon(t)
+	actor.name = testHostName
+	actor.logger = actor.daemon.logger
+	actor.ctx = t.Context()
+	actor.network = nil
+
+	actor.vm.AgentProtocol = guestapi.ProtocolVersion
+	if _, err := actor.daemon.vms.EnsureHost(t.Context(), actor.name); err != nil {
+		t.Fatal(err)
+	}
+
+	child := exec.CommandContext(t.Context(), "cat")
+
+	input, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+
+	t.Cleanup(func() { _ = input.Close(); _ = child.Process.Kill(); <-done })
+
+	worker, err := state.CaptureProcess(child.Process.Pid, state.ProcessVM, actor.vm.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	actor.vm.Processes = []state.ProcessIdentity{worker}
+	if err := actor.stop(t.Context()); err == nil || !strings.Contains(err.Error(), "request guest shutdown") {
+		t.Fatalf("missing shutdown diagnostic: %v", err)
+	}
+
+	if !confirmedExit(worker) {
+		t.Fatal("worker exit was not confirmed")
+	}
+
+	saved, err := actor.daemon.vms.Load(t.Context(), actor.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if saved.DesiredRunning || len(saved.Processes) != 0 || saved.GuestBootID != "" ||
+		saved.ControlToken != [32]byte{} || actor.status().Failure != "" {
+		t.Fatalf("confirmed exit did not persist stopped state: processes=%v", saved.Processes)
+	}
+
+	actor.vm = saved
+	actor.effective = nil
+	actor.mu.Lock()
+	err = actor.spawnForWakeLocked(t.Context(), 1)
+	actor.mu.Unlock()
+
+	if err == nil || !strings.Contains(err.Error(), "config is not valid") {
+		t.Fatalf("start did not pass worker reconciliation: %v", err)
+	}
+}

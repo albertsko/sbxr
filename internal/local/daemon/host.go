@@ -1350,7 +1350,7 @@ func (actor *host) stop(ctx context.Context) error {
 	networkErr := actor.closeNetworkLocked()
 
 	processErr := actor.terminateProcessesLocked(ctx)
-	if processErr != nil {
+	if len(actor.vm.Processes) != 0 { // Termination clears identities only after confirming every exit.
 		actor.lifecycle = api.HostStateFailed
 		actor.failure = processErr.Error()
 		actor.fenceProtocolLocked()
