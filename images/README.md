@@ -159,10 +159,13 @@ Native amd64 image/KVM verification remains an Actions gate, not a local result.
 
 - Starts from `UBUNTU_IMAGE` and uses its live `ubuntu.sources` and Ubuntu archive keyring. Apt fetches signed `resolute`, updates and security indexes immediately before installation in both `tools` and `rootfs`. Both architectures retain the pinned base's Ubuntu archive and security servers without URI rewrites. `APT::Update::Error-Mode=any` makes any failed source fail the build.
 - Enables matching Ubuntu `deb-src` entries without changing the base's URIs or suites.
-  Upgrades inherited packages, including phased updates, and rejects held packages or remaining upgrades.
+  Upgrades Ubuntu packages with `apt-get upgrade` under apt's normal phasing.
+  The build fails on held packages or any pending Ubuntu upgrade.
   Index failures, expired/bad signatures and unresolved exact versions fail the build.
 - Installs exact versions of `docker-ce`, `docker-ce-cli`, `containerd.io` and `docker-buildx-plugin`
-  from Docker's live signed resolute archive. The manifest checks installed Docker versions, including epochs.
+  from Docker's live signed resolute archive using `pkg=version` pins per
+  [Docker's Ubuntu guide](https://docs.docker.com/engine/install/ubuntu/).
+  The manifest checks installed Docker versions, including epochs.
 - Adds `systemd`, `systemd-sysv`, `iptables`, `ca-certificates`, and `qemu-user` with `qemu-user-binfmt`.
   It also adds `e2fsprogs` (the initramfs checks and formats the data disk with it), `udev`, `dbus`,
   `apparmor` (Docker loads its `docker-default` profile), and `procps` (`docker top` runs `ps`).
