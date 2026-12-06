@@ -4,14 +4,130 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/guestdist"
 	"github.com/albertsko/sbxr/internal/host/audit"
+	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/proto/api"
 )
+
+func TestGuestAcquisitionInterruptionIsNotAmbiguousSpawn(t *testing.T) {
+	t.Parallel()
+
+	actor := newDataInitHost(t)
+	actor.ctx = t.Context()
+	actor.logger = slog.New(slog.NewTextHandler(t.Output(), nil))
+	actor.lifecycle = api.HostStateStopped
+	actor.network = nil
+	actor.vm.DesiredRunning = false
+
+	actor.vm.Intent = ""
+	if err := actor.daemon.vms.Write(t.Context(), actor.name, actor.vm); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	entered, done := make(chan struct{}), make(chan error, 1)
+
+	actor.daemon.guest = func(ctx context.Context) (guestdist.Payload, error) {
+		close(entered)
+		<-ctx.Done()
+
+		return guestdist.Payload{}, ctx.Err()
+	}
+	go func() {
+		actor.mu.Lock()
+		err := actor.spawnForWakeLocked(ctx, 1)
+		actor.mu.Unlock()
+
+		done <- err
+	}()
+
+	<-entered
+
+	saved, err := actor.daemon.vms.Load(t.Context(), actor.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+	<-done
+
+	if saved.Intent == state.IntentWake {
+		t.Fatal("guest acquisition persisted an ambiguous spawn")
+	}
+
+	fresh := newDataInitHost(t)
+	fresh.ctx = t.Context()
+	fresh.logger = actor.logger
+	fresh.network = nil
+	fresh.lifecycle = api.HostStateStopped
+	fresh.vm = saved
+	fresh.name = actor.name
+
+	fresh.daemon.vms = actor.daemon.vms
+	if err := fresh.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := fresh.stop(t.Context()); err != nil {
+		t.Fatalf("stop after interrupted acquisition: %v", err)
+	}
+
+	acquired := errors.New("acquisition reached")
+	fresh.daemon.guest = func(context.Context) (guestdist.Payload, error) {
+		return guestdist.Payload{}, acquired
+	}
+	fresh.mu.Lock()
+	err = fresh.spawnForWakeLocked(t.Context(), 2)
+	fresh.mu.Unlock()
+
+	if !errors.Is(err, acquired) {
+		t.Fatalf("start after interrupted acquisition: %v", err)
+	}
+}
+
+func TestGuestAcquisitionKeepsRealAmbiguousSpawnClosed(t *testing.T) {
+	t.Parallel()
+
+	actor := newDataInitHost(t)
+	actor.ctx = t.Context()
+	actor.network = nil
+	actor.vm.Intent = state.IntentWake
+
+	actor.vm.TransitionID = 1
+	if err := actor.daemon.vms.Write(t.Context(), actor.name, actor.vm); err != nil {
+		t.Fatal(err)
+	}
+
+	saved, err := actor.daemon.vms.Load(t.Context(), actor.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	actor.vm = saved
+	if err := actor.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := actor.stop(t.Context()); err == nil || !strings.Contains(err.Error(), "process reconciliation") {
+		t.Fatalf("ambiguous spawn stop returned %v", err)
+	}
+
+	actor.mu.Lock()
+	err = actor.spawnForWakeLocked(t.Context(), 2)
+	actor.mu.Unlock()
+
+	if err == nil || !strings.Contains(err.Error(), "process reconciliation") {
+		t.Fatalf("ambiguous spawn start returned %v", err)
+	}
+}
 
 func TestGuestAcquisitionHasNoBootDeadline(t *testing.T) {
 	t.Parallel()

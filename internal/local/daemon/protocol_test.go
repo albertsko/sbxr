@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -51,7 +52,10 @@ func testProtocolFence(t *testing.T, protocol uint16, intent state.IntentKind) *
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = input.Close(); _ = child.Wait() })
+	done := make(chan error, 1)
+	go func() { done <- child.Wait() }()
+
+	t.Cleanup(func() { _ = input.Close(); <-done })
 
 	worker, err := state.CaptureProcess(child.Process.Pid, state.ProcessVM, actor.vm.Generation)
 	if err != nil {
@@ -305,5 +309,69 @@ func TestStopPersistsConfirmedExitAfterShutdownError(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "config is not valid") {
 		t.Fatalf("start did not pass worker reconciliation: %v", err)
+	}
+}
+
+func TestAdoptProtocolFenceSurvivesWorkerExitAndReload(t *testing.T) {
+	t.Parallel()
+
+	actor := testProtocolFence(t, 0, "")
+
+	actor.network = nil
+	if actor.vm.DesiredRunning {
+		t.Fatal("protocol fence did not suspend automatic recovery")
+	}
+
+	worker := actor.vm.Processes[0]
+	if err := signalVerified(worker, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := waitProcessExit(t.Context(), worker, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	actor.checkProcesses()
+
+	saved, err := actor.daemon.vms.Load(t.Context(), actor.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if saved.DesiredRunning || !saved.RestartRequired ||
+		!slices.Equal(saved.Processes, []state.ProcessIdentity{worker}) {
+		t.Fatal("fence lost suspended recovery or worker identity")
+	}
+
+	fresh := newReadinessHost(t)
+	fresh.daemon, fresh.name, fresh.ctx, fresh.logger = actor.daemon, actor.name, t.Context(), actor.logger
+	fresh.vm = saved
+
+	fresh.network = nil
+	if err := fresh.adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh.checkProcesses()
+
+	if !slices.Equal(fresh.vm.Processes, saved.Processes) || fresh.vm.Generation != saved.Generation {
+		t.Fatal("reload reconciled or replaced a fenced worker without manual stop")
+	}
+
+	if err := fresh.stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if fresh.vm.RestartRequired {
+		t.Fatal("manual stop did not clear the durable protocol fence")
+	}
+
+	fresh.effective = nil
+	fresh.mu.Lock()
+	err = fresh.spawnForWakeLocked(t.Context(), 1)
+	fresh.mu.Unlock()
+
+	if err == nil || !strings.Contains(err.Error(), "config is not valid") {
+		t.Fatalf("manual stop/start did not clear the fence: %v", err)
 	}
 }

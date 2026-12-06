@@ -566,6 +566,16 @@ func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID)
 	}
 
 	actor.vm.DesiredRunning = true
+
+	image, err := actor.launchImageLocked(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
+		return actor.failStartLocked(err)
+	}
+
 	actor.vm.Intent = state.IntentWake
 
 	actor.vm.TransitionID = uint64(id)
@@ -582,7 +592,7 @@ func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID)
 
 	actor.idleEventLocked(transitionEvent(idle.EventWakeIntentPersisted, id, true))
 
-	return actor.startLocked(ctx)
+	return actor.startImageLocked(ctx, image)
 }
 
 func (actor *host) startLocked(ctx context.Context) error {
@@ -603,6 +613,10 @@ func (actor *host) startLocked(ctx context.Context) error {
 		return actor.failStartLocked(err)
 	}
 
+	return actor.startImageLocked(ctx, image)
+}
+
+func (actor *host) startImageLocked(ctx context.Context, image layout.Paths) error {
 	actor.control = bootControl{}
 	actor.vm.ControlToken = [32]byte{}
 	actor.vm.GuestBootID = ""
@@ -733,6 +747,7 @@ func (actor *host) launchImageLocked(ctx context.Context) (layout.Paths, error) 
 	}
 
 	generation, intent, transition := actor.vm.Generation, actor.vm.Intent, actor.vm.TransitionID
+	authority := actor.adminEpoch.Load()
 	acquireCtx, cancel := context.WithCancel(ctx)
 	stopShutdown := context.AfterFunc(actor.ctx, cancel)
 	actor.guestCancel = cancel
@@ -751,8 +766,10 @@ func (actor *host) launchImageLocked(ctx context.Context) (layout.Paths, error) 
 	actor.guestCancel = nil
 
 	actor.resolvingGuest = false
-	if actor.closed || !actor.vm.DesiredRunning || actor.vm.Generation != generation ||
-		actor.vm.Intent != intent || actor.vm.TransitionID != transition || len(actor.vm.Processes) != 0 {
+	if actor.closed || actor.adminEpoch.Load() != authority || !actor.vm.DesiredRunning ||
+		actor.vm.Generation != generation ||
+		actor.vm.Intent != intent || actor.vm.TransitionID != transition ||
+		len(actor.vm.Processes) != 0 {
 		return layout.Paths{}, context.Canceled
 	}
 
@@ -1188,19 +1205,38 @@ func (runtime *networkRuntime) SetPolicy(next *policy.Policy) {
 
 // Fence the verified worker before interpreting intent or attempting any guest RPC.
 func (actor *host) fenceProtocolLocked() bool {
-	if actor.vm.AgentProtocol == guestapi.ProtocolVersion {
-		return false
-	}
+	if !actor.vm.RestartRequired {
+		if actor.vm.AgentProtocol == guestapi.ProtocolVersion {
+			return false
+		}
 
-	worker, ok := actor.process(state.ProcessVM)
-	if !ok || confirmedExit(worker) {
-		return false
+		worker, ok := actor.process(state.ProcessVM)
+		if !ok || confirmedExit(worker) {
+			return false
+		}
 	}
 
 	actor.lifecycle = api.HostStateFailed
 	actor.failure = "restart required: live guest agent protocol differs or is unknown; stop and start this host"
 	actor.ready.Store(false)
 	actor.admission.retire()
+
+	if !actor.vm.RestartRequired || actor.vm.DesiredRunning || actor.vm.Intent != "" {
+		next := actor.vm
+		next.RestartRequired = true
+		next.DesiredRunning = false
+
+		next.Intent = ""
+		if err := actor.daemon.vms.Write(actor.ctx, actor.name, next); err != nil {
+			actor.vm.RestartRequired = true
+			actor.vm.DesiredRunning = true // Retry persistence while the in-memory fence blocks recovery.
+			actor.failure += ": persist restart fence: " + err.Error()
+
+			return true
+		}
+
+		actor.vm = next
+	}
 
 	return true
 }
@@ -1360,6 +1396,7 @@ func (actor *host) stop(ctx context.Context) error {
 
 	actor.lifecycle = api.HostStateStopped
 	actor.failure = ""
+	actor.vm.RestartRequired = false
 	actor.vm.Processes = []state.ProcessIdentity{}
 	actor.vm.GuestBootID = ""
 	actor.vm.ControlToken = [32]byte{}
