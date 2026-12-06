@@ -52,6 +52,23 @@ Components: stable
 Architectures: $arch
 Signed-By: /etc/apt/keyrings/docker.asc
 SOURCE
+cat >/etc/apt/preferences.d/sbxr-docker <<PREFERENCES
+Package: docker-ce
+Pin: version $DOCKER_CE_VERSION
+Pin-Priority: 1001
+
+Package: docker-ce-cli
+Pin: version $DOCKER_CE_CLI_VERSION
+Pin-Priority: 1001
+
+Package: containerd.io
+Pin: version $CONTAINERD_IO_VERSION
+Pin-Priority: 1001
+
+Package: docker-buildx-plugin
+Pin: version $DOCKER_BUILDX_PLUGIN_VERSION
+Pin-Priority: 1001
+PREFERENCES
 apt-get -o APT::Update::Error-Mode=any update
 apt-get dist-upgrade -y --no-remove
 apt-get install -y --no-install-recommends \
