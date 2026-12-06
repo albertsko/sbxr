@@ -53,6 +53,10 @@ esac
 grep -Eq '^flags: [A-Z]*F[A-Z]*$' "/proc/sys/fs/binfmt_misc/qemu-$emulator"
 test "$(readlink /usr/libexec/docker/docker-init)" = /usr/bin/tini-static
 test -x /usr/bin/tini-static
+if dpkg-query -W -f='${db:Status-Status}\n' tini 2>/dev/null | grep -qx installed; then
+	echo 'unexpected dynamic tini package' >&2
+	exit 1
+fi
 # shellcheck disable=SC2016 # dpkg-query expands the installed package field.
 dpkg-query -W -f='${Built-Using}\n' tini-static | grep -E '(^|, )glibc \(= [^)]*\)'
 docker run --rm --init kernel-alpine true

@@ -50,10 +50,10 @@ The Ubuntu AppArmor `rootlesskit` profile is not a RootlessKit executable.
 No source row is needed for an absent vendor package.
 
 Docker's bundled static `docker-init` is removed. Under P5-T3-B2, the guest installs
-Ubuntu's `tini` and `tini-static` packages. It replaces `/usr/libexec/docker/docker-init`
+Ubuntu's `tini-static` package only. It replaces `/usr/libexec/docker/docker-init`
 with a symlink to `/usr/bin/tini-static`. Docker's existing init lookup therefore uses the Ubuntu
 binary, including for `docker run --init`. Ubuntu splits the static executable into
-`tini-static`; both binary packages come from the `tini` source.
+`tini-static`, from the `tini` source. The dynamic `tini` binary package is not installed.
 The package manifest records Tini and its `Built-Using` glibc source identity.
 The Ubuntu collector requires both exact sources and rejects a release if either is unavailable.
 Tini's MIT notice and the applicable glibc notices remain in Ubuntu's package

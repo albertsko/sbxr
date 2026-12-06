@@ -66,7 +66,7 @@ All five vendor source revisions match embedded binary commit identifiers.
 Moby uses a commit archive because its `v29.10.1` tag does not resolve.
 The other four archives use tags checked against their embedded commits.
 Docker's static `docker-init` is removed and replaced with a symlink to Ubuntu's
-`/usr/bin/tini-static`. Ubuntu's split `tini` and `tini-static` packages record their glibc in `Built-Using`,
+`/usr/bin/tini-static`. Only Ubuntu's `tini-static` binary package is installed. It records glibc in `Built-Using`,
 so the collector requires both exact Ubuntu sources. The VM acceptance test exercises `docker run --init`.
 RootlessKit, rootless extras and Compose are absent.
 See [`THIRD-PARTY.md`](../packaging/THIRD-PARTY.md) for the review evidence and licenses.

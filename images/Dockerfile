@@ -70,7 +70,7 @@ PREFERENCES
 apt-get -o APT::Update::Error-Mode=any update
 apt-get dist-upgrade -y --no-remove
 apt-get install -y --no-install-recommends \
-    systemd systemd-sysv iptables ca-certificates e2fsprogs tini tini-static \
+    systemd systemd-sysv iptables ca-certificates e2fsprogs tini-static \
     udev dbus apparmor procps \
     qemu-user qemu-user-binfmt \
     "docker-ce=$DOCKER_CE_VERSION" \
