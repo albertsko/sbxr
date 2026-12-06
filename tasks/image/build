@@ -95,13 +95,13 @@ if [[ -z "$kernel_dir" ]]; then
 				'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
 				export MISE_GO_VERSION="${3#go}"
 				cd "$1"; bash scripts/guest-kernel/build.sh "$2" "$1/candidate"' \
-				bash "$linux_work" "$arch" "$(go env GOVERSION)"
+				bash "$linux_work" "$arch" "$(go env GOVERSION)" >&2
 			mkdir "$kernel_dir"
 			limactl shell sbxr-linux tar -cf - -C "$linux_work/candidate" . | tar -xf - -C "$kernel_dir"
 			limactl shell sbxr-linux rm -rf "$linux_work"
 			linux_work=""
 		else
-			mise run guest-kernel:build "$arch" "$kernel_dir"
+			mise run guest-kernel:build "$arch" "$kernel_dir" >&2
 		fi
 	fi
 fi

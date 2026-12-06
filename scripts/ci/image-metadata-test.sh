@@ -22,10 +22,18 @@ docker buildx build --platform "linux/$arch" --file images/Dockerfile --target r
 	--build-context "guest=$work/guest" --build-arg METADATA_TEST=1 \
 	"${args[@]}" --output "type=local,dest=$work/out" images
 docker run --rm --privileged -i -e DEBIAN_FRONTEND=noninteractive \
+	-v "$PWD/scripts/ci/image-filesystem-check.sh:/check-filesystem:ro" \
 	-v "$work/out:/images:ro" "$UBUNTU_IMAGE" bash -euo pipefail <<'SH'
 apt-get -o APT::Update::Error-Mode=any update >/dev/null
 apt-get install -y --no-install-recommends acl libcap2-bin e2fsprogs >/dev/null
 mkdir /rootfs
+mke2fs -q -F -t ext4 /journal-fixture.ext4 32M
+if bash /check-filesystem /journal-fixture.ext4 /rootfs >/journal-check.log 2>&1; then
+    echo 'FAIL accepted journaled fixture' >&2
+    exit 1
+fi
+grep -q 'FAIL root image has a journal' /journal-check.log
+rm /journal-fixture.ext4 /journal-check.log
 mount -o loop,ro,noload /images/root.ext4 /rootfs
 trap 'umount /rootfs' EXIT
 test "$(getcap /rootfs/metadata-test/cap)" = '/rootfs/metadata-test/cap cap_net_bind_service=ep'
@@ -35,9 +43,8 @@ diff -u /expected /actual
 getfacl -cn /rootfs/metadata-test/dir >/actual
 printf 'user::rwx\ngroup::r-x\nother::r-x\ndefault:user::rwx\ndefault:user:12345:r-x\ndefault:group::r-x\ndefault:mask::r-x\ndefault:other::r-x\n\n' >/expected
 diff -u /expected /actual
-! tune2fs -l /images/root.ext4 | grep '^Filesystem features:.*has_journal'
+bash /check-filesystem /images/root.ext4 /rootfs
 test "$(blkid -s LABEL -o value /images/root.ext4)" = sbxr-root
 findmnt -no OPTIONS /rootfs | grep -Eq '(^|,)ro(,|$)'
-! touch /rootfs/must-not-write
 echo 'PASS mounted ext4 capabilities, ACLs, label, journal and read-only state'
 SH

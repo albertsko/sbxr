@@ -78,6 +78,7 @@ jobs:
     env:
       BUILDKIT_PROGRESS: plain
       SBXR_VM_PACKAGES: ${{ matrix.package }}
+      SBXR_VM_PREPARED: "1"
     steps:
       - *checkout
       - run: scripts/ci/enable-kvm.sh
