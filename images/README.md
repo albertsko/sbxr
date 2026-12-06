@@ -51,10 +51,8 @@ against their signed sizes and SHA-256 digests.
 Under P5-T3-B3, a Built-Using version absent from those indexes uses Launchpad's Ubuntu primary
 archive at its exact `+sourcefiles/<source>/<version>/` URL. The collector checks the
 descriptor's source/version and every listed file's size and SHA-256 against the `.dsc`.
-Under P5-T3-B4, the pair must also be approved in [`launchpad-sources.tsv`](launchpad-sources.tsv).
-The collector verifies the descriptor against its reviewed SHA-256 pin before trusting
-the descriptor's file checksums. Unlisted pairs and descriptor mismatches fail closed.
-The downloaded descriptor is retained and included in `SHA256SUMS`.
+The descriptor comes over HTTPS; the stable-file endpoint provides no independent
+descriptor checksum. The downloaded descriptor is retained and included in `SHA256SUMS`.
 `origins.tsv` records each exact source/version with origin `ubuntu` or `launchpad`.
 Bad live metadata or failed live downloads do not trigger this fallback.
 An installed package's primary source must exist in the live indexes, even when

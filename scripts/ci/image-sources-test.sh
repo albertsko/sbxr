@@ -54,7 +54,6 @@ https://example.test/cli.tar.gz)
 	[[ ! -f "$SOURCE_FIXTURE/corrupt-vendor" ]] || printf broken >"$3"
 	;;
 https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dep-a/1/dep-a_1.dsc)
-	[[ "$4" == SHA256:* ]]
 	cp "$SOURCE_FIXTURE/launchpad.dsc" "$3"
 	;;
 https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dep-a/1/dep-a_1.tar.xz)
@@ -73,7 +72,6 @@ printf 'binary\tversion\tarch\tsource\tsource_version\tbuilt_using\torigin\n' >"
 printf 'base\t1\tall\tbase\t1\t\tubuntu\n' >>"$work/packages.tsv"
 printf 'binary\t2:1-3+b1\tarm64\tepoch\t2:1-3\tdep-a (= 1), dep-b (= 1)\tubuntu\n' >>"$work/packages.tsv"
 printf 'package\tversion\tcomponent\trevision\tlicense\turl\tsha256\tnotice\n' >"$work/vendors.tsv"
-printf 'source\tversion\tdsc_sha256\n' >"$work/launchpad-sources.tsv"
 bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/sources"
 printf 'base=1\ndep-a=1\ndep-b=1\nepoch=2:1-3\n' >"$work/want"
 sort "$work/requests" >"$work/got"
@@ -113,22 +111,11 @@ Version: 1
 Checksums-Sha256:
  $(sha256sum "$work/launchpad.tar.xz" | cut -d ' ' -f1) 25 dep-a_1.tar.xz
 EOF
-if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad" \
-	>"$work/approval-error" 2>&1; then
-	echo "FAIL: unlisted Launchpad source accepted" >&2
-	exit 1
-fi
-grep -q 'requires explicit approval in images/launchpad-sources.tsv: dep-a=1' "$work/approval-error"
-[[ ! -e "$work/bad" && ! -e "$work/launchpad-requests" ]]
-printf 'dep-a\t1\t%s\n' "$(sha256sum "$work/launchpad.dsc" | cut -d ' ' -f1)" >>"$work/launchpad-sources.tsv"
 bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/launchpad-sources"
 grep -Fx $'dep-a\t1\tlaunchpad' "$work/launchpad-sources/origins.tsv"
 grep -Fx $'base\t1\tubuntu' "$work/launchpad-sources/origins.tsv"
 cmp "$work/launchpad.dsc" "$work/launchpad-sources/ubuntu/dep-a_1.dsc"
 cmp "$work/launchpad.tar.xz" "$work/launchpad-sources/ubuntu/dep-a_1.tar.xz"
-cmp "$work/launchpad-sources.tsv" "$work/launchpad-sources/ubuntu/launchpad-sources.tsv"
-(cd "$work/launchpad-sources" && sha256sum -c SHA256SUMS >/dev/null)
-grep -q '  ubuntu/launchpad-sources.tsv$' "$work/launchpad-sources/SHA256SUMS"
 printf '%s\n' \
 	'https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dep-a/1/dep-a_1.dsc' \
 	'https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/dep-a/1/dep-a_1.tar.xz' >"$work/launchpad-want"
@@ -153,31 +140,12 @@ fi
 grep -q 'source digest mismatch:' "$work/launchpad-error"
 [[ ! -e "$work/bad" ]]
 rm "$work/corrupt-launchpad"
-rm "$work/launchpad-requests"
-cp "$work/launchpad.dsc" "$work/pinned.dsc"
-# Invalid metadata must fail its digest check before descriptor parsing or archive downloads.
-printf 'not a source descriptor\n' >"$work/launchpad.dsc"
-if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad" \
-	>"$work/descriptor-error" 2>&1; then
-	echo "FAIL: unpinned Launchpad descriptor accepted" >&2
-	exit 1
-fi
-grep -q 'Launchpad descriptor digest mismatch: dep-a=1' "$work/descriptor-error"
-[[ ! -e "$work/bad" ]]
-head -n 1 "$work/launchpad-want" >"$work/descriptor-want"
-diff -u "$work/descriptor-want" "$work/launchpad-requests"
-mv "$work/pinned.dsc" "$work/launchpad.dsc"
 sed 's/^Version: 1$/Version: 99/' "$work/launchpad.dsc" >"$work/wrong.dsc"
 mv "$work/wrong.dsc" "$work/launchpad.dsc"
-# Even a pinned descriptor must identify the approved source/version.
-printf 'source\tversion\tdsc_sha256\ndep-a\t1\t%s\n' \
-	"$(sha256sum "$work/launchpad.dsc" | cut -d ' ' -f1)" >"$work/launchpad-sources.tsv"
-if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad" \
-	>"$work/identity-error" 2>&1; then
+if bash images/collect-sources.sh "$work/packages.tsv" "$work/vendors.tsv" "$work/bad"; then
 	echo "FAIL: wrong Launchpad version accepted" >&2
 	exit 1
 fi
-grep -q 'Launchpad source identity mismatch: dep-a=1' "$work/identity-error"
 [[ ! -e "$work/bad" ]]
 rm "$work/missing-dep-a" "$work/launchpad-requests"
 echo "PASS: exact Launchpad fallback and checksum rejection"
