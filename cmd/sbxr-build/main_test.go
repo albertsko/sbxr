@@ -73,7 +73,7 @@ func TestCommand(t *testing.T) {
 		{"stage missing args", []string{"kernel-stage"}, 2},
 		{"rootfs missing args", []string{"rootfs-verify"}, 2},
 		{"prune missing args", []string{"image-prune"}, 2},
-		{"prune outside cache", []string{"image-prune", t.TempDir()}, 0},
+		{"prune removed", []string{"image-prune", t.TempDir()}, 2},
 		{"archives missing args", []string{"release-check-archives"}, 2},
 		{"candidate missing args", []string{"release-check-candidate"}, 2},
 		{"archives invalid version", []string{"release-check-archives", t.TempDir(), "v1"}, 1},

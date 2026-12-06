@@ -35,11 +35,10 @@ Run end-to-end tests separately. Set `SBXR_E2E_SHARD` to select a shard from `e2
 mise run test:e2e
 ```
 
-Compare image builds manually. This is not an acceptance test of today's live Ubuntu archives.
-Package selection can change between builds, so different package sets need not produce identical bytes:
+Verify Linux image metadata, including a read-only loop mount, on the native architecture:
 
 ```bash
-mise run image:check-repro
+bash scripts/ci/image-metadata-test.sh arm64
 ```
 
 ## CI

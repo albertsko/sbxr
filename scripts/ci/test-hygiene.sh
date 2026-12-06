@@ -236,6 +236,22 @@ for interpreter in /bin/bash bash; do
 			continue
 		fi
 	done
+	for path in images/vendor-notices/moby.txt images/vendor-notices/check.sh images/notes.txt; do
+		expected=1
+		[[ $path != images/vendor-notices/moby.txt ]] || expected=0
+		mkdir -p "$(dirname "$path")"
+		printf '%s\n' 'waiv''er of all liability.' >"$path"
+		git add "$path"
+		result=0
+		output=$("$interpreter" "$root/scripts/ci/hygiene.sh" 2>&1) || result=$?
+		git rm -qf "$path"
+		if [[ $result != "$expected" || ($expected == 0 && -n "$output") ||
+			($expected == 1 && $output != *"hygiene: stages: $path:"*) ]]; then
+			printf 'FAIL %s imported notice %s: expected %s, got %s\n%s\n' \
+				"$interpreter" "$path" "$expected" "$result" "$output"
+			status=1
+		fi
+	done
 	if [[ $status == 0 ]]; then
 		printf 'PASS %s hygiene fixtures\n' "$interpreter"
 	else
