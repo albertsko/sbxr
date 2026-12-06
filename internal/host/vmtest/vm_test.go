@@ -91,6 +91,13 @@ func TestGuestPoweroffExitsVM(
 	info := waitForGuest(t, vm)
 	assertGuestInfo(t, info)
 
+	hookCheck := "test ! -e /usr/lib/systemd/system-shutdown/sbxr-poweroff-reset"
+	if runtime.GOARCH == "amd64" {
+		hookCheck = "test -x /usr/lib/systemd/system-shutdown/sbxr-poweroff-reset"
+	}
+
+	requireGuestCommand(t, vm, "set -eu\n"+hookCheck+"\ntest ! -e /run/initramfs/shutdown")
+
 	result := runGuestCommand(t, vm, "poweroff")
 	// Shutdown may terminate the shell's poweroff command before the guest finishes exiting.
 	// waitForVMExit below still requires the VMM itself to exit successfully.
@@ -106,6 +113,7 @@ func TestGuestPoweroffExitsVM(
 	console := readConsole(t, vm)
 	assertConsole(t, console, "SBXR_SYSTEMD_BOOT", "SBXR_ROOT_RO", "SBXR_DATA_WRITTEN")
 	assertCleanShutdown(t, console)
+	t.Logf("guest poweroff: arch=%s, compatibility hook checked, no exitrd, worker exited successfully", runtime.GOARCH)
 }
 
 type testEnvironment struct {
@@ -388,13 +396,12 @@ func startVM(t *testing.T, env testEnvironment, opts vmOptions) *runningVM {
 	}
 
 	cfg := vmm.Config{
-		LibDir:       env.libDir,
-		Kernel:       filepath.Join(env.imageDir, "kernel"),
-		KernelFormat: imageKernelFormat(),
-		Initramfs:    filepath.Join(env.imageDir, "initramfs.cpio"),
-		Cmdline:      opts.cmdline,
-		CPUs:         2,
-		MemoryMiB:    2048,
+		LibDir:    env.libDir,
+		Kernel:    filepath.Join(env.imageDir, "kernel"),
+		Initramfs: filepath.Join(env.imageDir, "initramfs.cpio"),
+		Cmdline:   opts.cmdline,
+		CPUs:      2,
+		MemoryMiB: 2048,
 		Disks: []vmm.Disk{
 			{ID: vmm.RootBlockID, Path: filepath.Join(env.imageDir, "root.ext4"), ReadOnly: true},
 			{ID: vmm.DataBlockID, Path: opts.dataPath, ReadOnly: false},
@@ -737,14 +744,6 @@ func shortVMTempDir(t *testing.T) string {
 	})
 
 	return dir
-}
-
-func imageKernelFormat() int {
-	if runtime.GOARCH == "arm64" {
-		return 0
-	}
-
-	return 1
 }
 
 func readConsole(t *testing.T, vm *runningVM) string {

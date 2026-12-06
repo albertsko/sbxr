@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+)
+
+const (
+	initFlag = "--init"
+	outFlag  = "--out"
 )
 
 func TestCommand(t *testing.T) {
@@ -61,9 +67,9 @@ func TestCommand(t *testing.T) {
 		{"missing", nil, 2},
 		{"unknown", []string{"unknown"}, 2},
 		{"initramfs missing flags", []string{"initramfs"}, 2},
-		{"initramfs bad epoch", []string{
-			"initramfs", "--busybox", imagePath, "--init", config, "--epoch", "0x2a", "--out", imagePath,
-		}, 2},
+		{"initramfs invalid ELF", []string{
+			"initramfs", initFlag, config, outFlag, filepath.Join(t.TempDir(), "archive"),
+		}, 1},
 		{"stage missing args", []string{"kernel-stage"}, 2},
 		{"rootfs missing args", []string{"rootfs-verify"}, 2},
 		{"prune missing args", []string{"image-prune"}, 2},
@@ -125,13 +131,45 @@ func TestInitramfsFailurePreservesOutput(t *testing.T) {
 	}
 
 	if err := writeInitramfs([]string{
-		"--busybox", out + ".missing", "--init", out, "--epoch", "42", "--out", out,
-	}); err == nil {
-		t.Fatal("accepted missing busybox")
+		initFlag, out + ".missing", outFlag, out,
+	}); err == nil || !strings.Contains(err.Error(), "read init") {
+		t.Fatal("expected missing init error", err)
+	}
+
+	if err := writeInitramfs([]string{initFlag, out, outFlag, out}); err == nil ||
+		!strings.Contains(err.Error(), "not a static 64-bit ELF") {
+		t.Fatal("expected invalid ELF error", err)
 	}
 
 	data, err := os.ReadFile(out)
 	if err != nil || string(data) != "existing" {
 		t.Fatalf("failed build changed existing output: %q, %v", data, err)
+	}
+}
+
+func TestInitramfsSuccess(t *testing.T) {
+	t.Parallel()
+
+	init := filepath.Join(t.TempDir(), "init")
+	out := filepath.Join(t.TempDir(), "archive")
+
+	data := append([]byte("\x7fELF\x02"), make([]byte, 59)...)
+	if err := os.WriteFile(init, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeInitramfs([]string{initFlag, init, outFlag, out}); err != nil {
+		t.Fatal(err)
+	}
+
+	archive, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(archive) != 304 || string(archive[:6]) != "070701" ||
+		string(archive[110:115]) != "init\x00" || !bytes.Equal(archive[116:180], data) ||
+		string(archive[290:301]) != "TRAILER!!!\x00" {
+		t.Fatalf("unexpected archive: %x", archive)
 	}
 }

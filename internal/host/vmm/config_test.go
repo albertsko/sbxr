@@ -1,14 +1,27 @@
 package vmm
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"errors"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestConfigDoesNotSerializeKernelFormat(t *testing.T) {
+	t.Parallel()
+
+	b, err := json.Marshal(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if bytes.Contains(b, []byte(`"kernel_format"`)) {
+		t.Fatalf("worker JSON contains loader choice: %s", b)
+	}
+}
 
 func TestLoadConfig(t *testing.T) {
 	t.Parallel()
@@ -56,11 +69,6 @@ func TestConfigValidate(t *testing.T) {
 			name:    "relative library directory",
 			mutate:  func(cfg *Config) { cfg.LibDir = "lib" },
 			wantErr: "lib_dir must be an absolute path",
-		},
-		{
-			name:    "bad kernel format",
-			mutate:  func(cfg *Config) { cfg.KernelFormat = 9 },
-			wantErr: "kernel_format must be 0 (raw) or 1 (ELF)",
 		},
 		{
 			name:    "no CPUs",
@@ -231,19 +239,13 @@ func validConfig(t *testing.T) Config {
 
 	dir := t.TempDir()
 
-	kernelFormat, ok := kernelFormatForArchitecture(runtime.GOARCH)
-	if !ok {
-		t.Fatalf("unsupported test architecture %s", runtime.GOARCH)
-	}
-
 	return Config{
-		LibDir:       filepath.Join(dir, "lib"),
-		Kernel:       filepath.Join(dir, "kernel"),
-		KernelFormat: kernelFormat,
-		Initramfs:    filepath.Join(dir, "initramfs.cpio"),
-		Cmdline:      "sbxr.data_init=blank",
-		CPUs:         2,
-		MemoryMiB:    2048,
+		LibDir:    filepath.Join(dir, "lib"),
+		Kernel:    filepath.Join(dir, "kernel"),
+		Initramfs: filepath.Join(dir, "initramfs.cpio"),
+		Cmdline:   "sbxr.data_init=blank",
+		CPUs:      2,
+		MemoryMiB: 2048,
 		Disks: []Disk{
 			{ID: RootBlockID, Path: filepath.Join(dir, "root.ext4"), ReadOnly: true},
 			{ID: DataBlockID, Path: filepath.Join(dir, "data.ext4"), ReadOnly: false},

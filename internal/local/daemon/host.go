@@ -849,13 +849,12 @@ func (actor *host) vmmConfig() (vmm.Config, error) {
 	}
 
 	return vmm.Config{
-		LibDir:       actor.daemon.image.LibDir,
-		Kernel:       actor.daemon.image.Kernel,
-		KernelFormat: actor.daemon.image.KernelFormat,
-		Initramfs:    actor.daemon.image.Initramfs,
-		Cmdline:      cmdline,
-		CPUs:         uint8(actor.effective.CPUs.Value),
-		MemoryMiB:    uint32(memoryMiB),
+		LibDir:    actor.daemon.image.LibDir,
+		Kernel:    actor.daemon.image.Kernel,
+		Initramfs: actor.daemon.image.Initramfs,
+		Cmdline:   cmdline,
+		CPUs:      uint8(actor.effective.CPUs.Value),
+		MemoryMiB: uint32(memoryMiB),
 		Disks: []vmm.Disk{
 			{ID: vmm.RootBlockID, Path: actor.daemon.image.RootImage, ReadOnly: true},
 			{ID: vmm.DataBlockID, Path: actor.paths.DataDisk, ReadOnly: false},

@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,20 +15,17 @@ func TestFindFromExecutable(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name       string
-		goos       string
-		libName    string
-		format     string
-		wantFormat int
+		goos    string
+		libName string
 	}{
-		{name: "darwin raw", goos: "darwin", libName: "libkrun.1.dylib", format: "raw", wantFormat: KernelFormatRaw},
-		{name: "linux ELF", goos: "linux", libName: "libkrun.so.1", format: "elf", wantFormat: KernelFormatELF},
+		{goos: "darwin", libName: "libkrun.1.dylib"},
+		{goos: "linux", libName: "libkrun.so.1"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(tt.goos, func(t *testing.T) {
 			t.Parallel()
 
-			executable, libDir := writeInstall(t, tt.libName, tt.format)
+			executable, libDir := writeInstall(t, tt.libName)
 			libDir = resolvedPath(t, libDir)
 
 			got, err := findFromExecutable(executable, tt.goos)
@@ -43,10 +39,6 @@ func TestFindFromExecutable(t *testing.T) {
 
 			if got.Libkrun != filepath.Join(libDir, tt.libName) {
 				t.Errorf("Libkrun = %q, want a path below %q", got.Libkrun, libDir)
-			}
-
-			if got.KernelFormat != tt.wantFormat {
-				t.Errorf("KernelFormat = %d, want %d", got.KernelFormat, tt.wantFormat)
 			}
 
 			for name, path := range map[string]string{
@@ -74,7 +66,7 @@ func TestFindFromHomebrewSymlink(t *testing.T) {
 	root := t.TempDir()
 	versioned := filepath.Join(root, "Cellar", "sbxr", "1.2.3")
 	libDir := filepath.Join(versioned, "libexec", "sbxr")
-	writePayloads(t, libDir, libkrunNameForTest(), kernelFormatForTest())
+	writePayloads(t, libDir, libkrunNameForTest())
 	libDir = resolvedPath(t, libDir)
 
 	currentExecutable, err := os.Executable()
@@ -110,7 +102,7 @@ func TestFindFromHomebrewSymlink(t *testing.T) {
 func TestFindRejectsMissingPayload(t *testing.T) {
 	t.Parallel()
 
-	executable, libDir := writeInstall(t, libkrunNameForTest(), kernelFormatForTest())
+	executable, libDir := writeInstall(t, libkrunNameForTest())
 	if err := os.Remove(filepath.Join(libDir, "root.ext4")); err != nil {
 		t.Fatal(err)
 	}
@@ -121,18 +113,17 @@ func TestFindRejectsMissingPayload(t *testing.T) {
 	}
 }
 
-func TestFindRejectsUnknownKernelFormat(t *testing.T) {
+func TestFindRejectsMissingManifest(t *testing.T) {
 	t.Parallel()
 
-	executable, libDir := writeInstall(t, libkrunNameForTest(), "pe")
-
-	_, err := findFromExecutable(executable, runtime.GOOS)
-	if err == nil || !strings.Contains(err.Error(), `unknown kernel format "pe"`) {
-		t.Fatalf("findFromExecutable() error = %v, want unknown kernel format", err)
+	executable, libDir := writeInstall(t, libkrunNameForTest())
+	if err := os.Remove(filepath.Join(libDir, "manifest.json")); err != nil {
+		t.Fatal(err)
 	}
 
-	if _, statErr := os.Stat(filepath.Join(libDir, "manifest.json")); statErr != nil {
-		t.Fatal(statErr)
+	_, err := findFromExecutable(executable, runtime.GOOS)
+	if err == nil || !strings.Contains(err.Error(), "manifest") {
+		t.Fatalf("findFromExecutable() error = %v, want missing manifest", err)
 	}
 }
 
@@ -150,7 +141,7 @@ func testFindFromHomebrewSymlinkSubprocess(t *testing.T) {
 	}
 }
 
-func writeInstall(t *testing.T, libName, format string) (string, string) {
+func writeInstall(t *testing.T, libName string) (string, string) {
 	t.Helper()
 
 	root := t.TempDir()
@@ -165,12 +156,12 @@ func writeInstall(t *testing.T, libName, format string) (string, string) {
 	}
 
 	libDir := filepath.Join(root, "prefix", "libexec", "sbxr")
-	writePayloads(t, libDir, libName, format)
+	writePayloads(t, libDir, libName)
 
 	return executable, libDir
 }
 
-func writePayloads(t *testing.T, libDir, libName, format string) {
+func writePayloads(t *testing.T, libDir, libName string) {
 	t.Helper()
 
 	if err := os.MkdirAll(libDir, 0o755); err != nil {
@@ -182,7 +173,7 @@ func writePayloads(t *testing.T, libDir, libName, format string) {
 		payloadKernel:    payloadKernel,
 		"initramfs.cpio": "initramfs",
 		"root.ext4":      "root",
-		"manifest.json":  fmt.Sprintf("{\"kernel_format\":%q}\n", format),
+		"manifest.json":  "{}\n",
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(libDir, name), []byte(content), 0o644); err != nil {
@@ -225,12 +216,4 @@ func libkrunNameForTest() string {
 	}
 
 	return "libkrun.so.1"
-}
-
-func kernelFormatForTest() string {
-	if runtime.GOARCH == "arm64" {
-		return "raw"
-	}
-
-	return "elf"
 }

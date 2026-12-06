@@ -12,7 +12,6 @@
     "modules.builtin": "795b502fd40d8d542b8d55b5ccb48ec5b6ddb0d33ea1cdec42e223afe97da471",
     "modules.builtin.modinfo": "e5e3f677bc762508090d3c8766891f3a444f39d4d66f8f90c78a2881ade2be3b"
   },
-  "format": "raw",
   "lld": "LLD fixture",
   "release": "fixture-release",
   "revision": "sbxr.1",

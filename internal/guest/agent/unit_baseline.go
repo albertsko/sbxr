@@ -11,7 +11,58 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/albertsko/sbxr/internal/guest/bootfiles"
 )
+
+type pristineUnits struct {
+	image fs.FS
+}
+
+var _ fs.ReadLinkFS = pristineUnits{}
+
+func pristineUnitFS(image fs.FS) fs.FS {
+	return pristineUnits{image: image}
+}
+
+func (p pristineUnits) source(name string) fs.FS {
+	if name == "run" || strings.HasPrefix(name, "run/") {
+		return bootfiles.Files
+	}
+
+	return p.image
+}
+
+func (p pristineUnits) Open(name string) (fs.File, error) {
+	file, err := p.source(name).Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("open pristine unit %s: %w", name, err)
+	}
+
+	return file, nil
+}
+
+func (p pristineUnits) ReadLink(name string) (string, error) {
+	if _, err := fs.Lstat(p.source(name), name); err != nil {
+		return "", fmt.Errorf("stat pristine unit link %s: %w", name, err)
+	}
+
+	target, err := fs.ReadLink(p.source(name), name)
+	if err != nil {
+		return "", fmt.Errorf("read pristine unit link %s: %w", name, err)
+	}
+
+	return target, nil
+}
+
+func (p pristineUnits) Lstat(name string) (fs.FileInfo, error) {
+	info, err := fs.Lstat(p.source(name), name)
+	if err != nil {
+		return nil, fmt.Errorf("lstat pristine unit %s: %w", name, err)
+	}
+
+	return info, nil
+}
 
 type imageUnits struct {
 	fragments map[string]string

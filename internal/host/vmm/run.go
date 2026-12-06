@@ -39,6 +39,11 @@ func Run(cfg Config) (retErr error) {
 }
 
 func run(cfg Config, cmdline string, api *symbols) (retErr error) {
+	format, ok := kernelFormatForArchitecture(runtime.GOARCH)
+	if !ok {
+		return fmt.Errorf("unsupported kernel architecture %q", runtime.GOARCH)
+	}
+
 	ctxResult := api.CreateCtx()
 	if ctxResult < 0 {
 		return krunError("krun_create_ctx", ctxResult)
@@ -62,11 +67,11 @@ func run(cfg Config, cmdline string, api *symbols) (retErr error) {
 	initramfs := append([]byte(cfg.Initramfs), 0)
 	if err := krunResult(
 		"krun_set_kernel",
-		//nolint:gosec // Validate restricts the format to 0 or 1.
+		//nolint:gosec // kernelFormatForArchitecture restricts the format to 0 or 1.
 		api.SetKernel(
 			ctxID,
 			cfg.Kernel,
-			uint32(cfg.KernelFormat),
+			uint32(format),
 			unsafe.Pointer(unsafe.SliceData(initramfs)),
 			cmdline,
 		),

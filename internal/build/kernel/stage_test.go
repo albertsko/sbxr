@@ -61,7 +61,7 @@ func stageFixture(t *testing.T, arches ...string) (map[string][]byte, map[string
 	}
 
 	manifest := map[string]any{
-		"schema": 1, "arch": arch, "format": map[string]string{"arm64": "raw", "amd64": "elf"}[arch],
+		"schema": 1, "arch": arch,
 		"release": "6.18.65-sbxr.1",
 		"version": "6.18.65", "revision": "sbxr.1", "source_sha256": strings.Repeat("a", 64),
 		"builder":     "sbxr-kernel-builder@" + os.Getenv("KERNEL_BUILDER_"+strings.ToUpper(arch)),
@@ -69,6 +69,16 @@ func stageFixture(t *testing.T, arches ...string) (map[string][]byte, map[string
 	}
 
 	return files, manifest
+}
+
+func TestStageAcceptsLegacyFormat(t *testing.T) { //nolint:paralleltest // Fixture changes process state.
+	files, manifest := stageFixture(t)
+	manifest["format"] = "raw"
+	archive := packStage(t, files, manifest, nil)
+
+	if err := kernel.Stage(archive, filepath.Join(t.TempDir(), "stage"), "arm64"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func packStage(t *testing.T, files map[string][]byte, manifest map[string]any, extra *tar.Header) string {

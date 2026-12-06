@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/guest/agent"
+	"github.com/albertsko/sbxr/internal/guest/boot"
 	"github.com/albertsko/sbxr/internal/guest/dockerproxy"
 	"github.com/albertsko/sbxr/internal/guest/dockerproxy/trust"
 	"github.com/albertsko/sbxr/internal/guest/hostclient"
@@ -32,6 +33,14 @@ const (
 )
 
 func main() {
+	if os.Getpid() == 1 {
+		if err := boot.Init(); err != nil {
+			fmt.Fprintln(os.Stderr, "guest init:", err)
+		}
+
+		boot.Stop()
+	}
+
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 

@@ -17,12 +17,11 @@ import (
 
 // WriteManifest writes the revision 1 manifest for the staged archive members.
 func WriteManifest(w io.Writer, arch, release string, members fs.FS) error {
-	format := map[string]string{archARM64: "raw", archAMD64: "elf"}[arch]
-	if format == "" {
+	if arch != archARM64 && arch != archAMD64 {
 		return fmt.Errorf("unknown architecture: %s", arch)
 	}
 
-	manifest := map[string]any{"schema": 1, "arch": arch, "format": format, "release": release}
+	manifest := map[string]any{"schema": 1, "arch": arch, "release": release}
 	for key, variable := range map[string]string{
 		"version": "KERNEL_VERSION", "revision": "KERNEL_REVISION", "source_sha256": "KERNEL_SOURCE_SHA256",
 		"seed_commit": "KERNEL_SEED_COMMIT", "seed_sha256": "KERNEL_SEED_SHA256_" + strings.ToUpper(arch),

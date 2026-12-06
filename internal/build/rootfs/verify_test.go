@@ -110,15 +110,15 @@ func TestSpecialMetadata(t *testing.T) {
 }
 
 func TestVerifyTarWithDebugfs(t *testing.T) {
+	const stat = "Inode: 15 Type: regular Mode: 0644\\nUser: 0 Group: 0 Size: 0\\n mtime: 0x0000002a\\n"
+
 	dir := t.TempDir()
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	tool := "#!/bin/sh\nset -eu\n" +
-		"if [ \"$1\" = -R ]; then printf 'sbxr\\n'; exit; fi\n" +
 		"while read -r line; do\n" +
 		"printf 'debugfs: %s\\n' \"$line\"\n" +
-		"size=0; case \"$line\" in *hostname*) size=5;; esac\n" +
-		"printf 'Inode: 15 Type: regular Mode: 0644\\nUser: 0 Group: 0 Size: %s\\n mtime: 0x0000002a\\n' \"$size\"\n" +
+		"printf '" + stat + "'\n" +
 		"done\n"
 	if err := os.WriteFile(filepath.Join(dir, "debugfs"), []byte(tool), 0o755); err != nil {
 		t.Fatal(err)
@@ -133,11 +133,8 @@ func TestVerifyTarWithDebugfs(t *testing.T) {
 
 	writer := tar.NewWriter(file)
 
-	for _, name := range []string{"./etc/machine-id", "etc/hostname"} {
+	for _, name := range []string{"./etc/machine-id", "etc/hostname", "etc/resolv.conf"} {
 		data := ""
-		if name == "etc/hostname" {
-			data = "sbxr\n"
-		}
 
 		if err := writer.WriteHeader(&tar.Header{
 			Name: name, Typeflag: tar.TypeReg, Mode: 0o644, ModTime: time.Unix(42, 0), Size: int64(len(data)),
@@ -160,6 +157,26 @@ func TestVerifyTarWithDebugfs(t *testing.T) {
 
 	if err := Verify(name, "unused.ext4"); err != nil {
 		t.Fatal(err)
+	}
+
+	for _, target := range []string{"machine-id", "hostname", "resolv.conf"} {
+		for _, replacement := range []struct{ from, to string }{
+			{"Type: regular", "Type: symlink"},
+			{"Size: 0", "Size: 1"},
+		} {
+			invalid := strings.Replace(stat, replacement.from, replacement.to, 1)
+
+			changed := strings.Replace(tool, "\"$line\"\n", "\"$line\"\n"+
+				"case \"$line\" in *"+target+"*) printf '"+invalid+"'; continue;; esac\n", 1)
+			if err := os.WriteFile(filepath.Join(dir, "debugfs"), []byte(changed), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := Verify(name, "unused.ext4"); err == nil ||
+				!strings.Contains(err.Error(), "/etc/"+target+": must be an empty regular file") {
+				t.Fatalf("accepted unsafe %s (%s): %v", target, replacement.to, err)
+			}
+		}
 	}
 
 	if err := os.WriteFile(filepath.Join(dir, "debugfs"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {

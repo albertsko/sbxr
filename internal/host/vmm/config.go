@@ -26,18 +26,17 @@ const (
 
 // Config contains every option needed to configure one libkrun VM.
 type Config struct {
-	LibDir       string      `json:"lib_dir"`
-	Kernel       string      `json:"kernel"`
-	KernelFormat int         `json:"kernel_format"`
-	Initramfs    string      `json:"initramfs"`
-	Cmdline      string      `json:"cmdline"`
-	CPUs         uint8       `json:"cpus"`
-	MemoryMiB    uint32      `json:"memory_mib"`
-	Disks        []Disk      `json:"disks"`
-	NetFD        int         `json:"net_fd"`
-	MAC          string      `json:"mac"`
-	VsockPorts   []VsockPort `json:"vsock_ports"`
-	ConsolePath  string      `json:"console_path"`
+	LibDir      string      `json:"lib_dir"`
+	Kernel      string      `json:"kernel"`
+	Initramfs   string      `json:"initramfs"`
+	Cmdline     string      `json:"cmdline"`
+	CPUs        uint8       `json:"cpus"`
+	MemoryMiB   uint32      `json:"memory_mib"`
+	Disks       []Disk      `json:"disks"`
+	NetFD       int         `json:"net_fd"`
+	MAC         string      `json:"mac"`
+	VsockPorts  []VsockPort `json:"vsock_ports"`
+	ConsolePath string      `json:"console_path"`
 }
 
 // Disk describes one raw virtio-blk disk.
@@ -87,12 +86,6 @@ func (cfg Config) Validate() error {
 	errs = appendAbsolutePath(errs, "kernel", cfg.Kernel)
 	errs = appendAbsolutePath(errs, "initramfs", cfg.Initramfs)
 	errs = appendAbsolutePath(errs, "console_path", cfg.ConsolePath)
-
-	if cfg.KernelFormat != kernelFormatRaw && cfg.KernelFormat != kernelFormatELF {
-		errs = append(errs, fmt.Errorf("kernel_format must be 0 (raw) or 1 (ELF), got %d", cfg.KernelFormat))
-	} else if want, ok := kernelFormatForArchitecture(runtime.GOARCH); ok && cfg.KernelFormat != want {
-		errs = append(errs, fmt.Errorf("kernel_format must be %d for %s", want, runtime.GOARCH))
-	}
 
 	if cfg.CPUs == 0 {
 		errs = append(errs, errors.New("cpus must be greater than zero"))
