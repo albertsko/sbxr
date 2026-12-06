@@ -28,6 +28,7 @@ func TestSourceRejectsMetadataFIFO(t *testing.T) {
 			t.Parallel()
 
 			dir := t.TempDir()
+
 			for _, metadata := range []string{"SHA256SUMS", sourceNotices} {
 				if metadata == name {
 					if err := unix.Mkfifo(filepath.Join(dir, metadata), 0o600); err != nil {

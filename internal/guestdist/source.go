@@ -26,6 +26,7 @@ const (
 	sourceARM64         = "arm64"
 	sourceHashAlgorithm = "sha256"
 	sourceNotices       = "THIRD-PARTY.md"
+	sourceChecksums     = "SHA256SUMS"
 )
 
 // SourcePackages reads only the selected small manifest from a source image.
@@ -81,7 +82,7 @@ func PackSource(ctx context.Context, version, dir, guestDigest, out string) (str
 		return "", errors.New("invalid source version or guest digest")
 	}
 
-	for _, name := range []string{"SHA256SUMS", sourceNotices} {
+	for _, name := range []string{sourceChecksums, sourceNotices} {
 		info, err := os.Lstat(filepath.Join(dir, name))
 		if err != nil {
 			return "", fmt.Errorf("source stat: %w", err)
@@ -210,7 +211,7 @@ func sourceTar(ctx context.Context, dir, out string, sums map[string]string) (v1
 			return fmt.Errorf("source stat: %w", err)
 		}
 
-		if !info.Mode().IsRegular() || (!validHash("sha256:"+sums[name]) && name != "SHA256SUMS") {
+		if !info.Mode().IsRegular() || (!validHash("sha256:"+sums[name]) && name != sourceChecksums) {
 			return fmt.Errorf("unverified or special source file: %s", name)
 		}
 
