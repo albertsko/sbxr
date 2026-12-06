@@ -46,7 +46,7 @@ mkdir -p "$artifact_dir"
 
 # shellcheck disable=SC1091
 source e2e/lock-setup.bash
-timeout 5m mise run deps:libkrun:download --target "$target" >/dev/null
+timeout 30m mise run deps:libkrun:build >/dev/null
 mkdir -p "$work/lib"
 lib_cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps/libkrun/current/$target"
 case "$os" in

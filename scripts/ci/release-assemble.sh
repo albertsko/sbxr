@@ -24,8 +24,9 @@ fi
 mkdir candidate
 mkdir -p bin
 for arch in amd64 arm64; do
-	tar -xf "payloads/payload-$arch.tar" -C bin
+	tar -xf "payloads/image-$arch.tar" -C payloads
 done
+bash tasks/deps/prepare-release
 export SBXR_SIGNED_MAIN_RECEIPT
 SBXR_SIGNED_MAIN_RECEIPT="$(mktemp)"
 trap 'rm -f -- "$SBXR_SIGNED_MAIN_RECEIPT"' EXIT

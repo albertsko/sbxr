@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+#MISE description="Build and install native libkrun into the development cache"
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+# shellcheck disable=SC1091
+source scripts/libkrun/_lib.sh
+# shellcheck disable=SC1091
+source tasks/deps/libkrun/_lib.sh
+[[ $# == 0 ]] || die "usage: mise run deps:libkrun:build"
+target=$(host_target)
+mise run libkrun:build
+version="$LIBKRUN_VERSION-$LIBKRUN_REVISION"
+archive="dist/libkrun/$target/libkrun-v$version-$target.tar.gz"
+want=$(sha256_of "$archive")
+trap cleanup_libkrun_cache EXIT
+install_libkrun_archive "$version" "$target" "$archive" "$want" "native source build $LIBKRUN_COMMIT"

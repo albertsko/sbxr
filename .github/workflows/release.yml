@@ -2,16 +2,26 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: release
   cancel-in-progress: false
 jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/ci/release-tag.sh
   check:
+    needs: tag
     uses: ./.github/workflows/check.yml
   payload:
+    needs: check
     strategy:
       fail-fast: false
       matrix:
@@ -34,13 +44,17 @@ jobs:
           minimum_release_age: 7d
           cache: false
           install_args: go github:goreleaser/goreleaser github:indygreg/apple-platform-rs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-${{ matrix.arch }}
+          path: release-kernel
       - run: scripts/ci/release-payload.sh "$ARCH"
         env:
           ARCH: ${{ matrix.arch }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: payload-${{ matrix.arch }}
-          path: payload-${{ matrix.arch }}.tar
+          name: image-${{ matrix.arch }}
+          path: image-${{ matrix.arch }}.tar
           compression-level: 0
           if-no-files-found: error
   assemble:
@@ -54,8 +68,12 @@ jobs:
         run: scripts/ci/release-tools.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: payload-*
+          pattern: image-*
           merge-multiple: true
+          path: payloads
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: library-*
           path: payloads
       - run: scripts/ci/release-assemble.sh
         env:

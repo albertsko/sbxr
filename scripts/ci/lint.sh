@@ -25,5 +25,8 @@ scripts/ci/build-lint-test.sh
 scripts/ci/release-snapshot-version-test.sh
 scripts/ci/verify-release-local-test.sh
 scripts/ci/producer-inputs-test.sh
+bash scripts/ci/release-tag-test.sh
+bash scripts/ci/release-payload-test.sh
+bash scripts/ci/release-staging-test.sh
 scripts/ci/release-verify-linux-test.sh
 scripts/ci/libkrun-verify-linux-test.sh

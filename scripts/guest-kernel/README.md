@@ -17,7 +17,7 @@ The output directory must be new. It becomes visible only after validation succe
 - `kernel.release`: one literal line from `make kernelrelease`.
 - `linux.tar.xz`: the authenticated complete upstream source for later release-source assembly.
 
-The [workflow](../../.github/workflows/guest-kernel.yml) builds both architectures on native Ubuntu runners
+The [workflow](../../.github/workflows/native.yml) builds both architectures on native Ubuntu runners
 for every PR, `main` push and manual dispatch. The amd64 job checks stripping, checks defconfig completeness
 with Ubuntu 26.04 LLVM 21, and boots its exact candidate with KVM.
 The hosted arm64 job checks build and format only. A physical Apple Silicon Mac boots the arm64 candidate
