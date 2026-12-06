@@ -27,10 +27,6 @@ Dir::State::lists "$work/lists";
 Dir::State::status "/dev/null";
 Dir::Cache "$work/cache";
 APT::Update::Error-Mode "any";
-Acquire::AllowInsecureRepositories "false";
-Acquire::AllowDowngradeToInsecureRepositories "false";
-Acquire::Check-Valid-Until "true";
-APT::Get::AllowUnauthenticated "false";
 APT::Get::List-Cleanup "true";
 EOF
 apt-get -c "$work/apt.conf" update >&2
