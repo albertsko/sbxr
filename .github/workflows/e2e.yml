@@ -72,6 +72,7 @@ jobs:
     env:
       BUILDKIT_PROGRESS: plain
       SBXR_E2E_SHARD: ${{ matrix.shard }}
+      SBXR_VM_PREPARED: "1"
     steps:
       - *checkout
       - run: scripts/ci/enable-kvm.sh

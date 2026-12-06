@@ -198,9 +198,12 @@ for path in images scripts/guest-kernel e2e/testdata/kernel internal cmd/sbxr-bu
 	mkdir -p "$repo/$path"
 	printf 'build input\n' >"$repo/$path/fixture"
 done
-for path in tasks/image/build scripts/_lib.sh go.mod go.sum mise.toml CONTRIBUTING.md LICENSE.md; do
+for path in go.mod go.sum mise.toml CONTRIBUTING.md LICENSE.md; do
 	printf 'build input\n' >"$repo/$path"
 done
+cp tasks/image/build "$repo/tasks/image/"
+cp scripts/_lib.sh scripts/image-dir.sh "$repo/scripts/"
+cp images/packages.env "$repo/images/"
 cp packaging/kernel-NOTICE.txt packaging/THIRD-PARTY.md "$repo/packaging/"
 printf 'kernel source fixture\n' >"$work/linux.tar.xz"
 printf 'GUEST_LINUX_SHA256=%s\n' "$(sha256sum "$work/linux.tar.xz" | cut -d ' ' -f1)" \
@@ -233,6 +236,8 @@ bash "$repo/tasks/image/sources" "$work/images" "$work/kernels" "$work/merged"
 cmp "$work/sources/origins.tsv" "$work/merged/packages/arm64.sources.tsv"
 grep -q 'Linux 6.18.fixture' "$work/merged/kernel/arm64/NOTICE"
 (cd "$work/merged" && sha256sum -c SHA256SUMS >/dev/null)
+delivered_dir=$(cd "$work/merged/build" && XDG_CACHE_HOME="$work/delivered-cache" bash tasks/image/build --print-dir)
+[[ "$delivered_dir" == "$work/delivered-cache/sbxr/deps/image/dev/linux-"* ]]
 du -sh "$work/merged"
 image="$work/images/linux-amd64"
 cp "$image/SHA256SUMS" "$work/image-sums"

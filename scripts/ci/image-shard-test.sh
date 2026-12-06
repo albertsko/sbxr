@@ -53,7 +53,7 @@ rm) rm -f -- "$3" ;;
 esac
 SH
 chmod +x "$work/bin/"* "$repo/tasks/image/build" "$repo/tasks/test-e2e" "$repo/tasks/deps/libkrun/download"
-export PATH="$work/bin:$PATH" XDG_CACHE_HOME="$work/cache" SBXR_VM_PREPARED=1
+export PATH="$work/bin:$PATH" XDG_CACHE_HOME="$work/cache"
 export SHARD_TEMP="$work" SHARD_TEST_RUNS="$work/runs"
 PREPARED=$(bash scripts/image-dir.sh arm64)
 export PREPARED
@@ -67,6 +67,18 @@ done
 (cd "$PREPARED" && sha256sum ./* >SHA256SUMS)
 cp "$PREPARED/root.ext4" "$work/root"
 for entry in vm e2e; do
+	SBXR_VM_PREPARED=$(awk -v job="$entry" '
+		/^  [a-zA-Z0-9_-]+:/ { consumer = ($0 == "  " job ":"); env = 0 }
+		/^    [a-zA-Z0-9_-]+:/ { env = ($0 == "    env:") }
+		consumer && env && /^      SBXR_VM_PREPARED:/ {
+			value = $2; gsub(/"/, "", value); print value
+		}
+	' ".github/workflows/$entry.yml")
+	[[ "$SBXR_VM_PREPARED" == 1 ]] || {
+		echo "FAIL: $entry consumer workflow does not enable prepared images" >&2
+		exit 1
+	}
+	export SBXR_VM_PREPARED
 	bash "$repo/scripts/ci/$entry.sh"
 	cmp "$work/root" "$PREPARED/root.ext4"
 	printf corrupt >"$PREPARED/root.ext4"

@@ -152,7 +152,7 @@ store("$repo/packaging/THIRD-PARTY.md", "$tmp/build/packaging/THIRD-PARTY.md");
 for (@build_trees) {
     tree("$repo/$_", "$tmp/build/$_");
 }
-for (qw(tasks/image/build tasks/image/sources scripts/_lib.sh go.mod go.sum mise.toml CONTRIBUTING.md LICENSE.md)) {
+for (qw(tasks/image/build tasks/image/sources scripts/_lib.sh scripts/image-dir.sh go.mod go.sum mise.toml CONTRIBUTING.md LICENSE.md)) {
     my $target = "$tmp/build/$_";
     (my $parent = $target) =~ s{/[^/]+$}{};
     make_path($parent);
