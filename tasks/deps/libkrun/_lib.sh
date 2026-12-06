@@ -57,7 +57,7 @@ select_libkrun() {
 }
 
 acquire_libkrun_lock() {
-	local cache_root="$1" version="$2" target="$3" attempts=0 owner
+	local cache_root="$1" version="$2" target="$3" attempts=0 owner limit="${4:-120}"
 
 	lock_held=false
 	lock_dir="$cache_root/.$version-$target.lock"
@@ -70,7 +70,7 @@ acquire_libkrun_lock() {
 		fi
 
 		((attempts += 1))
-		((attempts <= 120)) || die "timed out waiting for libkrun cache lock: $lock_dir"
+		((attempts <= limit)) || die "timed out waiting for libkrun cache lock: $lock_dir"
 		sleep 1
 	done
 	printf '%s\n' "$$" >"$lock_dir/pid"
