@@ -16,6 +16,7 @@ import (
 func TestGuestFirstUseAndUpgrade(t *testing.T) {
 	t.Parallel()
 	first, second := newDataInitHost(t), newDataInitHost(t)
+	first.ctx, second.ctx = t.Context(), t.Context()
 	second.daemon = first.daemon
 	first.daemon.image = layout.Paths{
 		LibDir: "/host/lib", Libkrun: "/host/lib/libkrun", Initramfs: "/host/initramfs.cpio",
@@ -63,6 +64,7 @@ func TestGuestFirstUseAndUpgrade(t *testing.T) {
 func TestGuestResolutionRechecksIntentOutsideLock(t *testing.T) {
 	t.Parallel()
 	actor := newDataInitHost(t)
+	actor.ctx = t.Context()
 	actor.vm.DesiredRunning = true
 	actor.daemon.guest = func(context.Context) (guestdist.Payload, error) {
 		actor.mu.Lock()

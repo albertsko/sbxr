@@ -71,10 +71,7 @@ func (actor *host) runWake(id idle.TransitionID, started time.Time, authority ui
 	var stamp readinessStamp
 
 	if err == nil {
-		ctx, cancel := context.WithTimeout(actor.ctx, bootToReadyTimeout)
-		stamp, err = actor.bootToReady(ctx, id, started, authority)
-
-		cancel()
+		stamp, err = actor.bootToReady(actor.ctx, id, started, authority)
 	}
 
 	actor.mu.Lock()
@@ -170,6 +167,9 @@ func (actor *host) bootToReady(
 	if err != nil {
 		return readinessStamp{}, err
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, bootToReadyTimeout)
+	defer cancel()
 
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()

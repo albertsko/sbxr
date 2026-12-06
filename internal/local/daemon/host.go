@@ -72,6 +72,7 @@ type host struct {
 	reconcileAfter        time.Time
 	unknownSpawn          bool
 	resolvingGuest        bool
+	guestCancel           context.CancelFunc
 	wakes                 idle.WakeGroup
 	ready                 atomic.Bool
 	adminEpoch            atomic.Uint64
@@ -161,6 +162,7 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		reconcileAfter:    time.Time{},
 		unknownSpawn:      false,
 		resolvingGuest:    false,
+		guestCancel:       nil,
 		wakes:             idle.WakeGroup{},
 		ready:             atomic.Bool{},
 		adminEpoch:        atomic.Uint64{},
@@ -717,10 +719,22 @@ func (actor *host) launchImageLocked(ctx context.Context) (layout.Paths, error) 
 	}
 
 	generation, intent, transition := actor.vm.Generation, actor.vm.Intent, actor.vm.TransitionID
+	acquireCtx, cancel := context.WithCancel(ctx)
+	stopShutdown := context.AfterFunc(actor.ctx, cancel)
+	actor.guestCancel = cancel
 	actor.resolvingGuest = true
 	actor.mu.Unlock()
-	payload, err := actor.daemon.guest(ctx)
+	payload, err := actor.daemon.guest(acquireCtx)
 	actor.mu.Lock()
+
+	if err == nil {
+		err = acquireCtx.Err()
+	}
+
+	stopShutdown()
+	cancel()
+
+	actor.guestCancel = nil
 
 	actor.resolvingGuest = false
 	if actor.closed || !actor.vm.DesiredRunning || actor.vm.Generation != generation ||
@@ -729,7 +743,7 @@ func (actor *host) launchImageLocked(ctx context.Context) (layout.Paths, error) 
 	}
 
 	if err != nil {
-		return layout.Paths{}, err
+		return layout.Paths{}, fmt.Errorf("acquire launch guest: %w", err)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -1271,6 +1285,10 @@ func (actor *host) stop(ctx context.Context) error {
 
 	actor.adminEpoch.Add(1)
 	actor.ready.Store(false)
+
+	if actor.guestCancel != nil {
+		actor.guestCancel()
+	}
 
 	if actor.closed {
 		return nil
