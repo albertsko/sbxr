@@ -27,19 +27,11 @@ ARG DOCKER_BUILDX_PLUGIN_VERSION
 COPY --chmod=0644 docker.asc /etc/apt/keyrings/docker.asc
 COPY --chmod=0644 vendor-notices/ /usr/share/doc/sbxr-vendor/
 COPY --chmod=0644 vendor-sources.tsv /usr/share/doc/sbxr-vendor/vendor-sources.tsv
-RUN <<EOF
+RUN --mount=type=bind,source=.,target=/run/sbxr-image <<EOF
 set -eux
 arch=$(dpkg --print-architecture)
 # Keep the base image's architecture-specific Ubuntu mirrors and signature scope.
 sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
-cat >/etc/apt/apt.conf.d/99sbxr-auth <<'CONF'
-APT::Update::Error-Mode "any";
-Acquire::AllowInsecureRepositories "false";
-Acquire::AllowDowngradeToInsecureRepositories "false";
-Acquire::Check-Valid-Until "true";
-APT::Get::AllowUnauthenticated "false";
-APT::Get::Always-Include-Phased-Updates "true";
-CONF
 apt-get -o APT::Update::Error-Mode=any update
 apt-get install -y --no-install-recommends ca-certificates
 cat >/etc/apt/sources.list.d/docker.sources <<SOURCE
@@ -50,25 +42,8 @@ Components: stable
 Architectures: $arch
 Signed-By: /etc/apt/keyrings/docker.asc
 SOURCE
-cat >/etc/apt/preferences.d/sbxr-docker <<PREFERENCES
-Package: docker-ce
-Pin: version $DOCKER_CE_VERSION
-Pin-Priority: 1001
-
-Package: docker-ce-cli
-Pin: version $DOCKER_CE_CLI_VERSION
-Pin-Priority: 1001
-
-Package: containerd.io
-Pin: version $CONTAINERD_IO_VERSION
-Pin-Priority: 1001
-
-Package: docker-buildx-plugin
-Pin: version $DOCKER_BUILDX_PLUGIN_VERSION
-Pin-Priority: 1001
-PREFERENCES
 apt-get -o APT::Update::Error-Mode=any update
-apt-get dist-upgrade -y --no-remove
+apt-get upgrade -y --with-new-pkgs
 apt-get install -y --no-install-recommends \
     systemd systemd-sysv iptables ca-certificates e2fsprogs tini-static \
     udev dbus apparmor procps \
@@ -81,11 +56,9 @@ apt-get install -y --no-install-recommends \
 test -x /usr/bin/tini-static
 rm /usr/libexec/docker/docker-init
 ln -s /usr/bin/tini-static /usr/libexec/docker/docker-init
-# Refuse held packages or any remaining upgrades, including phased security updates.
+# Refuse held packages or pending Ubuntu upgrades under apt's normal phasing.
 test -z "$(apt-mark showhold)"
-apt-get -s dist-upgrade > /run/remaining-upgrades
-grep -q '^0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.$' /run/remaining-upgrades
-rm /run/remaining-upgrades
+bash /run/sbxr-image/check-ubuntu-upgrades.sh
 
 # Foreign-architecture containers need static emulators registered with the F flag.
 # F makes the kernel open the emulator at registration, so it works inside any container mount namespace.

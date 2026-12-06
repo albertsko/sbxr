@@ -48,6 +48,11 @@ func testProtocolFence(t *testing.T, protocol uint16, intent state.IntentKind) *
 		t.Fatal(err)
 	}
 
+	output, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +61,15 @@ func testProtocolFence(t *testing.T, protocol uint16, intent state.IntentKind) *
 	go func() { done <- child.Wait() }()
 
 	t.Cleanup(func() { _ = input.Close(); <-done })
+
+	// Wait for cat to run before capturing its executable during the Linux exec transition.
+	if _, err := fmt.Fprintln(input, "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	if line, err := bufio.NewReader(output).ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("wait for cat readiness: got %q, err %v", line, err)
+	}
 
 	worker, err := state.CaptureProcess(child.Process.Pid, state.ProcessVM, actor.vm.Generation)
 	if err != nil {
