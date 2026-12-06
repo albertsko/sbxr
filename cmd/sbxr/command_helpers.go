@@ -216,9 +216,14 @@ func hostPorts(host api.Host) string {
 func hostRows(hosts []api.Host) [][]string {
 	rows := make([][]string, 0, len(hosts))
 	for _, host := range hosts {
+		status := host.State.String()
+		if host.Failure != "" {
+			status += ": " + host.Failure
+		}
+
 		rows = append(rows, []string{
 			host.Name,
-			host.State.String(),
+			status,
 			host.ConfigStatus.String(),
 			hostPorts(host),
 			humanBytes(totalResidentMemory(host)),

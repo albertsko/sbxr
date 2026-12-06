@@ -21,6 +21,15 @@ var (
 )
 
 func (actor *host) wake(ctx context.Context, reason audit.LifecycleReason, authority uint64) error {
+	actor.mu.Lock()
+	fenced := actor.fenceProtocolLocked()
+	failure := actor.failure
+	actor.mu.Unlock()
+
+	if fenced {
+		return errors.New(failure)
+	}
+
 	if authority != actor.adminEpoch.Load() {
 		return errWakeFailed
 	}

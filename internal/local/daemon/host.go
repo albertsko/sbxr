@@ -540,6 +540,10 @@ func restartFingerprint(effective config.EffectiveHost) string {
 }
 
 func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID) error {
+	if actor.fenceProtocolLocked() {
+		return errors.New(actor.failure)
+	}
+
 	if actor.unknownSpawn {
 		return errors.New("interrupted VM spawn requires process reconciliation")
 	}
@@ -582,6 +586,14 @@ func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID)
 }
 
 func (actor *host) startLocked(ctx context.Context) error {
+	if actor.fenceProtocolLocked() {
+		return errors.New(actor.failure)
+	}
+
+	if len(actor.vm.Processes) != 0 {
+		return errors.New("previous VM runtime requires reconciliation")
+	}
+
 	image, err := actor.launchImageLocked(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -670,6 +682,8 @@ func (actor *host) startLocked(ctx context.Context) error {
 	actor.daemon.registerNetwork(network)
 
 	actor.vm.Processes = []state.ProcessIdentity{keeper, vmProcess}
+
+	actor.vm.AgentProtocol = guestapi.ProtocolVersion
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
 		_ = actor.closeNetworkLocked()
 		_ = actor.terminateProcessesLocked(ctx)
@@ -1172,9 +1186,32 @@ func (runtime *networkRuntime) SetPolicy(next *policy.Policy) {
 	runtime.resolver.Flush()
 }
 
+// Fence the verified worker before interpreting intent or attempting any guest RPC.
+func (actor *host) fenceProtocolLocked() bool {
+	if actor.vm.AgentProtocol == guestapi.ProtocolVersion {
+		return false
+	}
+
+	worker, ok := actor.process(state.ProcessVM)
+	if !ok || confirmedExit(worker) {
+		return false
+	}
+
+	actor.lifecycle = api.HostStateFailed
+	actor.failure = "restart required: live guest agent protocol differs or is unknown; stop and start this host"
+	actor.ready.Store(false)
+	actor.admission.retire()
+
+	return true
+}
+
 func (actor *host) adopt(ctx context.Context) error {
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
+
+	if actor.fenceProtocolLocked() {
+		return nil
+	}
 
 	if actor.vm.Intent == state.IntentIdleStop {
 		actor.lifecycle = api.HostStateStopping
@@ -1311,7 +1348,15 @@ func (actor *host) stop(ctx context.Context) error {
 
 	actor.admission.retire()
 	networkErr := actor.closeNetworkLocked()
+
 	processErr := actor.terminateProcessesLocked(ctx)
+	if processErr != nil {
+		actor.lifecycle = api.HostStateFailed
+		actor.failure = processErr.Error()
+		actor.fenceProtocolLocked()
+
+		return errors.Join(networkErr, processErr)
+	}
 
 	actor.lifecycle = api.HostStateStopped
 	actor.failure = ""
@@ -1325,46 +1370,72 @@ func (actor *host) stop(ctx context.Context) error {
 }
 
 func (actor *host) terminateProcessesLocked(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("terminate worker processes: %w", err)
+	}
+
 	var errs []error
 
-	if vmProcess, ok := actor.process(state.ProcessVM); ok {
-		client := guestclient.New(actor.agentSocket())
+	if vmProcess, ok := actor.process(state.ProcessVM); ok && !confirmedExit(vmProcess) {
+		if actor.vm.AgentProtocol == guestapi.ProtocolVersion {
+			client := guestclient.New(actor.agentSocket())
 
-		shutdownCtx, cancel := context.WithTimeout(ctx, min(10*time.Second, actor.daemon.stopTimeout/2))
-		if err := client.Shutdown(shutdownCtx); err != nil {
-			errs = append(errs, fmt.Errorf("request guest shutdown: %w", err))
-		}
-
-		cancel()
-
-		if err := waitProcessExit(ctx, vmProcess, 5*time.Second); err != nil {
-			if signalErr := signalVerified(vmProcess, syscall.SIGTERM); signalErr != nil {
-				errs = append(errs, signalErr)
+			shutdownCtx, cancel := context.WithTimeout(ctx, min(10*time.Second, actor.daemon.stopTimeout/2))
+			if err := client.Shutdown(shutdownCtx); err != nil {
+				errs = append(errs, fmt.Errorf("request guest shutdown: %w", err))
 			}
 
-			if err := waitProcessExit(ctx, vmProcess, 2*time.Second); err != nil {
-				if killErr := signalVerified(vmProcess, syscall.SIGKILL); killErr != nil {
-					errs = append(errs, killErr)
-				}
+			cancel()
+		} else if err := signalVerified(vmProcess, syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			errs = append(errs, err)
+		}
+
+		if err := waitProcessExit(ctx, vmProcess, 5*time.Second); err != nil {
+			if ctx.Err() != nil {
+				return errors.Join(append(errs, err)...)
+			}
+
+			if err := terminateWorker(ctx, vmProcess); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
 
-	if keeper, ok := actor.process(state.ProcessNetkeep); ok {
-		if err := signalVerified(keeper, syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	if keeper, ok := actor.process(state.ProcessNetkeep); ok && !confirmedExit(keeper) {
+		if err := terminateWorker(ctx, keeper); err != nil {
 			errs = append(errs, err)
 		}
+	}
 
-		if err := waitProcessExit(ctx, keeper, 2*time.Second); err != nil {
-			if killErr := signalVerified(keeper, syscall.SIGKILL); killErr != nil {
-				errs = append(errs, killErr)
-			}
+	for _, process := range actor.vm.Processes {
+		if err := waitProcessExit(ctx, process, 2*time.Second); err != nil {
+			return errors.Join(append(errs, err)...)
 		}
 	}
 
 	actor.vm.Processes = []state.ProcessIdentity{}
 
 	return errors.Join(errs...)
+}
+
+func terminateWorker(ctx context.Context, identity state.ProcessIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("terminate worker: %w", err)
+	}
+
+	if err := signalVerified(identity, syscall.SIGTERM); err != nil {
+		return err
+	}
+
+	if err := waitProcessExit(ctx, identity, 2*time.Second); err == nil {
+		return nil
+	}
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("terminate worker: %w", err)
+	}
+
+	return signalVerified(identity, syscall.SIGKILL)
 }
 
 func (actor *host) process(kind state.ProcessKind) (state.ProcessIdentity, bool) {
@@ -1415,8 +1486,7 @@ func waitProcessExit(ctx context.Context, identity state.ProcessIdentity, limit 
 	defer ticker.Stop()
 
 	for {
-		err := state.VerifyProcess(identity)
-		if err != nil {
+		if confirmedExit(identity) {
 			return nil
 		}
 
@@ -1460,6 +1530,11 @@ func (actor *host) monitor() {
 
 func (actor *host) checkProcesses() {
 	actor.mu.Lock()
+	if actor.fenceProtocolLocked() {
+		actor.mu.Unlock()
+		return
+	}
+
 	if !actor.closed && actor.vm.Intent == state.IntentIdleStop {
 		if actor.idleCommitting {
 			actor.mu.Unlock()
@@ -1518,7 +1593,8 @@ func (actor *host) checkProcesses() {
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
-	if actor.closed || actor.resolvingGuest || !actor.vm.DesiredRunning || actor.vm.Generation != generation {
+	if actor.closed || actor.resolvingGuest || !actor.vm.DesiredRunning ||
+		actor.vm.Generation != generation || actor.fenceProtocolLocked() {
 		return
 	}
 
@@ -1526,8 +1602,13 @@ func (actor *host) checkProcesses() {
 	actor.admission.retire()
 	actor.ready.Store(false)
 	actor.runtimeOffLocked()
+
 	_ = actor.closeNetworkLocked()
-	_ = actor.terminateProcessesLocked(actor.ctx)
+	if err := actor.terminateProcessesLocked(actor.ctx); err != nil {
+		_ = actor.failStartLocked(err)
+		return
+	}
+
 	actor.vm.Generation++
 	actor.vm.Processes = []state.ProcessIdentity{}
 
