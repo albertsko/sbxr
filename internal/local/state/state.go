@@ -59,6 +59,10 @@ const (
 
 // VM is the durable lifecycle state for one host VM.
 type VM struct {
+	//exhaustruct:optional
+	AgentProtocol uint16 `json:"agent_protocol"`
+	//exhaustruct:optional
+	RestartRequired       bool              `json:"restart_required,omitempty"`
 	HostID                string            `json:"host_id,omitempty"`
 	CAProvisionPending    bool              `json:"ca_provision_pending,omitempty"`
 	CAProvisionStore      string            `json:"ca_provision_store,omitempty"`

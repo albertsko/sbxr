@@ -16,6 +16,7 @@ import (
 	"github.com/albertsko/sbxr/internal/local/idle"
 	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/proto/api"
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 	"golang.org/x/sys/unix"
 )
 
@@ -29,6 +30,7 @@ func TestSpawnRecoveryQueuesDockerThroughNativeRefresh(t *testing.T) {
 	actor.ctx = t.Context()
 	binding := actor.control
 	actor.vm.Intent = state.IntentWake
+	actor.vm.TransitionID = 1
 	actor.vm.GuestBootID, actor.vm.ControlToken = "", [32]byte{}
 	actor.control, actor.readiness = bootControl{}, readinessStamp{}
 	generation := actor.vm.Generation
@@ -175,6 +177,21 @@ func recoverSpawnedWorker(t *testing.T, actor *host) []state.ProcessIdentity {
 	})
 
 	actor.vm.Processes = []state.ProcessIdentity{keeper, vm}
+
+	actor.vm.AgentProtocol = guestapi.ProtocolVersion
+	if _, err := actor.daemon.vms.EnsureHost(t.Context(), actor.name); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := actor.daemon.vms.Write(t.Context(), actor.name, actor.vm); err != nil {
+		t.Fatal(err)
+	}
+
+	saved, err := actor.daemon.vms.Load(t.Context(), actor.name)
+	if err != nil || saved.AgentProtocol != guestapi.ProtocolVersion ||
+		!slices.Equal(saved.Processes, actor.vm.Processes) {
+		t.Fatalf("spawn recovery lost protocol or worker identity: %v", err)
+	}
 
 	actor.vm.Processes[1].StartTime++
 	if err := actor.adopt(t.Context()); err == nil {

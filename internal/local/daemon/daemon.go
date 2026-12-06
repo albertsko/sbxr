@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/guestdist"
 	"github.com/albertsko/sbxr/internal/host/audit"
 	"github.com/albertsko/sbxr/internal/host/layout"
 	"github.com/albertsko/sbxr/internal/local/paths"
@@ -40,6 +41,7 @@ type Options struct {
 	Executable     string
 	Version        string
 	Image          layout.Paths
+	Guest          func(context.Context) (guestdist.Payload, error)
 	Logger         *slog.Logger
 	Hooks          Hooks
 	ReloadInterval time.Duration
@@ -53,6 +55,7 @@ type Daemon struct {
 	executable string
 	version    string
 	image      layout.Paths
+	guest      func(context.Context) (guestdist.Payload, error)
 	logger     *slog.Logger
 	hooks      Hooks
 	vms        state.VMs
@@ -146,6 +149,7 @@ func New(opts Options) (*Daemon, error) {
 		executable:     resolvedExecutable,
 		version:        opts.Version,
 		image:          opts.Image,
+		guest:          opts.Guest,
 		logger:         opts.Logger,
 		hooks:          opts.Hooks.withDefaults(),
 		vms:            state.NewVMs(opts.Dirs.State),

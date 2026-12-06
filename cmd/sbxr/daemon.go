@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/albertsko/sbxr/internal/guestdist"
 	"github.com/albertsko/sbxr/internal/host/layout"
 	"github.com/albertsko/sbxr/internal/local/daemon"
 	"github.com/albertsko/sbxr/internal/local/paths"
@@ -43,7 +44,36 @@ func runDaemon(args []string, stderr io.Writer) error {
 		return fmt.Errorf("resolve daemon executable: %w", err)
 	}
 
-	image, err := layout.Find()
+	builtin, err := releaseGuest(guestVersion, guestDigest)
+	if err != nil {
+		return err
+	}
+
+	var (
+		image layout.Paths
+		guest func(context.Context) (guestdist.Payload, error)
+	)
+
+	if builtin.Digest == "" {
+		image, err = layout.Find()
+	} else {
+		image, err = layout.FindHost()
+
+		store := newGuestStore(dirs.Cache, dirs.State)
+		if _, currentErr := store.Current(builtin); currentErr != nil {
+			return fmt.Errorf("select daemon guest: %w", currentErr)
+		}
+
+		guest = func(ctx context.Context) (guestdist.Payload, error) {
+			current, err := store.Current(builtin)
+			if err != nil {
+				return guestdist.Payload{}, fmt.Errorf("select launch guest: %w", err)
+			}
+
+			return store.Ensure(ctx, current)
+		}
+	}
+
 	if err != nil {
 		return fmt.Errorf("find daemon VM payloads: %w", err)
 	}
@@ -53,6 +83,7 @@ func runDaemon(args []string, stderr io.Writer) error {
 		Executable:     executable,
 		Version:        buildVersion(),
 		Image:          image,
+		Guest:          guest,
 		Logger:         logger,
 		Hooks:          daemonHooks(),
 		ReloadInterval: 0,

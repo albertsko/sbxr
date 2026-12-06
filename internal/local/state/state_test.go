@@ -21,6 +21,7 @@ func TestVMsWriteLoadAndRemove(t *testing.T) {
 	}
 
 	want := VM{
+		AgentProtocol:         7,
 		HostID:                "019adf54-fbf2-73ea-921d-f8f853e2905c",
 		CAProvisionPending:    true,
 		CAProvisionStore:      "keychain",

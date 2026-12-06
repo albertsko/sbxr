@@ -1,0 +1,108 @@
+// Command sbxr-guest-artifact stages and publishes guest OCI artifacts.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+
+	"github.com/albertsko/sbxr/internal/guestdist"
+	"github.com/albertsko/sbxr/internal/local/paths"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	err := run(ctx, os.Args[1:], os.Stdout)
+
+	stop()
+
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return fmt.Errorf("expected pack, push or seed")
+	}
+
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+
+	switch args[0] {
+	case "seed":
+		dir := flags.String("layout", "", "local OCI layout directory")
+
+		digest := flags.String("digest", "", "pinned guest index digest")
+		if err := flags.Parse(args[1:]); err != nil {
+			return fmt.Errorf("seed flags: %w", err)
+		}
+
+		if *dir == "" || *digest == "" || flags.NArg() != 0 {
+			return fmt.Errorf("seed requires --layout and --digest")
+		}
+
+		dirs, err := paths.Resolve()
+		if err != nil {
+			return fmt.Errorf("resolve seed directories: %w", err)
+		}
+
+		ref, err := guestdist.NewStore(dirs.Cache, dirs.State).Seed(ctx, *dir, *digest)
+		if err != nil {
+			return fmt.Errorf("seed guest: %w", err)
+		}
+
+		_, err = fmt.Fprintln(out, ref.Version, ref.Digest)
+		if err != nil {
+			return fmt.Errorf("write seeded identity: %w", err)
+		}
+
+		return nil
+	case "pack":
+		version := flags.String("version", "", "release version including v")
+		images := flags.String("images", "", "directory containing linux-amd64 and linux-arm64")
+
+		dest := flags.String("out", "", "new OCI layout directory")
+		if err := flags.Parse(args[1:]); err != nil {
+			return fmt.Errorf("pack flags: %w", err)
+		}
+
+		if *version == "" || *images == "" || *dest == "" || flags.NArg() != 0 {
+			return fmt.Errorf("pack requires --version, --images and --out")
+		}
+
+		digest, err := guestdist.Pack(ctx, *version, *images, *dest)
+		if err != nil {
+			return fmt.Errorf("pack guest: %w", err)
+		}
+
+		if _, err := fmt.Fprintln(out, digest); err != nil {
+			return fmt.Errorf("write digest: %w", err)
+		}
+
+		return nil
+	case "push":
+		dir := flags.String("layout", "", "OCI layout directory")
+
+		ref := flags.String("ref", "", "production repository and tag")
+		if err := flags.Parse(args[1:]); err != nil {
+			return fmt.Errorf("push flags: %w", err)
+		}
+
+		if *dir == "" || *ref == "" || flags.NArg() != 0 {
+			return fmt.Errorf("push requires --layout and --ref")
+		}
+
+		if err := guestdist.Push(ctx, *dir, *ref); err != nil {
+			return fmt.Errorf("push guest: %w", err)
+		}
+
+		return nil
+	default:
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+}

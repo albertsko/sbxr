@@ -29,6 +29,7 @@ import (
 	"github.com/albertsko/sbxr/internal/host/egress/policy"
 	"github.com/albertsko/sbxr/internal/host/fdkeeper"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/layout"
 	"github.com/albertsko/sbxr/internal/host/network/flows"
 	"github.com/albertsko/sbxr/internal/host/network/link"
 	"github.com/albertsko/sbxr/internal/host/network/resolver"
@@ -70,6 +71,8 @@ type host struct {
 	idleCommitting        bool
 	reconcileAfter        time.Time
 	unknownSpawn          bool
+	resolvingGuest        bool
+	guestCancel           context.CancelFunc
 	wakes                 idle.WakeGroup
 	ready                 atomic.Bool
 	adminEpoch            atomic.Uint64
@@ -158,6 +161,8 @@ func newHost(ctx context.Context, daemon *Daemon, name string) (*host, error) {
 		idleCommitting:    false,
 		reconcileAfter:    time.Time{},
 		unknownSpawn:      false,
+		resolvingGuest:    false,
+		guestCancel:       nil,
 		wakes:             idle.WakeGroup{},
 		ready:             atomic.Bool{},
 		adminEpoch:        atomic.Uint64{},
@@ -535,6 +540,10 @@ func restartFingerprint(effective config.EffectiveHost) string {
 }
 
 func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID) error {
+	if actor.fenceProtocolLocked() {
+		return errors.New(actor.failure)
+	}
+
 	if actor.unknownSpawn {
 		return errors.New("interrupted VM spawn requires process reconciliation")
 	}
@@ -556,6 +565,15 @@ func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID)
 		return fmt.Errorf("host VM config is not valid: %s", actor.configError)
 	}
 
+	image, err := actor.launchImageLocked(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
+		return actor.failStartLocked(err)
+	}
+
 	actor.vm.DesiredRunning = true
 	actor.vm.Intent = state.IntentWake
 
@@ -573,10 +591,31 @@ func (actor *host) spawnForWakeLocked(ctx context.Context, id idle.TransitionID)
 
 	actor.idleEventLocked(transitionEvent(idle.EventWakeIntentPersisted, id, true))
 
-	return actor.startLocked(ctx)
+	return actor.startImageLocked(ctx, image)
 }
 
 func (actor *host) startLocked(ctx context.Context) error {
+	if actor.fenceProtocolLocked() {
+		return errors.New(actor.failure)
+	}
+
+	if len(actor.vm.Processes) != 0 {
+		return errors.New("previous VM runtime requires reconciliation")
+	}
+
+	image, err := actor.launchImageLocked(ctx)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
+		return actor.failStartLocked(err)
+	}
+
+	return actor.startImageLocked(ctx, image)
+}
+
+func (actor *host) startImageLocked(ctx context.Context, image layout.Paths) error {
 	actor.control = bootControl{}
 	actor.vm.ControlToken = [32]byte{}
 	actor.vm.GuestBootID = ""
@@ -591,7 +630,7 @@ func (actor *host) startLocked(ctx context.Context) error {
 		)
 	}
 
-	if err := actor.validateImage(); err != nil {
+	if err := validateImage(image); err != nil {
 		return actor.failStartLocked(err)
 	}
 
@@ -642,7 +681,7 @@ func (actor *host) startLocked(ctx context.Context) error {
 		return actor.failStartLocked(err)
 	}
 
-	vmProcess, err := actor.spawnVM(vmFile)
+	vmProcess, err := actor.spawnVM(vmFile, image)
 
 	_ = vmFile.Close()
 	if err != nil {
@@ -656,6 +695,8 @@ func (actor *host) startLocked(ctx context.Context) error {
 	actor.daemon.registerNetwork(network)
 
 	actor.vm.Processes = []state.ProcessIdentity{keeper, vmProcess}
+
+	actor.vm.AgentProtocol = guestapi.ProtocolVersion
 	if err := actor.daemon.vms.Write(ctx, actor.name, actor.vm); err != nil {
 		_ = actor.closeNetworkLocked()
 		_ = actor.terminateProcessesLocked(ctx)
@@ -694,12 +735,63 @@ func (actor *host) failStartLocked(err error) error {
 	return err
 }
 
-func (actor *host) validateImage() error {
+func (actor *host) launchImageLocked(ctx context.Context) (layout.Paths, error) {
+	image := actor.daemon.image
+	if actor.daemon.guest == nil {
+		return image, nil
+	}
+
+	if actor.resolvingGuest || actor.closed || len(actor.vm.Processes) != 0 {
+		return layout.Paths{}, context.Canceled
+	}
+
+	generation, intent, transition := actor.vm.Generation, actor.vm.Intent, actor.vm.TransitionID
+	desired := actor.vm.DesiredRunning
+	authority := actor.adminEpoch.Load()
+	acquireCtx, cancel := context.WithCancel(ctx)
+	stopShutdown := context.AfterFunc(actor.ctx, cancel)
+	actor.guestCancel = cancel
+	actor.resolvingGuest = true
+	actor.mu.Unlock()
+	payload, err := actor.daemon.guest(acquireCtx)
+	actor.mu.Lock()
+
+	if err == nil {
+		err = acquireCtx.Err()
+	}
+
+	stopShutdown()
+	cancel()
+
+	actor.guestCancel = nil
+
+	actor.resolvingGuest = false
+	if actor.closed || actor.adminEpoch.Load() != authority || actor.vm.DesiredRunning != desired ||
+		actor.vm.Generation != generation ||
+		actor.vm.Intent != intent || actor.vm.TransitionID != transition ||
+		len(actor.vm.Processes) != 0 {
+		return layout.Paths{}, context.Canceled
+	}
+
+	if err != nil {
+		return layout.Paths{}, fmt.Errorf("acquire launch guest: %w", err)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return layout.Paths{}, fmt.Errorf("resolve launch guest: %w", err)
+	}
+
+	image.Kernel, image.RootImage = payload.Kernel, payload.Root
+
+	return image, nil
+}
+
+func validateImage(image layout.Paths) error {
 	for name, path := range map[string]string{
-		"libkrun directory": actor.daemon.image.LibDir,
-		"kernel":            actor.daemon.image.Kernel,
-		"initramfs":         actor.daemon.image.Initramfs,
-		"root image":        actor.daemon.image.RootImage,
+		"libkrun directory": image.LibDir,
+		"kernel":            image.Kernel,
+		"initramfs":         image.Initramfs,
+		"root image":        image.RootImage,
 	} {
 		if path == "" || !filepath.IsAbs(path) {
 			return fmt.Errorf("%s path is not configured: %q", name, path)
@@ -765,8 +857,8 @@ func (actor *host) spawnNetkeep(networkFile *os.File) (state.ProcessIdentity, er
 	return identity, nil
 }
 
-func (actor *host) spawnVM(networkFile *os.File) (state.ProcessIdentity, error) {
-	cfg, err := actor.vmmConfig()
+func (actor *host) spawnVM(networkFile *os.File, image layout.Paths) (state.ProcessIdentity, error) {
+	cfg, err := actor.vmmConfig(image)
 	if err != nil {
 		return state.ProcessIdentity{}, err
 	}
@@ -825,7 +917,7 @@ func (actor *host) reap(command *exec.Cmd, kind state.ProcessKind) {
 	}()
 }
 
-func (actor *host) vmmConfig() (vmm.Config, error) {
+func (actor *host) vmmConfig(image layout.Paths) (vmm.Config, error) {
 	if actor.effective == nil {
 		return vmm.Config{}, errors.New("effective config is unavailable")
 	}
@@ -849,14 +941,14 @@ func (actor *host) vmmConfig() (vmm.Config, error) {
 	}
 
 	return vmm.Config{
-		LibDir:    actor.daemon.image.LibDir,
-		Kernel:    actor.daemon.image.Kernel,
-		Initramfs: actor.daemon.image.Initramfs,
+		LibDir:    image.LibDir,
+		Kernel:    image.Kernel,
+		Initramfs: image.Initramfs,
 		Cmdline:   cmdline,
 		CPUs:      uint8(actor.effective.CPUs.Value),
 		MemoryMiB: uint32(memoryMiB),
 		Disks: []vmm.Disk{
-			{ID: vmm.RootBlockID, Path: actor.daemon.image.RootImage, ReadOnly: true},
+			{ID: vmm.RootBlockID, Path: image.RootImage, ReadOnly: true},
 			{ID: vmm.DataBlockID, Path: actor.paths.DataDisk, ReadOnly: false},
 		},
 		NetFD: 3,
@@ -1111,9 +1203,51 @@ func (runtime *networkRuntime) SetPolicy(next *policy.Policy) {
 	runtime.resolver.Flush()
 }
 
+// Fence the verified worker before interpreting intent or attempting any guest RPC.
+func (actor *host) fenceProtocolLocked() bool {
+	if !actor.vm.RestartRequired {
+		if actor.vm.AgentProtocol == guestapi.ProtocolVersion {
+			return false
+		}
+
+		worker, ok := actor.process(state.ProcessVM)
+		if !ok || confirmedExit(worker) {
+			return false
+		}
+	}
+
+	actor.lifecycle = api.HostStateFailed
+	actor.failure = "restart required: live guest agent protocol differs or is unknown; stop and start this host"
+	actor.ready.Store(false)
+	actor.admission.retire()
+
+	if !actor.vm.RestartRequired || actor.vm.DesiredRunning || actor.vm.Intent != "" {
+		next := actor.vm
+		next.RestartRequired = true
+		next.DesiredRunning = false
+
+		next.Intent = ""
+		if err := actor.daemon.vms.Write(actor.ctx, actor.name, next); err != nil {
+			actor.vm.RestartRequired = true
+			actor.vm.DesiredRunning = true // Retry persistence while the in-memory fence blocks recovery.
+			actor.failure += ": persist restart fence: " + err.Error()
+
+			return true
+		}
+
+		actor.vm = next
+	}
+
+	return true
+}
+
 func (actor *host) adopt(ctx context.Context) error {
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
+
+	if actor.fenceProtocolLocked() {
+		return nil
+	}
 
 	if actor.vm.Intent == state.IntentIdleStop {
 		actor.lifecycle = api.HostStateStopping
@@ -1225,6 +1359,10 @@ func (actor *host) stop(ctx context.Context) error {
 	actor.adminEpoch.Add(1)
 	actor.ready.Store(false)
 
+	if actor.guestCancel != nil {
+		actor.guestCancel()
+	}
+
 	if actor.closed {
 		return nil
 	}
@@ -1246,10 +1384,19 @@ func (actor *host) stop(ctx context.Context) error {
 
 	actor.admission.retire()
 	networkErr := actor.closeNetworkLocked()
+
 	processErr := actor.terminateProcessesLocked(ctx)
+	if len(actor.vm.Processes) != 0 { // Termination clears identities only after confirming every exit.
+		actor.lifecycle = api.HostStateFailed
+		actor.failure = processErr.Error()
+		actor.fenceProtocolLocked()
+
+		return errors.Join(networkErr, processErr)
+	}
 
 	actor.lifecycle = api.HostStateStopped
 	actor.failure = ""
+	actor.vm.RestartRequired = false
 	actor.vm.Processes = []state.ProcessIdentity{}
 	actor.vm.GuestBootID = ""
 	actor.vm.ControlToken = [32]byte{}
@@ -1260,46 +1407,72 @@ func (actor *host) stop(ctx context.Context) error {
 }
 
 func (actor *host) terminateProcessesLocked(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("terminate worker processes: %w", err)
+	}
+
 	var errs []error
 
-	if vmProcess, ok := actor.process(state.ProcessVM); ok {
-		client := guestclient.New(actor.agentSocket())
+	if vmProcess, ok := actor.process(state.ProcessVM); ok && !confirmedExit(vmProcess) {
+		if actor.vm.AgentProtocol == guestapi.ProtocolVersion {
+			client := guestclient.New(actor.agentSocket())
 
-		shutdownCtx, cancel := context.WithTimeout(ctx, min(10*time.Second, actor.daemon.stopTimeout/2))
-		if err := client.Shutdown(shutdownCtx); err != nil {
-			errs = append(errs, fmt.Errorf("request guest shutdown: %w", err))
-		}
-
-		cancel()
-
-		if err := waitProcessExit(ctx, vmProcess, 5*time.Second); err != nil {
-			if signalErr := signalVerified(vmProcess, syscall.SIGTERM); signalErr != nil {
-				errs = append(errs, signalErr)
+			shutdownCtx, cancel := context.WithTimeout(ctx, min(10*time.Second, actor.daemon.stopTimeout/2))
+			if err := client.Shutdown(shutdownCtx); err != nil {
+				errs = append(errs, fmt.Errorf("request guest shutdown: %w", err))
 			}
 
-			if err := waitProcessExit(ctx, vmProcess, 2*time.Second); err != nil {
-				if killErr := signalVerified(vmProcess, syscall.SIGKILL); killErr != nil {
-					errs = append(errs, killErr)
-				}
+			cancel()
+		} else if err := signalVerified(vmProcess, syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			errs = append(errs, err)
+		}
+
+		if err := waitProcessExit(ctx, vmProcess, 5*time.Second); err != nil {
+			if ctx.Err() != nil {
+				return errors.Join(append(errs, err)...)
+			}
+
+			if err := terminateWorker(ctx, vmProcess); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	}
 
-	if keeper, ok := actor.process(state.ProcessNetkeep); ok {
-		if err := signalVerified(keeper, syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	if keeper, ok := actor.process(state.ProcessNetkeep); ok && !confirmedExit(keeper) {
+		if err := terminateWorker(ctx, keeper); err != nil {
 			errs = append(errs, err)
 		}
+	}
 
-		if err := waitProcessExit(ctx, keeper, 2*time.Second); err != nil {
-			if killErr := signalVerified(keeper, syscall.SIGKILL); killErr != nil {
-				errs = append(errs, killErr)
-			}
+	for _, process := range actor.vm.Processes {
+		if err := waitProcessExit(ctx, process, 2*time.Second); err != nil {
+			return errors.Join(append(errs, err)...)
 		}
 	}
 
 	actor.vm.Processes = []state.ProcessIdentity{}
 
 	return errors.Join(errs...)
+}
+
+func terminateWorker(ctx context.Context, identity state.ProcessIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("terminate worker: %w", err)
+	}
+
+	if err := signalVerified(identity, syscall.SIGTERM); err != nil {
+		return err
+	}
+
+	if err := waitProcessExit(ctx, identity, 2*time.Second); err == nil {
+		return nil
+	}
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("terminate worker: %w", err)
+	}
+
+	return signalVerified(identity, syscall.SIGKILL)
 }
 
 func (actor *host) process(kind state.ProcessKind) (state.ProcessIdentity, bool) {
@@ -1350,8 +1523,7 @@ func waitProcessExit(ctx context.Context, identity state.ProcessIdentity, limit 
 	defer ticker.Stop()
 
 	for {
-		err := state.VerifyProcess(identity)
-		if err != nil {
+		if confirmedExit(identity) {
 			return nil
 		}
 
@@ -1395,6 +1567,11 @@ func (actor *host) monitor() {
 
 func (actor *host) checkProcesses() {
 	actor.mu.Lock()
+	if actor.fenceProtocolLocked() {
+		actor.mu.Unlock()
+		return
+	}
+
 	if !actor.closed && actor.vm.Intent == state.IntentIdleStop {
 		if actor.idleCommitting {
 			actor.mu.Unlock()
@@ -1416,7 +1593,8 @@ func (actor *host) checkProcesses() {
 		return
 	}
 
-	if actor.closed || actor.unknownSpawn || actor.lifecycle == api.HostStateStopping || !actor.vm.DesiredRunning {
+	if actor.closed || actor.resolvingGuest || actor.unknownSpawn ||
+		actor.lifecycle == api.HostStateStopping || !actor.vm.DesiredRunning {
 		actor.mu.Unlock()
 		return
 	}
@@ -1452,7 +1630,8 @@ func (actor *host) checkProcesses() {
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
 
-	if actor.closed || !actor.vm.DesiredRunning || actor.vm.Generation != generation {
+	if actor.closed || actor.resolvingGuest || !actor.vm.DesiredRunning ||
+		actor.vm.Generation != generation || actor.fenceProtocolLocked() {
 		return
 	}
 
@@ -1460,8 +1639,13 @@ func (actor *host) checkProcesses() {
 	actor.admission.retire()
 	actor.ready.Store(false)
 	actor.runtimeOffLocked()
+
 	_ = actor.closeNetworkLocked()
-	_ = actor.terminateProcessesLocked(actor.ctx)
+	if err := actor.terminateProcessesLocked(actor.ctx); err != nil {
+		_ = actor.failStartLocked(err)
+		return
+	}
+
 	actor.vm.Generation++
 	actor.vm.Processes = []state.ProcessIdentity{}
 

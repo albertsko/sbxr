@@ -11,6 +11,47 @@ import (
 
 const payloadKernel = "kernel"
 
+func TestDevelopmentGuestOverride(t *testing.T) {
+	t.Parallel()
+	executable, libDir := writeInstall(t, libkrunNameForTest())
+	guestDir := t.TempDir()
+	writePayloads(t, guestDir, libkrunNameForTest())
+
+	got, err := findDevelopment(executable, runtime.GOOS, guestDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Kernel != filepath.Join(guestDir, "kernel") ||
+		got.Initramfs != filepath.Join(resolvedPath(t, libDir), "initramfs.cpio") {
+		t.Fatalf("dev override replaced host files or missed guest: %+v", got)
+	}
+}
+
+func TestReleaseHostLayout(t *testing.T) {
+	t.Parallel()
+
+	executable, libDir := writeInstall(t, libkrunNameForTest())
+	for _, name := range []string{"kernel", "root.ext4", "manifest.json"} {
+		if err := os.Remove(filepath.Join(libDir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := findHostFromExecutable(executable, runtime.GOOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Kernel != "" || got.RootImage != "" || got.Manifest != "" {
+		t.Fatalf("release host lookup returned guest paths: %+v", got)
+	}
+
+	if got.Initramfs != filepath.Join(resolvedPath(t, libDir), "initramfs.cpio") {
+		t.Fatalf("initramfs not host-owned: %+v", got)
+	}
+}
+
 func TestFindFromExecutable(t *testing.T) {
 	t.Parallel()
 

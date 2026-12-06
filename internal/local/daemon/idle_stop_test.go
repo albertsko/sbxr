@@ -258,11 +258,12 @@ func TestAdoptConditionalStopPreservesLiveProcess(t *testing.T) {
 	}
 
 	pending := state.VM{
-		Generation:   1,
-		GuestBootID:  "boot-1",
-		Processes:    []state.ProcessIdentity{vm},
-		Intent:       state.IntentIdleStop,
-		TransitionID: 8,
+		AgentProtocol: guestapi.ProtocolVersion,
+		Generation:    1,
+		GuestBootID:   "boot-1",
+		Processes:     []state.ProcessIdentity{vm},
+		Intent:        state.IntentIdleStop,
+		TransitionID:  8,
 	}
 	if err := service.vms.Write(t.Context(), testHostName, pending); err != nil {
 		t.Fatal(err)
