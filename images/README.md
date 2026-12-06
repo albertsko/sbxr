@@ -26,29 +26,78 @@ Each output directory holds:
 | `kernel`            | arm64: raw `Image` (`KRUN_KERNEL_FORMAT_RAW`, 0). amd64: ELF `vmlinux` (`KRUN_KERNEL_FORMAT_ELF`, 1). |
 | `initramfs.cpio`    | Uncompressed `newc` archive.                                                                          |
 | `root.ext4`         | Read-only ext4 root image without a journal, label `sbxr-root`.                                       |
-| `packages.tsv`      | Package, version, and architecture of every installed package.                                        |
+| `packages.tsv`      | Binary/source identities, Built-Using, architecture and origin of every installed package.            |
 | `kernel-NOTICE.txt` | Kernel license and historical corresponding-source attribution.                                       |
 | `manifest.json`     | Kernel release, pins, `SOURCE_DATE_EPOCH`, rootfs tar hash, OCI image digest.                         |
 | `SHA256SUMS`        | Hashes of the files above.                                                                            |
 
 ## Pins
 
-`mise.toml` holds the Ubuntu base image digest, kernel source/build/release pins, BuildKit, Dockerfile frontend, and version and per-architecture SHA-256 of each Docker `.deb`. `KERNEL_EPOCH` sets `SOURCE_DATE_EPOCH` solely as the build's fixed normalization clock. It does not select or identify Ubuntu packages.
+[`packages.env`](packages.env) holds the guest Ubuntu base digest and exact Docker package versions, including epochs.
+`mise.toml` holds kernel source/build/release pins, BuildKit and the Dockerfile frontend.
+`KERNEL_EPOCH` sets `SOURCE_DATE_EPOCH` solely as the build's fixed normalization clock.
+It does not select or identify Ubuntu packages.
+
+[`docker.asc`](docker.asc) is Docker's [published release key](https://download.docker.com/linux/ubuntu/gpg),
+reviewed on 2026-12-06 using `gpg --show-keys --with-fingerprint`:
+`9DC858229FC7DD38854AE2D88D81803C0EBFCD88` (Docker Release, CE deb).
+The signing subkey is `D3306A018370199E527AE7997EA0A9C3F273FCD8`.
+The key is scoped to Docker's source with `Signed-By`, following
+[Docker's apt installation instructions](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository).
+No Docker key is added to Ubuntu's trusted keyring.
 
 Ubuntu packages, including the build-only `e2fsprogs`, come from live signed archives. `packages.tsv` records installed versions. `image:check-repro` is a manual comparison, not an acceptance test of today's archives. Different package sets need not produce identical bytes.
+
+The manifest has this tab-separated header:
+
+```text
+binary	version	arch	source	source_version	built_using	origin
+```
+
+[`package-manifest.sh`](package-manifest.sh) queries the final guest dpkg database, not the tools stage.
+Rows are sorted by binary identity. Debian epochs, binary/source version differences and `all` architectures
+are preserved. Continuation whitespace becomes spaces, and an absent Built-Using field stays empty.
+Only installed packages are included, including installed packages marked held.
+The four Docker packages selected in `packages.env` receive origin `docker`, with exact approved versions required.
+Other packages receive origin `ubuntu`.
+Run the portable golden fixture with `bash scripts/ci/image-build-test.sh`.
+Add `--linux` to also query a disposable real Linux dpkg database through the current Docker context.
+
+### Package removal results
+
+Arm64 Mac/Lima validation on 2026-12-06:
+
+- Compose: omitted. Docker startup and the complete `mise run test:e2e` Docker workflows passed without it.
+- `kmod`: omitted. `mise run test:vm` passed Docker startup, networking/firewall, AppArmor and persistence.
+  The kernel acceptance probe also confirmed that `modprobe` is absent.
+- Extra QEMU emulators: removed after package installation, keeping the opposite-architecture executable
+  and registration. The kernel acceptance probe confirmed one remaining emulator and passed both a foreign
+  container and a network-disabled, uncached Buildx scratch build that executed the foreign binary.
+- `nftables`: retained as a hard dependency of `docker-ce`.
+  An independent `apt-get -s remove nftables` trial also selected `docker-ce` for removal.
+  The retained package passed the kernel firewall and end-to-end network-policy workloads.
+
+The foreign Buildx and dependency-removal probes were temporary acceptance additions to
+[`e2e/testdata/kernel/accept.sh`](../e2e/testdata/kernel/accept.sh).
+Native amd64 image/KVM verification remains an Actions gate, not a local result.
 
 ## Root image
 
 `images/Dockerfile` stage `rootfs`:
 
 - Starts from `UBUNTU_IMAGE` and uses its live `ubuntu.sources` and Ubuntu archive keyring. Apt fetches signed `resolute`, updates and security indexes immediately before installation in both `tools` and `rootfs`. Both architectures retain the pinned base's Ubuntu archive and security servers without URI rewrites. `APT::Update::Error-Mode=any` makes any failed source fail the build.
-- BuildKit downloads `docker-ce`, `docker-ce-cli`, `containerd.io`, `docker-buildx-plugin`, and `docker-compose-plugin` from `download.docker.com` with `ADD --checksum` against their `*_SHA256_LINUX_<ARCH>` pins. The build then checks each package's name, version, and architecture with `dpkg-deb`.
-- Adds `systemd`, `systemd-sysv`, `kmod`, `nftables`, `iptables`, `ca-certificates`, and `qemu-user` with `qemu-user-binfmt`.
+- Enables matching Ubuntu `deb-src` entries without changing the base's URIs or suites.
+  Upgrades inherited packages, including phased updates, and rejects held packages or remaining upgrades.
+  Index failures, expired/bad signatures and unresolved exact versions fail the build.
+- Installs exact versions of `docker-ce`, `docker-ce-cli`, `containerd.io` and `docker-buildx-plugin`
+  from Docker's live signed resolute archive. The manifest checks installed Docker versions, including epochs.
+- Adds `systemd`, `systemd-sysv`, `iptables`, `ca-certificates`, and `qemu-user` with `qemu-user-binfmt`.
   It also adds `e2fsprogs` (the initramfs checks and formats the data disk with it), `udev`, `dbus`,
   `apparmor` (Docker loads its `docker-default` profile), and `procps` (`docker top` runs `ps`).
   Packages are installed without recommends. The QEMU emulators are static and registered with the `F` flag,
   so foreign-architecture containers work in any mount namespace.
   The build fails if an emulator is dynamic or a registration lacks `F`.
+  Only the opposite-architecture emulator and its binfmt registration remain.
 - In the same step, removes apt lists and caches, apt and dpkg logs, `/usr/sbin/policy-rc.d`, the official image's `/etc/apt/apt.conf.d/docker-*`, `/var/lib/dbus/machine-id`, and leaves `/etc/machine-id` empty.
 - Sets `multi-user.target` as the default and creates `/sbxr/data`, `/dev`, `/proc`, `/sys`, `/run`, and the two `/var/lib/{docker,containerd}` bind targets.
 - Exports empty regular `/etc/hostname` and `/etc/resolv.conf` bind targets using COPY layers, outside BuildKit's special mounts.
@@ -67,7 +116,7 @@ The external initramfs contains no modules.
 Boot, networking, confinement and Docker features are built in.
 
 The root image contains no loadable modules, module metadata or indexes, `System.map*`, or `/boot/config-*`.
-The installed `kmod` package remains, but guest acceptance does not depend on module indexes.
+The `kmod` package is omitted because these features are built in.
 Read `/proc/config.gz` to inspect the running kernel. `packages.tsv` describes installed packages only.
 The image output keeps `kernel-NOTICE.txt` and does not export a `kernel.modules.builtin` sidecar.
 

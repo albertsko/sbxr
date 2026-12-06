@@ -9,6 +9,8 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 # shellcheck disable=SC1091
 source scripts/_lib.sh
+# shellcheck disable=SC1091
+source images/packages.env
 
 # Fixed so that the ext4 image is a pure function of the rootfs tar. Changing them changes the image.
 ROOT_UUID=b656cc13-6b73-4080-ae13-5d40c3557bed
@@ -19,9 +21,8 @@ PINS=(
 	KERNEL_SEED_COMMIT KERNEL_RELEASE_TAG
 	BUILDKIT_IMAGE DOCKERFILE_SYNTAX
 	DOCKER_CE_VERSION DOCKER_CE_CLI_VERSION CONTAINERD_IO_VERSION
-	DOCKER_BUILDX_PLUGIN_VERSION DOCKER_COMPOSE_PLUGIN_VERSION
+	DOCKER_BUILDX_PLUGIN_VERSION
 )
-DEBS=(DOCKER_CE DOCKER_CE_CLI CONTAINERD_IO DOCKER_BUILDX_PLUGIN DOCKER_COMPOSE_PLUGIN)
 
 arch=all
 no_cache=false
@@ -108,10 +109,6 @@ input_key() {
 		done
 		for pin in "KERNEL_ARCHIVE_SHA256_${target_arch^^}" "KERNEL_SEED_SHA256_${target_arch^^}" "KERNEL_BUILDER_${target_arch^^}" KERNEL_SOURCE_ARCHIVE_SHA256; do
 			printf 'pin %s=%s\n' "$pin" "${!pin:-unpublished}"
-		done
-		for deb in "${DEBS[@]}"; do
-			pin="${deb}_SHA256_LINUX_${target_arch^^}"
-			printf 'pin %s=%s\n' "$pin" "${!pin:?$pin is not set}"
 		done
 		printf 'units %s\n' "$guest_units"
 		printf 'cpio %s\n' "$(sha256_of "$guest_stage/linux-$target_arch/initramfs.cpio")"
@@ -200,7 +197,7 @@ fi
 
 build_arch() {
 	local target_arch="$1" dest="$2"
-	local build=() deb pin
+	local build=() pin
 
 	local release="$KERNEL_VERSION-$KERNEL_REVISION" kernel_release archive_sha source_url
 	local base_url="https://github.com/albertsko/sbxr/releases/download/$KERNEL_RELEASE_TAG"
@@ -236,10 +233,6 @@ build_arch() {
 	)
 	for pin in "${PINS[@]}"; do
 		build+=(--build-arg "$pin=${!pin}")
-	done
-	for deb in "${DEBS[@]}"; do
-		pin="${deb}_SHA256_LINUX_${target_arch^^}"
-		build+=(--build-arg "${deb}_SHA256=${!pin}")
 	done
 
 	mkdir -p "$work/rootfs" "$work/boot" "$work/ext4" "$dest"

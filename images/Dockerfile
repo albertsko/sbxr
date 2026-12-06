@@ -1,28 +1,11 @@
 # check=skip=InvalidDefaultArgInFrom
-# Built by tasks/image/build, which passes every pin from mise.toml as a build argument.
+# Built by tasks/image/build, with guest pins from packages.env.
 # The task also sets BUILDKIT_SYNTAX to the pinned Dockerfile frontend.
 
 ARG UBUNTU_IMAGE
 
-FROM scratch AS docker-debs
-ARG TARGETARCH
-ARG DOCKER_CE_VERSION
-ARG DOCKER_CE_SHA256
-ARG DOCKER_CE_CLI_VERSION
-ARG DOCKER_CE_CLI_SHA256
-ARG CONTAINERD_IO_VERSION
-ARG CONTAINERD_IO_SHA256
-ARG DOCKER_BUILDX_PLUGIN_VERSION
-ARG DOCKER_BUILDX_PLUGIN_SHA256
-ARG DOCKER_COMPOSE_PLUGIN_VERSION
-ARG DOCKER_COMPOSE_PLUGIN_SHA256
-ADD --chmod=0644 --checksum=sha256:${DOCKER_CE_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/docker-ce_${DOCKER_CE_VERSION}_${TARGETARCH}.deb /docker-ce.deb
-ADD --chmod=0644 --checksum=sha256:${DOCKER_CE_CLI_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/docker-ce-cli_${DOCKER_CE_CLI_VERSION}_${TARGETARCH}.deb /docker-ce-cli.deb
-ADD --chmod=0644 --checksum=sha256:${CONTAINERD_IO_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/containerd.io_${CONTAINERD_IO_VERSION}_${TARGETARCH}.deb /containerd.io.deb
-ADD --chmod=0644 --checksum=sha256:${DOCKER_BUILDX_PLUGIN_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/docker-buildx-plugin_${DOCKER_BUILDX_PLUGIN_VERSION}_${TARGETARCH}.deb /docker-buildx-plugin.deb
-ADD --chmod=0644 --checksum=sha256:${DOCKER_COMPOSE_PLUGIN_SHA256} https://download.docker.com/linux/ubuntu/dists/resolute/pool/stable/${TARGETARCH}/docker-compose-plugin_${DOCKER_COMPOSE_PLUGIN_VERSION}_${TARGETARCH}.deb /docker-compose-plugin.deb
-
 FROM ${UBUNTU_IMAGE} AS base
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 ARG SOURCE_DATE_EPOCH
 ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8 \
@@ -45,33 +28,45 @@ ARG DOCKER_CE_VERSION
 ARG DOCKER_CE_CLI_VERSION
 ARG CONTAINERD_IO_VERSION
 ARG DOCKER_BUILDX_PLUGIN_VERSION
-ARG DOCKER_COMPOSE_PLUGIN_VERSION
-RUN --mount=type=bind,from=docker-debs,target=/run/sbxr-debs <<EOF
+COPY --chmod=0644 docker.asc /etc/apt/keyrings/docker.asc
+RUN <<EOF
 set -eux
 arch=$(dpkg --print-architecture)
-
-check_deb() {
-    deb=/run/sbxr-debs/$1.deb
-    test "$(dpkg-deb -f "$deb" Package)" = "$1"
-    test "$(dpkg-deb -f "$deb" Version | sed 's/^[0-9]*://')" = "$2"
-    test "$(dpkg-deb -f "$deb" Architecture)" = "$arch"
-}
-check_deb docker-ce "$DOCKER_CE_VERSION"
-check_deb docker-ce-cli "$DOCKER_CE_CLI_VERSION"
-check_deb containerd.io "$CONTAINERD_IO_VERSION"
-check_deb docker-buildx-plugin "$DOCKER_BUILDX_PLUGIN_VERSION"
-check_deb docker-compose-plugin "$DOCKER_COMPOSE_PLUGIN_VERSION"
-
+# Keep the base image's architecture-specific Ubuntu mirrors and signature scope.
+sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+cat >/etc/apt/apt.conf.d/99sbxr-auth <<'CONF'
+APT::Update::Error-Mode "any";
+Acquire::AllowInsecureRepositories "false";
+Acquire::AllowDowngradeToInsecureRepositories "false";
+Acquire::Check-Valid-Until "true";
+APT::Get::AllowUnauthenticated "false";
+APT::Get::Always-Include-Phased-Updates "true";
+CONF
 apt-get -o APT::Update::Error-Mode=any update
+apt-get install -y --no-install-recommends ca-certificates
+cat >/etc/apt/sources.list.d/docker.sources <<SOURCE
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: resolute
+Components: stable
+Architectures: $arch
+Signed-By: /etc/apt/keyrings/docker.asc
+SOURCE
+apt-get -o APT::Update::Error-Mode=any update
+apt-get dist-upgrade -y --no-remove
 apt-get install -y --no-install-recommends \
-    systemd systemd-sysv kmod nftables iptables ca-certificates e2fsprogs \
+    systemd systemd-sysv iptables ca-certificates e2fsprogs \
     udev dbus apparmor procps \
     qemu-user qemu-user-binfmt \
-    /run/sbxr-debs/docker-ce.deb \
-    /run/sbxr-debs/docker-ce-cli.deb \
-    /run/sbxr-debs/containerd.io.deb \
-    /run/sbxr-debs/docker-buildx-plugin.deb \
-    /run/sbxr-debs/docker-compose-plugin.deb
+    "docker-ce=$DOCKER_CE_VERSION" \
+    "docker-ce-cli=$DOCKER_CE_CLI_VERSION" \
+    "containerd.io=$CONTAINERD_IO_VERSION" \
+    "docker-buildx-plugin=$DOCKER_BUILDX_PLUGIN_VERSION"
+# Refuse held packages or any remaining upgrades, including phased security updates.
+test -z "$(apt-mark showhold)"
+apt-get -s dist-upgrade > /run/remaining-upgrades
+grep -q '^0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.$' /run/remaining-upgrades
+rm /run/remaining-upgrades
 
 # Foreign-architecture containers need static emulators registered with the F flag.
 # F makes the kernel open the emulator at registration, so it works inside any container mount namespace.
@@ -84,6 +79,9 @@ arm64) emulator=/usr/bin/qemu-x86_64 ;;
 esac
 test -e /usr/lib/binfmt.d/"$(basename "$emulator")".conf
 ldd "$emulator" 2>&1 | grep -E -q 'not a dynamic executable|statically linked'
+# Only the opposite architecture is part of the guest workload contract.
+find /usr/bin -maxdepth 1 -name 'qemu-*' ! -path "$emulator" -delete
+find /usr/lib/binfmt.d -maxdepth 1 -name 'qemu-*.conf' ! -name "$(basename "$emulator").conf" -delete
 
 systemctl set-default multi-user.target
 mkdir -p /sbxr/data /dev /proc /sys /run /var/lib/docker /var/lib/containerd
@@ -151,11 +149,11 @@ COPY --from=tools /empty /etc/hostname
 COPY --from=tools /empty /etc/resolv.conf
 
 FROM tools AS manifest
-RUN --mount=type=bind,from=rootfs,target=/run/sbxr-rootfs <<EOF
+RUN --mount=type=bind,from=rootfs,target=/run/sbxr-rootfs \
+    --mount=type=bind,source=.,target=/run/sbxr-image <<EOF
 set -eux
 mkdir -p /out
-dpkg-query --admindir=/run/sbxr-rootfs/var/lib/dpkg -W -f '${Package}\t${Version}\t${Architecture}\n' |
-    LC_ALL=C sort >/out/packages.tsv
+bash /run/sbxr-image/package-manifest.sh /run/sbxr-rootfs/var/lib/dpkg >/out/packages.tsv
 EOF
 
 # Exported with the local exporter: kernel and the package list.
