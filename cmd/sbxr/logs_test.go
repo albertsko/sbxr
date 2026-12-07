@@ -255,3 +255,136 @@ func TestLogsCommand(t *testing.T) {
 		}
 	}
 }
+
+// cancelingWriter records the bytes it accepts and cancels after its first write.
+type cancelingWriter struct {
+	cancel context.CancelFunc
+	data   bytes.Buffer
+}
+
+func (w *cancelingWriter) Write(data []byte) (int, error) {
+	w.cancel()
+
+	written, _ := w.data.Write(data) // A bytes.Buffer write never fails.
+
+	return written, nil
+}
+
+func TestConsoleCopyStopsBetweenChunks(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "console.log")
+	if err := os.WriteFile(path, bytes.Repeat([]byte("x"), 3*consoleChunk), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, follow := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		output := cancelingWriter{cancel: cancel}
+
+		if err := copyConsole(ctx, &output, path, follow); err != nil {
+			t.Fatalf("follow=%t: %v", follow, err)
+		}
+
+		if output.data.Len() != consoleChunk {
+			t.Errorf(
+				"follow=%t: copied %d bytes after cancellation, want one %d-byte chunk",
+				follow,
+				output.data.Len(),
+				consoleChunk,
+			)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	var output bytes.Buffer
+	if err := copyConsole(ctx, &output, path, true); err != nil || output.Len() != 0 {
+		t.Fatalf("canceled before the first poll: copied %d bytes, %v", output.Len(), err)
+	}
+}
+
+func TestConsoleRestartDecision(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name    string
+		rewrite string // Written with flag after the first poll, unless empty.
+		flag    int
+		size    int64
+		want    bool
+	}{
+		{"unchanged", "", 0, 4, false},
+		{"grown", "more\n", os.O_APPEND, 9, false},
+		{"smaller size, matching window", "", 0, 2, true},
+		{"same-size rewrite", "new\n", os.O_TRUNC, 4, true},
+		{"truncated after stat", "ol", os.O_TRUNC, 4, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "console.log")
+			writeConsole(t, path, "old\n", os.O_TRUNC)
+
+			console := newConsoleFile(path, io.Discard)
+			defer console.close()
+
+			if err := console.poll(t.Context()); err != nil || console.offset != 4 {
+				t.Fatalf("initial poll: offset=%d err=%v", console.offset, err)
+			}
+
+			if test.rewrite != "" {
+				writeConsole(t, path, test.rewrite, test.flag)
+			}
+
+			got, err := console.restarted(test.size)
+			if err != nil || got != test.want {
+				t.Fatalf("restarted(%d) = %t, %v, want %t", test.size, got, err, test.want)
+			}
+		})
+	}
+
+	path := filepath.Join(t.TempDir(), "console.log")
+	writeConsole(t, path, "old\n", os.O_TRUNC)
+
+	console := newConsoleFile(path, io.Discard)
+	if err := console.poll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	console.close()
+
+	console.file, _ = os.Open(path)
+	_ = console.file.Close()
+
+	if _, err := console.restarted(4); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("window read error = %v, want os.ErrClosed", err)
+	}
+}
+
+func TestConsoleWindowKeepsLastPrintedBytes(t *testing.T) {
+	t.Parallel()
+
+	console := newConsoleFile("", io.Discard)
+	long := strings.Repeat("0123456789", 7) // 70 bytes.
+
+	for _, step := range []struct{ data, want string }{
+		{"ab", "ab"},
+		{"cd", "abcd"},
+		{long, long[6:]},
+		{"xyz", long[9:] + "xyz"},
+	} {
+		console.remember([]byte(step.data))
+
+		if string(console.window) != step.want || cap(console.window) != consoleWindow {
+			t.Fatalf(
+				"after %q: window = %q (cap %d), want %q",
+				step.data,
+				console.window,
+				cap(console.window),
+				step.want,
+			)
+		}
+	}
+}

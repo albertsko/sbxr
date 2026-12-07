@@ -10,15 +10,13 @@ import (
 
 // SetAutostart saves a stopped VM's autostart preference. It never starts or stops the VM.
 func (s Store) SetAutostart(name string, enabled bool) error {
-	return s.editStopped(name, "set autostart", state.AtomicWrite, func(config *vm.Config) error {
+	return s.editStopped(name, "set autostart", state.AtomicWrite, func(config *vm.Config) {
 		config.Autostart = enabled
-
-		return nil
 	})
 }
 
 // editStopped applies edit to the latest config while holding the VM lock, so a running VM is refused.
-func (s Store) editStopped(name, action string, write func(string, []byte) error, edit func(*vm.Config) error) error {
+func (s Store) editStopped(name, action string, write func(string, []byte) error, edit func(*vm.Config)) error {
 	lock, err := s.Lock(name)
 	if errors.Is(err, ErrBusy) {
 		return fmt.Errorf("%s: %w; stop it first", action, err)
@@ -35,9 +33,7 @@ func (s Store) editStopped(name, action string, write func(string, []byte) error
 		return err
 	}
 
-	if err := edit(&config); err != nil {
-		return err
-	}
+	edit(&config)
 
 	return s.saveConfig(name, config, write)
 }

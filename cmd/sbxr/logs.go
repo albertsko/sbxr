@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 const (
 	consoleTick   = 200 * time.Millisecond
 	consoleWindow = 64 // Bytes kept before the read offset to detect a rewrite between ticks.
+	consoleChunk  = 64 << 10
 )
 
 func logsCommand() *cobra.Command {
@@ -28,7 +28,10 @@ func logsCommand() *cobra.Command {
 		Short: "Print a VM console log",
 		Long: "Print a VM console log from the beginning. " +
 			"With -f, keep following it across VM restarts until interrupted. " +
-			"A restart that rewrites the same leading bytes between two 200 ms polls can hide that repeated prefix.",
+			"Follow mode polls every 200 ms and detects a restart when the log shrinks below the printed length, " +
+			"is replaced, or changes in the 64 bytes printed last. " +
+			"If a restart regrows the log past the printed length within one poll " +
+			"and those 64 bytes match, the new output before that point is not printed.",
 		Args: cobra.ExactArgs(1),
 	}
 	command.Flags().BoolVarP(&follow, "follow", "f", false, "Follow the log until interrupted")
@@ -42,9 +45,7 @@ func logsCommand() *cobra.Command {
 			return fmt.Errorf("read VM: %w", err)
 		}
 
-		path := filepath.Join(store.State, "vms", args[0], "console.log")
-
-		return copyConsole(command.Context(), command.OutOrStdout(), path, follow)
+		return copyConsole(command.Context(), command.OutOrStdout(), store.ConsolePath(args[0]), follow)
 	}
 
 	return command
@@ -53,25 +54,25 @@ func logsCommand() *cobra.Command {
 // copyConsole copies the console log from its beginning. A missing log has no output yet.
 // With follow, it polls until ctx ends and restarts from offset 0 after truncation or replacement.
 func copyConsole(ctx context.Context, output io.Writer, path string, follow bool) error {
-	console := consoleFile{path: path, output: output}
+	console := newConsoleFile(path, output)
 	defer console.close()
+
+	if err := console.poll(ctx); err != nil || !follow {
+		return err
+	}
 
 	ticker := time.NewTicker(consoleTick)
 	defer ticker.Stop()
 
 	for {
-		if err := console.poll(); err != nil {
-			return err
-		}
-
-		if !follow {
-			return nil
-		}
-
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+		}
+
+		if err := console.poll(ctx); err != nil {
+			return err
 		}
 	}
 }
@@ -79,17 +80,26 @@ func copyConsole(ctx context.Context, output io.Writer, path string, follow bool
 type consoleFile struct {
 	path   string
 	output io.Writer
+	buffer []byte
+	window []byte // The last bytes printed before offset, at most consoleWindow.
 	//exhaustruct:optional
 	file *os.File
 	//exhaustruct:optional
 	offset int64
-	//exhaustruct:optional
-	window []byte // The bytes just before offset, as last copied.
 }
 
-func (c *consoleFile) poll() error {
+func newConsoleFile(path string, output io.Writer) *consoleFile {
+	return &consoleFile{
+		path:   path,
+		output: output,
+		buffer: make([]byte, consoleChunk),
+		window: make([]byte, 0, consoleWindow),
+	}
+}
+
+func (c *consoleFile) poll(ctx context.Context) error {
 	if c.file != nil {
-		if err := c.copyNew(); err != nil {
+		if err := c.copyNew(ctx); err != nil {
 			return err
 		}
 
@@ -105,7 +115,7 @@ func (c *consoleFile) poll() error {
 		return err
 	}
 
-	return c.copyNew()
+	return c.copyNew(ctx)
 }
 
 func (c *consoleFile) open() error {
@@ -135,7 +145,7 @@ func (c *consoleFile) open() error {
 		return fmt.Errorf("console log %s must be a regular file", c.path)
 	}
 
-	c.file, c.offset, c.window = file, 0, nil
+	c.file, c.offset, c.window = file, 0, c.window[:0]
 
 	return nil
 }
@@ -159,51 +169,80 @@ func (c *consoleFile) replaced() (bool, error) {
 	return !os.SameFile(current, opened), nil
 }
 
-func (c *consoleFile) copyNew() error {
+// copyNew prints the bytes after offset in bounded chunks and stops between chunks once ctx ends.
+func (c *consoleFile) copyNew(ctx context.Context) error {
 	info, err := c.file.Stat()
 	if err != nil {
 		return fmt.Errorf("inspect console log: %w", err)
 	}
 
-	if !c.windowMatches() {
-		c.offset, c.window = 0, nil
+	restarted, err := c.restarted(info.Size())
+	if err != nil {
+		return err
 	}
 
-	copied, err := io.Copy(c, io.NewSectionReader(c.file, c.offset, info.Size()-c.offset))
-	c.offset += copied
+	if restarted {
+		c.offset, c.window = 0, c.window[:0]
+	}
 
-	if err != nil {
-		return fmt.Errorf("copy console log: %w", err)
+	for c.offset < info.Size() && ctx.Err() == nil {
+		read, err := c.file.ReadAt(c.buffer[:min(consoleChunk, info.Size()-c.offset)], c.offset)
+
+		written, writeErr := c.output.Write(c.buffer[:read])
+		c.remember(c.buffer[:written])
+		c.offset += int64(written)
+
+		if writeErr != nil {
+			return fmt.Errorf("write console output: %w", writeErr)
+		}
+
+		if errors.Is(err, io.EOF) {
+			return nil // The log shrank during the copy. The next poll restarts it.
+		}
+
+		if err != nil {
+			return fmt.Errorf("read console log: %w", err)
+		}
 	}
 
 	return nil
 }
 
-// windowMatches reports false after a truncation or a rewrite of the bytes before the offset.
-func (c *consoleFile) windowMatches() bool {
+// restarted reports whether the log shrank below offset or the bytes printed just before offset changed.
+func (c *consoleFile) restarted(size int64) (bool, error) {
+	if size < c.offset {
+		return true, nil
+	}
+
 	if len(c.window) == 0 {
-		return true
+		return false, nil
 	}
 
 	current := make([]byte, len(c.window))
-	if _, err := c.file.ReadAt(current, c.offset-int64(len(c.window))); err != nil {
-		return false
+
+	_, err := c.file.ReadAt(current, c.offset-int64(len(c.window)))
+	if errors.Is(err, io.EOF) {
+		return true, nil // The log shrank after the size was read.
 	}
-
-	return bytes.Equal(current, c.window)
-}
-
-// Write forwards copied bytes to the output and keeps the last consoleWindow of them.
-func (c *consoleFile) Write(data []byte) (int, error) {
-	written, err := c.output.Write(data)
-	c.window = append(c.window, data[:written]...)
-	c.window = c.window[max(0, len(c.window)-consoleWindow):]
 
 	if err != nil {
-		return written, fmt.Errorf("write console output: %w", err)
+		return false, fmt.Errorf("read console log: %w", err)
 	}
 
-	return written, nil
+	return !bytes.Equal(current, c.window), nil
+}
+
+// remember keeps the last consoleWindow printed bytes in the window's fixed capacity.
+func (c *consoleFile) remember(data []byte) {
+	if len(data) >= consoleWindow {
+		c.window = append(c.window[:0], data[len(data)-consoleWindow:]...)
+
+		return
+	}
+
+	keep := min(len(c.window), consoleWindow-len(data))
+	copy(c.window, c.window[len(c.window)-keep:])
+	c.window = append(c.window[:keep], data...)
 }
 
 func (c *consoleFile) close() {

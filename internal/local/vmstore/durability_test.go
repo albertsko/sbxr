@@ -205,10 +205,8 @@ func TestAutostartReportsPostRenameDurability(t *testing.T) {
 		}
 
 		return fmt.Errorf("%w: directory sync failed", state.ErrDurability)
-	}, func(config *vm.Config) error {
+	}, func(config *vm.Config) {
 		config.Autostart = true
-
-		return nil
 	})
 	if !errors.Is(err, state.ErrDurability) || !strings.Contains(err.Error(), "requested config is visible") {
 		t.Fatalf("post-rename durability failure = %v", err)

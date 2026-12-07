@@ -7,12 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/albertsko/sbxr/internal/local/vmstore"
-	"github.com/albertsko/sbxr/internal/vm"
 )
 
 // envTestStore points the runtime directory at a temporary path under dir on both macOS and Linux.
@@ -29,28 +27,6 @@ func envTestStore(t *testing.T, dir string) vmstore.Store {
 	}
 
 	return store
-}
-
-const (
-	envCommandName       = "env"
-	logsCommandName      = "logs"
-	autostartCommandName = "autostart"
-	autostartOff         = "off"
-)
-
-// createTestVM publishes daemonTestVM without installing a guest.
-func createTestVM(t *testing.T, store vmstore.Store) {
-	t.Helper()
-
-	config := vm.DefaultConfig(
-		vm.Image{Ref: "cli-fixture", Digest: "sha256:" + strings.Repeat("a", 64)},
-		runtime.GOARCH,
-	)
-
-	config.DiskGiB = 1
-	if err := store.Create(daemonTestVM, config, func(string, *os.File) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func evalShell(t *testing.T, dir, line string) string {
@@ -186,5 +162,32 @@ func TestEnvRejectsMissingVMAndLongSocket(t *testing.T) {
 	err = run([]string{envCommandName, daemonTestVM}, &output, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "including NUL") || output.Len() != 0 {
 		t.Fatalf("long socket path: output=%q err=%v", output.String(), err)
+	}
+}
+
+func TestEnvRejectsControlCharacters(t *testing.T) {
+	//nolint:usetesting // macOS Unix socket paths must stay short.
+	root, err := os.MkdirTemp("/tmp", "sx-env-")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+
+	for _, name := range []string{"line\nbreak", "tab\there", "esc\x1b[0m"} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		store := envTestStore(t, dir)
+		createTestVM(t, store)
+
+		var output bytes.Buffer
+
+		err := run([]string{envCommandName, daemonTestVM}, &output, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "control character") || output.Len() != 0 {
+			t.Errorf("%q: output=%q err=%v", name, output.String(), err)
+		}
 	}
 }

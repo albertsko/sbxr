@@ -404,6 +404,16 @@ func missingDirs(path string) ([]string, error) {
 	}
 }
 
+// ConsolePath returns the VM's console log path.
+func (s Store) ConsolePath(name string) string {
+	return filepath.Join(s.State, "vms", name, "console.log")
+}
+
+// DockerSocketPath returns the runtime path of the VM's Docker socket.
+func (s Store) DockerSocketPath(name string) string {
+	return filepath.Join(s.Run, "vms", name, "docker.sock")
+}
+
 // SavePorts persists the validated config. The caller must hold the VM lock.
 func (s Store) SavePorts(name string, config vm.Config) error {
 	return s.saveConfig(name, config, state.AtomicWrite)

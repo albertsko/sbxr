@@ -2,8 +2,8 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/spf13/cobra"
@@ -23,9 +23,16 @@ func envCommand() *cobra.Command {
 				return fmt.Errorf("read VM: %w", err)
 			}
 
-			socket := filepath.Join(store.Run, "vms", args[0], "docker.sock")
+			socket := store.DockerSocketPath(args[0])
 			if err := paths.CheckSocketPath(socket); err != nil {
 				return fmt.Errorf("check Docker socket path: %w", err)
+			}
+
+			if strings.ContainsFunc(socket, unicode.IsControl) {
+				return fmt.Errorf(
+					"runtime path %q contains a control character; use a runtime directory without one",
+					socket,
+				)
 			}
 
 			line := "export DOCKER_HOST=" + shellQuote("unix://"+socket)

@@ -15,21 +15,17 @@ func (s Store) AddCredential(name string, rule vm.Credential) error {
 		return fmt.Errorf("normalize credential: %w", err)
 	}
 
-	return s.editStopped(name, "edit credentials", state.AtomicWrite, func(config *vm.Config) error {
+	return s.editStopped(name, "edit credentials", state.AtomicWrite, func(config *vm.Config) {
 		config.Credentials = append(config.Credentials, normalized)
-
-		return nil
 	})
 }
 
 // RemoveCredential removes a host's rule from a stopped VM. An absent rule is a no-op.
 func (s Store) RemoveCredential(name, host string) error {
-	return s.editStopped(name, "edit credentials", state.AtomicWrite, func(config *vm.Config) error {
+	return s.editStopped(name, "edit credentials", state.AtomicWrite, func(config *vm.Config) {
 		config.Credentials = slices.DeleteFunc(
 			config.Credentials,
 			func(rule vm.Credential) bool { return rule.Host == host },
 		)
-
-		return nil
 	})
 }
