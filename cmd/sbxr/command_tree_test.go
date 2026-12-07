@@ -29,3 +29,26 @@ func TestLegacyCommandsAbsent(t *testing.T) {
 		t.Fatalf("help contains ANSI: %q", stdout.String())
 	}
 }
+
+func TestArchiveCommandHelp(t *testing.T) {
+	t.Parallel()
+
+	for _, form := range []string{"export NAME FILE", "import FILE NAME"} {
+		var stdout, stderr bytes.Buffer
+
+		name, _, _ := strings.Cut(form, " ")
+		if err := run([]string{"vm", name, upgradeHelpFlag}, &stdout, &stderr); err != nil {
+			t.Fatal(err)
+		}
+
+		if !strings.Contains(stdout.String(), "sbxr vm "+form) || stderr.Len() != 0 {
+			t.Fatalf("help: stdout=%q stderr=%q", stdout.String(), stderr.String())
+		}
+
+		for _, flag := range []string{"--overwrite", "--force", daemonJSONFlag, "--autostart"} {
+			if strings.Contains(stdout.String(), flag) {
+				t.Errorf("unexpected flag %s", flag)
+			}
+		}
+	}
+}
