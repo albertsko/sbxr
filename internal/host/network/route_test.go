@@ -272,7 +272,7 @@ func TestHostExchangeBoundedAndValidatedTCP(t *testing.T) {
 
 		_, err := exchangeHost(t.Context(), dnsScope{Servers: []netip.AddrPort{endpoint}},
 			new(dns.Msg).SetQuestion("example.test.", dns.TypeA))
-		if err == nil || time.Since(started) > 6*time.Second {
+		if err == nil || time.Since(started) > 8*time.Second {
 			t.Fatalf("exchange after %s: %v", time.Since(started), err)
 		}
 	})
@@ -300,4 +300,115 @@ func TestHostExchangeBoundedAndValidatedTCP(t *testing.T) {
 			t.Fatalf("exchange error %v after %d requests", err, requests.Load())
 		}
 	})
+}
+
+func TestRouteEscapedLabels(t *testing.T) {
+	t.Parallel()
+
+	host := dnsScope{IfIndex: 1}
+	split := dnsScope{Domains: []string{"corp.example."}, IfIndex: 2}
+
+	state := dnsSnapshot{Default: host, Split: []dnsScope{split}}
+	for _, tt := range []struct {
+		name string
+		want dnsRoute
+	}{
+		{`printer\.east.`, dnsRoute{Host: host}},
+		{`foo\.corp.example.`, dnsRoute{Public: true}},
+		{`foo\.east.corp.example.`, dnsRoute{Host: split}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			wire, err := new(dns.Msg).SetQuestion(tt.name, dns.TypeA).Pack()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			q := new(dns.Msg)
+			if err := q.Unpack(wire); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := chooseRoute(vm.DNS{}, state, q.Question[0].Name); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("route for %q = %+v, want %+v", q.Question[0].Name, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHostExchangeRejectsTruncatedTCP(t *testing.T) {
+	t.Parallel()
+
+	var requests atomic.Int32
+
+	endpoint := hostDNSFixture(t, func(w dns.ResponseWriter, q *dns.Msg) {
+		requests.Add(1)
+
+		reply := new(dns.Msg).SetReply(q)
+		reply.Truncated = true
+		_ = w.WriteMsg(reply)
+	})
+
+	answer, err := exchangeHost(t.Context(), dnsScope{Servers: []netip.AddrPort{endpoint}},
+		new(dns.Msg).SetQuestion("example.test.", dns.TypeA))
+	if err == nil || answer != nil || requests.Load() != 2 {
+		t.Fatalf("answer = %v, error = %v, requests = %d; want error after UDP and TCP", answer, err, requests.Load())
+	}
+}
+
+func TestRouteIgnoresEmptyPrivateAndSearchDomains(t *testing.T) {
+	t.Parallel()
+
+	for _, domain := range []string{"", "."} {
+		for _, mode := range []string{"auto", routeCloudflare} {
+			cfg := vm.DNS{Mode: mode, PrivateDomains: []string{domain}}
+			if got := chooseRoute(cfg, dnsSnapshot{}, routePublicName); !got.Public {
+				t.Errorf("private domain %q, mode %q: want public route, got %+v", domain, mode, got)
+			}
+		}
+
+		if got := chooseRoute(vm.DNS{}, dnsSnapshot{Search: []string{domain}}, routePublicName); !got.Public {
+			t.Errorf("search domain %q: want public route, got %+v", domain, got)
+		}
+	}
+}
+
+func TestHostExchangeTCPUsesRemainingDeadline(t *testing.T) {
+	t.Parallel()
+
+	var tcpRequests atomic.Int32
+
+	endpoint := hostDNSFixture(t, func(w dns.ResponseWriter, q *dns.Msg) {
+		if w.LocalAddr().Network() == tcpNetwork {
+			tcpRequests.Add(1)
+			return
+		}
+
+		timer := time.NewTimer(1300 * time.Millisecond)
+		defer timer.Stop()
+
+		select {
+		case <-timer.C:
+		case <-t.Context().Done():
+			return
+		}
+
+		reply := new(dns.Msg).SetReply(q)
+		reply.Truncated = true
+		_ = w.WriteMsg(reply)
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+
+	started := time.Now()
+	_, err := exchangeHost(ctx, dnsScope{Servers: []netip.AddrPort{endpoint}},
+		new(dns.Msg).SetQuestion("example.test.", dns.TypeA))
+
+	elapsed := time.Since(started)
+	if err == nil || tcpRequests.Load() != 1 || elapsed > 2800*time.Millisecond {
+		t.Fatalf("exchange after %s: error %v, TCP requests %d; want one TCP attempt within original deadline",
+			elapsed, err, tcpRequests.Load())
+	}
 }

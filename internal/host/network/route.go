@@ -33,7 +33,7 @@ type dnsRoute struct {
 }
 
 func chooseRoute(cfg vm.DNS, state dnsSnapshot, name string) dnsRoute {
-	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	name = strings.ToLower(dns.Fqdn(name))
 	scope, matched := matchedScope(state, name)
 
 	host := dnsRoute{Public: false, Host: scope}
@@ -45,7 +45,7 @@ func chooseRoute(cfg vm.DNS, state dnsSnapshot, name string) dnsRoute {
 		return dnsRoute{Public: true, Host: dnsScope{}}
 	}
 
-	if matched || matchesDomains(name, state.Search) || !strings.Contains(name, ".") ||
+	if matched || matchesDomains(name, state.Search) || dns.CountLabel(name) <= 1 ||
 		matchesDomains(name, []string{"local", "home.arpa", "internal", "lan"}) || state.VPNDefault {
 		return host
 	}
@@ -59,14 +59,15 @@ func matchedScope(state dnsSnapshot, name string) (dnsScope, bool) {
 
 	for _, scope := range state.Split {
 		for _, domain := range scope.Domains {
-			domain = strings.ToLower(strings.TrimSuffix(domain, "."))
-			if !matchesDomain(name, domain) {
+			domain = strings.ToLower(dns.Fqdn(domain))
+			if !dns.IsSubDomain(domain, name) {
 				continue
 			}
 
-			if len(domain) > length || (len(domain) == length && scope.Order < best.Order) {
+			labels := dns.CountLabel(domain)
+			if labels > length || (labels == length && scope.Order < best.Order) {
 				best = scope
-				length = len(domain)
+				length = labels
 			}
 		}
 	}
@@ -76,16 +77,12 @@ func matchedScope(state dnsSnapshot, name string) (dnsScope, bool) {
 
 func matchesDomains(name string, domains []string) bool {
 	for _, domain := range domains {
-		if matchesDomain(name, strings.ToLower(strings.TrimSuffix(domain, "."))) {
+		if domain != "" && domain != "." && dns.IsSubDomain(strings.ToLower(dns.Fqdn(domain)), name) {
 			return true
 		}
 	}
 
 	return false
-}
-
-func matchesDomain(name, domain string) bool {
-	return domain == "" || name == domain || strings.HasSuffix(name, "."+domain)
 }
 
 func exchangeHost(ctx context.Context, scope dnsScope, q *dns.Msg) (*dns.Msg, error) {
@@ -127,6 +124,10 @@ func exchangeHost(ctx context.Context, scope dnsScope, q *dns.Msg) (*dns.Msg, er
 
 	if err := validateReply(q, answer); err != nil {
 		return nil, err
+	}
+
+	if answer.Truncated {
+		return nil, fmt.Errorf("truncated host DNS TCP reply")
 	}
 
 	return answer, nil
