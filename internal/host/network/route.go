@@ -14,6 +14,11 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
+const (
+	dnsModeHost       = "host"
+	dnsModeCloudflare = "cloudflare"
+)
+
 type dnsScope struct {
 	Domains []string
 	Servers []netip.AddrPort
@@ -35,16 +40,26 @@ type dnsRoute struct {
 	Host   dnsScope
 }
 
+// DefaultRoute returns the policy's route for names outside all domain-specific rules.
+func (state dnsSnapshot) DefaultRoute(cfg vm.DNS) dnsRoute {
+	public := state.ReadErr == nil && cfg.Mode != dnsModeHost && (cfg.Mode == dnsModeCloudflare || !state.VPNDefault)
+	if public {
+		return dnsRoute{Public: true, Host: dnsScope{}}
+	}
+
+	return dnsRoute{Public: false, Host: state.Default}
+}
+
 func chooseRoute(cfg vm.DNS, state dnsSnapshot, name string) dnsRoute {
 	name = strings.ToLower(dns.Fqdn(name))
 	scope, matched := matchedScope(state, name)
 
 	host := dnsRoute{Public: false, Host: scope}
-	if state.ReadErr != nil || cfg.Mode == "host" || matchesDomains(name, cfg.PrivateDomains) {
+	if state.ReadErr != nil || cfg.Mode == dnsModeHost || matchesDomains(name, cfg.PrivateDomains) {
 		return host
 	}
 
-	if cfg.Mode == "cloudflare" {
+	if cfg.Mode == dnsModeCloudflare {
 		return dnsRoute{Public: true, Host: dnsScope{}}
 	}
 
@@ -53,7 +68,7 @@ func chooseRoute(cfg vm.DNS, state dnsSnapshot, name string) dnsRoute {
 		return host
 	}
 
-	return dnsRoute{Public: true, Host: dnsScope{}}
+	return state.DefaultRoute(cfg)
 }
 
 func matchedScope(state dnsSnapshot, name string) (dnsScope, bool) {

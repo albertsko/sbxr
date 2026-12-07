@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestLinuxVirtualizationCheck(t *testing.T) {
@@ -22,10 +24,19 @@ func TestLinuxVirtualizationCheck(t *testing.T) {
 		t.Fatalf("non-KVM device = %+v", notKVM)
 	}
 
-	if _, err := os.Stat("/dev/kvm"); err == nil {
-		if check := kvmCheck("/dev/kvm"); check.State == checkOK && !strings.Contains(check.Detail, "API 12") {
-			t.Fatalf("KVM device = %+v", check)
-		}
+	fd, err := unix.Open("/dev/kvm", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = unix.Close(fd) }()
+
+	api, err := unix.IoctlRetInt(fd, 0xae00)
+	if err != nil {
+		return
+	}
+
+	if check := kvmCheck("/dev/kvm"); api != 12 || check.State != checkOK || !strings.Contains(check.Detail, "API 12") {
+		t.Fatalf("usable KVM API %d: %+v", api, check)
 	}
 }
 

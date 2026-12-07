@@ -93,9 +93,9 @@ func probeDNS(
 }
 
 func describeDNS(config vm.DNS, state dnsSnapshot) DNSState {
-	resolver := "host"
-	if chooseRoute(config, state, dnsProbeName).Public {
-		resolver = "cloudflare"
+	resolver := dnsModeHost
+	if state.DefaultRoute(config).Public {
+		resolver = dnsModeCloudflare
 	}
 
 	split := []string{}

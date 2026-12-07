@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/vm"
@@ -20,6 +21,7 @@ import (
 )
 
 const (
+	diagnosticSplitProbe = "split probe name"
 	diagnosticCloudflare = "cloudflare"
 	diagnosticPrivate    = "private.example"
 )
@@ -27,109 +29,105 @@ const (
 func TestDNSDiagnosticsUseLiveState(t *testing.T) {
 	t.Parallel()
 
-	split := dnsSnapshot{Split: []dnsScope{{Domains: []string{"Corp.Example"}}}, Search: []string{"lab.example"}}
+	synctest.Test(t, func(t *testing.T) {
+		split := dnsSnapshot{Split: []dnsScope{{Domains: []string{"Corp.Example"}}}, Search: []string{"lab.example"}}
 
-	var (
-		current atomic.Pointer[dnsSnapshot]
-		broken  atomic.Bool
-	)
+		var (
+			current atomic.Pointer[dnsSnapshot]
+			broken  atomic.Bool
+		)
 
-	current.Store(&split)
+		current.Store(&split)
 
-	events := make(chan struct{}, 1)
-	source := dnsSource{
-		read: func(context.Context) (dnsSnapshot, error) {
-			if broken.Load() {
-				return dnsSnapshot{}, errors.New("read failed")
-			}
-
-			return *current.Load(), nil
-		},
-		fallback: func(context.Context) (dnsScope, error) { return dnsScope{}, nil },
-		watch: func(ctx context.Context, changed func()) error {
-			changed()
-
-			for {
-				select {
-				case <-ctx.Done():
-					return nil
-				case <-events:
-					changed()
+		events := make(chan struct{}, 1)
+		source := dnsSource{
+			read: func(context.Context) (dnsSnapshot, error) {
+				if broken.Load() {
+					return dnsSnapshot{}, errors.New("read failed")
 				}
-			}
-		},
-		retry: 20 * time.Millisecond,
-	}
 
-	config := vm.DNS{Mode: dnsTestAuto, PrivateDomains: []string{diagnosticPrivate}}
-	service := &dnsService{gate: newGate("hostnames"), config: config}
+				return *current.Load(), nil
+			},
+			fallback: func(context.Context) (dnsScope, error) { return dnsScope{}, nil },
+			watch: func(ctx context.Context, changed func()) error {
+				changed()
 
-	service.start(t.Context(), source)
-	t.Cleanup(service.close)
-
-	runtime := &Runtime{dns: service}
-	awaitState := func(want DNSState) {
-		t.Helper()
-
-		var got DNSState
-
-		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
-			got = runtime.DNSState()
-			if reflect.DeepEqual(got, want) {
-				return
-			}
-
-			time.Sleep(5 * time.Millisecond)
+				for {
+					select {
+					case <-ctx.Done():
+						return nil
+					case <-events:
+						changed()
+					}
+				}
+			},
+			retry: 20 * time.Millisecond,
 		}
 
-		t.Fatalf("DNS state = %+v, want %+v", got, want)
-	}
-	refresh := func() { events <- struct{}{} }
+		config := vm.DNS{Mode: dnsTestAuto, PrivateDomains: []string{diagnosticPrivate}}
+		service := &dnsService{gate: newGate("hostnames"), config: config}
 
-	awaitState(DNSState{
-		Mode: dnsTestAuto, PublicResolver: diagnosticCloudflare,
-		SplitDomains: []string{dnsTestDomain + "."}, SearchDomains: []string{"lab.example."},
-		PrivateDomains: []string{diagnosticPrivate},
+		service.start(t.Context(), source)
+		t.Cleanup(service.close)
+
+		runtime := &Runtime{dns: service}
+		awaitState := func(want DNSState) {
+			t.Helper()
+
+			synctest.Wait()
+
+			if got := runtime.DNSState(); !reflect.DeepEqual(got, want) {
+				t.Fatalf("DNS state = %+v, want %+v", got, want)
+			}
+		}
+		refresh := func() { events <- struct{}{} }
+
+		awaitState(DNSState{
+			Mode: dnsTestAuto, PublicResolver: diagnosticCloudflare,
+			SplitDomains: []string{dnsTestDomain + "."}, SearchDomains: []string{"lab.example."},
+			PrivateDomains: []string{diagnosticPrivate},
+		})
+
+		snapshot := runtime.DNSState()
+		snapshot.SplitDomains[0] = "mutated."
+		snapshot.PrivateDomains[0] = "mutated."
+
+		if got := runtime.DNSState(); got.SplitDomains[0] != dnsTestDomain+"." ||
+			got.PrivateDomains[0] != diagnosticPrivate {
+			t.Fatalf("caller mutation reached the service: %+v", got)
+		}
+
+		broken.Store(true)
+		refresh()
+		awaitState(DNSState{
+			Mode: dnsTestAuto, PublicResolver: dnsTestHost, DiscoveryError: "discovery unavailable",
+			SplitDomains: []string{}, SearchDomains: []string{}, PrivateDomains: []string{diagnosticPrivate},
+		})
+
+		current.Store(&dnsSnapshot{})
+		broken.Store(false)
+		time.Sleep(source.retry) // Advance the failed-discovery retry timer.
+		awaitState(DNSState{
+			Mode: dnsTestAuto, PublicResolver: diagnosticCloudflare,
+			SplitDomains: []string{}, SearchDomains: []string{}, PrivateDomains: []string{diagnosticPrivate},
+		})
+
+		current.Store(&dnsSnapshot{VPNDefault: true})
+		refresh()
+		awaitState(DNSState{
+			Mode: dnsTestAuto, PublicResolver: dnsTestHost, VPNDefault: true,
+			SplitDomains: []string{}, SearchDomains: []string{}, PrivateDomains: []string{diagnosticPrivate},
+		})
+
+		service.gate.mu.Lock()
+		service.gate.dnsPending = true
+		service.gate.mu.Unlock()
+
+		got := runtime.DNSState()
+		if got.PublicResolver != "unavailable" || got.DiscoveryError == "" {
+			t.Fatalf("pending refresh state = %+v", got)
+		}
 	})
-
-	snapshot := runtime.DNSState()
-	snapshot.SplitDomains[0] = "mutated."
-	snapshot.PrivateDomains[0] = "mutated."
-
-	if got := runtime.DNSState(); got.SplitDomains[0] != dnsTestDomain+"." ||
-		got.PrivateDomains[0] != diagnosticPrivate {
-		t.Fatalf("caller mutation reached the service: %+v", got)
-	}
-
-	broken.Store(true)
-	refresh()
-	awaitState(DNSState{
-		Mode: dnsTestAuto, PublicResolver: dnsTestHost, DiscoveryError: "discovery unavailable",
-		SplitDomains: []string{}, SearchDomains: []string{}, PrivateDomains: []string{diagnosticPrivate},
-	})
-
-	current.Store(&dnsSnapshot{})
-	broken.Store(false)
-	awaitState(DNSState{
-		Mode: dnsTestAuto, PublicResolver: diagnosticCloudflare,
-		SplitDomains: []string{}, SearchDomains: []string{}, PrivateDomains: []string{diagnosticPrivate},
-	})
-
-	current.Store(&dnsSnapshot{VPNDefault: true})
-	refresh()
-	awaitState(DNSState{
-		Mode: dnsTestAuto, PublicResolver: dnsTestHost, VPNDefault: true,
-		SplitDomains: []string{}, SearchDomains: []string{}, PrivateDomains: []string{diagnosticPrivate},
-	})
-
-	service.gate.mu.Lock()
-	service.gate.dnsPending = true
-	service.gate.mu.Unlock()
-
-	got := runtime.DNSState()
-	if got.PublicResolver != "unavailable" || got.DiscoveryError == "" {
-		t.Fatalf("pending refresh state = %+v", got)
-	}
 }
 
 func TestDoctorDoHFailure(t *testing.T) {
@@ -146,6 +144,7 @@ func TestDoctorDoHFailure(t *testing.T) {
 		name, mode, resolver string
 		readErr, dohFails    bool
 	}{
+		{name: diagnosticSplitProbe, mode: dnsTestAuto, resolver: diagnosticCloudflare, dohFails: true},
 		{name: "reachable", mode: dnsTestAuto, resolver: diagnosticCloudflare},
 		{name: "unreachable", mode: dnsTestAuto, resolver: diagnosticCloudflare, dohFails: true},
 		{name: "host mode", mode: dnsTestHost, resolver: dnsTestHost, dohFails: true},
@@ -188,7 +187,12 @@ func TestDoctorDoHFailure(t *testing.T) {
 					return dnsSnapshot{}, errors.New("dynamic store closed")
 				}
 
-				return split, nil
+				snapshot := split
+				if test.name == diagnosticSplitProbe {
+					snapshot.Split = []dnsScope{{Domains: []string{dnsProbeName}}}
+				}
+
+				return snapshot, nil
 			}
 
 			config := vm.DNS{Mode: test.mode, PrivateDomains: []string{diagnosticPrivate}}
@@ -203,6 +207,10 @@ func TestDoctorDoHFailure(t *testing.T) {
 			}
 
 			wantSplit := []string{dnsTestDomain + "."}
+			if test.name == diagnosticSplitProbe {
+				wantSplit = []string{dnsProbeName}
+			}
+
 			if test.readErr {
 				wantSplit = []string{}
 
@@ -231,5 +239,16 @@ func TestDoctorDoHFailure(t *testing.T) {
 				t.Fatalf("diagnostics expose resolver addresses: %s", data)
 			}
 		})
+	}
+}
+
+func TestDNSDiagnosticsDefaultIgnoresProbeName(t *testing.T) {
+	t.Parallel()
+
+	state := dnsSnapshot{Split: []dnsScope{{Domains: []string{dnsProbeName}}}}
+
+	got := describeDNS(vm.DNS{Mode: dnsTestAuto}, state)
+	if got.PublicResolver != diagnosticCloudflare {
+		t.Fatalf("split probe domain changed default: %+v", got)
 	}
 }

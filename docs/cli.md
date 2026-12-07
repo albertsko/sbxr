@@ -14,7 +14,7 @@ sbxr doctor --json
 
 `daemon install` installs and starts a per-user launchd agent or systemd unit. `daemon uninstall` stops VMs and removes the unit. `daemon status` reports native unit state, PID, daemon reachability, and daemon and CLI versions. Omit `--json` for plain text.
 
-Doctor checks virtualization, payload and guest tools, native unit, runtime/socket permissions and lengths, daemon/CLI versions, VM-host versions, and DNS state. Failed checks include a reason and a fix. Doctor is read-only. See [`cmd/sbxr/doctor.go`](../cmd/sbxr/doctor.go).
+Doctor checks virtualization, payload and guest tools, native unit, runtime/socket permissions and lengths, daemon/CLI versions, VM-host versions, and DNS state. Failed checks include a reason and a fix. Doctor runs independent checks concurrently with a 20-second deadline. It reads VM hosts directly, so an incompatible daemon does not hide their results. DNS reports the default route separately from split domains and the public DoH probe. Like other commands, doctor runs the daemon upgrade check first. A failed upgrade check appears on stderr unless the doctor report already includes the same error. See [`cmd/sbxr/doctor.go`](../cmd/sbxr/doctor.go).
 
 ## VM commands
 

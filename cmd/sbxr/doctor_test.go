@@ -223,6 +223,7 @@ func TestDoctorDoHFailure(t *testing.T) {
 		failed                              bool
 	}{
 		{name: "public route", resolver: doctorCloudflare, failed: true, doh: checkError, dns: checkOK},
+		{name: "split probe domain", resolver: doctorCloudflare, failed: true, doh: checkError, dns: checkOK},
 		{name: "host route", resolver: doctorHost, failed: true, doh: checkWarning, dns: checkOK},
 		{
 			name: "discovery failure", resolver: doctorHost, discovery: "discovery unavailable: closed",
@@ -244,6 +245,10 @@ func TestDoctorDoHFailure(t *testing.T) {
 					PublicResolver: test.resolver,
 					DiscoveryError: test.discovery,
 				}
+				if test.name == "split probe domain" {
+					state.SplitDomains = []string{"example.com."}
+				}
+
 				if test.failed {
 					return state, errors.New("probe DoH: exchange DoH: i/o timeout")
 				}

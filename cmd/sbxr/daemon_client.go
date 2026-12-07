@@ -113,6 +113,13 @@ func listVMs(ctx context.Context, store vmstore.Store) ([]daemon.Entry, error) {
 	return entries, nil
 }
 
+type upgradeFailureKey struct{}
+
+type upgradeFailure struct {
+	err      error
+	reported bool
+}
+
 // addUpgradePreflight wraps command execution so Cobra validates arguments and flags first.
 func addUpgradePreflight(parent *cobra.Command) {
 	for _, command := range parent.Commands() {
@@ -132,6 +139,18 @@ func addUpgradePreflight(parent *cobra.Command) {
 			store, err := commandStore()
 			if err == nil {
 				err = daemon.Upgrade(command.Context(), daemon.Client{Run: store.Run}, buildVersion())
+			}
+
+			if err != nil && command.Name() == "doctor" {
+				failure := &upgradeFailure{err: err, reported: false}
+				command.SetContext(context.WithValue(command.Context(), upgradeFailureKey{}, failure))
+
+				result := run(command, args)
+				if !failure.reported {
+					_, _ = fmt.Fprintf(command.ErrOrStderr(), "sbxr: daemon upgrade: %v\n", err)
+				}
+
+				return result
 			}
 
 			if err != nil {

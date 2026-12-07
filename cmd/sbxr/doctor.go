@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/network"
@@ -52,7 +53,9 @@ type doctorProbes struct {
 	dns       func(context.Context, vm.DNS) (network.DNSState, error)
 }
 
-func doctorCommand() *cobra.Command {
+func doctorCommand() *cobra.Command { return newDoctorCommand(systemDoctorProbes()) }
+
+func newDoctorCommand(probes doctorProbes) *cobra.Command {
 	var asJSON bool
 
 	//nolint:exhaustruct_v5 // Cobra commands set only supported behavior.
@@ -63,7 +66,7 @@ func doctorCommand() *cobra.Command {
 	}
 	command.Flags().BoolVar(&asJSON, "json", false, "Print a JSON object")
 	command.RunE = func(command *cobra.Command, _ []string) error {
-		return runDoctor(command.Context(), command.OutOrStdout(), systemDoctorProbes(), asJSON)
+		return runDoctor(command.Context(), command.OutOrStdout(), probes, asJSON)
 	}
 
 	return command
@@ -92,7 +95,7 @@ func systemDoctorProbes() doctorProbes {
 		daemon: func(ctx context.Context, store vmstore.Store) (string, error) {
 			return daemon.Client{Run: store.Run}.Observe(ctx)
 		},
-		inventory: listVMs,
+		inventory: daemon.List,
 		dns:       network.ProbeDNS,
 	}
 }
@@ -100,6 +103,14 @@ func systemDoctorProbes() doctorProbes {
 // runDoctor prints the complete report before it reports failure through the exit status.
 func runDoctor(ctx context.Context, output io.Writer, probes doctorProbes, asJSON bool) error {
 	report := diagnose(ctx, probes)
+	if failure, ok := ctx.Value(upgradeFailureKey{}).(*upgradeFailure); ok {
+		detail := strings.ReplaceAll(failure.err.Error(), "\n", "; ")
+		for _, check := range report.Checks {
+			if check.State == checkError && strings.Contains(detail, check.Detail) {
+				failure.reported = true
+			}
+		}
+	}
 
 	if err := writeDoctorReport(output, report, asJSON); err != nil {
 		return fmt.Errorf("write doctor report: %w", err)
@@ -138,45 +149,59 @@ func writeDoctorReport(output io.Writer, report doctorReport, asJSON bool) error
 	return err //nolint:wrapcheck // runDoctor wraps write failures once.
 }
 
-// diagnose runs every check with its own deadline so one hung probe cannot hide the others.
+// diagnose runs independent checks concurrently under one overall deadline.
 func diagnose(ctx context.Context, probes doctorProbes) doctorReport {
-	bounded := func(check func(context.Context) []doctorCheck) []doctorCheck {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-
-		return check(ctx)
-	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 
 	store, storeErr := probes.store()
-	checks := bounded(probes.platform)
-	checks = append(checks, payloadCheck(probes.payload()))
-	checks = append(checks, bounded(func(ctx context.Context) []doctorCheck {
-		return []doctorCheck{unitCheck(probes.unit(ctx))}
-	})...)
+	groups := []func() []doctorCheck{
+		func() []doctorCheck { return probes.platform(ctx) },
+		func() []doctorCheck { return []doctorCheck{payloadCheck(probes.payload())} },
+		func() []doctorCheck { return []doctorCheck{unitCheck(probes.unit(ctx))} },
+		func() []doctorCheck {
+			if storeErr != nil {
+				return []doctorCheck{newCheck(checkDaemon, checkError, storeErr.Error(), "")}
+			}
 
-	if storeErr != nil {
-		failed := doctorCheck{Name: "", State: checkError, Detail: storeErr.Error(), Hint: ""}
-		for _, name := range []string{checkDaemon, "socket_paths", "vm_hosts"} {
-			failed.Name = name
-			checks = append(checks, failed)
-		}
-	} else {
-		checks = append(checks, bounded(func(ctx context.Context) []doctorCheck {
 			return []doctorCheck{daemonCheck(probes.daemon(ctx, store))}
-		})...)
-		checks = append(checks, socketPathsCheck(store))
-		checks = append(checks, bounded(func(ctx context.Context) []doctorCheck {
+		},
+		func() []doctorCheck {
+			if storeErr != nil {
+				return []doctorCheck{newCheck("socket_paths", checkError, storeErr.Error(), "")}
+			}
+
+			return []doctorCheck{socketPathsCheck(store)}
+		},
+		func() []doctorCheck {
+			if storeErr != nil {
+				return []doctorCheck{newCheck("vm_hosts", checkError, storeErr.Error(), "")}
+			}
+
 			entries, err := probes.inventory(ctx, store)
+
 			return hostChecks(entries, err)
-		})...)
+		},
+		func() []doctorCheck {
+			state, err := probes.dns(ctx, vm.DNS{Mode: "auto", PrivateDomains: []string{}})
+			return dnsChecks(state, err)
+		},
+	}
+	results := make([][]doctorCheck, len(groups))
+
+	var workers sync.WaitGroup
+	for index, check := range groups {
+		workers.Go(func() { results[index] = check() })
 	}
 
-	checks = append(checks, bounded(func(ctx context.Context) []doctorCheck {
-		state, err := probes.dns(ctx, vm.DNS{Mode: "auto", PrivateDomains: []string{}})
-		return dnsChecks(state, err)
-	})...)
+	workers.Wait()
 
-	return doctorReport{CLIVersion: buildVersion(), Checks: checks}
+	report := doctorReport{CLIVersion: buildVersion(), Checks: []doctorCheck{}}
+	for _, checks := range results {
+		report.Checks = append(report.Checks, checks...)
+	}
+
+	return report
 }
 
 // newCheck keeps each detail on one text line, since joined errors contain newlines.
@@ -232,7 +257,12 @@ func daemonCheck(version string, err error) doctorCheck {
 	case daemon.Unavailable(err):
 		return newCheck(checkDaemon, checkWarning, "daemon is not running; sbxr vm start starts it", "")
 	case err != nil:
-		return newCheck(checkDaemon, checkError, err.Error(), "")
+		hint := ""
+		if strings.Contains(err.Error(), "malformed HTTP") || strings.Contains(err.Error(), "missing version header") {
+			hint = "An older sbxr daemon is running; run sbxr daemon install from this version"
+		}
+
+		return newCheck(checkDaemon, checkError, err.Error(), hint)
 	case version != cli:
 		return newCheck(checkDaemon, checkWarning, fmt.Sprintf("daemon %s differs from CLI %s", version, cli), "")
 	default:
@@ -283,9 +313,14 @@ func hostChecks(entries []daemon.Entry, err error) []doctorCheck {
 	)
 
 	running := 0
+	versionMismatch := false
 	cli := buildVersion()
 
 	for _, entry := range entries {
+		if entry.State != "unknown" && entry.Error != "" {
+			problems = append(problems, entry.Name+": "+entry.Error)
+		}
+
 		switch {
 		case entry.State == "unknown":
 			problems = append(problems, entry.Name+" unreachable: "+entry.Error)
@@ -293,6 +328,7 @@ func hostChecks(entries []daemon.Entry, err error) []doctorCheck {
 			continue
 		case entry.Version != cli:
 			problems = append(problems, entry.Name+" "+entry.Version)
+			versionMismatch = true
 		}
 
 		if entry.State != "running" {
@@ -321,8 +357,12 @@ func hostChecks(entries []daemon.Entry, err error) []doctorCheck {
 	hosts := newCheck("vm_hosts", checkOK, summary, "")
 
 	if len(problems) != 0 {
-		hosts = newCheck("vm_hosts", checkWarning, summary+"; CLI "+cli+"; "+strings.Join(problems, "; "),
-			"A running VM keeps its host version until it restarts")
+		hint := ""
+		if versionMismatch {
+			hint = "A running VM keeps its host version until it restarts"
+		}
+
+		hosts = newCheck("vm_hosts", checkWarning, summary+"; CLI "+cli+"; "+strings.Join(problems, "; "), hint)
 	}
 
 	return append([]doctorCheck{hosts}, dns...)

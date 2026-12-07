@@ -18,6 +18,11 @@ func TestDarwinVirtualizationCheck(t *testing.T) {
 		support                    uint32
 		sysctlErr, codesignErr     error
 	}{
+		{
+			name: "nested only", support: 1, state: checkError, detail: "is missing",
+			plist: `<plist><dict><key>nested</key><dict>` +
+				`<key>com.apple.security.hypervisor</key><true/></dict></dict></plist>`,
+		},
 		{name: "ready", plist: signedPlist, support: 1, state: checkOK, detail: "not proof that a VM boots"},
 		{name: "unsupported", plist: signedPlist, support: 0, state: checkError, detail: "kern.hv_support is 0"},
 		{name: "sysctl", plist: signedPlist, sysctlErr: errors.New("ENOENT"), state: checkError, detail: "ENOENT"},
@@ -46,6 +51,10 @@ func TestDarwinVirtualizationCheck(t *testing.T) {
 				func() (uint32, error) { return test.support, test.sysctlErr },
 				func() ([]byte, error) { return []byte(test.plist), test.codesignErr },
 			)
+			if (test.name == "unsupported" || test.name == "sysctl") && check.Hint != "" {
+				t.Fatalf("hardware failure has signing hint: %+v", check)
+			}
+
 			if check.Name != checkVirtualization || check.State != test.state ||
 				!strings.Contains(check.Detail, test.detail) {
 				t.Fatalf("check = %+v, want %s containing %q", check, test.state, test.detail)

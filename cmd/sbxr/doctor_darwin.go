@@ -31,6 +31,8 @@ func platformChecks(ctx context.Context) []doctorCheck {
 func virtualizationCheck(hvSupport func() (uint32, error), entitlements func() ([]byte, error)) doctorCheck {
 	var failures []string
 
+	hint := ""
+
 	support, err := hvSupport()
 
 	switch {
@@ -50,11 +52,12 @@ func virtualizationCheck(hvSupport func() (uint32, error), entitlements func() (
 
 	if err != nil {
 		failures = append(failures, "hypervisor entitlement: "+err.Error())
+		hint = "Install a signed sbxr release, or build with mise run build to sign with " + hypervisorEntitlement
 	}
 
 	if len(failures) != 0 {
 		return newCheck(checkVirtualization, checkError, strings.Join(failures, "; "),
-			"Install a signed sbxr release, or build with mise run build to sign with "+hypervisorEntitlement)
+			hint)
 	}
 
 	return newCheck(checkVirtualization, checkOK,
@@ -92,6 +95,7 @@ func requireEntitlement(plist []byte, key string) error {
 	decoder.Strict = false
 
 	matched := false
+	depth := 0
 
 	for {
 		token, err := decoder.Token()
@@ -103,8 +107,18 @@ func requireEntitlement(plist []byte, key string) error {
 			return fmt.Errorf("parse entitlements: %w", err)
 		}
 
+		if _, ok := token.(xml.EndElement); ok {
+			depth--
+			continue
+		}
+
 		element, ok := token.(xml.StartElement)
 		if !ok {
+			continue
+		}
+
+		depth++
+		if depth != 3 {
 			continue
 		}
 
@@ -123,6 +137,7 @@ func requireEntitlement(plist []byte, key string) error {
 			}
 
 			matched = name == key
+			depth--
 		}
 	}
 }
