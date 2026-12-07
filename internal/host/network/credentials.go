@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +37,12 @@ func newInterceptor(
 	readSecret func(context.Context, string) ([]byte, error),
 	roots *x509.CertPool,
 ) (*interceptor, error) {
+	// Match Go's HTTP/2 logger, which checks substrings rather than parsing GODEBUG entries.
+	debug := os.Getenv("GODEBUG")
+	if strings.Contains(debug, "http2debug=1") || strings.Contains(debug, "http2debug=2") {
+		return nil, errors.New("credential interception is incompatible with GODEBUG HTTP/2 logging")
+	}
+
 	normalized := make(map[string]vm.Credential, len(rules))
 	for _, rule := range rules {
 		value, err := rule.Normalized()
@@ -61,6 +69,10 @@ func newInterceptor(
 	a, err := newAuthority(time.Now())
 	if err != nil {
 		return nil, errors.New("create credential authority")
+	}
+
+	for host := range normalized {
+		g.credentialHosts[host] = true
 	}
 
 	return &interceptor{
@@ -154,6 +166,7 @@ func (i *interceptor) serveSession(
 		Certificates: []tls.Certificate{*cert},
 		NextProtos:   []string{"h2", "http/1.1"},
 	}
+	server.SetKeepAlivesEnabled(false)
 	server.IdleTimeout = 90 * time.Second
 	// net/http reserves another 4096 bytes of read-buffer slack.
 	server.MaxHeaderBytes = (64 << 10) - 4096
@@ -283,8 +296,27 @@ func credentialTransport(
 	transport.TLSHandshakeTimeout = 5 * time.Second
 	transport.MaxResponseHeaderBytes = 64 << 10
 	transport.IdleConnTimeout = 90 * time.Second
-	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return dial(ctx, network, destination.String())
+	transport.DialTLSContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		conn, err := dial(ctx, network, destination.String())
+		if err != nil {
+			return nil, err
+		}
+
+		secure := tls.Client(conn, transport.TLSClientConfig)
+
+		handshake, cancel := context.WithTimeout(ctx, transport.TLSHandshakeTimeout)
+		defer cancel()
+
+		if err := secure.HandshakeContext(handshake); err != nil {
+			_ = secure.Close()
+			return nil, errors.New("credential upstream TLS handshake failed")
+		}
+
+		if secure.ConnectionState().NegotiatedProtocol == "h2" {
+			return secure, nil
+		}
+
+		return &credentialHTTP1Conn{Conn: secure, header: nil, body: false}, nil
 	}
 
 	return transport

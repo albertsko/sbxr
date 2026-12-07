@@ -29,7 +29,7 @@ func TestCredentialNameGrants(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 
-			g := newGate(mode)
+			g := newGate(mode, "api.example", "other.example", "key.example")
 			wantNameGrant(t, g, "api.example", ip, wall, false)
 			g.remember(grantAnswer(t, "API.example.", dns.TypeA,
 				"api.example. 0 IN CNAME alias-target.example.",
@@ -42,7 +42,14 @@ func TestCredentialNameGrants(t *testing.T) {
 			wantNameGrant(t, g, "other.example", ip, wall, false)
 			wantNameGrant(t, g, "api.example", ip, wall.Add(60*time.Second), false)
 			wantNameGrant(t, g, "alias-target.example", ip, wall, false)
-			wantNameGrant(t, newGate(mode), "api.example", ip, wall, false)
+			wantNameGrant(
+				t,
+				newGate(mode, "api.example", "other.example", "key.example"),
+				"api.example",
+				ip,
+				wall,
+				false,
+			)
 
 			g.dnsPending = true
 			wantNameGrant(t, g, "api.example", ip, wall, false)
@@ -59,7 +66,7 @@ func TestCredentialNameGrants(t *testing.T) {
 	t.Run("independent renewal and sweep", func(t *testing.T) {
 		t.Parallel()
 
-		g := newGate(nameGrantMode)
+		g := newGate(nameGrantMode, "api.example", "other.example", "key.example")
 		g.remember(grantAnswer(t, "api.example.", dns.TypeA, "api.example. 60 IN A 192.0.2.1"), wall)
 		g.remember(grantAnswer(t, "other.example.", dns.TypeA, "other.example. 7200 IN A 192.0.2.1"), wall)
 		g.remember(
@@ -83,7 +90,7 @@ func TestCredentialNameGrants(t *testing.T) {
 	t.Run("dual stack", func(t *testing.T) {
 		t.Parallel()
 
-		g := newGate(nameGrantMode)
+		g := newGate(nameGrantMode, "api.example", "other.example", "key.example")
 		g.remember(grantAnswer(t, "api.example.", dns.TypeAAAA,
 			"api.example. 90 IN AAAA 2001:db8::1", "api.example. 60 IN AAAA ::ffff:192.0.2.1"), wall)
 
@@ -97,17 +104,17 @@ func TestCredentialNameGrants(t *testing.T) {
 	t.Run("decoded labels", func(t *testing.T) {
 		t.Parallel()
 
-		g := newGate(nameGrantMode)
+		g := newGate(nameGrantMode, "api.example", "other.example", "key.example")
 		g.remember(grantAnswer(t, `\065PI.example.`, dns.TypeA, "api.example. 60 IN A 192.0.2.1"), wall)
 		wantNameGrant(t, g, "api.example", ip, wall, true)
-		g = newGate(nameGrantMode)
+		g = newGate(nameGrantMode, "api.example", "other.example", "key.example")
 		g.remember(grantAnswer(t, `api\.example.`, dns.TypeA, `api\.example. 60 IN A 192.0.2.1`), wall)
 		wantNameGrant(t, g, "api.example", ip, wall, false)
 	})
 	t.Run("excluded addresses", func(t *testing.T) {
 		t.Parallel()
 
-		g := newGate(allMode)
+		g := newGate(allMode, "api.example", "other.example", "key.example")
 
 		for _, address := range []string{
 			publishLoopback4, publishLoopback6, "::ffff:127.0.0.1", wildcardIPv4, "::", "169.254.169.254",
@@ -137,7 +144,7 @@ func TestCredentialNameRejectsUnrelatedRecords(t *testing.T) {
 		},
 		{"unrelated.example. 60 IN A 192.0.2.1"},
 	} {
-		g := newGate(allMode)
+		g := newGate(allMode, "api.example", "other.example", "key.example")
 		answer := grantAnswer(t, "api.example.", dns.TypeA, records...)
 		answer.Extra = grantAnswer(t, "api.example.", dns.TypeA, "api.example. 60 IN A 192.0.2.1").Answer
 		g.remember(answer, wall)
@@ -174,7 +181,7 @@ func TestCredentialNameRejectsUnpackableNames(t *testing.T) {
 			}
 
 			wall := time.Now()
-			g := newGate(nameGrantMode)
+			g := newGate(nameGrantMode, "api.example", "other.example", "key.example")
 			g.remember(answer, wall)
 			wantNameGrant(t, g, "api.example", netip.MustParseAddr(testIPv4), wall, false)
 			wantAllowed(t, g, testIPv4, wall, false)

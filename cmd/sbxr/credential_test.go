@@ -271,7 +271,11 @@ func credentialRuntimeDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
 
 	return root
 }

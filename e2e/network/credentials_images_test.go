@@ -172,7 +172,7 @@ func TestCredentialSecretRefresh(t *testing.T) {
 		}
 
 		for name, values := range missing.ResponseHeaders {
-			if strings.Contains(name, secret) {
+			if strings.Contains(strings.ToLower(name), strings.ToLower(secret)) {
 				t.Fatal("502 header name disclosed a synthetic secret")
 			}
 

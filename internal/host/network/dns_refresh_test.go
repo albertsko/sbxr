@@ -48,7 +48,10 @@ func TestDNSNotificationBlocksStaleRoutes(t *testing.T) {
 				_ = w.WriteMsg(answer)
 			})
 			state := dnsSnapshot{Default: dnsScope{Servers: []netip.AddrPort{endpoint}}}
-			service := &dnsService{gate: newGate("hostnames"), config: vm.DNS{Mode: dnsTestHost}}
+			service := &dnsService{
+				gate:   newGate("hostnames", "old.corp.example", "seed.corp.example"),
+				config: vm.DNS{Mode: dnsTestHost},
+			}
 			source := dnsSource{
 				read: func(ctx context.Context) (dnsSnapshot, error) {
 					if reads.Add(1) == 1 {

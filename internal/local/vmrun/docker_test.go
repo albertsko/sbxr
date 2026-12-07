@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -128,8 +130,14 @@ func TestDockerClientDisconnectClosesBothHops(t *testing.T) {
 	guestDone := make(chan struct{})
 	go func() { defer close(guestDone); _ = dockerstream.RelayGuest(guestCtx, guest, backend) }()
 
+	disconnected := make(chan struct{})
+
 	hostDone := make(chan struct{})
-	go func() { defer close(hostDone); relayDocker(ctx, host, transport, cancelGuest) }()
+	go func() {
+		defer close(hostDone)
+
+		relayDocker(ctx, host, transport, func() { close(disconnected); cancelGuest() })
+	}()
 
 	defer func() { cancel(); cancelGuest(); <-hostDone; <-guestDone }()
 
@@ -170,7 +178,12 @@ func TestDockerClientDisconnectClosesBothHops(t *testing.T) {
 	select {
 	case <-hostDone:
 	case <-time.After(time.Second):
-		t.Fatal("host retained silent backend after full client close")
+		select {
+		case <-disconnected:
+			t.Fatal("disconnect observed but host relay did not finish")
+		default:
+			t.Fatal("full client close was not observed")
+		}
 	}
 
 	select {
@@ -180,12 +193,26 @@ func TestDockerClientDisconnectClosesBothHops(t *testing.T) {
 	}
 }
 
-func dockerPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+func dockerPair(t *testing.T, afterCreate ...func()) (*net.UnixConn, *net.UnixConn) {
 	t.Helper()
 
+	// A concurrent test can fork before net.FileConn duplicates and closes these descriptors.
+	syscall.ForkLock.RLock()
+
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err == nil {
+		unix.CloseOnExec(fds[0])
+		unix.CloseOnExec(fds[1])
+	}
+
+	syscall.ForkLock.RUnlock()
+
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	for _, callback := range afterCreate {
+		callback()
 	}
 
 	connections := make([]*net.UnixConn, 0, 2)
@@ -211,4 +238,36 @@ func dockerPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	}
 
 	return connections[0], connections[1]
+}
+
+func TestDockerPairDoesNotLeakToChild(t *testing.T) {
+	t.Parallel()
+	child := exec.CommandContext(t.Context(), "/bin/cat")
+
+	input, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = input.Close(); _ = child.Wait() })
+
+	client, host := dockerPair(t, func() {
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	observed := make(chan struct{})
+
+	stop := watchDockerDisconnect(t.Context(), host, host, func() { close(observed) })
+	defer stop()
+
+	select {
+	case <-observed:
+	case <-time.After(time.Second):
+		t.Fatal("child inherited temporary socket descriptor and hid client disconnect")
+	}
 }

@@ -1,14 +1,10 @@
 package network_test
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json/v2"
-	"os/exec"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/albertsko/sbxr/e2e/internal/fixture"
 	"github.com/albertsko/sbxr/internal/vm"
@@ -27,26 +23,7 @@ func TestGuestCredentialBoot(t *testing.T) {
 	}
 
 	token := hex.EncodeToString(value)
-	secretName := "e2e-" + strings.ToLower(rand.Text())
-	command := exec.CommandContext(t.Context(), host.Binary, "secret", "set", secretName)
-	command.Env = host.Env
-
-	command.Stdin = strings.NewReader(token)
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("store synthetic test secret: %v (output bytes=%d)", err, len(output))
-	}
-
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-
-		command := exec.CommandContext(ctx, host.Binary, "secret", "rm", secretName)
-
-		command.Env = host.Env
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Errorf("remove synthetic secret: %v (output bytes=%d)", err, len(output))
-		}
-	})
+	secretName := fixture.CredentialSecret(t, host, token)
 	fixture.RunCredentialCommand(
 		t,
 		host,

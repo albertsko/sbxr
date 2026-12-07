@@ -67,13 +67,25 @@ func (store *Store) lock() (*os.File, error) {
 	return file, nil
 }
 
-// openLock fixes permissions only on a newly created lock, never an existing file.
+// openLock repairs permissions on checked, user-owned lock files.
 func (store *Store) openLock() (*os.File, error) {
 	const name = "secrets.lock"
 
 	fd, err := unix.Openat(int(store.directory.Fd()), name,
 		unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
 	if errors.Is(err, unix.EEXIST) {
+		var stat unix.Stat_t
+
+		dirfd := int(store.directory.Fd())
+		if unix.Fstatat(dirfd, name, &stat, unix.AT_SYMLINK_NOFOLLOW) != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG ||
+			int64(stat.Uid) != int64(os.Getuid()) || stat.Nlink != 1 {
+			return nil, errStorage
+		}
+
+		if unix.Fchmodat(dirfd, name, 0o600, unix.AT_SYMLINK_NOFOLLOW) != nil {
+			return nil, errStorage
+		}
+
 		return openPrivate(store.directory, name, unix.O_RDWR)
 	}
 

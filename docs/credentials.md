@@ -85,7 +85,7 @@ ECH-bearing ClientHello messages and traffic outside the interception contract
 use the raw path subject to the normal egress policy. Raw traffic receives no
 injected credential. Applications with private trust stores may reject the
 interception certificate. sbxr does not guarantee interception for those apps.
-`GODEBUG=http2debug` disables credential interception: credential-enabled starts
+`GODEBUG=http2debug=1` or `GODEBUG=http2debug=2` enables HTTP/2 logging: credential-enabled starts
 are refused when HTTP/2 debug logging is enabled, to prevent header disclosure.
 
 ## Guest trust lasts for one boot

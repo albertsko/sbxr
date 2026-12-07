@@ -1,11 +1,17 @@
 package network
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 
@@ -223,4 +229,89 @@ func (c *credentialH2Conn) finishFrame() {
 		c.block = false
 		c.endBlock = false
 	}
+}
+
+// credentialHTTP1Conn preserves Connection nominations before net/http removes a field containing close.
+// Upstream connections already serve exactly one request, so removing that token cannot enable reuse.
+type credentialHTTP1Conn struct {
+	net.Conn
+	header *bytes.Reader
+	body   bool
+}
+
+//nolint:wrapcheck // Preserve net.Conn read errors for the HTTP transport.
+func (c *credentialHTTP1Conn) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+
+	if c.header != nil && c.header.Len() > 0 {
+		return c.header.Read(p)
+	}
+
+	if c.body {
+		return c.Conn.Read(p)
+	}
+	// Read one byte at a time through the bounded reader to leave body bytes on the TLS connection.
+	limited := &io.LimitedReader{R: &credentialHeaderReader{Reader: c.Conn}, N: 64 << 10}
+	reader := bufio.NewReader(limited)
+
+	status, err := reader.ReadString('\n')
+	if err != nil {
+		return 0, err
+	}
+
+	fields := strings.Fields(status)
+	if len(fields) < 2 {
+		return 0, errors.New("invalid upstream HTTP status")
+	}
+
+	code, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, errors.New("invalid upstream HTTP status")
+	}
+
+	header, err := textproto.NewReader(reader).ReadMIMEHeader()
+	if err != nil {
+		return 0, err
+	}
+
+	if limited.N == 0 {
+		return 0, errors.New("upstream response headers too large")
+	}
+
+	values := header.Values("Connection")
+	header.Del("Connection")
+
+	for _, value := range values {
+		for token := range strings.SplitSeq(value, ",") {
+			token = strings.TrimSpace(token)
+			if strings.EqualFold(token, "close") {
+				header.Del("Close")
+				continue
+			}
+
+			header.Add("Connection", token)
+		}
+	}
+
+	var output bytes.Buffer
+	output.WriteString(status)
+
+	if err := http.Header(header).Write(&output); err != nil {
+		return 0, err
+	}
+
+	output.WriteString("\r\n")
+	c.header = bytes.NewReader(output.Bytes())
+	c.body = code < 100 || code >= 200 || code == http.StatusSwitchingProtocols
+
+	return c.header.Read(p)
+}
+
+type credentialHeaderReader struct{ io.Reader }
+
+//nolint:wrapcheck // Preserve the underlying reader error.
+func (r *credentialHeaderReader) Read(p []byte) (int, error) {
+	return r.Reader.Read(p[:min(len(p), 1)])
 }

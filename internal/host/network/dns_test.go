@@ -142,7 +142,7 @@ func TestDNSDelivery(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 
-			g := newGate("hostnames")
+			g := newGate("hostnames", "db.corp.example")
 			service := &dnsService{gate: g, config: vm.DNS{Mode: dnsTestHost}}
 			endpoint := hostDNSFixture(t, func(w dns.ResponseWriter, q *dns.Msg) {
 				if mode == dnsCanceled {

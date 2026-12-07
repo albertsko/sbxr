@@ -30,22 +30,29 @@ const (
 )
 
 type gate struct {
-	dialPhysical func(context.Context, string, string) (net.Conn, error)
-	names        map[nameGrant]time.Time
-	dnsPending   bool
-	mode         string
-	mu           sync.Mutex
-	grants       map[netip.Addr]time.Time
+	credentialHosts map[string]bool
+	dialPhysical    func(context.Context, string, string) (net.Conn, error)
+	names           map[nameGrant]time.Time
+	dnsPending      bool
+	mode            string
+	mu              sync.Mutex
+	grants          map[netip.Addr]time.Time
 }
 
-func newGate(mode string) *gate {
+func newGate(mode string, hosts ...string) *gate {
+	configured := make(map[string]bool, len(hosts))
+	for _, host := range hosts {
+		configured[host] = true
+	}
+
 	return &gate{
-		dialPhysical: (&net.Dialer{}).DialContext,
-		names:        make(map[nameGrant]time.Time),
-		dnsPending:   false,
-		mode:         mode,
-		mu:           sync.Mutex{},
-		grants:       make(map[netip.Addr]time.Time),
+		credentialHosts: configured,
+		dialPhysical:    (&net.Dialer{}).DialContext,
+		names:           make(map[nameGrant]time.Time),
+		dnsPending:      false,
+		mode:            mode,
+		mu:              sync.Mutex{},
+		grants:          make(map[netip.Addr]time.Time),
 	}
 }
 
@@ -57,9 +64,12 @@ func (g *gate) remember(answer *dns.Msg, now time.Time) {
 }
 
 func (g *gate) rememberLocked(answer *dns.Msg, now time.Time) {
-	// Mode none never dials, so it keeps no grants. Mode all ignores IP
-	// grants but still needs name grants for credential interception.
+	// Without credential rules, mode all needs no DNS grants.
 	if g.mode != egressHostnames && g.mode != egressAll {
+		return
+	}
+
+	if g.mode == egressAll && len(g.credentialHosts) == 0 {
 		return
 	}
 
@@ -74,6 +84,16 @@ func (g *gate) rememberLocked(answer *dns.Msg, now time.Time) {
 	}
 
 	if _, valid := dns.IsDomainName(question.Name); !valid {
+		return
+	}
+
+	host := ""
+	if len(g.credentialHosts) != 0 {
+		host = strings.TrimSuffix(grantName(question.Name), ".")
+	}
+
+	configured := g.credentialHosts[host]
+	if g.mode == egressAll && !configured {
 		return
 	}
 
@@ -99,6 +119,21 @@ func (g *gate) rememberLocked(answer *dns.Msg, now time.Time) {
 		}
 	}
 
+	g.expireLocked(now)
+
+	for ip, expires := range grants {
+		key := nameGrant{host: host, ip: ip}
+		if configured && expires.After(g.names[key]) {
+			g.names[key] = expires
+		}
+
+		if g.mode == egressHostnames && expires.After(g.grants[ip]) {
+			g.grants[ip] = expires
+		}
+	}
+}
+
+func (g *gate) expireLocked(now time.Time) {
 	for ip, expires := range g.grants {
 		if !now.Before(expires) {
 			delete(g.grants, ip)
@@ -108,18 +143,6 @@ func (g *gate) rememberLocked(answer *dns.Msg, now time.Time) {
 	for key, expires := range g.names {
 		if !now.Before(expires) {
 			delete(g.names, key)
-		}
-	}
-
-	host := strings.TrimSuffix(grantName(question.Name), ".")
-	for ip, expires := range grants {
-		key := nameGrant{host: host, ip: ip}
-		if host != "" && expires.After(g.names[key]) {
-			g.names[key] = expires
-		}
-
-		if g.mode == egressHostnames && expires.After(g.grants[ip]) {
-			g.grants[ip] = expires
 		}
 	}
 }

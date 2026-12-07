@@ -91,6 +91,7 @@ type runtimeCredentialFixture struct {
 	arrived     chan struct{}
 	reads       atomic.Int32
 	dials       atomic.Int32
+	requests    atomic.Int32
 }
 
 func newRuntimeCredentialFixture(t *testing.T, mode string, withoutRules bool) *runtimeCredentialFixture {
@@ -108,6 +109,8 @@ func newRuntimeCredentialFixture(t *testing.T, mode string, withoutRules bool) *
 
 	f := &runtimeCredentialFixture{arrived: make(chan struct{}, 1)}
 	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.requests.Add(1)
+
 		if r.URL.Path == "/blocked" {
 			f.arrived <- struct{}{}
 
@@ -660,12 +663,16 @@ func TestRuntimeCredentialDialTimeout(t *testing.T) {
 	t.Parallel()
 	f := newRuntimeCredentialFixture(t, egressAll, false)
 	f.runtime.stack.dialTimeout = 50 * time.Millisecond
+	dialElapsed := make(chan time.Duration, 1)
 	f.gate.dialPhysical = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		started := time.Now()
+
 		timer := time.NewTimer(2 * time.Second)
 		defer timer.Stop()
 
 		select {
 		case <-ctx.Done():
+			dialElapsed <- time.Since(started)
 			return nil, ctx.Err()
 		case <-timer.C:
 			return nil, context.DeadlineExceeded
@@ -686,6 +693,15 @@ func TestRuntimeCredentialDialTimeout(t *testing.T) {
 
 	if response.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status=%d, want 502", response.StatusCode)
+	}
+
+	select {
+	case duration := <-dialElapsed:
+		if duration < 40*time.Millisecond || duration > time.Second {
+			t.Fatalf("physical dial timeout elapsed=%s", duration)
+		}
+	default:
+		t.Fatal("physical dial did not observe context expiry")
 	}
 
 	if elapsed > time.Second {

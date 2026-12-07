@@ -130,7 +130,7 @@ func newCredentialFixture(t *testing.T, h2 bool, rule vm.Credential, certHost st
 			value := r.Header.Get(rule.Header)
 			_, _ = fmt.Fprintf(
 				buffer,
-				"HTTP/1.1 200 OK\r\nConnection: X-Remove\r\nX-Remove: response hop\r\n"+
+				"HTTP/1.1 200 OK\r\nConnection: close, X-Remove\r\nX-Remove: response hop\r\n"+
 					"Proxy-Foo: proxy\r\nContent-Length: %d\r\n\r\n%s",
 				len(value),
 				value,

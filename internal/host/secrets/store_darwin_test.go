@@ -380,18 +380,22 @@ func TestSecretLockRestrictiveUmask(t *testing.T) {
 	}
 
 	path := filepath.Join(store.directory.Name(), "secrets.lock")
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	for _, mode := range []os.FileMode{0, 0o644} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
 
-	if unsafe, err := store.lock(); err == nil {
-		releaseLock(unsafe)
-		t.Fatal("accepted unsafe existing lock")
-	}
+		lock, err := store.lock()
+		if err != nil {
+			t.Fatalf("recover existing lock mode %o: %v", mode, err)
+		}
 
-	info, err = os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o644 {
-		t.Fatal("changed permissions of an existing lock")
+		releaseLock(lock)
+
+		info, err = os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatal("existing lock permissions not repaired")
+		}
 	}
 }
 
