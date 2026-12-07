@@ -30,8 +30,15 @@ func ensurePrivateDirectory(path string) error {
 	return nil
 }
 
+// ErrDurability means the replacement is visible but its directory sync failed.
+var ErrDurability = errors.New("state replacement durability uncertain")
+
 // AtomicWrite replaces a file with synced contents and syncs its parent directory.
 func AtomicWrite(path string, data []byte) error {
+	return atomicWrite(path, data, SyncDirectory)
+}
+
+func atomicWrite(path string, data []byte, syncDir func(string) error) error {
 	dir := filepath.Dir(path)
 
 	temp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
@@ -73,8 +80,8 @@ func AtomicWrite(path string, data []byte) error {
 
 	removeTemp = false
 
-	if err := SyncDirectory(dir); err != nil {
-		return fmt.Errorf("sync state directory: %w", err)
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%w: sync state directory: %w", ErrDurability, err)
 	}
 
 	return nil

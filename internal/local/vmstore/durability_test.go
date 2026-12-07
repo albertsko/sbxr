@@ -1,6 +1,7 @@
 package vmstore
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -139,5 +141,52 @@ func TestLockFailsWhenNewEntryCannotBeSynced(t *testing.T) {
 		_ = lock.Close()
 
 		t.Fatal("lock succeeded without persisting the new state directory entry")
+	}
+}
+
+func TestSavePortsPreRenameIdenticalBytes(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := Store{State: filepath.Join(root, "state"), Run: testRunDir}
+	config := vm.DefaultConfig(vm.Image{Ref: "ports", Digest: "sha256:" + strings.Repeat("a", 64)}, runtime.GOARCH)
+
+	config.DiskGiB = 1
+	if err := store.Create("ports", config, func(string, *os.File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := store.Lock("ports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	path := filepath.Join(store.State, "vms", "ports", "vm.json")
+
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = store.savePorts("ports", config, func(path string, data []byte) error {
+		if string(data) != string(before) {
+			t.Fatal("fixture bytes differ")
+		}
+
+		dir := filepath.Dir(path)
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(dir, 0o700)
+
+		return state.AtomicWrite(path, data)
+	})
+	if !errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "durability uncertain") {
+		t.Fatalf("pre-rename failure incorrectly reported durability: %v", err)
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("original changed: %q %v", after, err)
 	}
 }

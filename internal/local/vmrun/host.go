@@ -461,9 +461,9 @@ func superviseHost(
 
 			if err := commitReady(ctx, reply, stop.stopping, commit); err != nil {
 				_ = child.Kill()
-				result = err
+				childErr := <-exited
 
-				continue
+				return reported, errors.Join(err, childErr)
 			}
 
 			bootReady = true

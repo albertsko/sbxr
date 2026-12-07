@@ -378,6 +378,7 @@ func TestPublishCLI(t *testing.T) {
 	wantCLIPorts(t, host, []vm.Port{first, udp}, "running")
 	waitEcho(t, func() (string, error) { return host.Command(t, "vm", "exec", "ports", "--", echoExecutable, "ready") })
 	assertPublishedTCP(t, first, "repeat")
+	assertPublishedUDP(t, udp, "repeat UDP")
 	host.MustRun(t, "vm", "stop", "ports")
 	wantCLIPorts(t, host, []vm.Port{first, udp}, "stopped")
 	host.MustRun(t, "vm", "start", "ports", "-p", second.String())
@@ -564,3 +565,28 @@ func wantClosedPort(t *testing.T, port vm.Port) {
 }
 
 const echoExecutable = "/echo"
+
+func assertPublishedUDP(t *testing.T, port vm.Port, request string) {
+	t.Helper()
+
+	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(t.Context(), "udp", publishedAddress(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := conn.Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
+
+	response := make([]byte, 256)
+
+	n, err := conn.Read(response)
+	if err != nil || string(response[:n]) != "reply:"+request {
+		t.Fatalf("UDP response %q: %v", response[:n], err)
+	}
+}

@@ -74,15 +74,20 @@ func TestListTableHeaderAndRows(t *testing.T) {
 }
 
 func TestPortOverrideCommit(t *testing.T) {
-	for _, args := range [][]string{{"-p", "8080:80", "--clear-ports"}, {"-p", "8080:80/invalid"}} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
+	for _, test := range []struct {
+		args      []string
+		wantError string
+	}{
+		{[]string{"-p", "8080:80", "--clear-ports"}, "cannot combine"},
+		{[]string{"-p", "8080:80/invalid"}, "protocol"},
+	} {
+		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
 			root := t.TempDir()
 			state := filepath.Join(root, "absent")
 			t.Setenv("XDG_STATE_HOME", state)
 
-			err := run(append([]string{"vm", "start", "example"}, args...), io.Discard, io.Discard)
-			if err == nil ||
-				(!strings.Contains(err.Error(), "cannot combine") && !strings.Contains(err.Error(), "protocol")) {
+			err := run(append([]string{"vm", "start", "example"}, test.args...), io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), test.wantError) {
 				t.Fatalf("override validation: %v", err)
 			}
 

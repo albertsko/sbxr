@@ -662,3 +662,84 @@ const (
 	portVMName          = "ports"
 	overrideBusy        = "busy"
 )
+
+func TestSaveFailureSurvivesCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	child := exec.CommandContext(t.Context(), "/bin/sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer child.Process.Kill()
+
+	exited := make(chan error, 1)
+	reaped := make(chan struct{})
+	releaseExit := make(chan struct{})
+
+	t.Cleanup(func() {
+		select {
+		case <-releaseExit:
+		default:
+			close(releaseExit)
+		}
+	})
+
+	go func() {
+		err := child.Wait()
+
+		close(reaped)
+		<-releaseExit
+
+		exited <- err
+	}()
+
+	state := &hostControl{status: proto.Status{State: wantStarting}, stop: make(chan stopRequest)}
+
+	initialized := make(chan startup, 1)
+	initialized <- startup{Status: proto.Status{State: wantRunning}}
+
+	persistenceError := errors.New("save VM ports: injected disk failure")
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+
+	done := make(chan error, 1)
+
+	go func() {
+		reported, err := superviseHost(ctx, state, child.Process, exited, nil, initialized, writer, func() error {
+			cancel()
+			return persistenceError
+		})
+		if !reported {
+			_ = reportStartup(writer, startup{Error: err.Error()})
+		}
+
+		done <- err
+	}()
+
+	<-reaped
+	// Hold the exit notification while cancellation is ready, as when reaping is delayed.
+	select {
+	case err := <-done:
+		t.Fatalf("returned before child exit notification: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	close(releaseExit)
+
+	err = <-done
+	if !errors.Is(err, persistenceError) {
+		t.Fatalf("lost persistence error after cancellation: %v", err)
+	}
+
+	if _, err := startupResult(reader); err == nil || !strings.Contains(err.Error(), persistenceError.Error()) {
+		t.Fatalf("startup lost persistence error: %v", err)
+	}
+}
