@@ -145,7 +145,7 @@ func TestVPNRouteChange(t *testing.T) {
 			}
 
 			trapAnswer := guestDNS(t, host, echoTCP, "10.200.0.1:53", trap, "A")
-			if trapAnswer.Rcode != dns.RcodeNameError {
+			if !publicNegative(trapAnswer) {
 				t.Fatalf("refresh fell back to host DNS: %v", trapAnswer)
 			}
 

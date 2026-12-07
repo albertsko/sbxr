@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -382,11 +383,30 @@ func (source linuxDNSSource) watch(ctx context.Context, changed func()) error {
 
 	defer func() { _ = unix.Close(routeFD) }()
 
+	return source.watchChanges(ctx, connection, signals, routeFD, changed)
+}
+
+func (source linuxDNSSource) watchChanges(
+	ctx context.Context,
+	connection *dbus.Conn,
+	signals <-chan *dbus.Signal,
+	routeFD int,
+	changed func(),
+) error {
 	previous := linuxDNSFileState(source.path)
 	routeBuffer := make([]byte, 8192)
 
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+
+	// resolved emits no Domains/DefaultRoute changes, and route-only updates leave the stub file unchanged.
+	reconcile := time.NewTicker(time.Second)
+	defer reconcile.Stop()
+
+	lastSnapshot, lastFailure := source.watchSnapshot(ctx, connection)
+	if ctx.Err() != nil {
+		return nil
+	}
 
 	changed()
 
@@ -395,21 +415,26 @@ func (source linuxDNSSource) watch(ctx context.Context, changed func()) error {
 		case <-ctx.Done():
 			return nil
 		case <-connection.Context().Done():
-			if ctx.Err() != nil {
-				return nil
-			}
-
-			return errors.New("DNS bus disconnected")
-		case _, open := <-signals:
-			if ctx.Err() != nil {
-				return nil
-			}
-
+			return linuxDNSWatchEnded(ctx, "DNS bus disconnected")
+		case signal, open := <-signals:
 			if !open {
-				return errors.New("DNS bus signal channel closed")
+				return linuxDNSWatchEnded(ctx, "DNS bus signal channel closed")
 			}
 
-			changed()
+			// The bus also sends NameAcquired directly, independently of our match rules.
+			if signal.Name != "org.freedesktop.DBus.Properties.PropertiesChanged" &&
+				signal.Name != "org.freedesktop.DBus.NameOwnerChanged" {
+				continue
+			}
+
+		case <-reconcile.C:
+			snapshot, failure := source.watchSnapshot(ctx, connection)
+			if reflect.DeepEqual(snapshot, lastSnapshot) && failure == lastFailure {
+				continue
+			}
+
+			lastSnapshot, lastFailure = snapshot, failure
+
 		case <-ticker.C:
 			current := linuxDNSFileState(source.path)
 
@@ -427,10 +452,34 @@ func (source linuxDNSSource) watch(ctx context.Context, changed func()) error {
 			}
 
 			previous = current
-
-			changed()
 		}
+
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		changed()
 	}
+}
+
+func linuxDNSWatchEnded(ctx context.Context, reason string) error {
+	if ctx.Err() == nil {
+		return errors.New(reason)
+	}
+
+	return nil
+}
+
+func (source linuxDNSSource) watchSnapshot(ctx context.Context, connection *dbus.Conn) (dnsSnapshot, string) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	state, err := source.readConnection(ctx, connection)
+	if err != nil {
+		return dnsSnapshot{}, err.Error()
+	}
+
+	return cloneDNSState(state), ""
 }
 
 func linuxDNSFileState(path string) string {

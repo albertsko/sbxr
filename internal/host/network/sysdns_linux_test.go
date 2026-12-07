@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -863,5 +864,109 @@ func TestResolvedSourceIdentity(t *testing.T) {
 
 	if reflect.DeepEqual(portChanged, read()) {
 		t.Fatal("domain link change did not change identity")
+	}
+}
+
+func TestLinuxDNSWatchSilentDomains(t *testing.T) {
+	t.Parallel()
+	source, server := resolvedFixture(t)
+	publish := func(domains []resolvedDomain) {
+		t.Helper()
+
+		_, err := prop.Export(server, resolvedPath, prop.Map{resolvedManager: {
+			resolvedDomainsProperty: {Value: domains},
+			resolvedDNSProperty:     {Value: []resolvedDNS{}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish([]resolvedDomain{})
+
+	before := linuxDNSFileState(source.path)
+	changed, done, cancel := startLinuxDNSWatch(t, source)
+	awaitLinuxDNSChange(t, changed, done)
+
+	// resolved changes route-only domains without a signal or a resolv.conf update.
+	publish([]resolvedDomain{{7, "split.example.com", true}})
+	awaitLinuxDNSChange(t, changed, done)
+
+	state, err := source.read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if chooseRoute(vm.DNS{Mode: linuxTestAuto}, state, "answer.split.example.com").Public {
+		t.Fatal("silent domain change did not reach discovery")
+	}
+
+	if linuxDNSFileState(source.path) != before {
+		t.Fatal("fixture changed resolv.conf")
+	}
+
+	publish([]resolvedDomain{{7, "split.example.com", true}})
+
+	select {
+	case <-changed:
+		t.Fatal("unchanged snapshot triggered reconciliation")
+	case err := <-done:
+		t.Fatalf("watch stopped: %v", err)
+	case <-time.After(1200 * time.Millisecond):
+	}
+
+	cancel()
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLinuxDNSWatchReconcileCanceled(t *testing.T) {
+	t.Parallel()
+	source, server := resolvedFixture(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+
+	t.Cleanup(func() { close(release) })
+
+	var calls atomic.Int32
+
+	if err := server.ExportMethodTable(map[string]any{
+		"GetAll": func(_ string) (map[string]dbus.Variant, *dbus.Error) {
+			if calls.Add(1) > 1 {
+				select {
+				case entered <- struct{}{}:
+				case <-release:
+				}
+
+				<-release
+			}
+
+			return map[string]dbus.Variant{
+				resolvedDomainsProperty: dbus.MakeVariant([]resolvedDomain{}),
+				resolvedDNSProperty:     dbus.MakeVariant([]resolvedDNS{}),
+			}, nil
+		},
+	}, resolvedPath, "org.freedesktop.DBus.Properties"); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, done, cancel := startLinuxDNSWatch(t, source)
+	awaitLinuxDNSChange(t, changed, done)
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconciliation did not read resolved")
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("blocked reconciliation ignored cancellation")
 	}
 }
