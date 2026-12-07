@@ -48,6 +48,8 @@ The repository has six workflows:
 - [`release.yml`](.github/workflows/release.yml) assembles, verifies, and publishes host releases.
 - [`update.yml`](.github/workflows/update.yml) proposes dependency updates.
 
+CI security rules:
+
 - Use `pull_request` for PRs, never `pull_request_target` or `workflow_run`.
 - PR jobs only restore caches. Only `main` pushes and tags save caches. Hash every cache input in the key.
 - Set top-level `permissions: {}` or `contents: read`. Grant wider permissions only to jobs that need them.

@@ -52,7 +52,7 @@ sbxr vm logs NAME
 sbxr vm logs NAME -f
 ```
 
-VM definitions and installed disks persist between starts. Create defaults to autostart off. `--autostart` enables it at creation. Autostart edits require a stopped VM. Start requires a daemon. Stop and exec also work directly against an existing VM host when the daemon is absent. Exec returns the guest exit code. Logs work offline, and follow continues across VM boots. See [`cmd/sbxr/create.go`](../cmd/sbxr/create.go), [`cmd/sbxr/lifecycle.go`](../cmd/sbxr/lifecycle.go), and [Lifecycle operation](lifecycle.md).
+VM definitions and installed disks persist between starts. Create defaults to autostart off. `--autostart` enables it at creation. Autostart edits require a stopped VM. Start requires a daemon. Stop and exec also work directly against an existing VM host when the daemon is absent. Logs work offline, and follow continues across VM boots. See [`cmd/sbxr/create.go`](../cmd/sbxr/create.go), [`cmd/sbxr/lifecycle.go`](../cmd/sbxr/lifecycle.go), and [Lifecycle operation](lifecycle.md).
 
 Create defaults to `ghcr.io/albertsko/sbxr-docker:latest`, 2 CPUs, 2048 MiB of memory, and a 64 GiB disk.
 Start accepts repeated `-p` / `--publish` flags with `[address:]host-port:guest-port[/tcp|udp]`.

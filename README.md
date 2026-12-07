@@ -3,10 +3,17 @@
 Turn any OCI image into a persistent Linux microVM on macOS Apple Silicon and Linux KVM.
 The v0.2.0 default image, `ghcr.io/albertsko/sbxr-docker`, provides Ubuntu and Docker.
 
-Install with Homebrew:
+On Apple Silicon macOS, install with Homebrew:
 
 ```sh
 brew install albertsko/tap/sbxr
+```
+
+On Linux amd64, [download, verify, and extract the release archive](docs/quickstart.md#linux-amd64).
+
+After installation:
+
+```sh
 sbxr daemon install
 sbxr doctor
 sbxr vm create dev

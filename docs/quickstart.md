@@ -8,18 +8,46 @@ Use an unused VM name.
 Supported runtimes are Apple Silicon on macOS 14.0 or newer and Linux amd64 with KVM and glibc 2.39
 or newer (Ubuntu 24.04 LTS). Linux arm64 has build/load checks, not supported runtime coverage.
 
-Install with Homebrew:
+### Apple Silicon macOS
+
+Install with Homebrew on Apple Silicon macOS:
 
 ```sh
 brew install albertsko/tap/sbxr
 ```
 
-Alternatively, download the matching archive and `checksums.txt` from
-[GitHub Releases](https://github.com/albertsko/sbxr/releases). Verify the archive's SHA-256 against
-`checksums.txt`, extract the entire archive into a private prefix you own, and add its `bin` directory to
-`PATH`. Preserve the archive's `bin/` and `libexec/sbxr/` directory layout. The payload includes the kernel,
-initramfs, libkrun, and the macOS Keychain helper. Do not move the binary alone.
-See [Licenses and source](../LICENSES.md) for bundled notices.
+### Linux amd64
+
+Choose a version from [GitHub Releases](https://github.com/albertsko/sbxr/releases).
+Replace `RELEASE_VERSION` below with the version number without the leading `v`.
+Run the download commands in an empty directory:
+
+```sh
+version=RELEASE_VERSION
+archive="sbxr_${version}_linux_amd64.tar.gz"
+release_url="https://github.com/albertsko/sbxr/releases/download/v${version}"
+curl --fail --location --remote-name "$release_url/$archive"
+curl --fail --location --remote-name "$release_url/checksums.txt"
+awk -v archive="$archive" '$2 == archive' checksums.txt | sha256sum --check --strict
+```
+
+Continue only if the checksum command succeeds and prints the archive name followed by `OK`.
+Extract the entire archive into a private prefix you own, then add its `bin` directory to `PATH`:
+
+```sh
+prefix="$HOME/.local/opt/sbxr-$version"
+mkdir -p "$prefix"
+tar -xzf "$archive" -C "$prefix"
+export PATH="$prefix/bin:$PATH"
+```
+
+Add the same `PATH` setting to your shell startup file for future terminals.
+The Linux archive contains `bin/sbxr`, `libexec/sbxr/kernel`, `libexec/sbxr/initramfs.cpio`,
+`libexec/sbxr/libkrun.so.1`, `LICENSE.md`, `LICENSES.md`, and `THIRD-PARTY-NOTICES/`.
+Preserve the archive's directory layout. Do not move the binary alone.
+The macOS archive uses `libkrun.1.dylib` and includes the Keychain helper on macOS only.
+See [Packaging](../packaging/README.md) for the release pipeline and
+[Licenses and source](../LICENSES.md) for bundled notices.
 
 ## Install the service and check the host
 
