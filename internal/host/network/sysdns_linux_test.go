@@ -16,6 +16,7 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/prop"
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
@@ -91,7 +92,7 @@ func TestResolvedDomainDiscovery(t *testing.T) {
 	}
 }
 
-func resolvedFixture(t *testing.T) (linuxDNSSource, *dbus.Conn) {
+func resolvedFixture(t *testing.T, options ...dbus.ConnOption) (linuxDNSSource, *dbus.Conn) {
 	t.Helper()
 	command := exec.CommandContext(
 		t.Context(),
@@ -136,13 +137,17 @@ func resolvedFixture(t *testing.T) (linuxDNSSource, *dbus.Conn) {
 		t.Fatal(err)
 	}
 
+	pair := linuxDNSQuietSocket(t)
+
 	return linuxDNSSource{
-		routeSocket: openLinuxDNSRoutes,
+		routeSocket: func() (int, error) { return unix.Dup(pair[0]) },
 		connect: func(ctx context.Context) (*dbus.Conn, error) {
-			return dbus.Connect(address, dbus.WithContext(ctx))
+			return dbus.Connect(address, append([]dbus.ConnOption{dbus.WithContext(ctx)}, options...)...)
 		},
-		path:   path,
-		lookup: func(_ netip.Addr) (*net.Interface, error) { return &net.Interface{Index: 1, Name: "lo"}, nil },
+		path: path,
+		lookup: func(_ netip.Addr) (netlink.Link, error) {
+			return &netlink.Device{Index: 1, Name: "lo"}, nil
+		},
 	}, server
 }
 
@@ -296,12 +301,12 @@ func TestLinuxDNSDefaultRoute(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			source, server := resolvedFixture(t)
-			source.lookup = func(address netip.Addr) (*net.Interface, error) {
+			source.lookup = func(address netip.Addr) (netlink.Link, error) {
 				if address.String() != "192.0.2.53" {
 					t.Errorf("route lookup = %s, want upstream 192.0.2.53", address)
 				}
 
-				return &net.Interface{Index: 7, Name: "tun0"}, nil
+				return &netlink.Tuntap{Index: 7, Name: "tun0"}, nil
 			}
 
 			if !tc.resolved {
@@ -616,8 +621,8 @@ func TestLinuxDNSResolverInterface(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if iface.Name != "lo" {
-		t.Fatalf("loopback route = %s", iface.Name)
+	if iface.Attrs().Name != "lo" {
+		t.Fatalf("loopback route = %s", iface.Attrs().Name)
 	}
 }
 

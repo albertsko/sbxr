@@ -1,0 +1,296 @@
+package network
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"testing"
+
+	"github.com/godbus/dbus/v5"
+
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+
+	"github.com/albertsko/sbxr/internal/vm"
+)
+
+func TestLinuxDNSKernelLinkType(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		link netlink.Link
+		vpn  bool
+	}{
+		{"renamed TUN", &netlink.Tuntap{Name: "corp0", Index: 7}, true},
+		{"ordinary device with tunnel name", &netlink.Device{Name: "tun-lan", Index: 7, EncapType: "ether"}, false},
+		{"renamed WireGuard", &netlink.Wireguard{Name: "corp1", Index: 7}, true},
+		{"PPP hardware type", &netlink.Device{Name: "corp2", Index: 7, EncapType: "ppp"}, true},
+		{"untyped point to point", &netlink.Device{Name: "corp3", Index: 7, EncapType: "none"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			source, server := resolvedFixture(t)
+			if _, err := server.ReleaseName(resolvedService); err != nil {
+				t.Fatal(err)
+			}
+
+			source.lookup = func(netip.Addr) (netlink.Link, error) { return tc.link, nil }
+
+			state, err := source.read(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if state.VPNDefault != tc.vpn {
+				t.Fatalf(
+					"VPNDefault for %s (%s) = %v, want %v",
+					tc.link.Attrs().Name,
+					tc.link.Type(),
+					state.VPNDefault,
+					tc.vpn,
+				)
+			}
+
+			if chooseRoute(vm.DNS{Mode: linuxTestAuto}, state, "outside.example").Public == tc.vpn {
+				t.Fatal("wrong route for unrelated name")
+			}
+		})
+	}
+}
+
+func TestLinuxDNSRuleGroups(t *testing.T) {
+	t.Parallel()
+
+	fd, err := openLinuxDNSRoutes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+
+	address, err := unix.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	groups, ok := address.(*unix.SockaddrNetlink)
+	if !ok {
+		t.Fatalf("not netlink: %T", address)
+	}
+
+	for _, group := range []uint{unix.RTNLGRP_IPV4_RULE, unix.RTNLGRP_IPV6_RULE} {
+		if groups.Groups&(1<<(group-1)) == 0 {
+			t.Errorf("route socket does not join rule group %d", group)
+		}
+	}
+}
+
+func TestLinuxDNSRouteBurst(t *testing.T) {
+	t.Parallel()
+
+	pair := linuxDNSQuietSocket(t)
+	for range 4 {
+		if _, err := unix.Write(pair[1], []byte{1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	buffer := make([]byte, 8192)
+
+	changed, err := pollLinuxDNSRoutes(pair[0], buffer)
+	if err != nil || !changed {
+		t.Fatalf("first drain = %v, %v", changed, err)
+	}
+
+	changed, err = pollLinuxDNSRoutes(pair[0], buffer)
+	if err != nil || changed {
+		t.Fatalf("burst left stale notifications: %v, %v", changed, err)
+	}
+}
+
+func linuxDNSQuietSocket(t *testing.T) [2]int {
+	t.Helper()
+
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = unix.Close(pair[0]); _ = unix.Close(pair[1]) })
+
+	return pair
+}
+
+//nolint:paralleltest // Rule changes share the network namespace and must not satisfy another test's notification wait.
+func TestLinuxDNSRuleMutation(t *testing.T) {
+	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
+		t.Run(fmt.Sprint(family), func(t *testing.T) {
+			source, _ := resolvedFixture(t)
+			source.routeSocket = openLinuxDNSRoutes
+			changed, done, cancel := startLinuxDNSWatch(t, source)
+			awaitLinuxDNSChange(t, changed, done)
+
+			rule := linuxDNSTestRule(family)
+			if err := netlink.RuleAdd(rule); errors.Is(err, unix.EPERM) {
+				t.Skip("requires CAP_NET_ADMIN for real policy-rule mutation")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() { _ = netlink.RuleDel(rule) })
+			awaitLinuxDNSChange(t, changed, done)
+			cancel()
+
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func linuxDNSTestRule(family int) *netlink.Rule {
+	rule := netlink.NewRule()
+	rule.Family = family
+	rule.Priority = 32000
+	rule.Table = 254
+
+	rule.Dst = &net.IPNet{IP: net.IPv4(198, 18, 0, 6), Mask: net.CIDRMask(32, 32)}
+	if family == unix.AF_INET6 {
+		rule.Dst = &net.IPNet{IP: net.ParseIP("2001:db8::6"), Mask: net.CIDRMask(128, 128)}
+	}
+
+	return rule
+}
+
+//nolint:paralleltest // Keep rule bursts separate from the rule-mutation notification test.
+func TestLinuxDNSRouteOverflow(t *testing.T) {
+	fd, err := openLinuxDNSRoutes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 4096); err != nil {
+		t.Fatal(err)
+	}
+
+	rule := linuxDNSTestRule(unix.AF_INET)
+
+	t.Cleanup(func() { _ = netlink.RuleDel(rule) })
+
+	for range 256 {
+		if err := netlink.RuleAdd(rule); errors.Is(err, unix.EPERM) {
+			t.Skip("requires CAP_NET_ADMIN to overflow real rule notifications")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := netlink.RuleDel(rule); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	buffer := make([]byte, 8192)
+
+	changed, err := pollLinuxDNSRoutes(fd, buffer)
+	if err != nil || !changed {
+		t.Fatalf("overflow must resync without stopping: %v, %v", changed, err)
+	}
+
+	changed, err = pollLinuxDNSRoutes(fd, buffer)
+	if err != nil || changed {
+		t.Fatalf("overflow left stale notifications: %v, %v", changed, err)
+	}
+}
+
+type closingDNSSignals struct{ channels chan chan<- *dbus.Signal }
+
+func (handler *closingDNSSignals) AddSignal(channel chan<- *dbus.Signal) { handler.channels <- channel }
+func (*closingDNSSignals) RemoveSignal(chan<- *dbus.Signal)              {}
+func (*closingDNSSignals) DeliverSignal(string, string, *dbus.Signal)    {}
+
+func TestLinuxDNSWatchCanceledSignalClose(t *testing.T) {
+	t.Parallel()
+
+	handler := &closingDNSSignals{channels: make(chan chan<- *dbus.Signal, 1)}
+
+	source, _ := resolvedFixture(t, dbus.WithSignalHandler(handler))
+	for range 40 {
+		ctx, cancel := context.WithCancel(t.Context())
+		err := source.watch(ctx, func() { cancel(); close(<-handler.channels) })
+
+		cancel()
+
+		if err != nil {
+			t.Fatalf("canceled watch with closed signals: %v", err)
+		}
+	}
+}
+
+//nolint:paralleltest // These kernel fixtures use the same test subnet and interface names.
+func TestLinuxDNSRenamedKernelLinks(t *testing.T) {
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+
+	capabilities := [2]unix.CapUserData{}
+	if err := unix.Capget(&header, &capabilities[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	if capabilities[0].Effective&(1<<unix.CAP_NET_ADMIN) == 0 {
+		t.Skip("requires CAP_NET_ADMIN for kernel interface fixtures")
+	}
+
+	if _, err := os.Stat("/dev/net/tun"); errors.Is(err, os.ErrNotExist) {
+		t.Skip("requires /dev/net/tun for the renamed TUN fixture")
+	}
+
+	for _, tc := range []struct {
+		link netlink.Link
+		vpn  bool
+	}{
+		{&netlink.Dummy{Name: "tun-lan"}, false},
+		{&netlink.Tuntap{Name: "corp0", Mode: netlink.TUNTAP_MODE_TUN}, true},
+	} {
+		t.Run(tc.link.Attrs().Name, func(t *testing.T) {
+			if err := netlink.LinkAdd(tc.link); errors.Is(err, unix.EPERM) {
+				t.Skip("requires CAP_NET_ADMIN for kernel interface fixtures")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() { _ = netlink.LinkDel(tc.link) })
+
+			address := &netlink.Addr{IPNet: &net.IPNet{IP: net.IPv4(198, 18, 6, 1), Mask: net.CIDRMask(24, 32)}}
+			if err := netlink.AddrAdd(tc.link, address); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := netlink.LinkSetUp(tc.link); err != nil {
+				t.Fatal(err)
+			}
+
+			source, server := resolvedFixture(t)
+			if _, err := server.ReleaseName(resolvedService); err != nil {
+				t.Fatal(err)
+			}
+
+			source.lookup = resolverInterface
+			if err := os.WriteFile(source.path, []byte("nameserver 198.18.6.53\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			state, err := source.read(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if state.VPNDefault != tc.vpn {
+				t.Fatalf("kernel link %s: VPNDefault = %v, want %v", tc.link.Attrs().Name, state.VPNDefault, tc.vpn)
+			}
+		})
+	}
+}

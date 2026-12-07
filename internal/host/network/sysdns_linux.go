@@ -29,7 +29,7 @@ type linuxDNSSource struct {
 	routeSocket func() (int, error)
 	connect     func(context.Context) (*dbus.Conn, error)
 	path        string
-	lookup      func(netip.Addr) (*net.Interface, error)
+	lookup      func(netip.Addr) (netlink.Link, error)
 }
 
 func (source linuxDNSSource) read(ctx context.Context) (dnsSnapshot, error) {
@@ -66,8 +66,8 @@ func (source linuxDNSSource) readConnection(ctx context.Context, connection *dbu
 				return dnsSnapshot{}, fmt.Errorf("route to fallback DNS: %w", err)
 			}
 
-			state.Default.IfIndex = iface.Index
-			state.VPNDefault = linuxVPNInterface(iface.Name)
+			state.Default.IfIndex = iface.Attrs().Index
+			state.VPNDefault = linuxVPNInterface(iface)
 		}
 
 		return state, nil
@@ -206,7 +206,7 @@ func (source linuxDNSSource) resolvedDefault(ctx context.Context, connection *db
 			return fmt.Errorf("route to resolved upstream %s: %w", address, err)
 		}
 
-		state.VPNDefault = state.VPNDefault || linuxVPNInterface(iface.Name)
+		state.VPNDefault = state.VPNDefault || linuxVPNInterface(iface)
 	}
 
 	return nil
@@ -234,9 +234,13 @@ func resolvedLinkDefault(ctx context.Context, connection *dbus.Conn, index int32
 	return enabled, nil
 }
 
-func linuxVPNInterface(name string) bool {
-	return strings.HasPrefix(name, "tun") || strings.HasPrefix(name, "tap") ||
-		strings.HasPrefix(name, "wg") || strings.HasPrefix(name, "ppp") || strings.HasPrefix(name, "ipsec")
+func linuxVPNInterface(link netlink.Link) bool {
+	switch link.Type() {
+	case "tun", "tuntap", "wireguard", "ppp", "ipip", "ip6tnl", "xfrm":
+		return true
+	default:
+		return link.Attrs().EncapType == "none" || link.Attrs().EncapType == "ppp"
+	}
 }
 
 func systemLinuxDNS() linuxDNSSource {
@@ -258,11 +262,11 @@ func systemLinuxDNS() linuxDNSSource {
 
 func readSysDNS(ctx context.Context) (dnsSnapshot, error) { return systemLinuxDNS().read(ctx) }
 
-func resolverInterface(address netip.Addr) (*net.Interface, error) {
+func resolverInterface(address netip.Addr) (netlink.Link, error) {
 	if zone := address.Zone(); zone != "" {
-		iface, err := net.InterfaceByName(zone)
+		iface, err := netlink.LinkByName(zone)
 		if index, parseErr := strconv.Atoi(zone); parseErr == nil {
-			iface, err = net.InterfaceByIndex(index)
+			iface, err = netlink.LinkByIndex(index)
 		}
 
 		if err != nil {
@@ -281,7 +285,7 @@ func resolverInterface(address netip.Addr) (*net.Interface, error) {
 		return nil, fmt.Errorf("no route to DNS server %s", address)
 	}
 
-	iface, err := net.InterfaceByIndex(routes[0].LinkIndex)
+	iface, err := netlink.LinkByIndex(routes[0].LinkIndex)
 	if err != nil {
 		return nil, fmt.Errorf("find DNS interface: %w", err)
 	}
@@ -337,6 +341,7 @@ func (source linuxDNSSource) watch(ctx context.Context, changed func()) error {
 	defer func() { _ = unix.Close(routeFD) }()
 
 	previous := linuxDNSFileState(source.path)
+	routeBuffer := make([]byte, 8192)
 
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -354,27 +359,31 @@ func (source linuxDNSSource) watch(ctx context.Context, changed func()) error {
 
 			return errors.New("DNS bus disconnected")
 		case _, open := <-signals:
+			if ctx.Err() != nil {
+				return nil
+			}
+
 			if !open {
 				return errors.New("DNS bus signal channel closed")
 			}
 
-			if ctx.Err() == nil {
-				changed()
-			}
+			changed()
 		case <-ticker.C:
 			current := linuxDNSFileState(source.path)
 
-			updated, err := pollLinuxDNSRoutes(routeFD)
+			updated, err := pollLinuxDNSRoutes(routeFD, routeBuffer)
 			if err != nil {
 				return err
 			}
 
-			if current != previous || updated {
-				previous = current
+			if current == previous && !updated {
+				continue
+			}
 
-				if ctx.Err() == nil {
-					changed()
-				}
+			previous = current
+
+			if ctx.Err() == nil {
+				changed()
 			}
 		}
 	}
@@ -402,7 +411,8 @@ func openLinuxDNSRoutes() (int, error) {
 	address := &unix.SockaddrNetlink{
 		Family: unix.AF_NETLINK,
 		Groups: unix.RTMGRP_LINK | unix.RTMGRP_IPV4_ROUTE | unix.RTMGRP_IPV6_ROUTE |
-			unix.RTMGRP_IPV4_IFADDR | unix.RTMGRP_IPV6_IFADDR,
+			unix.RTMGRP_IPV4_IFADDR | unix.RTMGRP_IPV6_IFADDR |
+			(1 << (unix.RTNLGRP_IPV4_RULE - 1)) | (1 << (unix.RTNLGRP_IPV6_RULE - 1)),
 		Pid: 0,
 		Pad: 0,
 	}
@@ -414,19 +424,30 @@ func openLinuxDNSRoutes() (int, error) {
 	return fd, nil
 }
 
-func pollLinuxDNSRoutes(fd int) (bool, error) {
-	buffer := make([]byte, 8192)
+func pollLinuxDNSRoutes(fd int, buffer []byte) (bool, error) {
+	updated := false
 
-	_, _, err := unix.Recvfrom(fd, buffer, unix.MSG_DONTWAIT)
-	if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
-		return false, nil
+	for {
+		_, _, err := unix.Recvfrom(fd, buffer, unix.MSG_DONTWAIT)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+
+		if errors.Is(err, unix.EAGAIN) {
+			return updated, nil
+		}
+
+		if errors.Is(err, unix.ENOBUFS) {
+			updated = true
+			continue
+		}
+
+		if err != nil {
+			return false, fmt.Errorf("read DNS route notification: %w", err)
+		}
+
+		updated = true
 	}
-
-	if err != nil {
-		return false, fmt.Errorf("read DNS route notification: %w", err)
-	}
-
-	return true, nil
 }
 
 func bindDNSInterface(dialer *net.Dialer, index int) {
