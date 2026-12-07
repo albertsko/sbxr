@@ -345,8 +345,10 @@ func TestUpgradeInterruptedProbe(t *testing.T) {
 	var (
 		dropped     atomic.Bool
 		replacement atomic.Int32
-		replaced    = make(chan struct{})
+		replacing   sync.WaitGroup
 	)
+
+	defer replacing.Wait()
 
 	serveUnix(t, socket, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || dropped.Swap(true) {
@@ -358,17 +360,13 @@ func TestUpgradeInterruptedProbe(t *testing.T) {
 			t.Error(err)
 		}
 
-		go func() {
-			defer close(replaced)
-
+		replacing.Go(func() {
 			time.Sleep(100 * time.Millisecond) // The CLI must keep waiting through the missing socket.
 			serveReplacement(t, socket, &replacement)
-		}()
+		})
 
 		panic(http.ErrAbortHandler)
 	}))
-
-	defer func() { <-replaced }()
 
 	if err := Upgrade(t.Context(), Client{Run: run}, testUpgradeVersion); err != nil {
 		t.Fatalf("interrupted initial probe: %v", err)

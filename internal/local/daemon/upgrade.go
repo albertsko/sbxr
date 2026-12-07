@@ -74,6 +74,11 @@ func UpgradeObserved(ctx context.Context, client Client, observed, current strin
 	return upgradeFrom(ctx, client, observed, current)
 }
 
+// Unavailable reports a daemon that is not up yet or is closing for replacement.
+func Unavailable(err error) bool {
+	return absent(err) || interrupted(err)
+}
+
 // discoverVersion returns the running daemon version, or "" when no daemon runs.
 // An interrupted probe means another CLI is detaching the daemon, so discovery waits for its replacement.
 func discoverVersion(ctx context.Context, client Client) (string, error) {
@@ -83,11 +88,10 @@ func discoverVersion(ctx context.Context, client Client) (string, error) {
 	detaching := false
 
 	for {
-		// Older daemons answer unknown routes, including /v1/status, with an error that carries their version.
-		version, err := client.Probe(ctx)
+		version, err := client.Observe(ctx)
 
 		switch {
-		case version != "":
+		case err == nil:
 			return version, nil
 		case interrupted(err):
 			detaching = true
@@ -111,7 +115,7 @@ func upgradeFrom(ctx context.Context, client Client, observed, current string) e
 	}
 
 	err := client.Detach(ctx, observed)
-	if err != nil && !errors.Is(err, errVersionChanged) && !interrupted(err) && !absent(err) {
+	if err != nil && !errors.Is(err, errVersionChanged) && !Unavailable(err) {
 		return fmt.Errorf("detach daemon %s: %w", observed, err)
 	}
 
@@ -119,7 +123,7 @@ func upgradeFrom(ctx context.Context, client Client, observed, current string) e
 	defer ticker.Stop()
 
 	for {
-		running, _ := client.Probe(ctx)
+		running, _ := client.Observe(ctx)
 		if order, ok := compareVersions(running, current); ok && order >= 0 {
 			return nil
 		}

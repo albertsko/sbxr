@@ -30,6 +30,17 @@ func (c Client) Probe(ctx context.Context) (string, error) {
 	return c.request(ctx, http.MethodGet, "/v1/status", nil, nil, nil)
 }
 
+// Observe returns the version of any authenticated daemon reply.
+// Older daemons answer unknown routes, including /v1/status, with an error that carries their version.
+func (c Client) Observe(ctx context.Context) (string, error) {
+	version, err := c.Probe(ctx)
+	if version != "" {
+		return version, nil
+	}
+
+	return "", err
+}
+
 // Client connects to the daemon in Run.
 type Client struct{ Run string }
 

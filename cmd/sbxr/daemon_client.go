@@ -18,7 +18,14 @@ func daemonAbsent(err error) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
-func ensureDaemon(ctx context.Context, store vmstore.Store, manager *unit.Manager) (daemon.Client, error) {
+// daemonUnitStarter is the part of the native unit manager that vm start uses.
+type daemonUnitStarter interface {
+	Path() string
+	Status(ctx context.Context) (unit.Status, error)
+	Start(ctx context.Context) error
+}
+
+func ensureDaemon(ctx context.Context, store vmstore.Store, manager daemonUnitStarter) (daemon.Client, error) {
 	client, running, err := ensureDaemonRunning(ctx, store, manager)
 	if err != nil {
 		return client, err
@@ -32,27 +39,28 @@ func ensureDaemon(ctx context.Context, store vmstore.Store, manager *unit.Manage
 }
 
 // ensureDaemonRunning returns a client and the version of the daemon that answered readiness.
+// A missing, refused or interrupted connection means the daemon is not up yet or is being replaced.
 func ensureDaemonRunning(
-	ctx context.Context, store vmstore.Store, manager *unit.Manager,
+	ctx context.Context, store vmstore.Store, manager daemonUnitStarter,
 ) (daemon.Client, string, error) {
 	client := daemon.Client{Run: store.Run}
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	if running, err := client.Probe(ctx); err == nil {
+	if running, err := client.Observe(ctx); err == nil {
 		return client, running, nil
-	} else if !daemonAbsent(err) {
+	} else if !daemon.Unavailable(err) {
 		return client, "", fmt.Errorf("probe daemon: %w", err)
 	}
 
 	if manager == nil {
-		var err error
-
-		manager, _, err = daemonUnit()
+		native, _, err := daemonUnit()
 		if err != nil {
 			return client, "", err
 		}
+
+		manager = native
 	}
 
 	if _, err := os.Stat(manager.Path()); errors.Is(err, os.ErrNotExist) {
@@ -78,9 +86,9 @@ func ensureDaemonRunning(
 	defer ticker.Stop()
 
 	for {
-		if running, err := client.Probe(ctx); err == nil {
+		if running, err := client.Observe(ctx); err == nil {
 			return client, running, nil
-		} else if !daemonAbsent(err) {
+		} else if !daemon.Unavailable(err) {
 			return client, "", fmt.Errorf("wait for daemon: %w", err)
 		}
 

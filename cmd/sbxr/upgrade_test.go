@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -9,10 +10,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/local/unit"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/spf13/cobra"
 )
@@ -198,10 +201,10 @@ func TestUpgradeEnsureDaemonObservedDisappears(t *testing.T) {
 	var (
 		readiness   atomic.Bool
 		replacement atomic.Int32
-		replaced    = make(chan struct{})
+		replacing   sync.WaitGroup
 	)
 
-	defer func() { <-replaced }()
+	defer replacing.Wait()
 
 	daemonTestServer(t, store, func(w http.ResponseWriter, r *http.Request) {
 		if readiness.Swap(true) {
@@ -214,12 +217,10 @@ func TestUpgradeEnsureDaemonObservedDisappears(t *testing.T) {
 			t.Error(err)
 		}
 
-		go func() {
-			defer close(replaced)
-
+		replacing.Go(func() {
 			time.Sleep(100 * time.Millisecond) // The CLI must wait for the replacement.
 			serveNewerDaemon(t, socket, &replacement)
-		}()
+		})
 
 		w.Header().Set("X-Sbxr-Version", "0.2.0")
 		io.WriteString(w, "{}")
@@ -231,6 +232,79 @@ func TestUpgradeEnsureDaemonObservedDisappears(t *testing.T) {
 
 	if replacement.Load() == 0 {
 		t.Fatal("ensureDaemon returned before the replacement answered")
+	}
+}
+
+func TestUpgradeStartReadinessInterrupted(t *testing.T) {
+	store := upgradeCLI(t)
+	socket := filepath.Join(store.Run, "daemon.sock")
+
+	var (
+		dropped     atomic.Bool
+		replacement atomic.Int32
+		replacing   sync.WaitGroup
+	)
+
+	defer replacing.Wait()
+
+	manager := newTestDaemonUnit(t, store, func() {
+		daemonTestServer(t, store, func(_ http.ResponseWriter, r *http.Request) {
+			if dropped.Swap(true) {
+				t.Errorf("started daemon request after it detached: %s %s", r.Method, r.URL.Path)
+				return
+			}
+
+			// Another CLI detaches the started daemon during the first readiness probe.
+			if err := os.Remove(socket); err != nil {
+				t.Error(err)
+			}
+
+			replacing.Go(func() {
+				time.Sleep(100 * time.Millisecond) // Start must keep waiting through the missing socket.
+				serveNewerDaemon(t, socket, &replacement)
+			})
+
+			panic(http.ErrAbortHandler)
+		})
+	})
+
+	if _, err := ensureDaemon(t.Context(), store, manager); err != nil {
+		t.Fatal(err)
+	}
+
+	if replacement.Load() == 0 {
+		t.Fatal("ensureDaemon returned before the replacement answered")
+	}
+}
+
+func TestUpgradeStartReadinessOlderDaemonWithoutStatus(t *testing.T) {
+	store := upgradeCLI(t)
+
+	var detached atomic.Bool
+
+	manager := newTestDaemonUnit(t, store, func() {
+		daemonTestServer(t, store, func(w http.ResponseWriter, r *http.Request) {
+			if detached.Load() {
+				w.Header().Set("X-Sbxr-Version", "0.2.1")
+				io.WriteString(w, "{}")
+
+				return
+			}
+
+			w.Header().Set("X-Sbxr-Version", "0.2.0")
+
+			if r.Method != http.MethodPost {
+				http.NotFound(w, r)
+				return
+			}
+
+			detached.Store(true)
+			w.WriteHeader(http.StatusAccepted)
+		})
+	})
+
+	if _, err := ensureDaemon(t.Context(), store, manager); err != nil || !detached.Load() {
+		t.Fatalf("older daemon without status route: detached=%t error=%v", detached.Load(), err)
 	}
 }
 
@@ -260,6 +334,38 @@ func TestUpgradePreflightSkipsUninstallAndHiddenCommands(t *testing.T) {
 			t.Errorf("%v preflight wrapped = %t, want %t", path, wrapped, want)
 		}
 	}
+}
+
+// testDaemonUnit is an installed native unit whose start runs a test daemon.
+type testDaemonUnit struct {
+	path  string
+	start func()
+}
+
+func (u testDaemonUnit) Path() string { return u.path }
+
+func (testDaemonUnit) Status(context.Context) (unit.Status, error) {
+	return unit.Status{Installed: true, Loaded: true, Running: false, PID: 0}, nil
+}
+
+func (u testDaemonUnit) Start(context.Context) error {
+	u.start()
+	return nil
+}
+
+func newTestDaemonUnit(t *testing.T, store vmstore.Store, start func()) testDaemonUnit {
+	t.Helper()
+
+	path := filepath.Join(store.State, "daemon.unit")
+	if err := os.MkdirAll(store.State, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return testDaemonUnit{path: path, start: start}
 }
 
 // serveNewerDaemon serves the CLI version at socket until the test ends and counts its requests.
