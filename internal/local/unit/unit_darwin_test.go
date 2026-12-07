@@ -21,6 +21,7 @@ import (
 )
 
 const (
+	testInstallOperation          = "install"
 	launchdDeadlineTestTimeout    = 2 * time.Second
 	launchdDeadlineCleanupTimeout = 15 * time.Second
 )
@@ -107,7 +108,7 @@ func newLaunchdTestManager(t *testing.T, root, label string) *Manager {
 	t.Helper()
 
 	manager, err := New(Options{
-		Executable:  "/bin/sh",
+		Executable:  testShellExecutable,
 		Home:        root,
 		ConfigHome:  filepath.Join(root, "config"),
 		StateHome:   filepath.Join(root, "state"),
@@ -130,7 +131,7 @@ func launchdDeadlinePlist(label, logPath string) []byte {
 	output.WriteString("<plist version=\"1.0\">\n<dict>\n")
 	writePlistString(&output, "Label", label)
 	output.WriteString("<key>ProgramArguments</key>\n<array>\n")
-	writePlistValue(&output, "/bin/sh")
+	writePlistValue(&output, testShellExecutable)
 	writePlistValue(&output, "-c")
 	writePlistValue(&output, `trap "" TERM; while :; do sleep 1; done`)
 	output.WriteString("</array>\n")
@@ -307,7 +308,7 @@ Could not find service "dev.sbxr.test" in domain for user gui: 501`, true},
 		{1, "Operation not permitted", false},
 		{113, "Unexpected manager failure", false},
 	} {
-		err := exec.CommandContext(t.Context(), "/bin/sh", "-c", "exit "+strconv.Itoa(test.code)).Run()
+		err := exec.CommandContext(t.Context(), testShellExecutable, "-c", "exit "+strconv.Itoa(test.code)).Run()
 		if got := launchdServiceAbsent([]byte(test.output), err); got != test.absent {
 			t.Errorf("classify exit %d %q = %t, want %t", test.code, test.output, got, test.absent)
 		}
@@ -435,5 +436,251 @@ func waitLaunchdLog(t *testing.T, manager *Manager, want string) {
 		}
 
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestUnitMutationsSerialize(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	label := "dev.sbxr.test." + strings.ToLower(rand.Text())
+	first := filepath.Join(root, "first")
+	next := filepath.Join(root, "next")
+
+	if err := os.WriteFile(first, []byte("#!/bin/sh\nprintf 'old\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(
+		next,
+		[]byte("#!/bin/sh\nprintf 'started\\n'\nwhile :; do sleep 1; done\n"),
+		0o700,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	manager, err := New(Options{Executable: first, Home: root, Label: label})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Second)
+		defer cancel()
+
+		if err := manager.Uninstall(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if err := manager.Install(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	waitLaunchdLog(t, manager, "old")
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		state, err := manager.Status(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !state.Running {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("old unit did not stop")
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	manager.executable = next
+
+	lockPath := filepath.Join(manager.stateHome, "sbxr", "unit.lock")
+	for _, operation := range []string{testInstallOperation, "uninstall"} {
+		lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+			_ = lock.Close()
+
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = lock.Close() })
+
+		before, err := os.ReadFile(manager.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		workers := 1
+		if operation == testInstallOperation {
+			workers = 2
+		}
+
+		completions := make([]<-chan error, 0, workers)
+
+		outputs := make([]*bytes.Buffer, 0, workers)
+		for index := range workers {
+			ready := filepath.Join(root, fmt.Sprintf("%s-%d-ready", operation, index))
+			child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestUnitMutationProcess$")
+
+			child.Env = append(os.Environ(), "SBXR_TEST_UNIT_ROOT="+root, "SBXR_TEST_UNIT_LABEL="+label,
+				"SBXR_TEST_UNIT_EXECUTABLE="+next, "SBXR_TEST_UNIT_OPERATION="+operation, "SBXR_TEST_UNIT_READY="+ready)
+			output := new(bytes.Buffer)
+
+			child.Stdout, child.Stderr = output, output
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() { _ = child.Process.Kill() })
+
+			done := make(chan error, 1)
+			go func() { done <- child.Wait() }()
+
+			completions = append(completions, done)
+			outputs = append(outputs, output)
+			until := time.Now().Add(5 * time.Second)
+
+			for {
+				if _, err := os.Stat(ready); err == nil {
+					break
+				}
+
+				if time.Now().After(until) {
+					t.Fatal("mutation child did not reach operation")
+				}
+
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+
+		for index, done := range completions {
+			select {
+			case err := <-done:
+				t.Fatalf(
+					"%s completed while another process held the lock: %v: %s",
+					operation,
+					err,
+					outputs[index].String(),
+				)
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
+
+		after, err := os.ReadFile(manager.Path())
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("%s changed unit while locked: %v", operation, err)
+		}
+
+		if err := lock.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		for index, done := range completions {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("%s child: %v: %s", operation, err, outputs[index].String())
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("mutation child did not finish after lock release")
+			}
+		}
+
+		if operation == testInstallOperation {
+			_ = waitLaunchdPID(t, manager)
+
+			data, err := os.ReadFile(manager.logPath())
+			if err != nil || strings.Count(string(data), "started\n") != 1 {
+				t.Fatalf("overlapping installs restarted replacement: %q, %v", data, err)
+			}
+		}
+	}
+
+	info, err := os.Stat(lockPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("private mutation lock: %v, %v", info, err)
+	}
+
+	state, err := manager.Status(t.Context())
+	if err != nil || state.Loaded || state.Installed {
+		t.Fatalf("uninstall did not remove unit: %+v, %v", state, err)
+	}
+}
+
+func TestUnitMutationProcess(t *testing.T) {
+	t.Parallel()
+
+	root := os.Getenv("SBXR_TEST_UNIT_ROOT")
+	if root == "" {
+		return
+	}
+
+	manager, err := New(
+		Options{
+			Executable: os.Getenv("SBXR_TEST_UNIT_EXECUTABLE"),
+			Home:       root,
+			Label:      os.Getenv("SBXR_TEST_UNIT_LABEL"),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(os.Getenv("SBXR_TEST_UNIT_READY"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if os.Getenv("SBXR_TEST_UNIT_OPERATION") == testInstallOperation {
+		err = manager.Install(t.Context())
+	} else {
+		err = manager.Uninstall(t.Context())
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnitMutationLockHonorsContext(t *testing.T) {
+	t.Parallel()
+	manager := newLaunchdTestManager(t, t.TempDir(), "dev.sbxr.test."+strings.ToLower(rand.Text()))
+
+	root := filepath.Join(manager.stateHome, "sbxr")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := os.OpenFile(filepath.Join(root, "unit.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, operation := range []func(context.Context) error{manager.Install, manager.Uninstall} {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		err := operation(ctx)
+
+		cancel()
+
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("waiting mutation = %v, want deadline", err)
+		}
+	}
+
+	if _, err := os.Stat(manager.Path()); !os.IsNotExist(err) {
+		t.Fatalf("canceled operation wrote unit: %v", err)
 	}
 }

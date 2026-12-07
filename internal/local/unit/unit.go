@@ -12,7 +12,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/albertsko/sbxr/internal/local/paths"
 	"golang.org/x/sys/unix"
 )
 
@@ -128,11 +130,23 @@ func New(opts Options) (*Manager, error) {
 // Install writes and starts the native user unit.
 // ErrReloadRequired means the file was written but the running job needs an explicit reload.
 func (manager *Manager) Install(ctx context.Context) error {
+	lock, err := manager.lockMutation(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
 	return manager.install(ctx)
 }
 
 // Uninstall intentionally stops the daemon, removes the unit, and reloads the native manager.
 func (manager *Manager) Uninstall(ctx context.Context) error {
+	lock, err := manager.lockMutation(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
 	return manager.uninstall(ctx)
 }
 
@@ -323,4 +337,57 @@ func validateSystemdExecutable(path string) error {
 	}
 
 	return nil
+}
+
+func (manager *Manager) lockMutation(ctx context.Context) (*os.File, error) {
+	root := filepath.Join(manager.stateHome, "sbxr")
+	if err := paths.EnsureRuntime(root); err != nil {
+		return nil, fmt.Errorf("unit state directory: %w", err)
+	}
+
+	file, err := os.OpenFile(
+		filepath.Join(root, "unit.lock"),
+		os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK,
+		0o600,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("open unit mutation lock: %w", err)
+	}
+
+	var stat unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("inspect unit mutation lock: %w", err)
+	}
+
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o777 != 0o600 || stat.Nlink != 1 ||
+		int64(stat.Uid) != int64(os.Getuid()) {
+		_ = file.Close()
+		return nil, errors.New("unit mutation lock must be a private, user-owned regular file without hard links")
+	}
+
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("wait for unit mutation lock: %w", err)
+		}
+
+		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return file, nil
+		}
+
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			_ = file.Close()
+			return nil, fmt.Errorf("lock unit mutation: %w", err)
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
 }

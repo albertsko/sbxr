@@ -42,9 +42,13 @@ func (manager *Manager) uninstall(ctx context.Context) error {
 	}
 
 	if status.Loaded {
-		if err := manager.systemctl(ctx, "disable", "--now", manager.systemdName()); err != nil {
+		if err := manager.systemctl(ctx, "stop", manager.systemdName()); err != nil && !manager.systemdUnitGone(err) {
 			return err
 		}
+	}
+	// Disabling removes linked units from the search path, so stop before removing their links.
+	if err := manager.systemctl(ctx, "disable", manager.systemdName()); err != nil && !manager.systemdUnitGone(err) {
+		return err
 	}
 
 	if err := os.Remove(manager.Path()); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -216,4 +220,15 @@ func systemdEscapePath(path string) string {
 	}
 
 	return escaped.String()
+}
+
+func (manager *Manager) systemdUnitGone(err error) bool {
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok || exit.ExitCode() != 5 {
+		return false
+	}
+
+	_, statErr := os.Lstat(manager.Path())
+
+	return errors.Is(statErr, os.ErrNotExist)
 }

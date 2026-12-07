@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	testOldExecutable = "old"
-	testNewExecutable = "new"
+	testShellExecutable = "/bin/sh"
+	testOldExecutable   = "old"
+	testNewExecutable   = "new"
 )
 
 func TestUnitKeepsInvocationSymlink(t *testing.T) {
@@ -63,7 +64,7 @@ func TestExecutablePath(t *testing.T) {
 	name := "sbxr space'\"%$tools"
 
 	executable := filepath.Join(root, name)
-	if err := os.Symlink("/bin/sh", executable); err != nil {
+	if err := os.Symlink(testShellExecutable, executable); err != nil {
 		t.Fatal(err)
 	}
 
@@ -107,7 +108,7 @@ func TestDisposableDefaultSystemdName(t *testing.T) {
 
 	t.Cleanup(func() { defaultLabel = previous })
 
-	manager, err := New(Options{Executable: "/bin/sh", Home: t.TempDir()})
+	manager, err := New(Options{Executable: testShellExecutable, Home: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +148,15 @@ func TestExecutablePathUsesOwnerPermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "owner-no-execute")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o601); err != nil {
 		t.Fatal(err)
+	}
+
+	if err := os.Chmod(path, 0o601); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o601 {
+		t.Fatalf("owner fixture mode must be 0601: %v, %v", info, err)
 	}
 
 	if _, err := ExecutablePath(path); err == nil {

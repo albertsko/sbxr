@@ -5,6 +5,7 @@ package unit
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -156,7 +157,7 @@ func TestSystemdManagerFailure(t *testing.T) {
 
 	t.Setenv("PATH", root)
 
-	manager, err := New(Options{Executable: "/bin/sh", Home: root})
+	manager, err := New(Options{Executable: testShellExecutable, Home: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,5 +285,153 @@ func main() {
 		if err := manager.Stop(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSystemdUninstallLinkedAndGone(t *testing.T) {
+	root := t.TempDir()
+
+	manager, err := New(Options{Executable: testShellExecutable, Home: root, Label: "dev.sbxr.test.uninstall"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("SBXR_UNIT_FILE", manager.Path())
+	t.Setenv("SBXR_STOPPED", filepath.Join(root, "stopped"))
+	t.Setenv("PATH", root)
+
+	const control = `#!/bin/sh
+case "$2" in
+ show) printf 'LoadState=loaded\nActiveState=inactive\nMainPID=0\n' ;;
+ stop)
+  [ -f "$SBXR_UNIT_FILE" ] || exit 5
+  [ "$SBXR_DENY_STOP" != 1 ] || exit 5
+  : > "$SBXR_STOPPED"
+  ;;
+ disable)
+  [ "$SBXR_DENY_DISABLE" != 1 ] || exit 1
+  if [ "$3" = --now ]; then
+   printf 'Removed user link. Unit not loaded.\n' >&2
+   exit 5
+  fi
+  [ -f "$SBXR_UNIT_FILE" ] || exit 5
+  [ -f "$SBXR_STOPPED" ] || exit 9
+  ;;
+ daemon-reload) ;;
+ *) exit 10 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(root, "systemctl"), []byte(control), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeUnit(manager.Path(), manager.systemdUnit()); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("SBXR_DENY_STOP", "1")
+
+	if err := manager.Uninstall(t.Context()); err == nil {
+		t.Fatal("ignored exit 5 while the unit file still exists")
+	}
+
+	if _, err := os.Stat(manager.Path()); err != nil {
+		t.Fatalf("failed stop removed unit: %v", err)
+	}
+
+	t.Setenv("SBXR_DENY_STOP", "0")
+
+	for range 2 {
+		if err := manager.Uninstall(t.Context()); err != nil {
+			t.Fatalf("idempotent linked unit removal: %v", err)
+		}
+	}
+
+	t.Setenv("SBXR_DENY_DISABLE", "1")
+
+	if err := manager.Uninstall(t.Context()); err == nil {
+		t.Fatal("ignored a non-absence failure after the unit file was removed")
+	}
+
+	if _, err := os.Stat(manager.Path()); !os.IsNotExist(err) {
+		t.Fatalf("unit remains: %v", err)
+	}
+}
+
+func TestSystemdUninstallEnabledUnit(t *testing.T) {
+	t.Parallel()
+
+	probe := exec.CommandContext(t.Context(), "systemctl", "--user", "show", "--property=Version")
+	if output, err := probe.CombinedOutput(); err != nil {
+		t.Skipf("native systemd execution requires an available user manager: %v: %s", err, output)
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config := os.Getenv("XDG_CONFIG_HOME")
+	if config == "" {
+		config = filepath.Join(home, ".config")
+	}
+
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped-%t", stopped), func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+
+			executable := filepath.Join(root, "wait")
+			if err := os.WriteFile(executable, []byte("#!/bin/sh\nexec /bin/sleep 120\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			manager, err := New(
+				Options{
+					Executable: executable,
+					Home:       root,
+					ConfigHome: config,
+					Label:      "dev.sbxr.test." + strings.ToLower(rand.Text()),
+				},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Second)
+				defer cancel()
+
+				if err := manager.Uninstall(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+
+			if err := manager.Install(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			if stopped {
+				if err := manager.Stop(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for range 2 {
+				if err := manager.Uninstall(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			state, err := manager.Status(t.Context())
+			if err != nil || state.Installed || state.Loaded || state.Running {
+				t.Fatalf("unit survives uninstall: %+v, %v", state, err)
+			}
+
+			link := filepath.Join(config, "systemd", "user", "default.target.wants", manager.systemdName())
+			if _, err := os.Lstat(link); !os.IsNotExist(err) {
+				t.Fatalf("enable link remains: %v", err)
+			}
+		})
 	}
 }
