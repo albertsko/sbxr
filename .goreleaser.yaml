@@ -1,0 +1,43 @@
+version: 2
+project_name: sbxr
+builds:
+  - id: sbxr-linux
+    main: ./cmd/sbxr
+    binary: bin/sbxr
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+  - id: sbxr-darwin
+    main: ./cmd/sbxr
+    binary: bin/sbxr
+    env: [CGO_ENABLED=0]
+    goos: [darwin]
+    goarch: [arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    hooks:
+      post:
+        - cmd: packaging/sign-darwin "{{ .Path }}"
+archives:
+  - id: sbxr
+    ids: [sbxr-linux, sbxr-darwin]
+    name_template: sbxr_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    formats: [tar.gz]
+    strip_binary_directory: false
+    files:
+      - LICENSE.md
+      - LICENSES.md
+      - THIRD-PARTY-NOTICES/**/*
+      - src: "{{ .Env.SBXR_RELEASE_STAGE }}/{{ .Os }}-{{ .Arch }}/libexec/sbxr/*"
+        dst: libexec/sbxr
+        strip_parent: true
+checksum:
+  name_template: checksums.txt
+release:
+  disable: true
+changelog:
+  disable: true
