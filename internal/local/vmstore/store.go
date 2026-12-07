@@ -44,25 +44,12 @@ func (s Store) Create(name string, config vm.Config, install func(stage string, 
 
 	defer func() { _ = lock.Close() }()
 
-	root := filepath.Join(s.State, "vms")
-
-	if err := paths.EnsureRuntime(root); err != nil {
-		return fmt.Errorf("create VM root: %w", err)
-	}
-
-	if err := s.syncDir(s.State); err != nil {
-		return fmt.Errorf("sync VM state root: %w", err)
-	}
-
-	if err := s.cleanAbandoned(root, name); err != nil {
+	target, err := s.prepareUnusedTarget(name)
+	if err != nil {
 		return err
 	}
 
-	if _, err := os.Lstat(filepath.Join(root, name)); err == nil {
-		return fmt.Errorf("VM %q: %w", name, os.ErrExist)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect VM: %w", err)
-	}
+	root := filepath.Dir(target)
 
 	stage, err := os.MkdirTemp(root, "."+name+".stage-*")
 	if err != nil {
@@ -107,7 +94,7 @@ func (s Store) Create(name string, config vm.Config, install func(stage string, 
 		return fmt.Errorf("sync VM stage: %w", err)
 	}
 
-	if err := os.Rename(stage, filepath.Join(root, name)); err != nil {
+	if err := os.Rename(stage, target); err != nil {
 		return fmt.Errorf("publish VM: %w", err)
 	}
 
@@ -470,4 +457,29 @@ func openManagedFile(path string) (*os.File, error) {
 	}
 
 	return file, nil
+}
+
+// prepareUnusedTarget requires the caller to hold the VM lock.
+func (s Store) prepareUnusedTarget(name string) (string, error) {
+	root := filepath.Join(s.State, "vms")
+
+	if err := paths.EnsureRuntime(root); err != nil {
+		return "", fmt.Errorf("create VM root: %w", err)
+	}
+
+	if err := s.syncDir(s.State); err != nil {
+		return "", fmt.Errorf("sync VM state root: %w", err)
+	}
+
+	if err := s.cleanAbandoned(root, name); err != nil {
+		return "", err
+	}
+
+	if _, err := os.Lstat(filepath.Join(root, name)); err == nil {
+		return "", fmt.Errorf("VM %q: %w", name, os.ErrExist)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("inspect VM: %w", err)
+	}
+
+	return filepath.Join(root, name), nil
 }

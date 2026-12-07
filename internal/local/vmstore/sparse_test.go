@@ -90,6 +90,15 @@ func TestSparseErrors(t *testing.T) {
 		t.Fatalf("short input: %v", err)
 	}
 
+	for _, length := range []int{0, 1 << 20} {
+		src := bytes.NewReader(make([]byte, length))
+
+		_, err := copySparse(t.Context(), file, src, int64(length)+1)
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("short input after %d bytes: %v", length, err)
+		}
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 

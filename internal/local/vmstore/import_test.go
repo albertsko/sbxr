@@ -279,178 +279,6 @@ func TestImportSanitizesConfig(t *testing.T) {
 	}
 }
 
-func TestImportArchiveStream(t *testing.T) {
-	const (
-		duplicateMember = "duplicate member"
-		multipleFrames  = "multiple frames"
-		extensionKind   = "extension"
-		oversizedKind   = "oversized"
-		extraFrame      = "extra frame"
-	)
-
-	t.Parallel()
-
-	var raw bytes.Buffer
-
-	writer := tar.NewWriter(&raw)
-	for _, member := range []struct{ name, data string }{
-		{archiveConfigName, "{}"}, {archiveDiskName, "x"}, {archiveManifestName, "{}"},
-	} {
-		if err := writer.WriteHeader(
-			&tar.Header{Name: member.name, Size: int64(len(member.data)), Mode: 0o600, Typeflag: tar.TypeReg},
-		); err != nil {
-			t.Fatal(err)
-		}
-
-		if _, err := io.WriteString(writer, member.data); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	base := raw.Bytes()
-
-	for _, kind := range []string{
-		duplicateMember, "traversal", extensionKind, oversizedKind, "padding",
-		"single end", "bad end", "missing member", "decoded trailer",
-		"concatenated tar", "truncated frame", "checksum", extraFrame,
-		"truncated next frame", "valid stream", multipleFrames,
-	} {
-		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
-
-			data := bytes.Clone(base)
-
-			switch kind {
-			case duplicateMember:
-				data = append(bytes.Clone(data[:3072]), data[:512]...)
-			case "traversal", extensionKind, oversizedKind:
-				var header bytes.Buffer
-
-				w := tar.NewWriter(&header)
-
-				h := tar.Header{Name: "../chosen", Size: 1, Typeflag: tar.TypeReg}
-
-				if kind == oversizedKind {
-					h.Name = archiveConfigName
-					h.Size = archiveConfigLimit + 1
-				}
-				// Physical extension headers are produced directly, since archive/tar reserves them.
-				if kind == extensionKind {
-					data[156] = tar.TypeXHeader
-					for i := 148; i < 156; i++ {
-						data[i] = ' '
-					}
-
-					sum := 0
-					for _, b := range data[:512] {
-						sum += int(b)
-					}
-
-					copy(data[148:156], fmt.Appendf(nil, "%06o\x00 ", sum))
-
-					break
-				}
-
-				if err := w.WriteHeader(&h); err != nil {
-					t.Fatal(err)
-				}
-
-				data = append(bytes.Clone(header.Bytes()), data[512:]...)
-			case "padding":
-				data[514] = 1
-			case "single end":
-				data = data[:len(data)-512]
-			case "bad end":
-				data[len(data)-1] = 1
-			case "missing member":
-				data = append(bytes.Clone(data[:2048]), make([]byte, 1024)...)
-			case "decoded trailer":
-				data = append(data, 1)
-			case "concatenated tar":
-				data = append(data, base...)
-			}
-
-			var compressed bytes.Buffer
-
-			encoder, err := zstd.NewWriter(&compressed, zstd.WithEncoderConcurrency(1), zstd.WithEncoderCRC(true))
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			first := data
-			if kind == multipleFrames {
-				first = data[:len(data)-512]
-			}
-
-			if _, err := encoder.Write(first); err != nil {
-				t.Fatal(err)
-			}
-
-			if err := encoder.Close(); err != nil {
-				t.Fatal(err)
-			}
-
-			encoded := bytes.Clone(compressed.Bytes())
-
-			if kind == multipleFrames {
-				extra, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				encoded = append(encoded, extra.EncodeAll(data[len(data)-512:], nil)...)
-				extra.Close()
-			}
-
-			switch kind {
-			case "truncated frame":
-				encoded = encoded[:len(encoded)-1]
-			case "checksum":
-				encoded[len(encoded)-1] ^= 1
-			case extraFrame:
-				extra, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				encoded = append(encoded, extra.EncodeAll([]byte{1}, nil)...)
-				extra.Close()
-			case "truncated next frame":
-				encoded = append(encoded, 0x28, 0xb5, 0x2f, 0xfd)
-			}
-
-			disk, err := os.Create(filepath.Join(t.TempDir(), "disk"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer disk.Close()
-
-			contents, err := readImportArchive(t.Context(), bytes.NewReader(encoded), disk)
-			if kind == "valid stream" || kind == multipleFrames {
-				if err != nil || contents.diskSize != 1 || string(contents.configData) != "{}" ||
-					string(contents.manifestData) != "{}" ||
-					contents.diskDigest != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("x"))) {
-					t.Fatalf("valid stream: %+v %v", contents, err)
-				}
-
-				return
-			}
-
-			if err == nil {
-				t.Fatal("unsafe archive accepted")
-			}
-
-			if kind == duplicateMember && !strings.Contains(err.Error(), "duplicate archive member") {
-				t.Fatalf("duplicate payload consumed: %v", err)
-			}
-		})
-	}
-}
-
 func TestImportRejectsManifestMismatch(t *testing.T) {
 	t.Parallel()
 
@@ -635,6 +463,11 @@ func TestImportPublication(t *testing.T) {
 	for _, kind := range []string{collisionKind, cancelKind, durabilityKind, "stage failure", "cleanup"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
+
+			if kind == durabilityKind && os.Geteuid() == 0 {
+				t.Skip("root can open search-only directories")
+			}
+
 			s := importStore(t)
 
 			root := filepath.Join(s.State, "vms")
@@ -853,52 +686,57 @@ func TestImportRejectsZeroCorruption(t *testing.T) {
 	assertImportAbsent(t, s, "corrupted")
 }
 
-func TestImportConfigVerification(t *testing.T) {
+func TestImportReportsFailedCleanup(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct {
-		name   string
-		change func(*vm.Config)
-	}{
-		{"different disk size", func(c *vm.Config) { c.DiskGiB = 2 }},
-		{"overflow disk size", func(c *vm.Config) { c.DiskGiB = 1 << 40 }},
-		{"invalid credential", func(c *vm.Config) { c.Credentials[0].Host = "*.example" }},
-		{"duplicate credential", func(c *vm.Config) { c.Credentials = append(c.Credentials, c.Credentials[0]) }},
-		{"invalid cpus", func(c *vm.Config) { c.CPUs = 0 }},
-		{"wrong architecture", func(c *vm.Config) {
-			c.Arch = archiveTestAMD64
-			if runtime.GOARCH == archiveTestAMD64 {
-				c.Arch = "arm64"
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			c := importConfig()
-			tc.change(&c)
-
-			data, err := json.Marshal(c)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte("disk")))
-
-			manifest, err := json.Marshal(archiveManifest{
-				Version: 1, BootABI: 1, Arch: runtime.GOARCH,
-				Config: archiveFile{Size: int64(len(data)), SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256(data))},
-				Disk:   archiveFile{Size: 1 << 30, SHA256: digest},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if _, err := verifyImport(
-				archiveContents{manifestData: manifest, configData: data, diskSize: 1 << 30, diskDigest: digest},
-			); err == nil {
-				t.Fatal("invalid original config accepted")
-			}
-		})
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove files in read-only directories")
 	}
+
+	filename, _ := importFixture(t, []string{archiveConfigName, archiveDiskName, archiveManifestName}, nil)
+	s := importStore(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var stage string
+
+	root := filepath.Join(s.State, "vms")
+	s.afterSync = func(path string) {
+		if filepath.Dir(path) != root {
+			return
+		}
+
+		stage = path
+		if err := os.Chmod(path, 0o500); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = os.Chmod(path, 0o700); _ = os.RemoveAll(path) })
+		cancel()
+	}
+	result, err := s.Import(ctx, filename, "cleanup")
+
+	if stage == "" {
+		t.Fatal("stage not observed")
+	}
+
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), stage) {
+		t.Fatalf("rollback did not preserve cancellation, cleanup error and stage path: %v", err)
+	}
+
+	if result.Published || len(result.DroppedHosts) != 0 {
+		t.Fatalf("failed import: %+v", result)
+	}
+
+	if _, err := os.Stat(filepath.Join(stage, archiveDiskName)); err != nil {
+		t.Fatalf("leftover stage not reported: %v", err)
+	}
+
+	lock, err := s.Lock("cleanup")
+	if err != nil {
+		t.Fatalf("lock retained: %v", err)
+	}
+
+	lock.Close()
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +21,10 @@ func copySparse(ctx context.Context, dst *os.File, src io.Reader, size int64) (s
 
 		chunk := buffer[:min(int64(len(buffer)), remaining)]
 		if _, err := io.ReadFull(src, chunk); err != nil {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+
 			return "", fmt.Errorf("read sparse disk: %w", err)
 		}
 

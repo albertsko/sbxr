@@ -18,7 +18,7 @@ type archiveContents struct {
 }
 
 func readImportArchive(ctx context.Context, input io.Reader, disk *os.File) (archiveContents, error) {
-	decoder, err := zstd.NewReader(input, zstd.WithDecoderConcurrency(1),
+	decoder, err := zstd.NewReader(archiveContextReader{ctx: ctx, reader: input}, zstd.WithDecoderConcurrency(1),
 		zstd.WithDecoderMaxWindow(8<<20), zstd.WithDecoderMaxMemory(64<<20))
 	if err != nil {
 		return archiveContents{}, fmt.Errorf("open import decompressor: %w", err)
@@ -105,4 +105,17 @@ func readImportPadding(reader io.Reader, size int64) error {
 	}
 
 	return nil
+}
+
+type archiveContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r archiveContextReader) Read(data []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, fmt.Errorf("read compressed import: %w", err)
+	}
+
+	return r.reader.Read(data) //nolint:wrapcheck // Preserve the source's exact EOF semantics for zstd.
 }

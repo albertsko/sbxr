@@ -24,7 +24,7 @@ type ImportResult struct {
 }
 
 // Import verifies and publishes a stopped VM archive.
-func (s Store) Import(ctx context.Context, filename, name string) (ImportResult, error) {
+func (s Store) Import(ctx context.Context, filename, name string) (result ImportResult, err error) {
 	if err := paths.ValidateVMName(name); err != nil {
 		return ImportResult{}, fmt.Errorf("import VM: %w", err)
 	}
@@ -46,25 +46,12 @@ func (s Store) Import(ctx context.Context, filename, name string) (ImportResult,
 		return ImportResult{}, fmt.Errorf("import VM: %w", err)
 	}
 
-	root := filepath.Join(s.State, "vms")
-	if err := paths.EnsureRuntime(root); err != nil {
-		return ImportResult{}, fmt.Errorf("create VM root: %w", err)
-	}
-
-	if err := s.syncDir(s.State); err != nil {
+	target, err := s.prepareUnusedTarget(name)
+	if err != nil {
 		return ImportResult{}, err
 	}
 
-	if err := s.cleanAbandoned(root, name); err != nil {
-		return ImportResult{}, err
-	}
-
-	target := filepath.Join(root, name)
-	if _, err := os.Lstat(target); err == nil {
-		return ImportResult{}, fmt.Errorf("VM %q: %w", name, os.ErrExist)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return ImportResult{}, fmt.Errorf("inspect import target: %w", err)
-	}
+	root := filepath.Dir(target)
 
 	input, err := openImportFile(filename)
 	if err != nil {
@@ -78,7 +65,15 @@ func (s Store) Import(ctx context.Context, filename, name string) (ImportResult,
 		return ImportResult{}, fmt.Errorf("create import stage: %w", err)
 	}
 
-	defer func() { _ = os.RemoveAll(stage) }()
+	defer func() {
+		if result.Published {
+			return
+		}
+
+		if cleanupErr := os.RemoveAll(stage); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove import stage %s: %w", stage, cleanupErr))
+		}
+	}()
 	//nolint:gosec // Import stages are private directories and require owner traversal.
 	if err := os.Chmod(stage, 0o700); err != nil {
 		return ImportResult{}, fmt.Errorf("set import stage mode: %w", err)
@@ -149,7 +144,7 @@ func (s Store) Import(ctx context.Context, filename, name string) (ImportResult,
 		return ImportResult{}, fmt.Errorf("publish import: %w", err)
 	}
 
-	result := ImportResult{DroppedHosts: hosts, Published: true}
+	result = ImportResult{DroppedHosts: hosts, Published: true}
 	if err := s.syncDir(root); err != nil {
 		return result, fmt.Errorf(
 			"complete imported VM is visible but durability is uncertain: %w: %w",
