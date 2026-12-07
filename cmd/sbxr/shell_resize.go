@@ -12,7 +12,6 @@ import (
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
-//nolint:unused // Retained SIGWINCH primitive for the replacement VM shell command.
 func watchShellSize(
 	ctx context.Context,
 	input io.Reader,
@@ -57,7 +56,6 @@ func watchShellSize(
 	}
 }
 
-//nolint:unused // Used by the retained SIGWINCH primitive.
 func terminalSize(input io.Reader) (uint16, uint16) {
 	file, ok := input.(interface{ Fd() uintptr })
 	if !ok || !term.IsTerminal(file.Fd()) {

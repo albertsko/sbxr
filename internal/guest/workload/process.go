@@ -41,10 +41,15 @@ func newChildren(ctx context.Context, adopt bool, safetyInterval time.Duration) 
 
 // Start launches a child whose wait belongs to this owner.
 func (c *Children) Start(path string, args []string, files []*os.File) (int, <-chan ChildExit, error) {
+	return c.StartProcess(path, args, &os.ProcAttr{Dir: "", Env: os.Environ(), Files: files, Sys: nil})
+}
+
+// StartProcess launches a helper with explicit terminal and environment settings.
+func (c *Children) StartProcess(path string, args []string, attributes *os.ProcAttr) (int, <-chan ChildExit, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	process, err := os.StartProcess(path, args, &os.ProcAttr{Dir: "", Env: os.Environ(), Files: files, Sys: nil})
+	process, err := os.StartProcess(path, args, attributes)
 	if err != nil {
 		return 0, nil, fmt.Errorf("start child: %w", err)
 	}
@@ -73,6 +78,7 @@ func (c *Children) Watch(pid int) <-chan ChildExit {
 	}
 
 	c.waiting[pid] = done
+	c.wait(pid) // A launch may have consumed SIGCHLD before registration.
 
 	return done
 }
@@ -92,7 +98,8 @@ func (c *Children) reap(ctx context.Context, adopt bool, safetyInterval time.Dur
 		}
 
 		c.mu.Lock()
-		if adopt {
+		// During launch, reap registered helpers only. Unknown adopted children wait for Watch.
+		if adopt && c.pending == nil {
 			for c.wait(-1) {
 			}
 		} else {
@@ -114,7 +121,12 @@ func (c *Children) wait(pid int) bool {
 
 	result := ChildExit{Code: status.ExitStatus(), Signal: ""}
 	if status.Signaled() {
+		result.Code = 128 + int(status.Signal())
+
 		result.Signal = unix.SignalName(status.Signal())
+		if result.Signal == "" {
+			result.Signal = fmt.Sprintf("signal %d", status.Signal())
+		}
 	}
 
 	if done := c.waiting[found]; done != nil {

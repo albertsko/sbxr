@@ -89,3 +89,25 @@ func TestInstallLayers(t *testing.T) {
 		t.Logf("installed disk: logical=%d allocated=%d", disk.Size(), stat.Blocks*512)
 	}
 }
+
+func TestInstalledMetadataAcrossRestart(t *testing.T) {
+	t.Parallel()
+	host := fixture.NewVM(t)
+
+	ref, closeRegistry := fixture.MetadataImage(t)
+	defer closeRegistry()
+
+	host.MustRun(t, "vm", "create", "metadata", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
+	host.StopOnCleanup(t, "metadata")
+
+	for range 2 {
+		host.MustRun(t, "vm", "start", "metadata")
+
+		output := host.MustRun(t, "vm", "exec", "metadata", "--", "/workload", "metadata")
+		if !strings.Contains(output, "METADATA OK") {
+			t.Fatalf("metadata: %s", output)
+		}
+
+		host.MustRun(t, "vm", "stop", "metadata")
+	}
+}

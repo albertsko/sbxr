@@ -38,7 +38,7 @@ func (s *Supervisor) launch(ctx context.Context, bundle []byte) (launchErr error
 			return
 		}
 
-		cleanupErr := s.command(context.Background(), "delete", "--force", "workload")
+		cleanupErr := s.command(context.Background(), "delete", "--force", containerID)
 
 		wait, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -54,7 +54,7 @@ func (s *Supervisor) launch(ctx context.Context, bundle []byte) (launchErr error
 		runtimeDirectory+"/bundle",
 		"--pid-file",
 		runtimeDirectory+"/pid",
-		"workload",
+		containerID,
 	); err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func (s *Supervisor) launch(ctx context.Context, bundle []byte) (launchErr error
 	s.mu.Unlock()
 	s.track(s.children.Watch(pid))
 
-	if err := s.command(ctx, "start", "workload"); err != nil {
+	if err := s.command(ctx, "start", containerID); err != nil {
 		return err
 	}
 
@@ -136,9 +136,9 @@ func (s *Supervisor) command(parent context.Context, args ...string) error {
 
 func (s *Supervisor) stop(ctx context.Context) error {
 	return s.stopWithSignal(ctx, func(ctx context.Context, signal string) error {
-		args := []string{"kill", "workload", signal}
+		args := []string{"kill", containerID, signal}
 		if signal == "SIGKILL" {
-			args = []string{"kill", "--all", "workload", signal}
+			args = []string{"kill", "--all", containerID, signal}
 		}
 
 		err := s.signalTracked(s.command(ctx, args...), signal)
@@ -148,7 +148,7 @@ func (s *Supervisor) stop(ctx context.Context) error {
 		s.mu.Unlock()
 
 		if !tracked && signal == "SIGKILL" {
-			cleanupErr := s.command(ctx, "delete", "--force", "workload")
+			cleanupErr := s.command(ctx, "delete", "--force", containerID)
 			return s.cleanupFailure(ctx, err, cleanupErr)
 		}
 

@@ -181,11 +181,9 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) error {
 		return fmt.Errorf("clear guestapi handshake deadline: %w", err)
 	}
 
-	if s.config.Workload != nil && hello.Stream != guestapi.StreamControl {
-		return writeResizeResult(conn, errors.New("not available until exec lands"))
-	}
-
 	switch hello.Stream {
+	case "exec":
+		return s.serveExec(ctx, conn)
 	case guestapi.StreamControl:
 		return s.serveControl(ctx, conn)
 	case guestapi.StreamShell:
@@ -203,7 +201,7 @@ func validateHello(hello guestapi.Hello) error {
 	}
 
 	switch hello.Stream {
-	case guestapi.StreamControl:
+	case guestapi.StreamControl, "exec":
 		if hello.Shell != nil {
 			return errors.New("control hello contains shell setup")
 		}

@@ -19,6 +19,9 @@ type Supervisor struct {
 	operation         sync.Mutex
 	mu                sync.Mutex
 	root              string
+	name              string
+	image             vm.ImageConfig
+	execs             map[*Execution]struct{}
 	children          *Children
 	status            proto.Status
 	initialized       bool
@@ -35,7 +38,7 @@ func New(root string, children *Children) *Supervisor {
 	return &Supervisor{
 		operation: sync.Mutex{}, mu: sync.Mutex{}, initialized: false, stopSignal: "",
 		exitOnce: sync.Once{}, containerPossible: false, childTracked: false, childPID: 0,
-		root:     root,
+		root: root, name: "", image: vm.ImageConfig{}, execs: make(map[*Execution]struct{}),
 		children: children,
 		exited:   make(chan struct{}),
 		status:   proto.Status{State: "starting", Workload: "pending", Reason: "", ExitCode: nil, Signal: ""},
@@ -52,6 +55,8 @@ func (s *Supervisor) Start(ctx context.Context, name string, image vm.ImageConfi
 	}
 
 	s.initialized = true
+	s.name = name
+	s.image = image
 
 	s.stopSignal = image.StopSignal
 	if s.stopSignal == "" {
@@ -123,7 +128,13 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 		return nil
 	}
 
-	if err := s.stop(ctx); err != nil {
+	wait, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	workloadErr := s.stop(wait)
+
+	execErr := s.stopExec(wait)
+	if err := errors.Join(workloadErr, execErr); err != nil {
 		return fmt.Errorf("stop workload: %w", err)
 	}
 
@@ -221,3 +232,6 @@ func (s *Supervisor) stopWithSignal(ctx context.Context, send func(context.Conte
 		return errors.Join(errors.New("container did not exit after SIGKILL"), signalErr, killErr)
 	}
 }
+
+// Children returns the VM's shared wait owner for guest helpers.
+func (s *Supervisor) Children() *Children { return s.children }

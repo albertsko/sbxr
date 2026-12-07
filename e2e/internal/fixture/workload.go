@@ -13,6 +13,11 @@ import (
 // WorkloadImage serves a static Linux program through a disposable registry.
 func WorkloadImage(t *testing.T, args ...string) (string, func()) {
 	t.Helper()
+	return publishImage(t, workloadImage(t, args...))
+}
+
+func workloadImage(t *testing.T, args ...string) v1.Image {
+	t.Helper()
 	root := t.TempDir()
 
 	source, err := os.ReadFile("../internal/fixture/testdata/workload/main.go")
@@ -46,5 +51,5 @@ func WorkloadImage(t *testing.T, args ...string) (string, func()) {
 		v1.Config{Entrypoint: []string{"/workload"}, Cmd: args, User: "123:456"},
 	)
 
-	return publishImage(t, image)
+	return image
 }

@@ -300,3 +300,21 @@ func TestCleanupTimeoutKeepsExitUnconfirmed(t *testing.T) {
 		t.Fatal("exit erased launch failure")
 	}
 }
+
+func TestChildOwnerReturnsShellSignalCode(t *testing.T) {
+	t.Parallel()
+	children := NewChildren(t.Context(), false)
+
+	_, done, err := children.Start(
+		"/bin/sh",
+		[]string{"sh", "-c", "kill -TERM $$"},
+		[]*os.File{os.Stdin, os.Stdout, os.Stderr},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if result := <-done; result.Code != 143 || result.Signal != termSignal {
+		t.Fatalf("shell signal status: %+v", result)
+	}
+}

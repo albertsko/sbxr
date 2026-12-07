@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"runtime"
 
 	"github.com/albertsko/sbxr/internal/proto"
@@ -98,8 +97,6 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 			}
 
 			return resultResponse(request.ID, guestapi.ShutdownResponse{Accepted: true})
-		case string(guestapi.MethodInfo), string(guestapi.MethodShutdown):
-			return errorResponse(request.ID, errorUnknownMethod, "not available until exec lands")
 		}
 	}
 
@@ -194,8 +191,7 @@ func (s *Server) shutdown(ctx context.Context) error {
 	action := systemdShutdownAction(runtime.GOARCH)
 
 	// #nosec G204 -- Systemctl is trusted startup configuration, never protocol input.
-	command := exec.CommandContext(ctx, s.config.Systemctl, "--no-block", action)
-	if output, err := command.CombinedOutput(); err != nil {
+	if output, err := s.commandOutput(ctx, s.config.Systemctl, "--no-block", action); err != nil {
 		return fmt.Errorf("request systemd %s: %w: %s", action, err, output)
 	}
 

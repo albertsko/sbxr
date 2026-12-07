@@ -21,7 +21,10 @@ func (s *Server) serveShell(ctx context.Context, conn net.Conn, setup guestapi.S
 	}
 	defer s.removeSession(setup.SessionID, session)
 
-	pty, err := startPTY(ctx, s.config.Shell, guestapi.ShellResize{
+	children, cancel := s.children()
+	defer cancel()
+
+	pty, err := startPTY(ctx, children, s.config.Shell, guestapi.ShellResize{
 		Rows:    setup.Rows,
 		Columns: setup.Columns,
 	})

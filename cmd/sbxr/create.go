@@ -16,7 +16,7 @@ import (
 func vmCommand() *cobra.Command {
 	//nolint:exhaustruct_v5 // Cobra commands specify only their supported behavior.
 	command := &cobra.Command{Use: "vm", Short: "Manage persistent VMs"}
-	command.AddCommand(createCommand())
+	command.AddCommand(createCommand(), execCommand(), shellCommand())
 	command.AddCommand(lifecycleCommands()...)
 
 	return command

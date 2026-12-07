@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,6 +30,10 @@ func main() {
 	}
 
 	if err != nil {
+		if status, ok := errors.AsType[commandExitError](err); ok {
+			os.Exit(int(status))
+		}
+
 		fmt.Fprintln(os.Stderr, "sbxr:", err)
 		os.Exit(1)
 	}

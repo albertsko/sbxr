@@ -110,18 +110,6 @@ func TestNormalControlInitializesEmptyWorkload(t *testing.T) {
 	}
 }
 
-func TestNormalControlRejectsLegacyProcesses(t *testing.T) {
-	t.Parallel()
-
-	server := New(Config{Workload: workload.New(t.TempDir(), nil)})
-	for _, method := range []guestapi.Method{guestapi.MethodInfo, guestapi.MethodShutdown} {
-		response := server.dispatch(t.Context(), guestapi.Request{ID: 1, Method: method, Params: []byte("{}")})
-		if response.Error == nil || !strings.Contains(response.Error.Message, "not available until exec lands") {
-			t.Fatalf("%s: %#v", method, response)
-		}
-	}
-}
-
 func TestNormalStopAcknowledgesBeforePowerOff(t *testing.T) {
 	t.Parallel()
 	supervisor := workload.New(t.TempDir(), nil)
@@ -177,50 +165,13 @@ func TestNormalStopAcknowledgesBeforePowerOff(t *testing.T) {
 	}
 }
 
-func TestNormalControlRejectsLegacyStreams(t *testing.T) {
+func TestNormalHelpersUseSharedChildOwner(t *testing.T) {
 	t.Parallel()
+	children := workload.NewChildren(t.Context(), false)
+	server := New(Config{Workload: workload.New(t.TempDir(), children)})
 
-	for _, stream := range []guestapi.StreamKind{guestapi.StreamShell, guestapi.StreamShellResize} {
-		t.Run(string(stream), func(t *testing.T) {
-			t.Parallel()
-			server := New(Config{Workload: workload.New(t.TempDir(), nil)})
-
-			client, guest := net.Pipe()
-			defer client.Close()
-
-			done := make(chan error, 1)
-
-			go func() { defer guest.Close(); done <- server.serveConn(t.Context(), guest) }()
-
-			if err := client.SetDeadline(time.Now().Add(time.Second)); err != nil {
-				t.Fatal(err)
-			}
-
-			setup := &guestapi.ShellSetup{SessionID: strings.Repeat("a", 32)}
-			if stream == guestapi.StreamShell {
-				setup.Rows = 24
-				setup.Columns = 80
-			}
-
-			if err := guestapi.WriteFrame(
-				client,
-				guestapi.Hello{Version: guestapi.ProtocolVersion, Stream: stream, Shell: setup},
-			); err != nil {
-				t.Fatal(err)
-			}
-
-			var response guestapi.ShellResizeResult
-			if err := guestapi.ReadFrame(client, &response); err != nil {
-				t.Fatal(err)
-			}
-
-			if response.Error != "not available until exec lands" {
-				t.Fatalf("stream rejection = %q", response.Error)
-			}
-
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-		})
+	output, err := server.commandOutput(t.Context(), "/bin/sh", "-c", "printf shared; exit 7")
+	if string(output) != "shared" || err == nil || !strings.Contains(err.Error(), "exit 7") {
+		t.Fatalf("shared helper: %q %v", output, err)
 	}
 }

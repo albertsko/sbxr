@@ -3,16 +3,100 @@ package main
 import (
 	"context"
 	"fmt"
+	"golang.org/x/sys/unix"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "process" {
+		cwd, _ := os.Getwd()
+		fmt.Printf("%s|%d|%d|%s", os.Getenv("TASK8_ENV"), os.Getuid(), os.Getgid(), cwd)
+		return
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "metadata" {
+		if err := metadata(); err != nil {
+			fmt.Println("METADATA ERROR", err)
+			os.Exit(1)
+		}
+		fmt.Println("METADATA OK")
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "echo" {
+		fmt.Printf("ARGS %q\n", os.Args[2:])
+		_, _ = io.Copy(os.Stdout, os.Stdin)
+		fmt.Fprint(os.Stderr, "done")
+		os.Exit(7)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "signal" {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		select {}
+	}
+
+	if len(os.Args) > 1 && (os.Args[1] == "tty" || os.Args[1] == "tty-only") {
+		var size [4]uint16
+		_, _, err := syscall.Syscall(syscall.SYS_IOCTL, 0, syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&size)))
+		if err != 0 {
+			fmt.Println("TTY ERROR", err)
+			os.Exit(1)
+		}
+		fmt.Printf("SIZE %d %d\n", size[0], size[1])
+		if os.Args[1] == "tty-only" {
+			return
+		}
+		for i := 0; i < 500; i++ {
+			time.Sleep(10 * time.Millisecond)
+			_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, 0, syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&size)))
+			if size[0] == 40 && size[1] == 100 {
+				fmt.Println("RESIZED")
+				return
+			}
+		}
+		os.Exit(1)
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "stubborn-child" {
+		signal.Ignore(syscall.SIGHUP, syscall.SIGTERM)
+		_ = os.WriteFile("/tmp/exec-child.pid", []byte(strconv.Itoa(os.Getpid())), 0600)
+		fmt.Println("CHILD READY")
+		for {
+			time.Sleep(time.Second)
+		}
+	}
+	if len(os.Args) > 1 && os.Args[1] == "stubborn" {
+		child := exec.Command("/workload", "stubborn-child")
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			panic(err)
+		}
+		_ = child.Wait()
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "check-child" {
+		data, err := os.ReadFile("/tmp/exec-child.pid")
+		if err != nil {
+			panic(err)
+		}
+		pid, _ := strconv.Atoi(string(data))
+		if syscall.Kill(pid, 0) == nil {
+			stat, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+			fmt.Println("CHILD ALIVE", string(stat))
+			os.Exit(1)
+		}
+		fmt.Println("CHILD GONE")
+		return
+	}
+
 	hostname, _ := os.Hostname()
 	cgroups, _ := os.ReadFile("/proc/self/cgroup")
 	fmt.Printf("IDENTITY uid=%d gid=%d hostname=%s cgroup=%s\n", os.Getuid(), os.Getgid(), hostname, cgroups)
@@ -44,6 +128,18 @@ func main() {
 		fmt.Println("NETWORK OK")
 		return
 	}
+	go func() {
+		children := make(chan os.Signal, 1)
+		signal.Notify(children, syscall.SIGCHLD)
+		for range children {
+			for {
+				pid, _ := syscall.Wait4(-1, nil, syscall.WNOHANG, nil)
+				if pid <= 0 {
+					break
+				}
+			}
+		}
+	}()
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM)
 	fmt.Println("READY")
@@ -115,4 +211,44 @@ func hasDefaultRoute(routes string, ipv6 bool) bool {
 		}
 	}
 	return false
+}
+
+func metadata() error {
+	var owned, hard, device syscall.Stat_t
+	if err := syscall.Stat("/metadata/owned", &owned); err != nil {
+		return err
+	}
+	if owned.Uid != 123 || owned.Gid != 456 || owned.Mode&07777 != 04751 {
+		return fmt.Errorf("ownership/mode: %+v", owned)
+	}
+	if err := syscall.Stat("/metadata/hard", &hard); err != nil || hard.Ino != owned.Ino {
+		return fmt.Errorf("hardlink: %v", err)
+	}
+	if err := syscall.Stat("/metadata/device", &device); err != nil || device.Mode&syscall.S_IFMT != syscall.S_IFCHR || device.Rdev != 259 {
+		return fmt.Errorf("device: %v %+v", err, device)
+	}
+	if err := syscall.Stat("/metadata/block", &device); err != nil || device.Mode&syscall.S_IFMT != syscall.S_IFBLK || device.Rdev != 1801 {
+		return fmt.Errorf("block device: %v %+v", err, device)
+	}
+	for _, name := range []string{"Case", "case", "opaque/upper"} {
+		data, err := os.ReadFile("/metadata/" + name)
+		if err != nil || string(data) != "abc" {
+			return fmt.Errorf("file %s: %q %v", name, data, err)
+		}
+	}
+	for _, name := range []string{"gone", "opaque/lower", "opaque/.wh..wh..opq"} {
+		if _, err := os.Stat("/metadata/" + name); !os.IsNotExist(err) {
+			return fmt.Errorf("whiteout %s: %v", name, err)
+		}
+	}
+	data := make([]byte, 64)
+	n, err := unix.Getxattr("/metadata/owned", "user.bytes", data)
+	if err != nil || string(data[:n]) != "a\x00b" {
+		return fmt.Errorf("user xattr: %x %v", data[:n], err)
+	}
+	n, err = unix.Getxattr("/metadata/owned", "security.capability", data)
+	if err != nil || n != 20 || fmt.Sprintf("%x", data[:n]) != "0100000200040000000000000000000000000000" {
+		return fmt.Errorf("capability: %x %v", data[:n], err)
+	}
+	return nil
 }

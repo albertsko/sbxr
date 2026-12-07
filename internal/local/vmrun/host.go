@@ -251,6 +251,8 @@ func (h *hostControl) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	writer.Header().Set("X-Sbxr-Version", Version)
 
 	switch {
+	case request.Method == http.MethodPost && (request.URL.Path == "/v1/exec" || request.URL.Path == shellEndpoint):
+		h.exec(writer, request)
 	case request.Method == http.MethodGet && request.URL.Path == "/v1/status":
 		h.mu.Lock()
 		status := h.status
