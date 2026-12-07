@@ -109,7 +109,31 @@ func Install(
 	return nil
 }
 
-func sendLayers(conn io.ReadWriter, cache string, layers []proto.Layer) error {
+func sendLayers(conn io.ReadWriteCloser, cache string, layers []proto.Layer) error {
+	acknowledged := make(chan error, 1)
+
+	go func() {
+		err := proto.ReadInstallResult(conn)
+		if err != nil {
+			_ = conn.Close()
+		}
+
+		acknowledged <- err
+	}()
+
+	sendErr := writeLayers(conn, cache, layers)
+	if sendErr != nil {
+		var transport *net.OpError
+		// A peer disconnect may leave its failure record buffered. Let the reader consume it.
+		if !errors.As(sendErr, &transport) && !errors.Is(sendErr, io.ErrClosedPipe) {
+			_ = conn.Close()
+		}
+	}
+
+	return errors.Join(sendErr, <-acknowledged)
+}
+
+func writeLayers(conn io.Writer, cache string, layers []proto.Layer) error {
 	if err := guestapi.WriteFrame(conn, len(layers)); err != nil {
 		return fmt.Errorf("send layer count: %w", err)
 	}
@@ -118,15 +142,6 @@ func sendLayers(conn io.ReadWriter, cache string, layers []proto.Layer) error {
 		if err := sendLayer(conn, cache, layer); err != nil {
 			return err
 		}
-	}
-
-	ack := make([]byte, len("SBXR-OK\n"))
-	if _, err := io.ReadFull(conn, ack); err != nil {
-		return fmt.Errorf("read install acknowledgement: %w", err)
-	}
-
-	if string(ack) != "SBXR-OK\n" {
-		return errors.New("invalid install acknowledgement")
 	}
 
 	return nil

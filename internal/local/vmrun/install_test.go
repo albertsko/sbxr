@@ -1,7 +1,10 @@
 package vmrun
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/proto"
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -60,7 +64,7 @@ func TestInstallNeedsAckAndExit(t *testing.T) {
 				transfer := make(chan error, 1)
 				go func() {
 					transfer <- sendLayers(struct {
-						io.Reader
+						io.ReadCloser
 						io.Writer
 					}{reader, io.Discard}, root, nil)
 				}()
@@ -251,5 +255,145 @@ func TestChildExitUnblocksPendingAccept(t *testing.T) {
 				t.Fatal("pending Accept was not unblocked after child termination")
 			}
 		})
+	}
+}
+
+func TestInstallFailureNotPublished(t *testing.T) {
+	t.Parallel()
+
+	const message = "escaping layer name ../escape"
+
+	var frame bytes.Buffer
+	frame.WriteString("SBXR-ER\n")
+
+	if err := binary.Write(&frame, binary.BigEndian, uint32(len(message))); err != nil {
+		t.Fatal(err)
+	}
+
+	frame.WriteString(message)
+
+	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: "/tmp/sbxr-test"}
+	cfg := vm.DefaultConfig(vm.Image{Ref: "failure-frame", Digest: "sha256:" + strings.Repeat("a", 64)}, runtime.GOARCH)
+	cfg.DiskGiB = 1
+
+	err := store.Create("failed", cfg, func(_ string, _ *os.File) error {
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			return fmt.Errorf("create failure pipe: %w", err)
+		}
+		defer reader.Close()
+		defer writer.Close()
+
+		child := exec.CommandContext(t.Context(), "/bin/cat")
+		child.Stdin = &frame
+
+		child.Stdout = writer
+		if err := child.Start(); err != nil {
+			return fmt.Errorf("start peer: %w", err)
+		}
+
+		writer.Close()
+
+		transfer := make(chan error, 1)
+		go func() {
+			transfer <- sendLayers(struct {
+				io.ReadCloser
+				io.Writer
+			}{reader, io.Discard}, store.Cache, nil)
+		}()
+
+		return completeInstall(t.Context(), child, transfer, nil)
+	})
+	if err == nil || !strings.Contains(err.Error(), message) {
+		t.Fatalf("install error = %v, want guest message %q", err, message)
+	}
+
+	if _, err := os.Stat(filepath.Join(store.State, "vms", "failed")); !os.IsNotExist(err) {
+		t.Fatalf("failed install published: %v", err)
+	}
+}
+
+func TestInstallFailureDuringUpload(t *testing.T) {
+	t.Parallel()
+
+	host, guest := net.Pipe()
+	defer host.Close()
+	defer guest.Close()
+
+	if err := host.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := guest.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := t.TempDir()
+	digest := strings.Repeat("a", 64)
+
+	dir := filepath.Join(cache, "blobs", "sha256")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, digest), make([]byte, 65536), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	peer := make(chan error, 1)
+
+	go func() {
+		var count int
+		if err := guestapi.ReadFrame(guest, &count); err != nil {
+			peer <- err
+			return
+		}
+
+		peer <- proto.WriteInstallResult(guest, errors.New("format VM disk failed"))
+
+		guest.Close()
+	}()
+
+	err := sendLayers(host, cache, []proto.Layer{{Digest: "sha256:" + digest, Size: 65536}})
+	if err == nil || !strings.Contains(err.Error(), "format VM disk failed") {
+		t.Errorf("early installer failure was lost: %v", err)
+	}
+
+	if err := <-peer; err != nil {
+		t.Errorf("guest could not send failure: %v", err)
+	}
+}
+
+func TestInstallLocalFailureUnblocksAcknowledgement(t *testing.T) {
+	t.Parallel()
+
+	host, guest := net.Pipe()
+	defer host.Close()
+	defer guest.Close()
+
+	if err := host.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() {
+		var count int
+		if err := guestapi.ReadFrame(guest, &count); err != nil {
+			done <- err
+			return
+		}
+
+		_, err := io.Copy(io.Discard, guest)
+		done <- err
+	}()
+
+	err := sendLayers(host, t.TempDir(), []proto.Layer{{Digest: "sha256:" + strings.Repeat("b", 64), Size: 1}})
+	if !errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "timeout") {
+		t.Fatalf("local failure did not unblock acknowledgement: %v", err)
+	}
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

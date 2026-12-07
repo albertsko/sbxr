@@ -14,18 +14,20 @@ import (
 )
 
 // Disk formats and installs the disk. Only the exact install boot mode may call it.
-func Disk() error {
+func Disk() (result error) {
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("create install vsock: %w", err)
 	}
 
 	stream := os.NewFile(uintptr(fd), "install vsock")
-	defer func() { _ = stream.Close() }()
 
 	if err := unix.Connect(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: 1026, Flags: 0}); err != nil {
+		_ = stream.Close()
 		return fmt.Errorf("connect install host: %w", err)
 	}
+
+	defer func() { result = finishInstall(stream, result) }()
 
 	format := exec.CommandContext(context.Background(), "/mke2fs", "-t", "ext4", "-F", "/dev/vda")
 
@@ -54,10 +56,6 @@ func Disk() error {
 
 	if err := unix.Unmount("/sysroot", 0); err != nil {
 		return fmt.Errorf("unmount installed filesystem: %w", err)
-	}
-
-	if _, err := io.WriteString(stream, "SBXR-OK\n"); err != nil {
-		return fmt.Errorf("acknowledge installation: %w", err)
 	}
 
 	return nil
@@ -94,4 +92,9 @@ func receiveLayers(root string, stream io.Reader) error {
 	}
 
 	return nil
+}
+
+func finishInstall(stream io.WriteCloser, result error) error {
+	writeErr := proto.WriteInstallResult(stream, result)
+	return errors.Join(result, writeErr, stream.Close())
 }
