@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -66,12 +67,16 @@ func serve() error {
 		deadline := time.Now().Add(20 * time.Second)
 		for {
 			closed := false
+			var pollErr error
 			if err := raw.Control(func(fd uintptr) {
 				fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
 				_, err := unix.Poll(fds, 0)
-				closed = err != nil || fds[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0
+				closed, pollErr = pollDisconnected(fds[0].Revents, err)
 			}); err != nil {
 				return err
+			}
+			if pollErr != nil {
+				return pollErr
 			}
 			if closed {
 				break
@@ -88,4 +93,14 @@ func serve() error {
 	}
 	<-ctx.Done()
 	return nil
+}
+
+func pollDisconnected(revents int16, err error) (bool, error) {
+	if errors.Is(err, unix.EINTR) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("poll backend disconnect: %w", err)
+	}
+	return revents&(unix.POLLHUP|unix.POLLERR) != 0, nil
 }

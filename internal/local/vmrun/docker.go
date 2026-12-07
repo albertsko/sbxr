@@ -59,10 +59,7 @@ func startDocker(parent context.Context, run, console string, report func(error)
 				}
 
 				relayDocker(ctx, conn, guest, func() {
-					cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-					defer cancel()
-
-					_ = guest.Cancel(cancelCtx)
+					cancelDocker(guest.Cancel, console, report)
 				})
 			})
 		}
@@ -137,4 +134,21 @@ func watchDockerDisconnect(parent context.Context, client, guest net.Conn, cance
 	}()
 
 	return func() { cancel(); <-done }
+}
+
+func cancelDocker(send func(context.Context) error, console string, report func(error)) {
+	err := guestclient.CancelWithRetry(context.Background(), send)
+	if err == nil {
+		return
+	}
+
+	if report != nil {
+		report(err)
+	}
+
+	log, openErr := os.OpenFile(console, os.O_APPEND|os.O_WRONLY, 0o600)
+	if openErr == nil {
+		_, _ = fmt.Fprintf(log, "Docker relay cancellation: %v\n", err)
+		_ = log.Close()
+	}
 }

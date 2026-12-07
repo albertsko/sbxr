@@ -157,8 +157,12 @@ func TestDockerReturnsBytesAfterEOF(t *testing.T) {
 		_ = daemon.Close()
 	}()
 
+	ctx, cancel := context.WithCancel(t.Context())
+
 	done := make(chan error, 1)
-	go func() { done <- RelayGuest(t.Context(), guest, backend) }()
+	go func() { defer close(done); done <- RelayGuest(ctx, guest, backend) }()
+
+	t.Cleanup(func() { cancel(); <-done })
 
 	stream := GuestStream(host)
 	_, _ = stream.Write([]byte{0, 255, 'x'})
