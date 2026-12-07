@@ -14,7 +14,8 @@ x86_64) arch=amd64 ;;
 esac
 tag=sbxr-docker:local
 out=
-attestations=()
+sbom=0
+provenance=0
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--arch | --tag | --out)
@@ -30,8 +31,8 @@ while [[ $# -gt 0 ]]; do
 	--tag=*) tag=${1#*=} ;;
 	--out=) die "--out requires a value; $usage" ;;
 	--out=*) out=${1#*=} ;;
-	--sbom) attestations+=(--sbom=true) ;;
-	--provenance) attestations+=(--provenance=true) ;;
+	--sbom) sbom=1 ;;
+	--provenance) provenance=1 ;;
 	*) die "unknown argument: $1; $usage" ;;
 	esac
 	shift
@@ -48,4 +49,6 @@ if [[ -n "$out" ]]; then
 else
 	args+=(--load)
 fi
-exec docker "${args[@]}" "${attestations[@]}" .
+[[ $sbom == 0 ]] || args+=(--sbom=true)
+[[ $provenance == 0 ]] || args+=(--provenance=true)
+exec docker "${args[@]}" .

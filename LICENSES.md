@@ -20,6 +20,7 @@ image digest and the requested components. Release source assets are also availa
 the [releases page](https://github.com/albertsko/sbxr/releases).
 
 The image records installed package names, versions, and source package names in
-`/usr/share/sbxr/packages.tsv`. Docker packages correspond to the upstream tags of the
-versions recorded there. Ubuntu package sources and Docker upstream sources are included
-in this offer. The image carries a copy of this notice at `/usr/share/sbxr/LICENSES.md`.
+`/usr/share/sbxr/packages.tsv`. Docker packages correspond to the upstream tags for the
+versions recorded there, or to the exact upstream commit reported by the binary when no
+matching tag exists. Ubuntu package sources and Docker upstream sources are included in
+this offer. The image carries a copy of this notice at `/usr/share/sbxr/LICENSES.md`.
