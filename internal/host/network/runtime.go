@@ -4,7 +4,6 @@ package network
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/netip"
 	"os"
 
@@ -13,28 +12,6 @@ import (
 	"github.com/albertsko/sbxr/internal/host/network/stack"
 	"golang.org/x/sys/unix"
 )
-
-type egressDialer struct{}
-
-func (egressDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	destination, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return nil, fmt.Errorf("parse egress destination: %w", err)
-	}
-
-	ip := destination.Addr().Unmap()
-	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
-		ip == netip.MustParseAddr("fd00:ec2::254") || ip == netip.MustParseAddr("100.100.100.200") {
-		return nil, fmt.Errorf("excluded egress destination %s", address)
-	}
-
-	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-	if err != nil {
-		return nil, fmt.Errorf("dial egress: %w", err)
-	}
-
-	return conn, nil
-}
 
 // Runtime owns one VM's network and the descriptor passed to libkrun.
 type Runtime struct {
@@ -84,7 +61,7 @@ func New(ctx context.Context) (*Runtime, error) {
 	}
 
 	//nolint:exhaustruct_v5 // Stack supplies forwarding timeouts and limits.
-	network, err := stack.New(ctx, stack.Options{Link: endpoint, Dialer: egressDialer{}, Resolver: dns})
+	network, err := stack.New(ctx, stack.Options{Link: endpoint, Dialer: newGate("all"), Resolver: dns})
 	if err != nil {
 		return fail(err)
 	}

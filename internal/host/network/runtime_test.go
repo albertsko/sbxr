@@ -13,7 +13,7 @@ const tcpNetwork = "tcp"
 func TestAllModeDeniesLoopback(t *testing.T) {
 	t.Parallel()
 
-	for _, protocol := range []string{tcpNetwork, "udp"} {
+	for _, protocol := range []string{tcpNetwork, udpNetwork} {
 		t.Run(protocol, func(t *testing.T) {
 			t.Parallel()
 
@@ -28,7 +28,7 @@ func TestAllModeDeniesLoopback(t *testing.T) {
 
 				address = listener.Addr().String()
 			} else {
-				listener, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", "127.0.0.1:0")
+				listener, err := (&net.ListenConfig{}).ListenPacket(t.Context(), udpNetwork, "127.0.0.1:0")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -37,7 +37,7 @@ func TestAllModeDeniesLoopback(t *testing.T) {
 				address = listener.LocalAddr().String()
 			}
 
-			conn, err := (egressDialer{}).DialContext(context.Background(), protocol, address)
+			conn, err := newGate(allMode).DialContext(context.Background(), protocol, address)
 			if conn != nil {
 				conn.Close()
 			}
@@ -75,14 +75,14 @@ func TestFixedEgressExclusions(t *testing.T) {
 		"0.0.0.0:80", "[::]:80", "169.254.10.1:80", "169.254.169.254:80",
 		"[fe80::1]:80", "[fd00:ec2::254]:80", "100.100.100.200:80", "[::ffff:127.0.0.1]:80",
 	} {
-		for _, protocol := range []string{tcpNetwork, "udp"} {
+		for _, protocol := range []string{tcpNetwork, udpNetwork} {
 			t.Run(protocol+address, func(t *testing.T) {
 				t.Parallel()
 
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
 
-				conn, err := (egressDialer{}).DialContext(ctx, protocol, address)
+				conn, err := newGate(allMode).DialContext(ctx, protocol, address)
 				if conn != nil {
 					conn.Close()
 				}
