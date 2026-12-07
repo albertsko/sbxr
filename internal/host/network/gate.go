@@ -124,11 +124,20 @@ func answerRecords(answer *dns.Msg) ([]dns.RR, uint32) {
 		}
 
 		owner := grantName(rr.Header().Name)
+		if owner == "" {
+			continue
+		}
+
 		owners[owner] = append(owners[owner], rr)
 	}
 
 	visited := make(map[string]bool)
+
 	owner := grantName(answer.Question[0].Name)
+	if owner == "" {
+		return nil, 0
+	}
+
 	ttl := ^uint32(0)
 
 	for !visited[owner] {
@@ -171,6 +180,10 @@ func aliasTarget(records []dns.RR) (string, uint32, bool) {
 		}
 
 		next := grantName(cname.Target)
+		if next == "" {
+			return "", 0, false
+		}
+
 		if target != "" && target != next {
 			return "", 0, false
 		}
@@ -254,7 +267,18 @@ func (g *gate) allowsName(host string, ip netip.Addr, now time.Time) bool {
 		return false
 	}
 
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	normalized := []byte(strings.TrimSuffix(host, "."))
+	for i, char := range normalized {
+		if char >= 128 {
+			return false
+		}
+
+		if char >= 'A' && char <= 'Z' {
+			normalized[i] += 'a' - 'A'
+		}
+	}
+
+	host = string(normalized)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
