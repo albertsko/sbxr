@@ -3,6 +3,7 @@ package vm_test
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -125,6 +126,7 @@ func TestShelllessImageDiagnostic(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // Sequential execs exercise fresh terminals in one VM without overlapping sessions.
 func TestExecPTYResize(t *testing.T) {
 	t.Parallel()
 	host := fixture.NewVM(t)
@@ -136,40 +138,44 @@ func TestExecPTYResize(t *testing.T) {
 	host.StopOnCleanup(t, "tty")
 	host.MustRun(t, "vm", "start", "tty")
 
-	conn, err := vmrun.Exec(
-		t.Context(),
-		vmstore.Store{State: host.State, Run: vmRuntime(host), Cache: ""},
-		"tty",
-		proto.ExecRequest{Argv: []string{"/workload", "tty"}, TTY: true, Rows: 24, Cols: 80, Shell: false},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
+	for attempt := range 8 {
+		t.Run(fmt.Sprintf("exec-%d", attempt), func(t *testing.T) {
+			conn, err := vmrun.Exec(
+				t.Context(),
+				vmstore.Store{State: host.State, Run: vmRuntime(host), Cache: ""},
+				"tty",
+				proto.ExecRequest{Argv: []string{"/workload", "tty"}, TTY: true, Rows: 24, Cols: 80, Shell: false},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
 
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 
-	var output string
-	for !strings.Contains(output, "SIZE 24 80") {
-		frame, err := proto.ReadExecFrame(conn)
-		if err != nil || frame.Type == 6 {
-			t.Fatalf("initial tty: %v %s", err, output)
-		}
+			var output string
+			for !strings.Contains(output, "SIZE 24 80") {
+				frame, err := proto.ReadExecFrame(conn)
+				if err != nil || frame.Type == 6 {
+					t.Fatalf("initial tty: %v %s", err, output)
+				}
 
-		output += string(frame.Data)
-	}
+				output += string(frame.Data)
+			}
 
-	if err := proto.WriteExecFrame(conn, proto.ExecFrame{Type: 5, Data: []byte{0, 40, 0, 100}}); err != nil {
-		t.Fatal(err)
-	}
+			if err := proto.WriteExecFrame(conn, proto.ExecFrame{Type: 5, Data: []byte{0, 40, 0, 100}}); err != nil {
+				t.Fatal(err)
+			}
 
-	for !strings.Contains(output, "RESIZED") {
-		frame, err := proto.ReadExecFrame(conn)
-		if err != nil || frame.Type == 6 {
-			t.Fatalf("resize tty: %v %s", err, output)
-		}
+			for !strings.Contains(output, "RESIZED") {
+				frame, err := proto.ReadExecFrame(conn)
+				if err != nil || frame.Type == 6 {
+					t.Fatalf("resize tty: %v %s", err, output)
+				}
 
-		output += string(frame.Data)
+				output += string(frame.Data)
+			}
+		})
 	}
 }
 
