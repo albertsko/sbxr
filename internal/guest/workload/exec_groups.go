@@ -1,11 +1,13 @@
 package workload
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func killExecGroup(group string) error {
@@ -39,6 +41,23 @@ func removeEmptyExecGroup(group string) error {
 	empty, err := execGroupEmpty(group)
 	if err != nil || !empty {
 		return err
+	}
+
+	entries, err := os.ReadDir(group)
+	if os.IsNotExist(err) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read empty exec cgroup: %w", err)
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			if err := removeEmptyExecGroup(filepath.Join(group, entry.Name())); err != nil {
+				return err
+			}
+		}
 	}
 
 	if err := os.Remove(group); err != nil && !os.IsNotExist(err) {
@@ -81,4 +100,48 @@ func sweepGuestExecGroups(terminate bool) error {
 		sweepExecGroups("/sys/fs/cgroup/sbxr/workload", terminate),
 		sweepExecGroups("/sys/fs/cgroup/sbxr", terminate),
 	)
+}
+
+func waitExecGroupEmpty(ctx context.Context, group string) error {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		empty, err := execGroupEmpty(group)
+		if err != nil {
+			return err
+		}
+
+		if empty {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for exec cgroup exit: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+// cleanupExecResource retains the bundle until the entire exec cgroup is empty.
+func cleanupExecResource(dir, group string, deleteContainer func() error) error {
+	empty, err := execGroupEmpty(group)
+	if err != nil || !empty {
+		return err
+	}
+
+	if err := removeEmptyExecGroup(group); err != nil {
+		return err
+	}
+
+	if err := deleteContainer(); err != nil {
+		return err
+	}
+
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove exec bundle: %w", err)
+	}
+
+	return nil
 }

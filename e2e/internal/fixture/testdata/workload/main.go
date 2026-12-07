@@ -16,6 +16,19 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "nested-cgroup" {
+		data, err := os.ReadFile("/proc/self/cgroup")
+		if err != nil {
+			panic(err)
+		}
+		group := strings.TrimSpace(strings.TrimPrefix(string(data), "0::"))
+		if err := os.MkdirAll("/sys/fs/cgroup"+group+"/left/child", 0700); err != nil {
+			panic(err)
+		}
+		fmt.Println("NESTED CGROUP")
+		return
+	}
+
 	if len(os.Args) > 1 && os.Args[1] == "process" {
 		cwd, _ := os.Getwd()
 		fmt.Printf("%s|%d|%d|%s", os.Getenv("TASK8_ENV"), os.Getuid(), os.Getgid(), cwd)

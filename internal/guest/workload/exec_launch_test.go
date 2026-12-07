@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestAbortDoesNotSignalSnapshotPIDs(t *testing.T) {
@@ -52,9 +54,9 @@ func TestAbortDoesNotSignalSnapshotPIDs(t *testing.T) {
 	) {
 		t.Errorf("abort: %v", err)
 	}
-	// Signal 0 checks the unrelated process without changing its state.
-	if err := process.Signal(syscall.Signal(0)); err != nil {
-		t.Errorf("snapshot PID was signaled: %v", err)
+
+	if running, err := processRunning(process.Pid); err != nil || !running {
+		t.Errorf("snapshot PID was signaled: running=%v error=%v", running, err)
 	}
 
 	children.mu.Lock()
@@ -72,5 +74,164 @@ func TestAbortDoesNotSignalSnapshotPIDs(t *testing.T) {
 
 	if _, err := console.Stat(); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("console: %v", err)
+	}
+}
+
+func processRunning(pid int) (bool, error) {
+	waited, err := unix.Wait4(pid, nil, unix.WNOHANG, nil)
+	if err != nil {
+		return false, fmt.Errorf("check child exit: %w", err)
+	}
+
+	return waited == 0, nil
+}
+
+func TestProcessRunningRejectsZombie(t *testing.T) {
+	t.Parallel()
+
+	process, err := os.StartProcess(
+		"/bin/sh",
+		[]string{"sh", "-c", "exit 0"},
+		&os.ProcAttr{Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _, _ = process.Wait() }()
+
+	deadline := time.Now().Add(time.Second)
+
+	for {
+		running, err := processRunning(process.Pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !running {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatal("zombie accepted as running")
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestAbortWaitsForCgroupExit(t *testing.T) {
+	t.Parallel()
+	group := t.TempDir()
+
+	events := filepath.Join(group, "cgroup.events")
+	if err := os.WriteFile(events, []byte("populated 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exited := make(chan error, 1)
+
+	go func() {
+		deadline := time.Now().Add(time.Second)
+
+		for {
+			if data, _ := os.ReadFile(filepath.Join(group, "cgroup.kill")); string(data) == "1" {
+				break
+			}
+
+			if time.Now().After(deadline) {
+				exited <- errors.New("kill was not requested")
+				return
+			}
+
+			time.Sleep(time.Millisecond)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+
+		exited <- os.WriteFile(events, []byte("populated 0\n"), 0o600)
+	}()
+
+	defer func() {
+		if err := <-exited; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	launch := &execLaunch{group: group, cleanup: func() {}}
+	if err := launch.abort(); err != nil {
+		t.Fatal(err)
+	}
+
+	empty, err := execGroupEmpty(group)
+	if err != nil || !empty {
+		t.Fatalf("abort returned before cgroup exit: empty=%v error=%v", empty, err)
+	}
+}
+
+func TestEmptyExecGroupRemovesNestedDirectories(t *testing.T) {
+	t.Parallel()
+
+	group := filepath.Join(t.TempDir(), "exec-nested")
+	if err := os.MkdirAll(filepath.Join(group, "child", "grandchild"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := removeEmptyExecGroup(group); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(group); !os.IsNotExist(err) {
+		t.Fatalf("empty nested group remains: %v", err)
+	}
+}
+
+func TestDeferredExecResourcesAreSwept(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "exec-repair")
+
+	group := filepath.Join(t.TempDir(), "exec-repair")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(group, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	events := filepath.Join(group, "cgroup.events")
+	if err := os.WriteFile(events, []byte("populated 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted := false
+
+	cleanup := func() error { deleted = true; return nil }
+	if err := cleanupExecResource(dir, group, cleanup); err != nil {
+		t.Fatal(err)
+	}
+
+	if deleted {
+		t.Fatal("deleted populated container")
+	}
+
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal("removed pending bundle", err)
+	}
+
+	if err := os.Remove(events); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cleanupExecResource(dir, group, cleanup); err != nil {
+		t.Fatal(err)
+	}
+
+	if !deleted {
+		t.Fatal("sweep abandoned deferred container cleanup")
+	}
+
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("pending bundle retained: %v", err)
 	}
 }

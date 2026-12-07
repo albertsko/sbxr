@@ -31,7 +31,7 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 		return nil, fmt.Errorf("exec request: %w", err)
 	}
 
-	if err := sweepGuestExecGroups(false); err != nil {
+	if err := errors.Join(s.sweepExecResources(ctx), sweepGuestExecGroups(false)); err != nil {
 		return nil, err
 	}
 
@@ -66,8 +66,7 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 		args = append(args[:len(args)-1], "--cgroup", filepath.Base(dir), containerID)
 	}
 
-	originalCleanup := cleanup
-	cleanup = func() { originalCleanup(); _ = removeEmptyExecGroup(group) }
+	cleanup = func() { _ = s.cleanupExecDirectory(context.Background(), dir) }
 	launch := &execLaunch{
 		pidPath:  filepath.Join(dir, "pid"),
 		children: s.children,
@@ -155,7 +154,7 @@ func (s *Supervisor) trackExecution(pid int, console *os.File, group string, cle
 				return killExecGroup(group)
 			}
 
-			return s.children.Kill(pid, signal)
+			return s.children.KillRegistered(pid, child, signal)
 		},
 		Close: nil,
 	}
@@ -168,7 +167,9 @@ func (s *Supervisor) trackExecution(pid int, console *os.File, group string, cle
 		s.mu.Lock()
 		delete(s.execs, execution)
 		s.mu.Unlock()
+		s.operation.Lock()
 		cleanup()
+		s.operation.Unlock()
 
 		terminal.close()
 	}
@@ -331,22 +332,58 @@ func (s *Supervisor) execArgs(dir string, request proto.ExecRequest) ([]string, 
 		}
 
 		args = []string{"run", "--detach", "--no-pivot", "--pid-file", filepath.Join(dir, "pid"), "--bundle", dir, id}
-		cleanup = func() {
-			empty, err := execGroupEmpty("/sys/fs/cgroup/sbxr/" + id)
-			if err != nil || !empty {
-				return
-			}
-
-			_ = s.execCommand(
-				context.Background(),
-				dir,
-				[]*os.File{os.Stdin, os.Stdout, os.Stderr},
-				"delete",
-				id,
-			)
-			_ = os.RemoveAll(dir)
-		}
 	}
 
 	return args, cleanup, nil
+}
+
+// sweepExecResources owns bundles retained while descendants are still running.
+func (s *Supervisor) sweepExecResources(ctx context.Context) error {
+	entries, err := os.ReadDir(runtimeDirectory)
+	if os.IsNotExist(err) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("list exec bundles: %w", err)
+	}
+
+	var result error
+
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "exec-") {
+			result = errors.Join(result, s.cleanupExecDirectory(ctx, filepath.Join(runtimeDirectory, entry.Name())))
+		}
+	}
+
+	return result
+}
+
+func (s *Supervisor) cleanupExecDirectory(ctx context.Context, dir string) error {
+	id := filepath.Base(dir)
+	group := "/sys/fs/cgroup/sbxr/workload/" + id
+	_, err := os.Stat(filepath.Join(dir, "config.json"))
+
+	repair := err == nil
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("inspect exec bundle: %w", err)
+	}
+
+	if repair {
+		group = "/sys/fs/cgroup/sbxr/" + id
+	}
+
+	return cleanupExecResource(dir, group, func() error {
+		if !repair {
+			return nil
+		}
+
+		if _, err := os.Stat(filepath.Join(runtimeDirectory, "crun", id)); os.IsNotExist(err) {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("inspect exec runtime state: %w", err)
+		}
+
+		return s.execCommand(ctx, dir, []*os.File{os.Stdin, os.Stdout, os.Stderr}, "delete", id)
+	})
 }

@@ -153,13 +153,22 @@ func (h *hostControl) exec(writer http.ResponseWriter, request *http.Request) {
 
 	defer func() { _ = client.Close() }()
 
-	stopWatching := watchControlDisconnect(request.Context(), client, guest, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
+	stopWatching := watchControlDisconnect(
+		request.Context(),
+		client,
+		guest,
+		func() error { return guest.Cancel(context.Background()) },
+	)
+	defer func() {
+		if err := stopWatching(); err != nil {
+			log, openErr := os.OpenFile(h.consolePath, os.O_APPEND|os.O_WRONLY, 0o600)
+			if openErr == nil {
+				defer func() { _ = log.Close() }()
 
-		_ = guest.Cancel(ctx)
-	})
-	defer stopWatching()
+				_, _ = fmt.Fprintf(log, "Exec cancellation: %v\n", err)
+			}
+		}
+	}()
 
 	if _, err := fmt.Fprintf(
 		buffer,
@@ -187,21 +196,24 @@ func (h *hostControl) exec(writer http.ResponseWriter, request *http.Request) {
 }
 
 // watchControlDisconnect observes a closed client while the proxy is blocked writing guest stdin.
-func watchControlDisconnect(parent context.Context, client, guest net.Conn, cancelExec func()) func() {
+func watchControlDisconnect(parent context.Context, client, guest net.Conn, cancelExec func() error) func() error {
 	socket, ok := client.(*net.UnixConn)
 	if !ok {
-		return func() {}
+		return func() error { return nil }
 	}
 
 	raw, err := socket.SyscallConn()
 	if err != nil {
 		_ = guest.Close()
-		return func() {}
+		return func() error { return nil }
 	}
 
 	ctx, cancel := context.WithCancel(parent)
 
 	stopped := make(chan struct{})
+
+	var cancelErr error
+
 	go func() {
 		defer close(stopped)
 
@@ -220,7 +232,7 @@ func watchControlDisconnect(parent context.Context, client, guest net.Conn, canc
 					descriptors[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0
 			})
 			if err != nil || closed {
-				cancelExec()
+				cancelErr = cancelExec()
 
 				_ = guest.Close()
 
@@ -235,5 +247,5 @@ func watchControlDisconnect(parent context.Context, client, guest net.Conn, canc
 		}
 	}()
 
-	return func() { cancel(); <-stopped }
+	return func() error { cancel(); <-stopped; return cancelErr }
 }

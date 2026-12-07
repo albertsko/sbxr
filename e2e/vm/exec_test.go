@@ -344,3 +344,17 @@ func TestExecCgroupOwnership(t *testing.T) {
 		"-test.timeout=30s",
 	)
 }
+
+func TestExecAfterNestedCgroups(t *testing.T) {
+	t.Parallel()
+	host := fixture.NewVM(t)
+
+	ref, shutdown := fixture.ConfiguredWorkloadImage(t, func(config *v1.Config) { config.User = "0" })
+	defer shutdown()
+
+	host.MustRun(t, "vm", "create", "nested-exec", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
+	host.StopOnCleanup(t, "nested-exec")
+	host.MustRun(t, "vm", "start", "nested-exec")
+	host.MustRun(t, "vm", "exec", "nested-exec", "--", "/workload", "nested-cgroup")
+	host.MustRun(t, "vm", "exec", "nested-exec", "--", "/workload", "process")
+}

@@ -318,3 +318,36 @@ func TestChildOwnerReturnsShellSignalCode(t *testing.T) {
 		t.Fatalf("shell signal status: %+v", result)
 	}
 }
+
+func TestOldRegistrationCannotSignalReplacement(t *testing.T) {
+	t.Parallel()
+	children := NewChildren(t.Context(), false)
+
+	pid, registration, err := children.Start(
+		"/bin/sleep",
+		[]string{"/bin/sleep", "30"},
+		[]*os.File{os.Stdin, os.Stdout, os.Stderr},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldSignal := func() error { return children.KillRegistered(pid, registration, unix.SIGTERM) }
+	replacement := make(chan ChildExit, 1)
+
+	children.mu.Lock()
+	children.waiting[pid] = replacement
+
+	children.mu.Unlock()
+	defer func() { _ = children.KillRegistered(pid, replacement, unix.SIGKILL); <-replacement }()
+
+	if err := oldSignal(); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case result := <-replacement:
+		t.Fatalf("old registration signaled replacement: %+v", result)
+	case <-time.After(100 * time.Millisecond):
+	}
+}

@@ -14,3 +14,5 @@ import (
 func (s *Supervisor) Exec(context.Context, proto.ExecRequest, []*os.File) (*Execution, error) {
 	return nil, errors.New("exec requires Linux")
 }
+
+func (s *Supervisor) sweepExecResources(context.Context) error { return nil }

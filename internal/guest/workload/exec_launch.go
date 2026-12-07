@@ -1,6 +1,7 @@
 package workload
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -52,26 +53,21 @@ func (launch *execLaunch) abort() error {
 	if err := killExecGroup(launch.group); err != nil {
 		return err
 	}
-	// Only the detached direct child belongs to this wait owner. Other descendants may have their own parents.
-	data, err := os.ReadFile(launch.pidPath)
-	if err != nil {
-		return nil
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Only the detached direct child belongs to this wait owner.
+	data, readErr := os.ReadFile(launch.pidPath)
+
+	pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
+	if readErr == nil && parseErr == nil && pid > 1 {
+		done := launch.children.Watch(pid)
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return fmt.Errorf("reap failed exec child: %w", ctx.Err())
+		}
 	}
-
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 1 {
-		return nil
-	}
-
-	done := launch.children.Watch(pid)
-
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-
-	select {
-	case <-done:
-		return nil
-	case <-timer.C:
-		return errors.New("timed out reaping failed exec child")
-	}
+	// cgroup.kill queues fatal signals. Descendants can outlive the direct child's wait notification.
+	return waitExecGroupEmpty(ctx, launch.group)
 }

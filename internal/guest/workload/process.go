@@ -156,3 +156,19 @@ func (c *Children) Kill(pid int, signal unix.Signal) error {
 
 	return nil
 }
+
+// KillRegistered signals only the child associated with this wait registration.
+func (c *Children) KillRegistered(pid int, registration <-chan ChildExit, signal unix.Signal) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if registration == nil || c.waiting[pid] != registration {
+		return nil
+	}
+
+	if err := unix.Kill(pid, signal); err != nil {
+		return fmt.Errorf("signal registered child: %w", err)
+	}
+
+	return nil
+}

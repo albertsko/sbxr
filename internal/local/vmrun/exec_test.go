@@ -145,7 +145,14 @@ func TestControlHangupWithBufferedInput(t *testing.T) {
 
 	cancelled := make(chan struct{})
 
-	stop := watchControlDisconnect(t.Context(), connections[0], guest, func() { close(cancelled) })
+	failure := errors.New("cancel delivery failed")
+
+	stop := watchControlDisconnect(
+		t.Context(),
+		connections[0],
+		guest,
+		func() error { close(cancelled); return failure },
+	)
 	defer stop()
 
 	if _, err := connections[1].Write([]byte("unread input")); err != nil {
@@ -165,6 +172,9 @@ func TestControlHangupWithBufferedInput(t *testing.T) {
 
 	select {
 	case <-cancelled:
+		if err := stop(); !errors.Is(err, failure) {
+			t.Fatalf("cancel error lost: %v", err)
+		}
 	default:
 		t.Fatal("guest exec cancellation was not requested")
 	}

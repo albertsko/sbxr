@@ -65,5 +65,12 @@ type ExecSession struct {
 
 // Cancel requests the same guest escalation used for a disconnected exec stream.
 func (s *ExecSession) Cancel(ctx context.Context) error {
-	return s.client.call(ctx, guestapi.MethodExecCancel, guestapi.ExecCancelRequest{SessionID: s.id}, &struct{}{})
+	return CancelWithRetry(ctx, func(attempt context.Context) error {
+		return s.client.call(
+			attempt,
+			guestapi.MethodExecCancel,
+			guestapi.ExecCancelRequest{SessionID: s.id},
+			&struct{}{},
+		)
+	})
 }

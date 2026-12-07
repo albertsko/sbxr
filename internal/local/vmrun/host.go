@@ -117,9 +117,10 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 
 	guest := guestclient.New(filepath.Join(run, "agent.sock"))
 	state := &hostControl{
-		guest: guest,
-		stop:  make(chan stopRequest),
-		done:  make(chan struct{}),
+		consolePath: boot.ConsolePath,
+		guest:       guest,
+		stop:        make(chan stopRequest),
+		done:        make(chan struct{}),
 		status: proto.Status{
 			State:       vmStarting,
 			Workload:    "pending",
@@ -256,6 +257,7 @@ func initializeGuest(
 }
 
 type hostControl struct {
+	consolePath string
 	dockerError string
 	mu          sync.Mutex
 	guest       *guestclient.Client
