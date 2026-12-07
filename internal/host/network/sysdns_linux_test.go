@@ -796,14 +796,20 @@ func TestResolvedSourceIdentity(t *testing.T) {
 	domains := []resolvedDomain{{7, linuxTestDomain, true}, {8, "office.example", false}}
 	extended := []extendedDNS{{7, 2, []byte{192, 0, 2, 53}, 1053, "vpn.example"}}
 
-	properties, err := prop.Export(server, resolvedPath, prop.Map{resolvedManager: {
-		resolvedDNSProperty:     {Value: servers, Writable: true},
-		resolvedDomainsProperty: {Value: domains, Writable: true},
-		"DNSEx":                 {Value: extended, Writable: true},
-	}})
-	if err != nil {
-		t.Fatal(err)
+	// Each published table owns its slices until all D-Bus replies finish encoding.
+	publish := func() {
+		t.Helper()
+
+		_, err := prop.Export(server, resolvedPath, prop.Map{resolvedManager: {
+			resolvedDNSProperty:     {Value: slices.Clone(servers)},
+			resolvedDomainsProperty: {Value: slices.Clone(domains)},
+			"DNSEx":                 {Value: slices.Clone(extended)},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
+	publish()
 
 	read := func() dnsSnapshot {
 		t.Helper()
@@ -827,23 +833,15 @@ func TestResolvedSourceIdentity(t *testing.T) {
 
 	slices.Reverse(servers)
 	slices.Reverse(domains)
-
-	if err := properties.Set(resolvedManager, resolvedDNSProperty, dbus.MakeVariant(servers)); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := properties.Set(resolvedManager, resolvedDomainsProperty, dbus.MakeVariant(domains)); err != nil {
-		t.Fatal(err)
-	}
+	publish()
 
 	if !reflect.DeepEqual(first, read()) {
 		t.Fatal("property ordering changed effective snapshot")
 	}
 
 	servers[0].Address = []byte{192, 0, 2, 55}
-	if err := properties.Set(resolvedManager, resolvedDNSProperty, dbus.MakeVariant(servers)); err != nil {
-		t.Fatal(err)
-	}
+
+	publish()
 
 	changed := read()
 	if reflect.DeepEqual(first, changed) || !reflect.DeepEqual(first.Default, changed.Default) {
@@ -851,9 +849,8 @@ func TestResolvedSourceIdentity(t *testing.T) {
 	}
 
 	extended[0].Port = 2053
-	if err := properties.Set(resolvedManager, "DNSEx", dbus.MakeVariant(extended)); err != nil {
-		t.Fatal(err)
-	}
+
+	publish()
 
 	portChanged := read()
 	if reflect.DeepEqual(changed, portChanged) {
@@ -861,9 +858,8 @@ func TestResolvedSourceIdentity(t *testing.T) {
 	}
 
 	domains[0].Index = 9
-	if err := properties.Set(resolvedManager, resolvedDomainsProperty, dbus.MakeVariant(domains)); err != nil {
-		t.Fatal(err)
-	}
+
+	publish()
 
 	if reflect.DeepEqual(portChanged, read()) {
 		t.Fatal("domain link change did not change identity")
