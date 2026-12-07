@@ -176,13 +176,7 @@ func TestLinkStartsWithFirstFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	closeStarted := false
-
-	t.Cleanup(func() {
-		if !closeStarted {
-			endpoint.Close()
-		}
-	})
+	startClose := closeOwner(t, endpoint)
 
 	if err := host.Close(); err != nil {
 		t.Fatal(err)
@@ -215,16 +209,36 @@ func TestLinkStartsWithFirstFrame(t *testing.T) {
 		t.Fatal("outbound queue did not fill before close")
 	}
 
-	closed := make(chan struct{})
-
-	closeStarted = true
-
-	go func() { endpoint.Close(); endpoint.Close(); close(closed) }()
+	closed := startClose(func() { endpoint.Close(); endpoint.Close() })
 
 	select {
 	case <-closed:
 	case <-time.After(time.Second):
 		t.Fatal("closing twice hung with a full queue")
+	}
+}
+
+// closeOwner closes endpoint at cleanup until the test hands Close to a
+// goroutine through the returned function. A Close that hangs after a timed
+// failure then cannot block cleanup on the same endpoint.
+func closeOwner(t *testing.T, endpoint *Endpoint) func(closeEndpoint func()) <-chan struct{} {
+	t.Helper()
+
+	started := false
+
+	t.Cleanup(func() {
+		if !started {
+			endpoint.Close()
+		}
+	})
+
+	return func(closeEndpoint func()) <-chan struct{} {
+		started = true
+		done := make(chan struct{})
+
+		go func() { closeEndpoint(); close(done) }()
+
+		return done
 	}
 }
 
@@ -256,13 +270,7 @@ func TestLinkCloseJoinsDispatchWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	closeStarted := false
-
-	t.Cleanup(func() {
-		if !closeStarted {
-			endpoint.Close()
-		}
-	})
+	startClose := closeOwner(t, endpoint)
 
 	dispatcher := &heldDispatcher{entered: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(dispatcher.release) })
@@ -279,10 +287,7 @@ func TestLinkCloseJoinsDispatchWorker(t *testing.T) {
 		t.Fatal("dispatch worker did not enter callback")
 	}
 
-	closed := make(chan struct{})
-	closeStarted = true
-
-	go func() { endpoint.Close(); close(closed) }()
+	closed := startClose(endpoint.Close)
 
 	select {
 	case <-endpoint.raw.attachment.stop:
