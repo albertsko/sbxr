@@ -38,6 +38,40 @@ Import rejects extra members, duplicate members, links, tar extension records,
 invalid paths, oversized members, truncated streams, and digest or size mismatches.
 Import restores zero regions as sparse holes while preserving the logical disk bytes.
 
+## Logical size and sparse disks
+
+Export and import each stream the full logical disk, including holes. Their read,
+hashing, and compression cost grows with logical size, even when the disk has few
+allocated blocks. Export reads the disk once while computing its digest and writing
+the compressed stream. Import reads that stream once while checking the digest and
+restoring holes. Neither command hashes only allocated extents.
+
+Sparse allocation depends on the destination filesystem. Zero regions become holes,
+but allocation granularity can change the allocated byte count. The archive's size
+also depends on the disk's contents. A small archive does not imply a short transfer.
+
+On 2026-12-07, the [64 GiB sparse fixture](../e2e/vm/archive_sparse_test.go) passed on macOS arm64 with APFS. Export took
+36.58 seconds and import took 36.65 seconds. The disk had 49,152 allocated bytes before
+export and 36,864 after import. The archive was 7,340,637 bytes. Independent SHA-256
+hashes of all 68,719,476,736 logical bytes matched. These are measurements from one
+run, not timing guarantees for other hosts. The complete sparse test took 129.82
+seconds, including independent full-disk reads for verification.
+
+Build the signed executable and payload, then reproduce the sparse check with:
+
+```sh
+SBXR_GUEST_TOOLS_SKIP_TESTS=1 timeout 45m mise run build
+SBXR_E2E=1 timeout 30m mise exec -- go test -count=1 -timeout 25m -v ./e2e/vm -run '^TestArchiveSparse64GiB$'
+```
+
+The test logs the platform, filesystem type, transfer times, logical size, archive
+size, and allocated bytes. Each archive command has a five-minute deadline. The
+test requires matching logical hashes, intact sentinel blocks, and restored
+allocation below 1 GiB. Normal unit runs skip this 64 GiB scan. The existing VM
+shard runs it in explicit e2e mode. An APFS or ext4 gate remains pending when the
+reported filesystem is different. Linux/ext4 evidence must come from a passing
+Linux VM shard on the tested commit.
+
 ## Imported configuration and sensitive data
 
 Import preserves saved ports, DNS settings, and image process configuration, including
