@@ -102,6 +102,14 @@ func (i *interceptor) serveHTTP(
 	destination netip.AddrPort,
 	rule vm.Credential,
 ) error {
+	transport := credentialTransport(rule.Host, destination, i.roots, credentialDial(i.gate, rule.Host))
+	return i.serveSession(ctx, guest, destination, rule, transport)
+}
+
+func (i *interceptor) serveSession(
+	ctx context.Context, guest net.Conn, destination netip.AddrPort, rule vm.Credential, transport *http.Transport,
+) error {
+	defer transport.CloseIdleConnections()
 	defer func() { _ = guest.Close() }()
 
 	configured, ok := i.rules[rule.Host]
@@ -136,9 +144,6 @@ func (i *interceptor) serveHTTP(
 		return errors.New("create credential certificate")
 	}
 
-	transport := credentialTransport(rule.Host, destination, i.roots, i.gate.DialContext)
-	defer transport.CloseIdleConnections()
-
 	listener := &credentialListener{
 		conn:     guest,
 		done:     make(chan struct{}),
@@ -153,7 +158,54 @@ func (i *interceptor) serveHTTP(
 		NextProtos:   []string{"h2", "http/1.1"},
 	}
 	server.IdleTimeout = 90 * time.Second
-	server.MaxHeaderBytes = 64 << 10
+	// net/http reserves another 4096 bytes of read-buffer slack.
+	server.MaxHeaderBytes = (64 << 10) - 4096
+	server.DisableGeneralOptionsHandler = true
+	server.TLSNextProto = map[string]func(*http.Server, *tls.Conn, http.Handler){
+		"h2": func(_ *http.Server, conn *tls.Conn, handler http.Handler) {
+			session.mu.Lock()
+			if session.closed {
+				session.mu.Unlock()
+				return
+			}
+
+			session.handlers.Add(1)
+
+			session.mu.Unlock()
+			defer session.handlers.Done()
+
+			// Serve HTTP/2 on decrypted TLS bytes so frame boundaries can carry deadlines.
+			protocols := new(http.Protocols)
+			protocols.SetUnencryptedHTTP2(true)
+
+			base := &http.Server{} //nolint:gosec // Header timeout is set below.
+			base.DisableGeneralOptionsHandler = true
+			base.Handler = handler
+			base.Protocols = protocols
+			base.MaxHeaderBytes = (64 << 10) - 320 // HTTP/2 adds 320 bytes of header-list overhead.
+			base.ReadHeaderTimeout = 5 * time.Second
+			base.IdleTimeout = 90 * time.Second
+			base.ErrorLog = server.ErrorLog
+			base.BaseContext = func(net.Listener) context.Context { return ctx }
+			bounded := &credentialH2Conn{
+				Conn:      conn,
+				preface:   24,
+				header:    [9]byte{},
+				offset:    0,
+				remaining: 0,
+				block:     false,
+				endBlock:  false,
+			}
+			listener := &credentialListener{
+				conn:     bounded,
+				done:     make(chan struct{}),
+				mu:       sync.Mutex{},
+				accepted: false,
+				once:     sync.Once{},
+			}
+			_ = base.Serve(listener)
+		},
+	}
 	server.ErrorLog = log.New(io.Discard, "", 0)
 	server.BaseContext = func(net.Listener) context.Context { return ctx }
 	handler := credentialHandler(rule, i.readSecret, transport)
@@ -230,8 +282,8 @@ func credentialTransport(
 	transport.TLSClientConfig.RootCAs = roots
 	transport.TLSClientConfig.ServerName = host
 	transport.ForceAttemptHTTP2 = true
+	transport.DisableKeepAlives = true
 	transport.TLSHandshakeTimeout = 5 * time.Second
-	transport.ResponseHeaderTimeout = 5 * time.Second
 	transport.MaxResponseHeaderBytes = 64 << 10
 	transport.IdleConnTimeout = 90 * time.Second
 	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
@@ -277,3 +329,14 @@ type credentialConn struct {
 }
 
 func (c *credentialConn) Close() error { return c.listener.Close() }
+
+func credentialDial(g *gate, host string) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		destination, err := netip.ParseAddrPort(address)
+		if err != nil || !g.allowsName(host, destination.Addr(), time.Now()) {
+			return nil, errors.New("credential name grant unavailable")
+		}
+
+		return g.DialContext(ctx, network, address)
+	}
+}

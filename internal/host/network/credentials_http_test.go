@@ -2,22 +2,30 @@ package network
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/host/secrets"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -112,8 +120,24 @@ func newCredentialFixture(t *testing.T, h2 bool, rule vm.Credential, certHost st
 		}
 
 		if !h2 {
-			w.Header().Set("Connection", credentialHopHeader)
-			w.Header().Set(credentialHopHeader, "response hop")
+			conn, buffer, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+
+			value := r.Header.Get(rule.Header)
+			_, _ = fmt.Fprintf(
+				buffer,
+				"HTTP/1.1 200 OK\r\nConnection: X-Remove\r\nX-Remove: response hop\r\n"+
+					"Proxy-Foo: proxy\r\nContent-Length: %d\r\n\r\n%s",
+				len(value),
+				value,
+			)
+			_ = buffer.Flush()
+
+			return
 		}
 
 		w.Header().Set(credentialProxyHeader, "response proxy")
@@ -321,8 +345,8 @@ func TestCredentialHTTPIsolation(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			status, _ = f.request(t, credentialTestHost, http.MethodGet, "/", nil)
-			if status != 502 || f.requests.Load() != 0 {
+			status, missingBody := f.request(t, credentialTestHost, http.MethodGet, "/", nil)
+			if status != 502 || missingBody != credentialBadGateway || f.requests.Load() != 0 {
 				t.Fatal("failed request reached upstream")
 			}
 
@@ -400,5 +424,455 @@ func TestCredentialAbsoluteAuthority(t *testing.T) {
 
 	if response.StatusCode != http.StatusMisdirectedRequest || f.requests.Load() != 0 {
 		t.Fatal("absolute authority mismatch forwarded")
+	}
+}
+
+func TestCredentialDialRequiresFreshName(t *testing.T) {
+	t.Parallel()
+
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ip netip.Addr
+
+	for _, address := range addresses {
+		p, err := netip.ParsePrefix(address.String())
+		if err == nil && p.Addr().Is4() && !excludedAddress(p.Addr()) {
+			ip = p.Addr()
+			break
+		}
+	}
+
+	if !ip.IsValid() {
+		t.Fatal("no local non-loopback address")
+	}
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", netip.AddrPortFrom(ip, 0).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	for _, mode := range []string{egressHostnames, egressAll} {
+		g := newGate(mode)
+		g.names[nameGrant{host: credentialTestHost, ip: ip}] = time.Now().Add(time.Minute)
+		g.names[nameGrant{host: credentialOtherHost, ip: ip}] = time.Now().Add(time.Minute)
+		g.grants[ip] = time.Now().Add(time.Minute)
+		dial := credentialDial(g, credentialTestHost)
+
+		conn, err := dial(t.Context(), "tcp", listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = conn.Close()
+
+		accepted, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = accepted.Close()
+		g.names[nameGrant{host: credentialTestHost, ip: ip}] = time.Now().Add(-time.Second)
+
+		conn, err = dial(t.Context(), "tcp", listener.Addr().String())
+		if err == nil {
+			_ = conn.Close()
+
+			t.Errorf("%s: second physical dial accepted expired name grant", mode)
+		}
+	}
+}
+
+func TestCredentialIdlePeerCannotLogSecret(t *testing.T) { //nolint:paralleltest // Uses the global logger.
+	var captured credentialLogCapture
+
+	old := log.Writer()
+
+	log.SetOutput(&captured)
+	defer log.SetOutput(old)
+
+	reflectNow := make(chan struct{})
+	upstreamDone := make(chan struct{})
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, buffer, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		defer close(upstreamDone)
+
+		_, _ = buffer.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+		_ = buffer.Flush()
+
+		<-reflectNow
+
+		_, _ = io.WriteString(conn, r.Header.Get(credentialAuthHeader))
+	}))
+
+	upstream.StartTLS()
+	defer upstream.Close()
+
+	tr := credentialTransport(
+		"example.com",
+		netip.MustParseAddrPort(upstream.Listener.Addr().String()),
+		upstream.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs,
+		(&net.Dialer{}).DialContext,
+	)
+
+	tr.ForceAttemptHTTP2 = false
+	defer tr.CloseIdleConnections()
+
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/", nil)
+	req.Header.Set(credentialAuthHeader, "Bearer reflected-private-value")
+
+	response, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+
+	close(reflectNow)
+	<-upstreamDone
+	// The peer has written and closed; allow the transport read loop to consume that EOF.
+	select {
+	case <-time.After(100 * time.Millisecond):
+	case <-t.Context().Done():
+	}
+
+	captured.mu.Lock()
+	defer captured.mu.Unlock()
+
+	if strings.Contains(captured.buffer.String(), "reflected-private-value") {
+		t.Fatal("upstream idle bytes disclosed the secret to the global logger")
+	}
+}
+
+type credentialLogCapture struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (c *credentialLogCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.buffer.Write(p) //nolint:wrapcheck // io.Writer contract.
+}
+
+func credentialFixtureTransport(t *testing.T, handler http.Handler) *http.Transport {
+	t.Helper()
+
+	ca, err := newAuthority(time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cert, err := ca.certificate(credentialTestHost, time.Now().Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	upstream := httptest.NewUnstartedServer(handler)
+	upstream.EnableHTTP2 = true
+	upstream.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{*cert}}
+	upstream.StartTLS()
+	t.Cleanup(upstream.Close)
+
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.root)
+
+	return credentialTransport(
+		credentialTestHost,
+		netip.MustParseAddrPort(upstream.Listener.Addr().String()),
+		pool,
+		(&net.Dialer{}).DialContext,
+	)
+}
+
+func TestCredentialProductionSessionClosesBlockedUpload(t *testing.T) {
+	t.Parallel()
+
+	arrived := make(chan struct{}, 5)
+	exited := make(chan struct{}, 5)
+	transport := credentialFixtureTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { exited <- struct{}{} }()
+
+		arrived <- struct{}{}
+
+		if r.Method == http.MethodPost {
+			_, _ = io.Copy(io.Discard, r.Body)
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+
+		<-r.Context().Done()
+	}))
+
+	var hold atomic.Bool
+
+	held := make(chan struct{})
+	release := make(chan struct{})
+	read := func(ctx context.Context, _ string) ([]byte, error) {
+		if hold.Load() {
+			close(held)
+			<-ctx.Done()
+			<-release
+
+			return nil, ctx.Err()
+		}
+
+		return []byte("first"), nil
+	}
+	rule, _ := (vm.Credential{Host: credentialTestHost, Secret: credentialTestSecret}).Normalized()
+	i, address, config, sessionDone := credentialSessionFixture(t, rule, read, transport)
+
+	clientTransport := &http.Transport{TLSClientConfig: config, ForceAttemptHTTP2: true}
+	defer clientTransport.CloseIdleConnections()
+
+	client := &http.Client{Transport: clientTransport}
+
+	responses := make([]*http.Response, 0, 4)
+
+	for range 4 {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+address+"/stream", nil)
+		req.Host = rule.Host
+
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = resp.Body.Close() })
+
+		responses = append(responses, resp) //nolint:bodyclose // Closed below and in cleanup.
+
+		<-arrived
+	}
+
+	reader, writer := io.Pipe()
+	defer writer.Close()
+
+	upload, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+address+"/upload", reader)
+	upload.Host = rule.Host
+
+	uploadDone := make(chan struct{})
+	go func() {
+		defer close(uploadDone)
+
+		resp, err := client.Do(upload)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+
+	<-arrived
+	hold.Store(true)
+
+	heldRequest, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+address+"/held", nil)
+	heldRequest.Host = rule.Host
+
+	heldDone := make(chan struct{})
+	go func() {
+		defer close(heldDone)
+
+		resp, err := client.Do(heldRequest)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+
+	<-held
+
+	closed := make(chan struct{})
+
+	go func() { i.close(); close(closed) }()
+
+	early := false
+
+	select {
+	case <-closed:
+		early = true
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+
+	if early {
+		t.Error("close returned before the session handler exited")
+	}
+
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("close did not join production session")
+	}
+
+	for _, resp := range responses {
+		_ = resp.Body.Close()
+	}
+
+	_ = writer.Close()
+
+	for range 5 {
+		select {
+		case <-exited:
+		case <-time.After(2 * time.Second):
+			t.Fatal("upstream request survived session close")
+		}
+	}
+
+	<-uploadDone
+	<-heldDone
+
+	if err := <-sessionDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCredentialStoreReadSession(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "darwin" && os.Getenv("SBXR_CREDENTIAL_STORE_TEST_CHILD") == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		root, err := os.MkdirTemp(home, ".sbxr-network-store-") //nolint:usetesting // Trusted parent.
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(root)
+
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		binary := filepath.Join(root, "bin", "network.test")
+
+		files := map[string]string{
+			executable: binary,
+			"../../../packaging/keychain-helper/v2/darwin-arm64/sbxr-keychain-helper": filepath.Join(
+				root,
+				"libexec",
+				"sbxr",
+				"sbxr-keychain-helper",
+			),
+		}
+		for source, target := range files {
+			data, err := os.ReadFile(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(target, data, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		command := exec.CommandContext(
+			t.Context(),
+			binary,
+			"-test.run=^TestCredentialStoreReadSession$",
+			"-test.timeout=30s",
+		)
+
+		command.Env = append(os.Environ(), "SBXR_CREDENTIAL_STORE_TEST_CHILD=1")
+
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("isolated Store session: %v\n%s", err, output)
+		}
+
+		return
+	}
+
+	store, err := secrets.Open(t.Context(), filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	name := "network-test-" + strings.ToLower(rand.Text())
+	defer store.Remove(t.Context(), name)
+
+	rule, err := (vm.Credential{Host: credentialTestHost, Secret: name}).Normalized()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var upstreamRequests atomic.Int32
+
+	transport := credentialFixtureTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamRequests.Add(1)
+
+		_, _ = io.WriteString(w, r.Header.Get(credentialAuthHeader))
+	}))
+	_, address, config, _ := credentialSessionFixture(t, rule, store.Read, transport)
+
+	clientTransport := &http.Transport{TLSClientConfig: config, ForceAttemptHTTP2: true}
+	defer clientTransport.CloseIdleConnections()
+
+	client := &http.Client{Transport: clientTransport}
+
+	var connections atomic.Int32
+
+	for _, value := range []string{"first", "second", ""} {
+		if value == "" {
+			err = store.Remove(t.Context(), name)
+		} else {
+			err = store.Set(t.Context(), name, []byte(value))
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+			if !info.Reused {
+				connections.Add(1)
+			}
+		}}
+		ctx := httptrace.WithClientTrace(t.Context(), trace)
+		request, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+address+"/", nil)
+		request.Host = rule.Host
+
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want, status := "Bearer "+value, http.StatusOK
+		if value == "" {
+			want, status = credentialBadGateway, http.StatusBadGateway
+		}
+
+		if string(body) != want || response.StatusCode != status {
+			t.Fatalf("Store-backed session: status %d, matching body %v", response.StatusCode, string(body) == want)
+		}
+	}
+
+	if connections.Load() != 1 || upstreamRequests.Load() != 2 {
+		t.Fatal("Store read failure forwarded or guest session was replaced")
 	}
 }

@@ -2,10 +2,12 @@ package network
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"maps"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/host/secrets"
 	"github.com/albertsko/sbxr/internal/vm"
@@ -17,13 +19,13 @@ func credentialHandler(
 	transport *http.Transport,
 ) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != rule.Host || r.URL.Host != "" && r.URL.Host != rule.Host {
-			http.Error(w, "Misdirected Request", http.StatusMisdirectedRequest)
+		if r.Method == http.MethodConnect {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 			return
 		}
 
-		if r.Method == http.MethodConnect {
-			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		if r.Host != rule.Host || r.URL.Host != "" && r.URL.Host != rule.Host {
+			http.Error(w, "Misdirected Request", http.StatusMisdirectedRequest)
 			return
 		}
 
@@ -127,4 +129,98 @@ func (w credentialResponseWriter) Write(p []byte) (int, error) {
 	}
 
 	return n, err //nolint:wrapcheck // Preserve the writer error for io.Copy.
+}
+
+// credentialH2Conn bounds a complete HEADERS/CONTINUATION sequence, including partial frames.
+// The standard library exposes no HTTP/2 header-block deadline hook.
+// Frame payloads remain opaque; the HTTP/2 server validates and decodes them.
+type credentialH2Conn struct {
+	*tls.Conn
+	preface   int
+	header    [9]byte
+	offset    int
+	remaining int
+	block     bool
+	endBlock  bool
+}
+
+func (c *credentialH2Conn) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+
+	if c.preface > 0 {
+		if c.preface == 24 {
+			_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		}
+
+		n, err := c.Conn.Read(p[:min(len(p), c.preface)])
+		c.preface -= n
+
+		return n, err //nolint:wrapcheck // Preserve net.Conn read errors.
+	}
+
+	if c.remaining == 0 && c.offset == 0 {
+		if err := c.nextFrame(); err != nil {
+			return 0, err
+		}
+	}
+
+	if c.offset < 9 {
+		n := copy(p, c.header[c.offset:])
+		c.offset += n
+		c.finishFrame()
+
+		return n, nil
+	}
+
+	n, err := c.Conn.Read(p[:min(len(p), c.remaining)])
+	c.remaining -= n
+	c.finishFrame()
+
+	return n, err //nolint:wrapcheck // Preserve net.Conn read errors.
+}
+
+func (c *credentialH2Conn) nextFrame() error {
+	if !c.block {
+		_ = c.SetReadDeadline(time.Time{})
+	}
+
+	if _, err := io.ReadFull(c.Conn, c.header[:1]); err != nil {
+		return err //nolint:wrapcheck // Preserve net.Conn read errors.
+	}
+
+	if !c.block {
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	}
+
+	if _, err := io.ReadFull(c.Conn, c.header[1:]); err != nil {
+		return err //nolint:wrapcheck // Preserve net.Conn read errors.
+	}
+
+	c.remaining = int(c.header[0])<<16 | int(c.header[1])<<8 | int(c.header[2])
+
+	kind := c.header[3]
+	if kind == 1 {
+		c.block = true
+	}
+
+	c.endBlock = (kind == 1 || kind == 9) && c.header[4]&4 != 0
+	if !c.block {
+		_ = c.SetReadDeadline(time.Time{})
+	}
+
+	return nil
+}
+
+func (c *credentialH2Conn) finishFrame() {
+	if c.offset != 9 || c.remaining != 0 {
+		return
+	}
+
+	c.offset = 0
+	if c.endBlock {
+		c.block = false
+		c.endBlock = false
+	}
 }
