@@ -423,6 +423,10 @@ func superviseHost(
 		case request := <-state.stop:
 			stop.accept(request, state, child)
 
+			state.mu.Lock()
+			boot.Status = state.status
+			state.mu.Unlock()
+
 			if bootReady {
 				stop.deliver(ctx, state)
 			}
@@ -450,7 +454,7 @@ func superviseHost(
 			return reported, errors.Join(fmt.Errorf("serve VM control: %w", err), childErr)
 		}
 
-		if bootReady && !reported && !stop.stopping {
+		if (bootReady || stop.stopping) && !reported && !stop.forced {
 			reported = true
 
 			if err := reportStartup(ready, boot); err != nil {

@@ -259,3 +259,103 @@ func (w startupWrites) Write(data []byte) (int, error) {
 	w.written <- struct{}{}
 	return len(data), nil
 }
+
+func TestStartupReturnsWhileAcknowledgedStopTimesOut(t *testing.T) {
+	t.Parallel()
+
+	//nolint:usetesting // macOS Unix sockets require a short path.
+	root, err := os.MkdirTemp("/tmp", "sx-stop-start-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+
+	socket := filepath.Join(root, "agent.sock")
+	delivered := serveStopReplies(t, socket, false)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	child := exec.CommandContext(ctx, "/bin/sleep", "60")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	exited := make(chan error, 1)
+	go func() { exited <- child.Wait() }()
+
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+
+	state := &hostControl{
+		guest: guestclient.New(socket), stop: make(chan stopRequest),
+		status: proto.Status{State: wantStarting},
+	}
+	initialized := make(chan startup)
+	done := make(chan struct{})
+
+	go func() {
+		_, _ = superviseHost(ctx, state, child.Process, exited, nil, initialized, writer)
+
+		close(done)
+	}()
+
+	defer func() { cancel(); <-done }()
+
+	started := make(chan startup, 1)
+
+	go func() {
+		status, startErr := awaitStartup(reader, func() bool { return true })
+
+		reply := startup{Status: status}
+		if startErr != nil {
+			reply.Error = startErr.Error()
+		}
+
+		started <- reply
+	}()
+
+	response := httptest.NewRecorder()
+	responded := make(chan struct{})
+
+	go func() {
+		state.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/stop", nil))
+		close(responded)
+	}()
+
+	waitHostState(t, state, "stopping")
+
+	initialized <- startup{Status: proto.Status{State: wantRunning, Workload: wantNoWorkload}}
+
+	select {
+	case <-delivered:
+	case <-time.After(time.Second):
+		t.Fatal("guest did not acknowledge stop")
+	}
+
+	select {
+	case <-responded:
+	case <-time.After(35 * time.Second):
+		t.Fatal("stop handler did not time out")
+	}
+
+	if response.Code != http.StatusGatewayTimeout {
+		t.Fatalf("stop response=%d %s", response.Code, response.Body.String())
+	}
+
+	select {
+	case <-done:
+		t.Fatal("child exited before stop timeout")
+	default:
+	}
+
+	select {
+	case reply := <-started:
+		if reply.Error != "" || reply.Status.State != "stopping" {
+			t.Fatalf("startup result=%+v", reply)
+		}
+	default:
+		t.Fatal("start caller still blocked after acknowledged stop timed out")
+	}
+}
