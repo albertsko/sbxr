@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	testIPv4   = "192.0.2.1"
+	firstAlias = "example.test. 60 IN CNAME one.test."
 	allMode    = "all"
 	noneMode   = "none"
 	udpNetwork = "udp"
@@ -72,10 +74,10 @@ func TestDNSGrantLifetime(t *testing.T) {
 
 			g := newGate("hostnames")
 			g.remember(grantAnswer(t, "example.test.", dns.TypeA, tc.record), wall)
-			wantAllowed(t, g, "192.0.2.1", wall.Add(tc.expiry-time.Second), true)
-			wantAllowed(t, g, "192.0.2.1", wall.Add(tc.expiry), false)
-			wantAllowed(t, g, "192.0.2.1", wall.Add(24*time.Hour), false)
-			wantAllowed(t, newGate("hostnames"), "192.0.2.1", wall, false)
+			wantAllowed(t, g, testIPv4, wall.Add(tc.expiry-time.Second), true)
+			wantAllowed(t, g, testIPv4, wall.Add(tc.expiry), false)
+			wantAllowed(t, g, testIPv4, wall.Add(24*time.Hour), false)
+			wantAllowed(t, newGate("hostnames"), testIPv4, wall, false)
 		})
 	}
 
@@ -85,13 +87,13 @@ func TestDNSGrantLifetime(t *testing.T) {
 		g := newGate("hostnames")
 		g.remember(grantAnswer(t, "example.test.", dns.TypeA, "example.test. 120 IN A 192.0.2.1"), wall)
 		g.remember(grantAnswer(t, "other.test.", dns.TypeA, "other.test. 0 IN A 192.0.2.1"), wall.Add(time.Second))
-		wantAllowed(t, g, "192.0.2.1", wall.Add(119*time.Second), true)
+		wantAllowed(t, g, testIPv4, wall.Add(119*time.Second), true)
 		g.remember(
 			grantAnswer(t, "example.test.", dns.TypeA, "example.test. 120 IN A 192.0.2.1"),
 			wall.Add(time.Minute),
 		)
-		wantAllowed(t, g, "192.0.2.1", wall.Add(179*time.Second), true)
-		wantAllowed(t, g, "192.0.2.1", wall.Add(180*time.Second), false)
+		wantAllowed(t, g, testIPv4, wall.Add(179*time.Second), true)
+		wantAllowed(t, g, testIPv4, wall.Add(180*time.Second), false)
 	})
 	t.Run("dual stack and mapped addresses", func(t *testing.T) {
 		t.Parallel()
@@ -108,7 +110,7 @@ func TestDNSGrantLifetime(t *testing.T) {
 			wall,
 		)
 		wantAllowed(t, g, "2001:db8::1", wall.Add(59*time.Second), true)
-		wantAllowed(t, g, "192.0.2.1", wall.Add(59*time.Second), true)
+		wantAllowed(t, g, testIPv4, wall.Add(59*time.Second), true)
 		wantAllowed(t, g, "::ffff:192.0.2.1", wall.Add(59*time.Second), true)
 		wantAllowed(t, g, "2001:db8::1", wall.Add(60*time.Second), false)
 	})
@@ -124,8 +126,8 @@ func TestDNSGrantLifetime(t *testing.T) {
 			"middle.test. 90 IN CNAME last.test.",
 			"example.test. 300 IN CNAME middle.test.",
 		), wall)
-		wantAllowed(t, g, "192.0.2.1", wall.Add(89*time.Second), true)
-		wantAllowed(t, g, "192.0.2.1", wall.Add(90*time.Second), false)
+		wantAllowed(t, g, testIPv4, wall.Add(89*time.Second), true)
+		wantAllowed(t, g, testIPv4, wall.Add(90*time.Second), false)
 	})
 }
 
@@ -174,7 +176,7 @@ func TestDNSGrantRejectsInvalidAnswers(t *testing.T) {
 			answer := grantAnswer(t, "example.test.", dns.TypeA, "example.test. 60 IN A 192.0.2.1")
 			tc.mutate(answer)
 			g.remember(answer, wall)
-			wantAllowed(t, g, "192.0.2.1", wall, false)
+			wantAllowed(t, g, testIPv4, wall, false)
 			wantAllowed(t, g, "2001:db8::1", wall, false)
 		})
 	}
@@ -191,14 +193,15 @@ func TestGateModes(t *testing.T) {
 
 			g := newGate(mode)
 			for _, addr := range []string{
-				"127.0.0.1", "::1", "::ffff:127.0.0.1", "0.0.0.0", "::", "169.254.169.254",
+				"::ffff:192.0.2.1%en0", "127.0.0.1", "::1", "::ffff:127.0.0.1", "0.0.0.0", "::", "169.254.169.254",
 				"fe80::1", "ff02::1", "fd00:ec2::254", "100.100.100.200", "10.200.0.1", "fd00:5b58::1",
 			} {
 				g.grants[netip.MustParseAddr(addr).Unmap()] = wall.Add(time.Hour)
 				wantAllowed(t, g, addr, wall, false)
+				delete(g.grants, netip.MustParseAddr(addr).Unmap())
 			}
 
-			for _, addr := range []string{"192.168.10.1", "fd00:abcd::1", "192.0.2.1"} {
+			for _, addr := range []string{"192.168.10.1", "fd00:abcd::1", testIPv4} {
 				wantAllowed(t, g, addr, wall, mode == allMode)
 				g.grants[netip.MustParseAddr(addr)] = wall.Add(time.Hour)
 				wantAllowed(t, g, addr, wall, mode != noneMode)
@@ -210,19 +213,42 @@ func TestGateModes(t *testing.T) {
 func localSocketIP(t *testing.T) string {
 	t.Helper()
 
-	addresses, err := net.InterfaceAddrs()
+	interfaces, err := net.Interfaces()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	for _, address := range addresses {
-		prefix, err := netip.ParsePrefix(address.String())
-		if err == nil && prefix.Addr().Is4() && prefix.Addr().IsGlobalUnicast() {
-			return prefix.Addr().String()
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+
+		addresses, err := iface.Addrs()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if ip := usableSocketIP(iface.Flags, addresses); ip != "" {
+			return ip
 		}
 	}
 
 	t.Fatal("no non-loopback IPv4 interface for socket fixture")
+
+	return ""
+}
+
+func usableSocketIP(flags net.Flags, addresses []net.Addr) string {
+	if flags&net.FlagUp == 0 {
+		return ""
+	}
+
+	for _, address := range addresses {
+		prefix, err := netip.ParsePrefix(address.String())
+		if err == nil && prefix.Addr().Is4() && prefix.Addr().IsGlobalUnicast() && !excludedAddress(prefix.Addr()) {
+			return prefix.Addr().String()
+		}
+	}
 
 	return ""
 }
@@ -304,7 +330,9 @@ func TestGateDialsReachableSockets(t *testing.T) {
 					}
 				}
 
-				g.remember(grantAnswer(t, "socket.test.", dns.TypeA, "socket.test. 60 IN A "+ip), time.Now())
+				if mode != allMode {
+					g.remember(grantAnswer(t, "socket.test.", dns.TypeA, "socket.test. 60 IN A "+ip), time.Now())
+				}
 
 				conn, err := g.DialContext(t.Context(), protocol, address)
 				if mode == noneMode {
@@ -342,17 +370,33 @@ func TestGateConcurrentGrants(t *testing.T) {
 	answer := grantAnswer(t, "example.test.", dns.TypeA, "example.test. 60 IN A 192.0.2.1")
 	wall := time.Now()
 
+	results := make(chan bool, 20)
+
 	var workers sync.WaitGroup
 	for range 20 {
 		workers.Go(func() {
+			allowed := true
+
 			for range 100 {
 				g.remember(answer, wall)
-				wantAllowed(t, g, "192.0.2.1", wall, true)
+
+				if !g.allows(netip.MustParseAddr(testIPv4), wall) {
+					allowed = false
+				}
 			}
+
+			results <- allowed
 		})
 	}
 
 	workers.Wait()
+	close(results)
+
+	for allowed := range results {
+		if !allowed {
+			t.Error("concurrent grant was denied")
+		}
+	}
 }
 
 func TestGateSweepsExpiredGrants(t *testing.T) {
@@ -382,5 +426,70 @@ func TestDNSGrantRejectsWrongAddressFamily(t *testing.T) {
 	answer.Answer[0].(*dns.AAAA).AAAA = net.IP{192, 0, 2, 1}
 	wall := time.Now()
 	g.remember(answer, wall)
-	wantAllowed(t, g, "192.0.2.1", wall, false)
+	wantAllowed(t, g, testIPv4, wall, false)
+}
+
+func TestDNSGrantRejectsMalformedCNAMEChains(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		records []string
+	}{
+		{"conflicting targets", []string{
+			firstAlias, "example.test. 60 IN CNAME two.test.",
+			"one.test. 60 IN A 192.0.2.1", "two.test. 60 IN A 192.0.2.2",
+		}},
+		{"address at alias", []string{
+			firstAlias, "example.test. 60 IN A 192.0.2.1",
+			"one.test. 60 IN A 192.0.2.2",
+		}},
+		{"cycle", []string{
+			firstAlias, "one.test. 60 IN CNAME example.test.",
+			"one.test. 60 IN A 192.0.2.1", "example.test. 60 IN A 192.0.2.2",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			g := newGate("hostnames")
+			wall := time.Now()
+			g.remember(grantAnswer(t, "example.test.", dns.TypeA, tc.records...), wall)
+
+			for _, address := range []string{testIPv4, "192.0.2.2"} {
+				if g.allows(netip.MustParseAddr(address), wall) {
+					t.Errorf("malformed chain granted %s", address)
+				}
+			}
+		})
+	}
+}
+
+func TestSocketFixtureAddressSelection(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		flags         net.Flags
+		address, want string
+	}{
+		{"down", 0, "192.0.2.1/24", ""},
+		{"gateway", net.FlagUp, "10.200.0.1/24", ""},
+		{"metadata", net.FlagUp, "100.100.100.200/24", ""},
+		{"up", net.FlagUp, "192.0.2.1/24", testIPv4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ip, address, err := net.ParseCIDR(tc.address)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			address.IP = ip
+			if got := usableSocketIP(tc.flags, []net.Addr{address}); got != tc.want {
+				t.Fatalf("selected %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

@@ -12,6 +12,13 @@ import (
 	"github.com/miekg/dns"
 )
 
+var (
+	ec2MetadataAddress   = netip.MustParseAddr("fd00:ec2::254")
+	cloudMetadataAddress = netip.MustParseAddr("100.100.100.200")
+	gatewayIPv4          = netip.MustParseAddr("10.200.0.1")
+	gatewayIPv6          = netip.MustParseAddr("fd00:5b58::1")
+)
+
 type gate struct {
 	mode   string
 	mu     sync.Mutex
@@ -37,7 +44,27 @@ func (g *gate) remember(answer *dns.Msg, now time.Time) {
 		return
 	}
 
+	records, pathTTL := answerRecords(answer)
+	grants := make(map[netip.Addr]time.Time)
 	now = now.Round(0)
+
+	for _, rr := range records {
+		if rr.Header().Rrtype != question.Qtype {
+			continue
+		}
+
+		ip := answerAddress(rr).Unmap()
+		if !ip.IsValid() {
+			continue
+		}
+
+		ttl := min(pathTTL, rr.Header().Ttl)
+
+		expires := now.Add(time.Duration(max(60, min(ttl, 3600))) * time.Second)
+		if expires.After(grants[ip]) {
+			grants[ip] = expires
+		}
+	}
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -48,69 +75,78 @@ func (g *gate) remember(answer *dns.Msg, now time.Time) {
 		}
 	}
 
-	paths := answerPaths(answer)
-
-	for _, rr := range answer.Answer {
-		if rr == nil || rr.Header().Class != dns.ClassINET || rr.Header().Rrtype != question.Qtype {
-			continue
-		}
-
-		ttl, reachable := paths[strings.ToLower(rr.Header().Name)]
-		if !reachable {
-			continue
-		}
-
-		ip := answerAddress(rr)
-		if !ip.IsValid() {
-			continue
-		}
-
-		ttl = min(ttl, rr.Header().Ttl)
-		expires := now.Add(time.Duration(max(60, min(ttl, 3600))) * time.Second)
-
-		ip = ip.Unmap()
+	for ip, expires := range grants {
 		if expires.After(g.grants[ip]) {
 			g.grants[ip] = expires
 		}
 	}
 }
 
-func answerPaths(answer *dns.Msg) map[string]uint32 {
-	paths := map[string]uint32{strings.ToLower(answer.Question[0].Name): ^uint32(0)}
-	for range len(answer.Answer) {
-		changed := false
+func answerRecords(answer *dns.Msg) ([]dns.RR, uint32) {
+	owners := make(map[string][]dns.RR)
 
-		for _, rr := range answer.Answer {
-			cname, ok := rr.(*dns.CNAME)
-			if !ok || cname.Hdr.Class != dns.ClassINET {
-				continue
-			}
-
-			ttl, reachable := paths[strings.ToLower(cname.Hdr.Name)]
-			if !reachable {
-				continue
-			}
-
-			if _, valid := dns.IsDomainName(cname.Target); !valid {
-				continue
-			}
-
-			target := strings.ToLower(cname.Target)
-			ttl = min(ttl, cname.Hdr.Ttl)
-
-			previous, exists := paths[target]
-			if !exists || ttl > previous {
-				paths[target] = ttl
-				changed = true
-			}
+	for _, rr := range answer.Answer {
+		if rr == nil || rr.Header().Class != dns.ClassINET {
+			continue
 		}
 
-		if !changed {
-			break
-		}
+		owner := strings.ToLower(rr.Header().Name)
+		owners[owner] = append(owners[owner], rr)
 	}
 
-	return paths
+	visited := make(map[string]bool)
+	owner := strings.ToLower(answer.Question[0].Name)
+	ttl := ^uint32(0)
+
+	for !visited[owner] {
+		visited[owner] = true
+		records := owners[owner]
+
+		target, aliasTTL, valid := aliasTarget(records)
+		if !valid {
+			return nil, 0
+		}
+
+		if target == "" {
+			return records, ttl
+		}
+
+		ttl = min(ttl, aliasTTL)
+		owner = target
+	}
+
+	return nil, 0
+}
+
+func aliasTarget(records []dns.RR) (string, uint32, bool) {
+	target := ""
+	ttl := ^uint32(0)
+	hasAddress := false
+
+	for _, rr := range records {
+		if rr.Header().Rrtype == dns.TypeA || rr.Header().Rrtype == dns.TypeAAAA {
+			hasAddress = true
+		}
+
+		cname, ok := rr.(*dns.CNAME)
+		if !ok {
+			continue
+		}
+
+		if _, valid := dns.IsDomainName(cname.Target); !valid {
+			return "", 0, false
+		}
+
+		next := strings.ToLower(cname.Target)
+		if target != "" && target != next {
+			return "", 0, false
+		}
+
+		target = next
+		ttl = min(ttl, cname.Hdr.Ttl)
+	}
+
+	return target, ttl, target == "" || !hasAddress
 }
 
 func answerAddress(rr dns.RR) netip.Addr {
@@ -132,6 +168,10 @@ func answerAddress(rr dns.RR) netip.Addr {
 }
 
 func (g *gate) allows(ip netip.Addr, now time.Time) bool {
+	if ip.Zone() != "" {
+		return false
+	}
+
 	ip = ip.Unmap()
 	if excludedAddress(ip) {
 		return false
@@ -154,8 +194,8 @@ func (g *gate) allows(ip netip.Addr, now time.Time) bool {
 func excludedAddress(ip netip.Addr) bool {
 	return !ip.IsValid() || ip.Zone() != "" || ip.IsLoopback() || ip.IsUnspecified() ||
 		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip == netip.MustParseAddr("fd00:ec2::254") || ip == netip.MustParseAddr("100.100.100.200") ||
-		ip == netip.MustParseAddr("10.200.0.1") || ip == netip.MustParseAddr("fd00:5b58::1")
+		ip == ec2MetadataAddress || ip == cloudMetadataAddress ||
+		ip == gatewayIPv4 || ip == gatewayIPv6
 }
 
 func (g *gate) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
