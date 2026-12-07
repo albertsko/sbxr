@@ -44,6 +44,8 @@ function finish() {
 FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventIndent = -1 }
 {
 	line = $0
+	if (line ~ /(^|[,{[:space:]])packages:[[:space:]]*write([[:space:]},]|$)/ &&
+		FILENAME !~ /(^|\/)image[.]yml$/) fail("packages-write", FNR)
 	if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next
 	if (line ~ /^[[:space:]]*(-[[:space:]]+)?run:/ &&
 		line ~ /\$\{\{[[:space:]]*github\.(event\.|head_ref)/) fail("untrusted-run", FNR)

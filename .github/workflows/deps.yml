@@ -1,0 +1,164 @@
+name: Dependencies
+on:
+  pull_request:
+    paths: &dep-paths
+      - mise.toml
+      - go.mod
+      - go.sum
+      - patches/**
+      - scripts/**
+      - tasks/**
+      - internal/host/vmm/**
+      - internal/build/**
+      - internal/guest/install/**
+      - cmd/sbxr-build/**
+      - .github/workflows/deps.yml
+  push:
+    branches: [main]
+    paths: *dep-paths
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: deps-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  libkrun:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-15
+          - target: linux-amd64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          minimum_release_age: 7d
+          cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - id: key
+        run: hash=$(scripts/ci/deps-cache-key.sh libkrun "$TARGET") && echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: dist/libkrun/${{ matrix.target }}
+          key: deps-libkrun-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ steps.key.outputs.hash }}
+      - run: mise run libkrun:build
+        if: steps.cache.outputs.cache-hit != 'true'
+      - run: scripts/ci/libkrun-verify-darwin.sh
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
+      - run: scripts/ci/libkrun-verify-linux.sh
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: dist/libkrun/${{ matrix.target }}
+          key: deps-libkrun-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ steps.key.outputs.hash }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: library-${{ matrix.target }}
+          path: dist/libkrun/${{ matrix.target }}
+          if-no-files-found: error
+  kernel:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          minimum_release_age: 7d
+          cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - id: key
+        run: hash=$(scripts/ci/deps-cache-key.sh kernel "$ARCH") && echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: candidate
+          key: deps-kernel-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-${{ steps.key.outputs.hash }}
+      - run: scripts/ci/guest-kernel-install.sh
+        if: steps.cache.outputs.cache-hit != 'true'
+      - run: mise run guest-kernel:check
+        if: steps.cache.outputs.cache-hit != 'true'
+      - run: mise run guest-kernel:build "$ARCH" candidate
+        if: steps.cache.outputs.cache-hit != 'true'
+      - run: scripts/ci/guest-kernel-parity.sh
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.arch == 'amd64'
+      - run: scripts/ci/guest-kernel-sections.sh candidate/kernel
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.arch == 'amd64'
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: candidate
+          key: deps-kernel-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-${{ steps.key.outputs.hash }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-${{ matrix.arch }}
+          path: candidate
+          if-no-files-found: error
+  guest-tools:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          minimum_release_age: 7d
+          cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - id: key
+        run: hash=$(scripts/ci/deps-cache-key.sh guest-tools "$ARCH") && echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: bin/guest-tools/linux-${{ matrix.arch }}
+          key: deps-guest-tools-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-${{ steps.key.outputs.hash }}
+      - run: tasks/guest/tools --arch "$ARCH"
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          SBXR_GUEST_TOOLS_SKIP_TESTS: "0"
+      - run: scripts/ci/guest-tools-sources.sh "bin/guest-tools/linux-$ARCH/sources"
+        if: steps.cache.outputs.cache-hit != 'true'
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: bin/guest-tools/linux-${{ matrix.arch }}
+          key: deps-guest-tools-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-${{ steps.key.outputs.hash }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-tools-${{ matrix.arch }}
+          path: bin/guest-tools/linux-${{ matrix.arch }}
+          if-no-files-found: error

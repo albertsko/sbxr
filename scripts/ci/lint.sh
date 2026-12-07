@@ -10,6 +10,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go vet -tags=vm ./...
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go vet -tags=vm ./...
 tasks/lint # Includes jactionlint through hk.
 
+scripts/ci/check-e2e-shards.sh
+scripts/ci/check-e2e-shards-test.sh
 scripts/ci/workflow-rules.sh
 scripts/ci/workflow-rules-test.sh
 scripts/ci/hygiene.sh

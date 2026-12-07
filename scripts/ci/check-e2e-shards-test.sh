@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+temp=$(mktemp -d)
+trap 'rm -rf -- "$temp"' EXIT
+status=0
+for fixture in exact missing extra expression; do
+	case "$fixture" in
+	exact) shards='[vm, network, docker, daemon]' ;;
+	missing) shards='[vm, network, docker]' ;;
+	extra) shards='[vm, network, docker, daemon, bogus]' ;;
+	expression)
+		# shellcheck disable=SC2016
+		shards='${{ fromJSON(inputs.shards) }}'
+		;;
+	esac
+	printf 'jobs:\n  e2e:\n    strategy:\n      matrix:\n        shard: %s\n' "$shards" >"$temp/workflow.yml"
+	result=0
+	bash scripts/ci/check-e2e-shards.sh "$temp/workflow.yml" >"$temp/output" 2>&1 || result=$?
+	expected=1
+	[[ "$fixture" != exact ]] || expected=0
+	if [[ "$result" != "$expected" ]]; then
+		printf 'check-e2e-shards-test: %s: expected %s, got %s\n' "$fixture" "$expected" "$result" >&2
+		cat "$temp/output" >&2
+		status=1
+	fi
+done
+printf 'check-e2e-shards-test: status=%s\n' "$status"
+exit "$status"

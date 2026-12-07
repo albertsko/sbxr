@@ -42,8 +42,18 @@ if [[ $SHARD == network ]]; then
 	resolvectl status sbxr-dns
 	export SBXR_DNS_LINK=sbxr-dns
 fi
-export SBXR_KERNEL_DIR="$PWD/bin/guest-kernel/linux-amd64"
-# The kernel producer is native Linux. libkrun uses its existing native Docker producer.
-mise exec -- scripts/guest-kernel/build.sh amd64 "$SBXR_KERNEL_DIR"
-mise run build
+export SBXR_KERNEL_DIR="$PWD/candidate"
+if [[ ! -f $SBXR_KERNEL_DIR/kernel ]]; then
+	mise run guest-kernel:build amd64 candidate
+fi
+if [[ ! -f dist/libkrun/linux-amd64/SHA256SUMS ]]; then
+	mise run libkrun:build
+fi
+SBXR_SKIP_VM_PAYLOAD=1 mise run build
+payload=bin/libexec/sbxr
+mkdir -p "$payload"
+(cd dist/libkrun/linux-amd64 && shasum -a 256 -c SHA256SUMS)
+tar -xzf dist/libkrun/linux-amd64/*.tar.gz -C "$payload" libkrun.so.1
+cp "$SBXR_KERNEL_DIR/kernel" "$payload/kernel"
+cp bin/guest/linux-amd64/initramfs.cpio "$payload/initramfs.cpio"
 mise exec -- go test -count=1 -timeout 20m -v "./e2e/$SHARD"

@@ -3,6 +3,18 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_ref:
+        description: Default image reference
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      image_ref:
+        description: Default image reference
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -16,9 +28,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [vm, docker, network, daemon]
+        shard: [vm, network, docker, daemon]
     env:
       SBXR_E2E: "1"
+      SBXR_E2E_DEFAULT_IMAGE: ${{ inputs.image_ref }}
       SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,4 +41,22 @@ jobs:
         with:
           minimum_release_age: 7d
           cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - id: libkrun-key
+        run: hash=$(scripts/ci/deps-cache-key.sh libkrun linux-amd64) && echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/libkrun/linux-amd64
+          key: deps-libkrun-${{ runner.os }}-${{ runner.arch }}-linux-amd64-${{ steps.libkrun-key.outputs.hash }}
+      - id: kernel-key
+        run: hash=$(scripts/ci/deps-cache-key.sh kernel amd64) && echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: candidate
+          key: deps-kernel-${{ runner.os }}-${{ runner.arch }}-amd64-${{ steps.kernel-key.outputs.hash }}
+      - id: guest-tools-key
+        run: hash=$(scripts/ci/deps-cache-key.sh guest-tools amd64) && echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin/guest-tools/linux-amd64
+          key: deps-guest-tools-${{ runner.os }}-${{ runner.arch }}-amd64-${{ steps.guest-tools-key.outputs.hash }}
       - run: scripts/ci/e2e.sh

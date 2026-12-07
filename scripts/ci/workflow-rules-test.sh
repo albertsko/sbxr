@@ -92,6 +92,15 @@ sed 's/on: pull_request/on: {pull_request_target: {}}/' "$temp/pass.yml" >"$temp
 sed 's/on: pull_request/on:\
   workflow_run:/' "$temp/pass.yml" >"$temp/unsafe-trigger-block.yml"
 
+sed '/contents: read/a\
+  packages: write
+' "$temp/pass.yml" >"$temp/packages-write.yml"
+sed 's/permissions:/permissions: {packages: write}/; /contents: read/d' \
+	"$temp/pass.yml" >"$temp/packages-write-inline.yml"
+cp "$temp/packages-write.yml" "$temp/image.yml"
+bash scripts/ci/workflow-rules.sh "$temp/image.yml" >"$temp/output" 2>&1
+rm "$temp/image.yml"
+
 status=0
 sed 's|actions/cache/save@|actions/cache/restore@|; s|path: cache|path: release-root|' \
 	"$temp/pass.yml" >"$temp/release-root-cache.yml"
@@ -115,6 +124,7 @@ for fixture in "$temp/"*.yml; do
 	[[ "$name" != pass* ]] || continue
 	rule=$name
 	case "$name" in
+	packages-write-inline) rule=packages-write ;;
 	release-root-cache-block) rule=release-root-cache ;;
 	mise-cache-policy-env | mise-cache-policy-env-cache | mise-cache-policy-nested) rule=mise-cache-policy ;;
 	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated | cache-save-next-step | \
