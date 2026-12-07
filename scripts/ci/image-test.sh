@@ -6,19 +6,26 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 # shellcheck disable=SC1091
 source scripts/_lib.sh
 
+fold_instructions() {
+	awk '{ continued=sub(/\\$/, ""); printf "%s%s", $0, continued ? " " : "\n" }' "$1"
+}
+
 check_notices() {
-	local instructions
-	instructions=$(awk '{ continued=sub(/\\$/, ""); printf "%s%s", $0, continued ? " " : "\n" }' "$1")
-	! grep -Eq 'snapshot[.]ubuntu[.]com|rm .* /usr/share/doc|rm .*/usr/share/doc' <<<"$instructions" ||
+	local commands removal
+	! grep -Eq 'snapshot[.]ubuntu[.]com' <<<"$1" || die 'Dockerfile uses an Ubuntu snapshot'
+	commands=$(awk '{ gsub(/&&|\|\||;|\|/, "\n"); print }' <<<"$1")
+	removal='^[[:space:]]*(RUN[[:space:]]+)?rm[[:space:]]+(.+[[:space:]])?'
+	removal+='["'\'']?/usr/share/doc(/|["'\'']|[[:space:]]|$)'
+	! grep -Eq "$removal" <<<"$commands" ||
 		die 'Dockerfile uses an Ubuntu snapshot or removes package notices'
 }
 
 [[ -s images/Dockerfile ]] || die 'images/Dockerfile missing or empty'
 grep -Fxq 'FROM ${UBUNTU_IMAGE}' images/Dockerfile
 grep -Fq 'RUN export DEBIAN_FRONTEND=noninteractive' images/Dockerfile || die 'apt frontend is interactive'
-check_notices images/Dockerfile
-install=$(awk '{ continued=sub(/\\$/, ""); printf "%s%s", $0, continued ? " " : "\n" }' images/Dockerfile)
-! grep -Eq 'apt-get install[^;&]*[[:alnum:].+-]+=[[:alnum:]]' <<<"$install" ||
+instructions=$(fold_instructions images/Dockerfile)
+check_notices "$instructions"
+! grep -Eq 'apt-get install[^;&]*[[:alnum:].+-]+=[[:alnum:]]' <<<"$instructions" ||
 	die 'Dockerfile pins apt package versions'
 grep -Fq '/usr/share/sbxr/packages.tsv' images/Dockerfile
 grep -Fq 'LC_ALL=C sort' images/Dockerfile
@@ -38,10 +45,20 @@ cat >"$tmp/delete-notices" <<'EOF'
 RUN rm -rf \
     /usr/share/doc/*
 EOF
-if (check_notices "$tmp/delete-notices") >"$tmp/output" 2>&1; then
+if (check_notices "$(fold_instructions "$tmp/delete-notices")") >"$tmp/output" 2>&1; then
 	die 'accepted a multiline package-notice deletion'
 fi
 grep -Fq 'removes package notices' "$tmp/output"
+for separator in '&&' '||' ';' '|'; do
+	printf 'RUN rm -rf /var/lib/apt/lists/* \\\n    %s test -s /usr/share/doc/docker-ce/copyright\n' \
+		"$separator" >"$tmp/read-notices"
+	check_notices "$(fold_instructions "$tmp/read-notices")"
+	printf 'RUN true %s rm -rf \\\n    "/usr/share/doc/*"\n' "$separator" >"$tmp/delete-notices"
+	if (check_notices "$(fold_instructions "$tmp/delete-notices")") >"$tmp/output" 2>&1; then
+		die "accepted package-notice deletion after $separator"
+	fi
+	grep -Fq 'removes package notices' "$tmp/output"
+done
 
 cat >"$tmp/docker" <<'EOF'
 #!/usr/bin/env bash
