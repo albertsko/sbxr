@@ -11,6 +11,12 @@ import (
 	"testing"
 )
 
+const (
+	initName   = "init"
+	crunName   = "crun"
+	mke2fsName = "mke2fs"
+)
+
 func TestArchiveReproducible(t *testing.T) {
 	t.Parallel()
 
@@ -35,9 +41,11 @@ func TestArchiveReproducible(t *testing.T) {
 	archive := first.Bytes()
 
 	offset := 0
-	for _, name := range []string{"init", "crun", "mke2fs"} {
+	for _, name := range []string{initName, crunName, mke2fsName} {
 		offset += assertRecord(t, archive[offset:], name, 0o100755, data)
 	}
+
+	offset += assertEarlyDevices(t, archive[offset:])
 
 	offset += assertRecord(t, archive[offset:], "TRAILER!!!", 0, nil)
 	if offset != len(archive) {
@@ -46,6 +54,18 @@ func TestArchiveReproducible(t *testing.T) {
 }
 
 func assertRecord(t *testing.T, archive []byte, name string, mode uint64, data []byte) int {
+	t.Helper()
+	return assertRecordMetadata(t, archive, name, mode, data, 0, 0, 1)
+}
+
+func assertRecordMetadata(
+	t *testing.T,
+	archive []byte,
+	name string,
+	mode uint64,
+	data []byte,
+	major, minor, links uint64,
+) int {
 	t.Helper()
 
 	if len(archive) < 110 || string(archive[:6]) != "070701" {
@@ -62,7 +82,7 @@ func assertRecord(t *testing.T, archive []byte, name string, mode uint64, data [
 		fields[i] = value
 	}
 
-	want := []uint64{mode, 0, 0, 1, 0, uint64(len(data)), 0, 0, 0, 0, uint64(len(name) + 1), 0}
+	want := []uint64{mode, 0, 0, links, 0, uint64(len(data)), 0, 0, major, minor, uint64(len(name) + 1), 0}
 	for i, value := range want {
 		if fields[i+1] != value {
 			t.Fatalf("%s field %d = %d, want %d", name, i+1, fields[i+1], value)
@@ -152,7 +172,7 @@ func TestRejectInvalidELF(t *testing.T) {
 func TestArchiveIncludesStaticTools(t *testing.T) {
 	t.Parallel()
 
-	names := []string{"init", "crun", "mke2fs"}
+	names := []string{initName, crunName, mke2fsName}
 	paths := make([]string, 3)
 	contents := make([][]byte, 3)
 	directory := t.TempDir()
@@ -177,6 +197,7 @@ func TestArchiveIncludesStaticTools(t *testing.T) {
 		archive = archive[assertRecord(t, archive, name, 0o100755, contents[i]):]
 	}
 
+	archive = archive[assertEarlyDevices(t, archive):]
 	assertRecord(t, archive, "TRAILER!!!", 0, nil)
 }
 
@@ -272,4 +293,37 @@ func TestArchiveRejectsEntryOutsideLoadMemory(t *testing.T) {
 	if err := Write(&out, filename, filename, filename); err == nil || out.Len() != 0 {
 		t.Fatal("ELF entry outside load memory accepted")
 	}
+}
+
+func TestArchiveEarlyDeviceNodes(t *testing.T) {
+	t.Parallel()
+
+	data := elfFixture()
+
+	executable := filepath.Join(t.TempDir(), "init")
+	if err := os.WriteFile(executable, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := Write(&out, executable, executable, executable); err != nil {
+		t.Fatal(err)
+	}
+
+	archive := out.Bytes()
+	for _, name := range []string{initName, crunName, mke2fsName} {
+		archive = archive[assertRecord(t, archive, name, 0o100755, data):]
+	}
+
+	archive = archive[assertEarlyDevices(t, archive):]
+	assertRecord(t, archive, "TRAILER!!!", 0, nil)
+}
+
+func assertEarlyDevices(t *testing.T, archive []byte) int {
+	t.Helper()
+	offset := assertRecordMetadata(t, archive, "dev", 0o040755, nil, 0, 0, 2)
+	offset += assertRecordMetadata(t, archive[offset:], "dev/console", 0o020600, nil, 5, 1, 1)
+	offset += assertRecordMetadata(t, archive[offset:], "dev/null", 0o020666, nil, 1, 3, 1)
+
+	return offset
 }

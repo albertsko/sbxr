@@ -9,7 +9,7 @@ import (
 	"os"
 )
 
-// Write builds a reproducible archive containing the three static guest executables.
+// Write builds a reproducible archive containing static guest executables and early boot devices.
 func Write(w io.Writer, init, crun, mke2fs string) error {
 	var (
 		buffer  bytes.Buffer
@@ -33,10 +33,13 @@ func Write(w io.Writer, init, crun, mke2fs string) error {
 
 		machine = toolMachine
 
-		record(&buffer, i+1, member.name, 0o100755, data)
+		record(&buffer, i+1, member.name, 0o100755, 0, 0, data)
 	}
 
-	record(&buffer, 0, "TRAILER!!!", 0, nil)
+	record(&buffer, 4, "dev", 0o040755, 0, 0, nil)
+	record(&buffer, 5, "dev/console", 0o020600, 5, 1, nil)
+	record(&buffer, 6, "dev/null", 0o020666, 1, 3, nil)
+	record(&buffer, 0, "TRAILER!!!", 0, 0, 0, nil)
 
 	if _, err := w.Write(buffer.Bytes()); err != nil {
 		return fmt.Errorf("write archive: %w", err)
@@ -76,12 +79,17 @@ func staticELF(data []byte) (elf.Machine, bool) {
 	return file.Machine, executableEntry
 }
 
-func record(buffer *bytes.Buffer, inode int, name string, mode int, data []byte) {
+func record(buffer *bytes.Buffer, inode int, name string, mode, major, minor int, data []byte) {
+	links := 1
+	if mode&0o170000 == 0o040000 {
+		links = 2
+	}
+
 	buffer.WriteString("070701")
 
 	for _, field := range []int64{
-		int64(inode), int64(mode), 0, 0, 1, 0, int64(len(data)),
-		0, 0, 0, 0, int64(len(name) + 1), 0,
+		int64(inode), int64(mode), 0, 0, int64(links), 0, int64(len(data)),
+		0, 0, int64(major), int64(minor), int64(len(name) + 1), 0,
 	} {
 		fmt.Fprintf(buffer, "%08x", field)
 	}

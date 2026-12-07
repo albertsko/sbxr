@@ -179,9 +179,9 @@ func TestInitramfsSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(archive) != 860 || string(archive[:6]) != "070701" ||
+	if len(archive) != 1220 || string(archive[:6]) != "070701" ||
 		string(archive[110:115]) != "init\x00" || !bytes.Equal(archive[116:244], data) ||
-		string(archive[846:857]) != "TRAILER!!!\x00" {
+		string(archive[1206:1217]) != "TRAILER!!!\x00" {
 		t.Fatalf("unexpected archive: %x", archive)
 	}
 }

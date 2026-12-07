@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -23,7 +24,7 @@ func main() {
 
 	if os.Getpid() == 1 {
 		if err := boot.Init(func() error { return runAgent(context.Background(), logger) }); err != nil {
-			fmt.Fprintln(os.Stderr, "guest init:", err)
+			reportInitError(os.Stderr, "/dev/kmsg", err)
 		}
 
 		boot.Stop()
@@ -60,4 +61,18 @@ func runAgent(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	return nil
+}
+
+func reportInitError(stderr io.Writer, kmsgPath string, initErr error) {
+	if _, err := fmt.Fprintln(stderr, "sbxr-guest:", initErr); err == nil {
+		return
+	}
+
+	kmsg, err := os.OpenFile(kmsgPath, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = kmsg.Close() }()
+
+	_, _ = fmt.Fprintln(kmsg, "sbxr-guest:", initErr)
 }
