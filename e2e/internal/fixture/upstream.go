@@ -1,6 +1,7 @@
 package fixture
 
 import (
+	"archive/tar"
 	"os"
 	"runtime"
 	"testing"
@@ -13,6 +14,46 @@ import (
 
 // UpstreamImage republishes a pinned architecture-specific image through the test registry.
 func UpstreamImage(t *testing.T, variable string, configure func(*v1.Config)) (string, func()) {
+	t.Helper()
+
+	image := upstreamImage(t, variable)
+
+	config, err := image.ConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	configure(&config.Config)
+
+	image, err = mutate.ConfigFile(image, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return publishImage(t, image)
+}
+
+// ConfiguredWorkloadImage creates a shell-less static image with explicit process metadata.
+func ConfiguredWorkloadImage(t *testing.T, configure func(*v1.Config)) (string, func()) {
+	t.Helper()
+	image := workloadImage(t)
+
+	config, err := image.ConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	configure(&config.Config)
+
+	image, err = mutate.ConfigFile(image, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return publishImage(t, image)
+}
+
+func upstreamImage(t *testing.T, variable string) v1.Image {
 	t.Helper()
 
 	value := os.Getenv(variable)
@@ -43,32 +84,23 @@ func UpstreamImage(t *testing.T, variable string, configure func(*v1.Config)) (s
 		t.Fatal(err)
 	}
 
-	config, err := image.ConfigFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	configure(&config.Config)
-
-	image, err = mutate.ConfigFile(image, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return publishImage(t, image)
+	return image
 }
 
-// ConfiguredWorkloadImage creates a shell-less static image with explicit process metadata.
-func ConfiguredWorkloadImage(t *testing.T, configure func(*v1.Config)) (string, func()) {
+// ShellFallbackImage has a root-only bash and an accessible busybox sh.
+func ShellFallbackImage(t *testing.T) (string, func()) {
 	t.Helper()
-	image := workloadImage(t)
+	image := upstreamImage(t, "SBXR_E2E_ALPINE")
+	//nolint:exhaustruct_v5 // Only the file metadata matters for this fixture.
+	image = appendMetadataLayer(t, image, []tar.Header{{Name: "bin/bash", Mode: 0o700, Size: 3}})
 
 	config, err := image.ConfigFile()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	configure(&config.Config)
+	config.Config.User = "123:456"
+	config.Config.Cmd = []string{"sleep", "3600"}
 
 	image, err = mutate.ConfigFile(image, config)
 	if err != nil {

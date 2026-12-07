@@ -64,7 +64,16 @@ func appendMetadataLayer(t *testing.T, image v1.Image, headers []tar.Header) v1.
 		}
 
 		if header.Size != 0 {
-			if _, err := archive.Write([]byte("abc")); err != nil {
+			content := "abc"
+
+			switch header.Name {
+			case "metadata/Case":
+				content = "UPR"
+			case "metadata/case":
+				content = "low"
+			}
+
+			if _, err := archive.Write([]byte(content)); err != nil {
 				t.Fatal(err)
 			}
 		}

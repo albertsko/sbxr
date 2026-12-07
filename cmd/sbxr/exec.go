@@ -48,7 +48,7 @@ func runExec(command *cobra.Command, args []string) error {
 	setup := proto.ExecRequest{Argv: args[1:], TTY: false, Rows: 0, Cols: 0, Shell: command.Name() == "shell"}
 
 	input := command.InOrStdin()
-	if file, ok := input.(interface{ Fd() uintptr }); ok && term.IsTerminal(file.Fd()) {
+	if file, ok := input.(interface{ Fd() uintptr }); ok && execTerminal(input, command.OutOrStdout()) {
 		setup.TTY = true
 
 		setup.Rows, setup.Cols = terminalSize(input)
@@ -151,4 +151,11 @@ func receiveExecOutput(reader io.Reader, stdout, stderr io.Writer) error {
 			return fmt.Errorf("write command output: %w", err)
 		}
 	}
+}
+
+func execTerminal(input io.Reader, output io.Writer) bool {
+	file, ok := input.(interface{ Fd() uintptr })
+	out, outputOK := output.(interface{ Fd() uintptr })
+
+	return ok && outputOK && term.IsTerminal(file.Fd()) && term.IsTerminal(out.Fd())
 }

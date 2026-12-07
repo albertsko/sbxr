@@ -230,9 +230,9 @@ func metadata() error {
 	if err := syscall.Stat("/metadata/block", &device); err != nil || device.Mode&syscall.S_IFMT != syscall.S_IFBLK || device.Rdev != 1801 {
 		return fmt.Errorf("block device: %v %+v", err, device)
 	}
-	for _, name := range []string{"Case", "case", "opaque/upper"} {
+	for name, want := range map[string]string{"Case": "UPR", "case": "low", "opaque/upper": "abc"} {
 		data, err := os.ReadFile("/metadata/" + name)
-		if err != nil || string(data) != "abc" {
+		if err != nil || string(data) != want {
 			return fmt.Errorf("file %s: %q %v", name, data, err)
 		}
 	}
@@ -241,14 +241,16 @@ func metadata() error {
 			return fmt.Errorf("whiteout %s: %v", name, err)
 		}
 	}
-	data := make([]byte, 64)
-	n, err := unix.Getxattr("/metadata/owned", "user.bytes", data)
-	if err != nil || string(data[:n]) != "a\x00b" {
-		return fmt.Errorf("user xattr: %x %v", data[:n], err)
-	}
-	n, err = unix.Getxattr("/metadata/owned", "security.capability", data)
-	if err != nil || n != 20 || fmt.Sprintf("%x", data[:n]) != "0100000200040000000000000000000000000000" {
-		return fmt.Errorf("capability: %x %v", data[:n], err)
-	}
-	return nil
+	if err := checkImageXattr("/metadata/owned", "user.bytes", "610062"); err != nil { return err }
+ return checkImageXattr("/metadata/owned", "security.capability", "0100000200040000000000000000000000000000")
+}
+
+func checkImageXattr(path, name, want string) error {
+ data := make([]byte, 64)
+ n, err := unix.Getxattr(path, name, data)
+ if err != nil { return fmt.Errorf("read xattr %s: %w", name, err) }
+ if fmt.Sprintf("%x", data[:n]) != want {
+  return fmt.Errorf("xattr %s: %x %v", name, data[:n], err)
+ }
+ return nil
 }

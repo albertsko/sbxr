@@ -191,7 +191,7 @@ func (s *Server) shutdown(ctx context.Context) error {
 	action := systemdShutdownAction(runtime.GOARCH)
 
 	// #nosec G204 -- Systemctl is trusted startup configuration, never protocol input.
-	if output, err := s.commandOutput(ctx, s.config.Systemctl, "--no-block", action); err != nil {
+	if output, err := s.commandCombinedOutput(ctx, s.config.Systemctl, "--no-block", action); err != nil {
 		return fmt.Errorf("request systemd %s: %w: %s", action, err, output)
 	}
 

@@ -8,8 +8,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/proto"
@@ -50,6 +50,21 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 		cleanup()
 		return nil, err
 	}
+
+	group := "/sys/fs/cgroup/sbxr/" + filepath.Base(dir)
+	if args[0] == "exec" {
+		group = "/sys/fs/cgroup/sbxr/workload/" + filepath.Base(dir)
+		if err := os.Mkdir(group, 0o700); err != nil {
+			cleanup()
+			return nil, fmt.Errorf("create exec group: %w", err)
+		}
+
+		args = append(args[:len(args)-1], "--cgroup", filepath.Base(dir), containerID)
+	}
+
+	originalCleanup := cleanup
+	cleanup = func() { originalCleanup(); _ = os.Remove(group) }
+	launch := &execLaunch{children: s.children, group: group, console: nil, cleanup: cleanup}
 
 	s.children.mu.Lock()
 	s.children.pending = make(map[int]ChildExit)
@@ -98,41 +113,29 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 	if received != nil {
 		result := <-received
 		if result.err != nil {
-			cleanup()
-			return nil, result.err
+			return nil, errors.Join(result.err, launch.abort())
 		}
 
 		console = result.file
 	}
 
-	data, err := os.ReadFile(filepath.Join(dir, "pid"))
-	if err != nil {
-		cleanup()
-		return nil, fmt.Errorf("read exec PID: %w", err)
-	}
+	launch.console = console
 
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 1 {
-		cleanup()
-		return nil, errors.New("invalid exec PID")
-	}
-
-	execution, err := s.trackExecution(pid, console, cleanup)
-	if err != nil && console != nil {
-		_ = console.Close()
-	}
-
-	return execution, err
+	return launch.finish(
+		filepath.Join(dir, "pid"),
+		func(pid int, console *os.File, cleanup func()) (*Execution, error) {
+			return s.trackExecution(pid, console, group, cleanup)
+		},
+	)
 }
 
-func (s *Supervisor) trackExecution(pid int, console *os.File, cleanup func()) (*Execution, error) {
+func (s *Supervisor) trackExecution(pid int, console *os.File, group string, cleanup func()) (*Execution, error) {
 	// The adoption window prevents the reaper from consuming this PID before pidfd_open.
 	s.children.mu.Lock()
 	fd, err := unix.PidfdOpen(pid, 0)
 	s.children.mu.Unlock()
 
 	if err != nil {
-		cleanup()
 		return nil, fmt.Errorf("open exec process handle: %w", err)
 	}
 
@@ -142,28 +145,15 @@ func (s *Supervisor) trackExecution(pid int, console *os.File, cleanup func()) (
 	child := s.children.Watch(pid)
 	go func() { result := <-child; done <- result; close(done); close(exited) }()
 
-	execution := &Execution{Done: done, Exited: exited, Console: console, Resize: func(rows, cols uint16) error {
-		if console == nil {
-			return errors.New("exec has no terminal")
-		}
-
-		return unix.IoctlSetWinsize(
-			int(console.Fd()),
-			unix.TIOCSWINSZ,
-			&unix.Winsize{Row: rows, Col: cols, Xpixel: 0, Ypixel: 0},
-		)
-	}, Signal: func(signal unix.Signal) error {
-		err := unix.PidfdSendSignal(fd, signal, nil, unix.PIDFD_SIGNAL_PROCESS_GROUP)
-		if errors.Is(err, unix.ESRCH) {
-			return nil
-		}
-
-		if err != nil {
-			return fmt.Errorf("signal exec group: %w", err)
-		}
-
-		return nil
-	}, Close: nil}
+	terminal := &execConsole{file: console, mu: sync.Mutex{}, closed: false}
+	execution := &Execution{
+		Done:    done,
+		Exited:  exited,
+		Console: console,
+		Resize:  terminal.resize,
+		Signal:  func(signal unix.Signal) error { return signalExecGroup(fd, pid, group, signal) },
+		Close:   nil,
+	}
 
 	s.mu.Lock()
 	s.execs[execution] = struct{}{}
@@ -175,9 +165,7 @@ func (s *Supervisor) trackExecution(pid int, console *os.File, cleanup func()) (
 		s.mu.Unlock()
 		cleanup()
 
-		if console != nil {
-			_ = console.Close()
-		}
+		terminal.close()
 
 		_ = unix.Close(fd)
 	}
@@ -274,6 +262,11 @@ func receiveConsole(listener *net.UnixListener) (*os.File, error) {
 
 	unix.CloseOnExec(descriptors[0])
 
+	if err := unix.SetNonblock(descriptors[0], true); err != nil {
+		_ = unix.Close(descriptors[0])
+		return nil, fmt.Errorf("configure exec console: %w", err)
+	}
+
 	return os.NewFile(uintptr(descriptors[0]), "exec console"), nil
 }
 
@@ -349,26 +342,4 @@ func (s *Supervisor) execArgs(dir string, request proto.ExecRequest) ([]string, 
 	}
 
 	return args, cleanup, nil
-}
-
-func (s *Supervisor) imageShell() (string, error) {
-	root, err := os.OpenRoot(s.root)
-	if err != nil {
-		return "", fmt.Errorf("open image root: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-
-	for _, shell := range []string{"/bin/bash", "/bin/sh"} {
-		resolved, err := imagePath(root, shell)
-		if err != nil {
-			continue
-		}
-
-		info, err := root.Stat(resolved)
-		if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
-			return shell, nil
-		}
-	}
-
-	return "", fmt.Errorf("image has no executable shell; use sbxr vm exec %s -- CMD [ARG...]", s.name)
 }

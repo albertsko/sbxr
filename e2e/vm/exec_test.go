@@ -295,3 +295,23 @@ func TestStopActiveRepair(t *testing.T) {
 
 	waitList(t, host, `"state":"stopped"`)
 }
+
+func TestShellFallsBackForConfiguredUser(t *testing.T) {
+	t.Parallel()
+	host := fixture.NewVM(t)
+
+	ref, closeRegistry := fixture.ShellFallbackImage(t)
+	defer closeRegistry()
+
+	host.MustRun(t, "vm", "create", "shell-access", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
+	host.StopOnCleanup(t, "shell-access")
+	host.MustRun(t, "vm", "start", "shell-access")
+	command := exec.CommandContext(t.Context(), host.Binary, "vm", "shell", "shell-access")
+	command.Env = host.Env
+	command.Stdin = strings.NewReader("id -u; echo SHELL FALLBACK; exit 0\n")
+
+	output, err := command.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "123") || !strings.Contains(string(output), "SHELL FALLBACK") {
+		t.Fatalf("shell fallback: %v %s", err, output)
+	}
+}

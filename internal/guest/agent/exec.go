@@ -97,7 +97,19 @@ func (s *Server) serveExec(ctx context.Context, conn net.Conn) error {
 	stopWatching := watchExecDisconnect(ctx, conn, disconnect)
 	defer stopWatching()
 
-	go func() { defer disconnect(); readExecInput(conn, inputW, execution) }()
+	inputDone := make(chan struct{})
+	go func() { defer close(inputDone); defer disconnect(); readExecInput(conn, inputW, execution) }()
+
+	defer func() {
+		_ = conn.Close()
+		if execution.Console == nil {
+			_ = inputW.Close()
+		} else {
+			_ = execution.Console.SetWriteDeadline(time.Now())
+		}
+
+		<-inputDone
+	}()
 
 	completed := make(chan struct{})
 
@@ -108,18 +120,16 @@ func (s *Server) serveExec(ctx context.Context, conn net.Conn) error {
 		select {
 		case <-disconnected:
 			_ = conn.Close()
-			_ = inputW.Close()
-			_ = outputR.Close()
+			if execution.Console == nil {
+				_ = inputW.Close()
+				_ = outputR.Close()
+			} else {
+				_ = execution.Console.SetDeadline(time.Now())
+			}
+
 			_ = errorR.Close()
-			_ = execution.Signal(unix.SIGHUP)
-			_ = execution.Signal(unix.SIGTERM)
 
-			timer := time.NewTimer(5 * time.Second)
-			defer timer.Stop()
-
-			<-timer.C
-
-			_ = execution.Signal(unix.SIGKILL)
+			terminateExecGroup(ctx, execution)
 		case <-completed:
 		}
 	}()
@@ -156,6 +166,7 @@ func copyExecOutput(file *os.File, kind byte, send func(proto.ExecFrame) error) 
 
 func readExecInput(conn net.Conn, input *os.File, execution *workload.Execution) {
 	eof := false
+	inputClosed := false
 
 	for {
 		frame, err := proto.ReadExecFrame(conn)
@@ -169,8 +180,16 @@ func readExecInput(conn net.Conn, input *os.File, execution *workload.Execution)
 				return
 			}
 
+			if inputClosed {
+				continue
+			}
+
 			if _, err := input.Write(frame.Data); err != nil {
-				return
+				inputClosed = true
+
+				if execution.Console == nil {
+					_ = input.Close()
+				}
 			}
 		case 2:
 			if eof {
@@ -179,11 +198,11 @@ func readExecInput(conn net.Conn, input *os.File, execution *workload.Execution)
 
 			eof = true
 
-			if execution.Console != nil {
-				_, _ = input.Write([]byte{4})
-			} else {
-				_ = input.Close()
+			if inputClosed {
+				continue
 			}
+
+			closeExecInput(input, execution.Console != nil)
 		case 5:
 			rows, cols := binary.BigEndian.Uint16(frame.Data[:2]), binary.BigEndian.Uint16(frame.Data[2:])
 			if rows == 0 || cols == 0 || execution.Resize(rows, cols) != nil {
@@ -193,4 +212,28 @@ func readExecInput(conn net.Conn, input *os.File, execution *workload.Execution)
 			return
 		}
 	}
+}
+
+func terminateExecGroup(ctx context.Context, execution *workload.Execution) {
+	_ = execution.Signal(unix.SIGHUP)
+	_ = execution.Signal(unix.SIGTERM)
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+
+	_ = execution.Signal(unix.SIGKILL)
+}
+
+func closeExecInput(input *os.File, terminal bool) {
+	if terminal {
+		_, _ = input.Write([]byte{4})
+		return
+	}
+
+	_ = input.Close()
 }

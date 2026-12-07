@@ -6,17 +6,31 @@ RUN apk add --no-cache ${GUEST_TOOLS_PACKAGES}
 ARG GUEST_CRUN_VERSION
 ARG GUEST_CRUN_SHA256
 WORKDIR /build
-RUN curl -fLsS "https://github.com/containers/crun/releases/download/${GUEST_CRUN_VERSION}/crun-${GUEST_CRUN_VERSION}.tar.gz" -o crun.tar.gz \
-    && echo "${GUEST_CRUN_SHA256}  crun.tar.gz" | sha256sum -c - \
-    && tar -xzf crun.tar.gz \
-    && cd "crun-${GUEST_CRUN_VERSION}" \
-    && grep -Fq 'GIT_COMMIT_ID=$(git rev-parse --short HEAD)' configure \
-    && sed -i 's#GIT_COMMIT_ID=$(git rev-parse --short HEAD)#GIT_COMMIT_ID=$(git rev-parse --short HEAD 2>/dev/null || :)#' configure \
-    && ./configure --enable-embedded-yajl --disable-systemd --disable-seccomp --disable-selinux \
-        --disable-criu --disable-dl --disable-shared LDFLAGS=-static CRUN_LDFLAGS=-all-static \
-    && make -j"$(nproc)" \
-    && mkdir /out \
-    && cp crun /out/crun
+# crun 1.24 releases exec before setting its terminal size. Apply the size first.
+RUN <<'BUILD_CRUN'
+set -eu
+curl -fLsS "https://github.com/containers/crun/releases/download/${GUEST_CRUN_VERSION}/crun-${GUEST_CRUN_VERSION}.tar.gz" -o crun.tar.gz
+echo "${GUEST_CRUN_SHA256}  crun.tar.gz" | sha256sum -c -
+tar -xzf crun.tar.gz
+cd "crun-${GUEST_CRUN_VERSION}"
+patch -p1 <<'PATCH'
+--- a/src/libcrun/container.c
++++ b/src/libcrun/container.c
+@@ -4017 +4016,0 @@
+-  TEMP_FAILURE_RETRY (write (pipefd0, &pid, sizeof (pid)));
+@@ -4056,0 +4056,3 @@
++
++  /* Set the initial terminal size before allowing the command to run. */
++  TEMP_FAILURE_RETRY (write (pipefd0, &pid, sizeof (pid)));
+PATCH
+grep -Fq 'GIT_COMMIT_ID=$(git rev-parse --short HEAD)' configure
+sed -i 's#GIT_COMMIT_ID=$(git rev-parse --short HEAD)#GIT_COMMIT_ID=$(git rev-parse --short HEAD 2>/dev/null || :)#' configure
+./configure --enable-embedded-yajl --disable-systemd --disable-seccomp --disable-selinux \
+    --disable-criu --disable-dl --disable-shared LDFLAGS=-static CRUN_LDFLAGS=-all-static
+make -j"$(nproc)"
+mkdir /out
+cp crun /out/crun
+BUILD_CRUN
 ARG GUEST_E2FSPROGS_VERSION
 ARG GUEST_E2FSPROGS_SHA256
 RUN curl -fLsS "https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v${GUEST_E2FSPROGS_VERSION}/e2fsprogs-${GUEST_E2FSPROGS_VERSION}.tar.xz" -o e2fsprogs.tar.xz \
