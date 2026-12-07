@@ -12,7 +12,6 @@ import (
 
 	"github.com/albertsko/sbxr/internal/vm"
 	"github.com/miekg/dns"
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 )
 
@@ -21,39 +20,31 @@ func TestRuntimeCloseWithPendingDNS(t *testing.T) {
 
 	arrived := make(chan struct{})
 	release := make(chan struct{})
-	replied := make(chan struct{})
+	replied := make(chan error, 1)
 	server := hostDNSFixture(t, func(w dns.ResponseWriter, q *dns.Msg) {
 		close(arrived)
 		<-release
 
-		_ = w.WriteMsg(new(dns.Msg).SetReply(q))
-
-		close(replied)
+		answer := new(dns.Msg).SetReply(q)
+		replied <- w.WriteMsg(answer)
 	})
-	t.Cleanup(func() {
+	// Release the handler before cleanup callbacks stop the stack and DNS service.
+	defer func() {
 		select {
 		case <-release:
 		default:
 			close(release)
 		}
-	})
+	}()
 
-	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	hostFD := os.NewFile(uintptr(descriptors[0]), "pending DNS host")
-	guestFD := os.NewFile(uintptr(descriptors[1]), "pending DNS guest")
-
-	defer hostFD.Close()
-	defer guestFD.Close()
+	hostFD, guestFD := socketPair(t)
 
 	endpoint, err := newEndpoint(hostFD)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer endpoint.Close()
+
+	t.Cleanup(endpoint.Close)
 
 	service := &dnsService{gate: newGate("hostnames"), config: vm.DNS{Mode: dnsTestHost}}
 
@@ -65,13 +56,14 @@ func TestRuntimeCloseWithPendingDNS(t *testing.T) {
 		watch:    func(ctx context.Context, changed func()) error { changed(); <-ctx.Done(); return nil },
 		retry:    time.Second,
 	})
-	defer service.close()
+	t.Cleanup(service.close)
 
 	network, err := newStack(t.Context(), stackOptions{Link: endpoint, Dialer: service.gate, Resolver: service})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer network.Close()
+
+	t.Cleanup(network.Close)
 
 	runtime := &Runtime{Guest: guestFD, stack: network, link: endpoint, dns: service}
 
@@ -79,7 +71,8 @@ func TestRuntimeCloseWithPendingDNS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer guest.Close()
+
+	t.Cleanup(func() { _ = guest.Close() })
 
 	q := new(dns.Msg).SetQuestion("pending.example.", dns.TypeA)
 
@@ -124,7 +117,15 @@ func TestRuntimeCloseWithPendingDNS(t *testing.T) {
 	}
 
 	close(release)
-	<-replied
+
+	select {
+	case err := <-replied:
+		if err != nil {
+			t.Fatalf("write late DNS response: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("late DNS response did not complete")
+	}
 
 	if err := guest.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
 		t.Fatal(err)

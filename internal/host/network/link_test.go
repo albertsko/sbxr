@@ -1,12 +1,10 @@
 package network
 
 import (
-	"os"
 	"runtime"
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
 	gvstack "gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
@@ -36,7 +34,7 @@ func TestEndpointWireContract(t *testing.T) {
 
 func TestEndpointCountsOversizeFrames(t *testing.T) {
 	t.Parallel()
-	host, peer := linkSocketPair(t)
+	host, peer := socketPair(t)
 
 	endpoint, err := newEndpoint(host)
 	if err != nil {
@@ -59,7 +57,7 @@ func TestEndpointCountsOversizeFrames(t *testing.T) {
 func testEndpoint(t *testing.T) *Endpoint {
 	t.Helper()
 
-	host, _ := linkSocketPair(t)
+	host, _ := socketPair(t)
 
 	endpoint, err := newEndpoint(host)
 	if err != nil {
@@ -69,25 +67,6 @@ func testEndpoint(t *testing.T) *Endpoint {
 	t.Cleanup(endpoint.Close)
 
 	return endpoint
-}
-
-func linkSocketPair(t *testing.T) (*os.File, *os.File) {
-	t.Helper()
-
-	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	first := os.NewFile(uintptr(descriptors[0]), "unixgram-first")
-	second := os.NewFile(uintptr(descriptors[1]), "unixgram-second")
-
-	t.Cleanup(func() {
-		_ = first.Close()
-		_ = second.Close()
-	})
-
-	return first, second
 }
 
 func linkWaitFor(t *testing.T, condition func() bool) {

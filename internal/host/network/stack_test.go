@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -750,25 +749,6 @@ func startDNSServer(t *testing.T) *dnsServer {
 
 func (s *dnsServer) resolver() Resolver {
 	return &udpResolver{address: s.conn.LocalAddr().String()}
-}
-
-func socketPair(t *testing.T) (*os.File, *os.File) {
-	t.Helper()
-
-	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	host := os.NewFile(uintptr(descriptors[0]), "host-unixgram")
-	guest := os.NewFile(uintptr(descriptors[1]), "guest-unixgram")
-
-	t.Cleanup(func() {
-		_ = host.Close()
-		_ = guest.Close()
-	})
-
-	return host, guest
 }
 
 func fullAddress(t *testing.T, address net.Addr) tcpip.FullAddress {
