@@ -275,7 +275,7 @@ func TestMountTargetPinsDirectory(t *testing.T) {
 func TestInitRejectsNonPID1(t *testing.T) {
 	t.Parallel()
 
-	if err := Init(); err == nil {
+	if err := Init(nil); err == nil {
 		t.Fatal("accepted non-PID 1 init")
 	}
 }

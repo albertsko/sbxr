@@ -12,21 +12,23 @@ import (
 
 	"github.com/albertsko/sbxr/internal/guest/agent"
 	"github.com/albertsko/sbxr/internal/guest/boot"
+	"github.com/albertsko/sbxr/internal/guest/workload"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
 const logKeyError = "error"
 
 func main() {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+
 	if os.Getpid() == 1 {
-		if err := boot.Init(); err != nil {
+		if err := boot.Init(func() error { return runAgent(context.Background(), logger) }); err != nil {
 			fmt.Fprintln(os.Stderr, "guest init:", err)
 		}
 
 		boot.Stop()
 	}
 
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 
 	if err := runAgent(ctx, logger); err != nil {
@@ -45,7 +47,12 @@ func runAgent(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	config := agent.DefaultConfig()
+
 	config.Logger = logger
+	if os.Getpid() == 1 {
+		config.Workload = workload.New("/sysroot", workload.NewChildren(ctx, true))
+		config.PowerOff = boot.Stop
+	}
 
 	err = agent.New(config).Serve(ctx, listener)
 	if err != nil && !errors.Is(err, context.Canceled) {

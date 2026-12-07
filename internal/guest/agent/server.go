@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/guest/workload"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
@@ -26,6 +27,8 @@ const (
 
 // Config contains plain guest-agent runtime options.
 type Config struct {
+	Workload        *workload.Supervisor
+	PowerOff        func()
 	Logger          *slog.Logger
 	MaxConnections  int
 	BootIDPath      string
@@ -38,6 +41,7 @@ type Config struct {
 // DefaultConfig returns the production guest-agent options.
 func DefaultConfig() Config {
 	return Config{
+		Workload: nil, PowerOff: nil,
 		Logger:          nil,
 		MaxConnections:  defaultMaxConnections,
 		BootIDPath:      "/proc/sys/kernel/random/boot_id",
@@ -175,6 +179,10 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) error {
 
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return fmt.Errorf("clear guestapi handshake deadline: %w", err)
+	}
+
+	if s.config.Workload != nil && hello.Stream != guestapi.StreamControl {
+		return writeResizeResult(conn, errors.New("not available until exec lands"))
 	}
 
 	switch hello.Stream {

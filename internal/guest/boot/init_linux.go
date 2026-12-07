@@ -16,10 +16,11 @@ import (
 const (
 	procName     = "proc"
 	formatAction = "format"
+	tmpfsType    = "tmpfs"
 )
 
 // Init prepares the guest filesystems and installs or mounts the persistent disk.
-func Init() error {
+func Init(serve func() error) error {
 	if os.Getpid() != 1 {
 		return errors.New("guest init requires PID 1")
 	}
@@ -69,7 +70,19 @@ func Init() error {
 		return nil
 	}
 
-	return mountAt("/dev/vda", "/sysroot", "ext4", 0, "")
+	if err := mountAt("/dev/vda", "/sysroot", "ext4", 0, ""); err != nil {
+		return err
+	}
+
+	if err := normalMounts(); err != nil {
+		return err
+	}
+
+	if err := configureNetwork(); err != nil {
+		return err
+	}
+
+	return serve()
 }
 
 func earlyConsole() error {
@@ -158,6 +171,10 @@ func filesystemToolStatus(action string, err error) error {
 func Stop() {
 	unix.Sync()
 
+	if err := unix.Unmount("/sysroot", 0); err != nil && !errors.Is(err, unix.EINVAL) {
+		fmt.Fprintln(os.Stderr, "unmount workload root:", err)
+	}
+
 	command := unix.LINUX_REBOOT_CMD_POWER_OFF
 	if runtime.GOARCH == "amd64" {
 		command = unix.LINUX_REBOOT_CMD_RESTART
@@ -168,4 +185,55 @@ func Stop() {
 	for {
 		time.Sleep(time.Hour)
 	}
+}
+
+func normalMounts() error {
+	for _, mount := range []struct{ target, kind, options string }{
+		{"/run", tmpfsType, "mode=0755"},
+		{"/tmp", tmpfsType, "mode=1777"},
+		{"/dev/pts", "devpts", "newinstance,ptmxmode=0666,mode=0620"},
+		{"/sys/fs/cgroup", "cgroup2", ""},
+		{"/run/workload", tmpfsType, "mode=0755"},
+	} {
+		//nolint:gosec // Guest mount points must be traversable by image users.
+		if err := os.MkdirAll(mount.target, 0o755); err != nil {
+			return fmt.Errorf("create runtime mount: %w", err)
+		}
+
+		if err := mountAt(mount.kind, mount.target, mount.kind, unix.MS_NOSUID, mount.options); err != nil {
+			return err
+		}
+	}
+
+	for _, directory := range []string{
+		"/run/guest", "/run/sbxr", "/run/workload/sbxr",
+		"/sys/fs/cgroup/init", "/sys/fs/cgroup/sbxr",
+	} {
+		//nolint:gosec // Public runtime mounts and cgroup directories are world traversable.
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			return fmt.Errorf("create guest runtime: %w", err)
+		}
+	}
+	// Keep every infrastructure process outside the delegated parent.
+	if err := os.WriteFile("/sys/fs/cgroup/init/cgroup.procs", []byte("1"), 0o600); err != nil {
+		return fmt.Errorf("move PID 1: %w", err)
+	}
+
+	controllers, err := os.ReadFile("/sys/fs/cgroup/cgroup.controllers")
+	if err != nil {
+		return fmt.Errorf("read cgroup controllers: %w", err)
+	}
+
+	var enable []string
+	for controller := range strings.FieldsSeq(string(controllers)) {
+		enable = append(enable, "+"+controller)
+	}
+
+	for _, parent := range []string{"/sys/fs/cgroup", "/sys/fs/cgroup/sbxr"} {
+		if err := os.WriteFile(parent+"/cgroup.subtree_control", []byte(strings.Join(enable, " ")), 0o600); err != nil {
+			return fmt.Errorf("delegate cgroup controllers: %w", err)
+		}
+	}
+
+	return nil
 }

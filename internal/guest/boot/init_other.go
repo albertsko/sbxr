@@ -8,7 +8,7 @@ import (
 )
 
 // Init is available only on Linux.
-func Init() error {
+func Init(_ func() error) error {
 	return errors.New("guest PID 1 requires Linux")
 }
 

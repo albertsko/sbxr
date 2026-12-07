@@ -11,7 +11,9 @@ import (
 	"os/exec"
 	"runtime"
 
+	"github.com/albertsko/sbxr/internal/proto"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
+	"github.com/albertsko/sbxr/internal/vm"
 )
 
 const (
@@ -50,7 +52,8 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 			return fmt.Errorf("write guestapi response: %w", err)
 		}
 
-		if request.Method == guestapi.MethodShutdown && response.Error == nil {
+		if (request.Method == guestapi.MethodShutdown || request.Method == proto.WorkloadStop) &&
+			response.Error == nil {
 			return s.shutdown(ctx) // Start shutdown only after its acknowledgement is on the transport.
 		}
 	}
@@ -80,6 +83,24 @@ func (s *Server) dropCleanCache(ctx context.Context, conn net.Conn, req guestapi
 func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestapi.Response {
 	if request.ID == 0 {
 		return errorResponse(request.ID, errorInvalidRequest, "request ID must be nonzero")
+	}
+
+	if s.config.Workload != nil {
+		switch string(request.Method) {
+		case proto.WorkloadInitialize:
+			return s.initializeWorkload(ctx, request)
+		case proto.WorkloadStatus:
+			return resultResponse(request.ID, s.config.Workload.Status())
+		case proto.WorkloadStop:
+			var params struct{}
+			if err := decodeParams(request.Params, &params); err != nil {
+				return errorResponse(request.ID, errorInvalidRequest, err.Error())
+			}
+
+			return resultResponse(request.ID, guestapi.ShutdownResponse{Accepted: true})
+		case string(guestapi.MethodInfo), string(guestapi.MethodShutdown):
+			return errorResponse(request.ID, errorUnknownMethod, "not available until exec lands")
+		}
 	}
 
 	switch request.Method {
@@ -149,6 +170,24 @@ func errorResponse(id uint64, code, message string) guestapi.Response {
 }
 
 func (s *Server) shutdown(ctx context.Context) error {
+	if s.config.Workload != nil {
+		// The host may close its connection after receiving the stop acknowledgement.
+		err := s.config.Workload.Stop(context.Background())
+		if err != nil {
+			s.logger.Error("stop workload", logKeyError, err)
+		}
+
+		if s.config.PowerOff != nil {
+			s.config.PowerOff()
+		}
+
+		if err != nil {
+			return fmt.Errorf("shutdown guest: %w", err)
+		}
+
+		return nil
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, s.config.InformationWait)
 	defer cancel()
 
@@ -169,4 +208,22 @@ func systemdShutdownAction(goarch string) string {
 	}
 
 	return "poweroff"
+}
+
+func (s *Server) initializeWorkload(ctx context.Context, request guestapi.Request) guestapi.Response {
+	var params proto.Initialize
+	if err := decodeParams(request.Params, &params); err != nil {
+		return errorResponse(request.ID, errorInvalidRequest, err.Error())
+	}
+
+	var config vm.Config
+	if err := decodeParams(params.Config, &config); err != nil {
+		return errorResponse(request.ID, errorInvalidRequest, err.Error())
+	}
+
+	if err := config.Validate(runtime.GOARCH); err != nil {
+		return errorResponse(request.ID, errorInvalidRequest, err.Error())
+	}
+
+	return resultResponse(request.ID, s.config.Workload.Start(ctx, params.Name, config.Image.Config))
 }
