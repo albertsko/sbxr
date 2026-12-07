@@ -4,6 +4,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 repo=$PWD
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
+export MISE_TRUSTED_CONFIG_PATHS="$temp"
 
 fail() {
 	echo "FAIL: $*" >&2
@@ -196,6 +197,11 @@ cp -R "$repo/patches/crun" "$repo/patches/libkrun" "$sandbox/patches/"
 cp "$repo/tasks/keychain-helper" "$sandbox/tasks/"
 cp -R "$repo/packaging/keychain-helper" "$sandbox/packaging/"
 cp "$repo/scripts/_lib.sh" "$sandbox/scripts/"
+mkdir -p "$sandbox/scripts/guest-tools" "$sandbox/internal/guest/install"
+cp "$repo/mise.toml" "$sandbox/"
+cp "$repo"/scripts/guest-tools/{Dockerfile,inputs.sh} "$sandbox/scripts/guest-tools/"
+cp "$repo/tasks/guest/tools" "$sandbox/tasks/guest/"
+cp "$repo"/internal/guest/install/*.go "$sandbox/internal/guest/install/"
 cat >"$sandbox/tasks/guest/build" <<'BUILD'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -245,7 +251,9 @@ for arch in amd64 arm64; do
 	mkdir -p "$payloads/kernel-$arch" "$payloads/guest-tools-$arch/sources"
 	for file in kernel kernel.config linux.tar.xz; do printf fixture >"$payloads/kernel-$arch/$file"; done
 	for file in crun mke2fs; do printf 'downloaded %s\n' "$file" >"$payloads/guest-tools-$arch/$file"; done
-	shasum -a 256 "$sandbox/LICENSE.md" | sed "s@$sandbox/@@" >"$payloads/guest-tools-$arch/inputs"
+	(cd "$sandbox" && shasum -a 256 mise.toml go.mod go.sum scripts/guest-tools/Dockerfile tasks/guest/tools \
+		scripts/guest-tools/inputs.sh patches/crun/*.patch internal/guest/install/*.go) \
+		>"$payloads/guest-tools-$arch/inputs"
 	chmod 0644 "$payloads/guest-tools-$arch/"{crun,mke2fs,inputs}
 	for file in "${sources[@]}"; do
 		case $file in crun-* | e2fsprogs-* | argp-*) cp "$temp/valid/$file" "$payloads/guest-tools-$arch/sources/" ;; esac
@@ -284,6 +292,14 @@ for input in crun mke2fs inputs; do
 	[[ ! -e bin/guest-tools/linux-amd64 && ! -e $temp/missing-$input ]]
 	mv "$temp/$input" "$payloads/guest-tools-amd64/$input"
 done
+cp "$payloads/guest-tools-amd64/inputs" "$temp/complete-inputs"
+sed '$d' "$temp/complete-inputs" >"$payloads/guest-tools-amd64/inputs"
+shasum -a 256 --check --status "$payloads/guest-tools-amd64/inputs"
+reject 'guest tool inputs do not match checkout: amd64' env FIXTURE_RECEIPT=matching \
+	bash scripts/ci/release-assemble.sh "$payloads" "$temp/truncated-inputs" "$FIXTURE_DIGEST"
+[[ ! -e $temp/truncated-inputs ]]
+cp "$temp/complete-inputs" "$payloads/guest-tools-amd64/inputs"
+
 printf '%064d  LICENSE.md\n' 0 >"$payloads/guest-tools-amd64/inputs"
 reject 'guest tool inputs do not match checkout: amd64' env FIXTURE_RECEIPT=matching \
 	bash scripts/ci/release-assemble.sh "$payloads" "$temp/bad-inputs" "$FIXTURE_DIGEST"

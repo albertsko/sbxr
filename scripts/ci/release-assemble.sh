@@ -27,6 +27,7 @@ SBXR_SIGNED_MAIN_RECEIPT=$SBXR_RELEASE_STAGE/signed-main.sha256
 notices=$PWD/THIRD-PARTY-NOTICES
 
 trap 'rm -rf -- "$candidate" "$SBXR_RELEASE_STAGE" "$notices"' EXIT
+scripts/guest-tools/inputs.sh >"$SBXR_RELEASE_STAGE/guest-tools.inputs"
 for arch in amd64 arm64; do
 	tools=bin/guest-tools/linux-$arch
 	rm -rf -- "$tools"
@@ -34,7 +35,7 @@ for arch in amd64 arm64; do
 		[[ -f $payloads/guest-tools-$arch/$input && -s $payloads/guest-tools-$arch/$input ]] ||
 			die "missing guest tool input: $arch/$input"
 	done
-	shasum -a 256 --check --status "$payloads/guest-tools-$arch/inputs" ||
+	cmp -s "$SBXR_RELEASE_STAGE/guest-tools.inputs" "$payloads/guest-tools-$arch/inputs" ||
 		die "guest tool inputs do not match checkout: $arch"
 
 	mkdir -p "$tools"

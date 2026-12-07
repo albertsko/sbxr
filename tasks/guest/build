@@ -46,12 +46,13 @@ cleanup() {
 	[[ -z "$stage" ]] || rm -rf -- "$stage"
 }
 trap cleanup EXIT
+scripts/guest-tools/inputs.sh >"$stage/inputs"
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$stage/sbxr-build" ./cmd/sbxr-build
 
 for target_arch in "${arches[@]}"; do
 	tools="bin/guest-tools/linux-$target_arch"
 	if [[ ! -x "$tools/crun" || ! -x "$tools/mke2fs" || ! -f "$tools/inputs" ]] ||
-		! shasum -a 256 --check --status "$tools/inputs"; then
+		! cmp -s "$stage/inputs" "$tools/inputs"; then
 		tasks/guest/tools --arch "$target_arch"
 	fi
 	parent="$out/linux-$target_arch"

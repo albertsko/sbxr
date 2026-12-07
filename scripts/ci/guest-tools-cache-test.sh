@@ -5,10 +5,10 @@ root=$PWD
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/tasks/guest" "$tmp/scripts/guest-tools" "$tmp/internal/guest/install" "$tmp/patches/crun" "$tmp/shim"
-cp tasks/guest/tools "$tmp/tasks/guest/"
+cp tasks/guest/{tools,build} "$tmp/tasks/guest/"
 cp scripts/_lib.sh "$tmp/scripts/"
 cp mise.toml go.mod go.sum "$tmp/"
-cp scripts/guest-tools/Dockerfile "$tmp/scripts/guest-tools/"
+cp scripts/guest-tools/{Dockerfile,inputs.sh} "$tmp/scripts/guest-tools/"
 cp patches/crun/*.patch "$tmp/patches/crun/"
 cp internal/guest/install/*.go "$tmp/internal/guest/install/"
 printf '#!/bin/sh\nexit 0\n' >"$tmp/tool"
@@ -17,7 +17,8 @@ cat >"$tmp/shim/docker" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
-build | rm | run) ;;
+build) echo build >>"$FIXTURE/builds" ;;
+rm | run) ;;
 create) printf 'fixture\n' ;;
 cp) cp "$FIXTURE/tool" "$3" ;;
 *) exit 1 ;;
@@ -26,9 +27,28 @@ STUB
 cat >"$tmp/shim/go" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $1 == test && $2 == -c && $3 == -o ]]
-: >"$4"
+if [[ $1 == test ]]; then
+	[[ $2 == -c && $3 == -o ]]
+	: >"$4"
+	exit
+fi
+[[ $1 == build ]]
+package=${*: -1}
+while [[ $1 != -o ]]; do shift; done
+case $package in
+./cmd/sbxr-build) cp "$FIXTURE/sbxr-build" "$2" ;;
+./cmd/sbxr-guest) printf guest >"$2" ;;
+*) exit 1 ;;
+esac
 STUB
+cat >"$tmp/sbxr-build" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == initramfs ]]
+while [[ $1 != --out ]]; do shift; done
+printf initramfs >"$2"
+STUB
+chmod +x "$tmp/sbxr-build"
 chmod +x "$tmp/shim/"*
 export FIXTURE="$tmp"
 export PATH="$tmp/shim:$PATH"
@@ -43,6 +63,22 @@ fi
 printf '%s\n' 'PASS: patch-only change invalidates the verified cache'
 cp "$root/patches/crun/0001-exec-terminal-readiness.patch" patches/crun/
 shasum -a 256 --check --status bin/guest-tools/linux-arm64/inputs
+
+tasks/guest/build --arch arm64 --out bin/guest >"$tmp/build.log"
+[[ $(wc -l <"$tmp/builds" | tr -d ' ') == 1 ]] || {
+	echo 'FAIL: complete manifest rebuilt verified tools' >&2
+	exit 1
+}
+sed '$d' bin/guest-tools/linux-arm64/inputs >"$tmp/truncated"
+mv "$tmp/truncated" bin/guest-tools/linux-arm64/inputs
+shasum -a 256 --check --status bin/guest-tools/linux-arm64/inputs
+tasks/guest/build --arch arm64 --out bin/guest >"$tmp/build.log"
+[[ $(wc -l <"$tmp/builds" | tr -d ' ') == 2 ]] || {
+	echo 'FAIL: truncated manifest reused verified tools' >&2
+	exit 1
+}
+echo 'PASS: complete manifest reuses tools and truncated manifest rebuilds them'
+
 SBXR_GUEST_TOOLS_SKIP_TESTS=1 tasks/guest/tools --arch arm64 >/dev/null
 [[ ! -e bin/guest-tools/linux-arm64/inputs ]] || {
 	printf '%s\n' 'FAIL: skipped tests published a validated stamp' >&2
