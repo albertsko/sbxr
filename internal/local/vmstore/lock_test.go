@@ -3,9 +3,10 @@ package vmstore_test
 import (
 	"errors"
 	"os"
-	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 )
@@ -31,12 +32,12 @@ func TestLockWaitsForDuplicate(t *testing.T) {
 			}
 			defer lock.Close()
 
-			fd, err := syscall.Dup(int(lock.Fd()))
+			// F_DUPFD_CLOEXEC sets close-on-exec atomically, so a concurrent fork
+			// cannot carry the duplicate across exec past its planned release.
+			fd, err := unix.FcntlInt(lock.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-
-			syscall.CloseOnExec(fd)
 
 			duplicate := os.NewFile(uintptr(fd), lock.Name())
 			if err := lock.Close(); err != nil {
