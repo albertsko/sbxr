@@ -1,10 +1,27 @@
 <div align="center"><h3>sbxr</h3></div>
 
-Run isolated VMs. The v0.2 development branch currently exposes `sbxr --help` and `sbxr --version`.
-The v0.1 control plane and guest release producers are retired.
+Turn any OCI image into a persistent Linux microVM on macOS Apple Silicon and Linux KVM.
+The v0.2.0 default image, `ghcr.io/albertsko/sbxr-docker`, provides Ubuntu and Docker.
 
-- [Quickstart](docs/quickstart.md)
+Install with Homebrew:
+
+```sh
+brew install albertsko/tap/sbxr
+sbxr daemon install
+sbxr doctor
+sbxr vm create dev
+sbxr vm start dev
+eval "$(sbxr env dev)"
+docker run --rm hello-world
+```
+
+Release archives are also available. See the [Quickstart](docs/quickstart.md) for installation and cleanup.
+
 - [CLI reference](docs/cli.md)
 - [Credentials and container trust](docs/credentials.md)
+- [Lifecycle operation](docs/lifecycle.md)
+- [VM export and import](docs/archives.md)
+- [Exit codes](docs/exit-codes.md)
 - [Known bugs](docs/known-bugs.md)
+- [Licenses and source](LICENSES.md)
 - [Contributing](CONTRIBUTING.md)

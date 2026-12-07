@@ -1,179 +1,83 @@
 # Quickstart
 
-These instructions describe v0.1. The v0.2 development branch currently exposes only help and version.
-
-This walkthrough creates a Docker host VM named `dev`. Start with an unused host name and a working Docker CLI. Run the commands on your physical host.
+Create a persistent Docker VM named `dev`. Run these commands on your physical host with a Docker CLI installed.
+Use an unused VM name.
 
 ## Install
 
 Supported runtimes are Apple Silicon on macOS 14.0 or newer and Linux amd64 with KVM and glibc 2.39
-or newer (Ubuntu 24.04 LTS). Older glibc is unsupported and may fail to load. Linux arm64 has build/load
-checks, not supported runtime coverage.
+or newer (Ubuntu 24.04 LTS). Linux arm64 has build/load checks, not supported runtime coverage.
 
-Choose the matching release archive. Verify its SHA-256 against the release checksums, extract the entire
-archive into a private prefix you own, and add its `bin` directory to `PATH`. Do not move the binary alone.
-The host-only layout is:
-
-```text
-bin/sbxr
-libexec/sbxr/initramfs.cpio
-libexec/sbxr/libkrun.1.dylib       (macOS)
-libexec/sbxr/sbxr-keychain-helper (macOS)
-libexec/sbxr/libkrun.so.1          (Linux)
-```
-
-Alternatively, install with `brew install albertsko/tap/sbxr`. Homebrew maintains the same relative layout.
-
-The first boot downloads and verifies the compiled guest digest from public GHCR. Later boots use the verified
-cache offline. `sbxr doctor` reports the selected digest and cache state without downloading.
-`sbxr guest upgrade` downloads and selects the newest compatible guest. Running workers keep their old guest.
-Restart the host to apply the selection. Missing or damaged cached files require connectivity on the next boot.
-
-## Initialize and create the VM
-
-<!-- quickstart: init foreground -->
+Install with Homebrew:
 
 ```sh
-sbxr init --yes
+brew install albertsko/tap/sbxr
 ```
 
-<!-- quickstart: doctor foreground -->
+Alternatively, download the matching archive and `checksums.txt` from
+[GitHub Releases](https://github.com/albertsko/sbxr/releases). Verify the archive's SHA-256 against
+`checksums.txt`, extract the entire archive into a private prefix you own, and add its `bin` directory to
+`PATH`. Preserve the archive's `bin/` and `libexec/sbxr/` directory layout. The payload includes the kernel,
+initramfs, libkrun, and the macOS Keychain helper. Do not move the binary alone.
+See [Licenses and source](../LICENSES.md) for bundled notices.
+
+## Install the service and check the host
 
 ```sh
+sbxr daemon install
 sbxr doctor
 ```
 
-<!-- quickstart: create foreground -->
+The per-user service manages VM starts and optional autostart at login. Doctor reports host, payload,
+service, and DNS checks with suggested fixes. See [Lifecycle operation](lifecycle.md) for service details.
+
+## Create and start a VM
 
 ```sh
-sbxr host create dev --yes
+sbxr vm create dev
+sbxr vm start dev
+sbxr vm ls
 ```
 
-The first host becomes `default_host`. Creation registers the Docker context `sbxr-dev` but does not change Docker's current context. A new host file contains `presets: [registries]`, which allows image pulls. If `hosts/dev.yaml` already exists, `host create` uses it as-is, without adding the preset. The default `ca_key_store` is already `file`, so you do not need a host file before creation.
+Creation pulls `ghcr.io/albertsko/sbxr-docker:latest` and installs it into a persistent disk.
+Use `--image IMAGE` to choose another OCI image. Create does not start the VM or enable autostart.
 
-## Run and inspect containers
+## Run containers and open a shell
 
-Use the explicit context. The public examples use Docker Hub. For a private registry, set `HELLO_IMAGE`, `NGINX_IMAGE`, and `CURL_IMAGE` to equivalent images in that registry.
-
-<!-- quickstart: context foreground -->
-
-```sh
-docker --context sbxr-dev run --rm "${HELLO_IMAGE:-hello-world}"
-```
-
-Or set the context for the current shell only:
-
-<!-- quickstart: environment foreground -->
+Set the Docker socket for the current host shell:
 
 ```sh
 eval "$(sbxr env dev)"
-docker context show
-docker run --rm "${HELLO_IMAGE:-hello-world}"
+docker run --rm hello-world
+sbxr vm shell dev
 ```
 
-<!-- quickstart: inspect foreground -->
+Exit the guest shell to return to the physical host. The Docker environment selects this VM for subsequent
+Docker commands. It does not start a stopped VM. See [Credentials and container trust](credentials.md)
+before configuring secret injection.
+
+## Export and import
+
+Stop the VM before exporting it, then restore the archive under an unused name:
 
 ```sh
-sbxr host status dev
-sbxr config show --effective --host dev
+sbxr vm stop dev
+sbxr vm export dev dev.tar.zst
+sbxr vm import dev.tar.zst dev-copy
 ```
 
-## Publish a loopback port
-
-Leave nginx running in this terminal. If port 8080 is occupied, set `HTTP_PORT` to a free port allowed by the host port policy in both terminals.
-
-<!-- quickstart: nginx background -->
-
-```sh
-docker --context sbxr-dev run --rm --name quickstart-nginx -p "${HTTP_PORT:-8080}:80" "${NGINX_IMAGE:-nginx}"
-```
-
-In a second terminal:
-
-<!-- quickstart: loopback second-terminal -->
-
-```sh
-curl --fail "http://127.0.0.1:${HTTP_PORT:-8080}/"
-sbxr host status dev
-```
-
-Stop nginx with Ctrl-C in the first terminal before continuing.
-
-## Inspect and allow blocked egress
-
-Choose a verified HTTPS endpoint outside the current allow rules. `HTTPS_URL` defaults to `https://example.com/`. For a private test server, include its public CA certificate as a regular file in your curl image and set `CURL_CA` to its path inside the image. This preserves certificate and hostname verification.
-
-<!-- quickstart: deny expected-denial -->
-
-```sh
-docker --context sbxr-dev run --rm "${CURL_IMAGE:-curlimages/curl}" --fail --max-time 15 --cacert "${CURL_CA:-/run/sbxr/ca-bundle.pem}" "${HTTPS_URL:-https://example.com/}"
-```
-
-<!-- quickstart: denied foreground -->
-
-```sh
-sbxr egress denied --json
-```
-
-Check that the denial identifies your intended domain, then preview the narrow rule:
-
-<!-- quickstart: preview foreground -->
-
-```sh
-sbxr egress allow --last --dry-run
-```
-
-<!-- quickstart: allow foreground -->
-
-```sh
-sbxr egress allow --last
-```
-
-<!-- quickstart: retry foreground -->
-
-```sh
-docker --context sbxr-dev run --rm "${CURL_IMAGE:-curlimages/curl}" --fail --max-time 15 --cacert "${CURL_CA:-/run/sbxr/ca-bundle.pem}" "${HTTPS_URL:-https://example.com/}"
-```
-
-## Resolve a file credential
-
-Use only a synthetic token for this example. `cred test` resolves the value without displaying it and shows the header shape, here `Bearer <secret>`. Credential rules do not grant egress permission. See [Credentials and container trust](credentials.md) before using a real secret.
-
-<!-- quickstart: credential foreground -->
-
-```sh
-token_file="$(sbxr config path)/example-token"
-install -m 0600 /dev/null "$token_file"
-printf '%s\n' "${EXAMPLE_TOKEN:-replace-me}" >"$token_file"
-sbxr cred add example \
-  --domain api.example.com \
-  --header Authorization \
-  --template 'Bearer {secret}' \
-  --file "$token_file"
-sbxr cred test example
-rm "$token_file"
-```
+The imported VM is stopped. See [VM archives](archives.md) for compatibility, credential handling,
+sparse disk costs, and recovery details.
 
 ## Clean up
 
-Interactive:
-
-<!-- quickstart: remove-interactive alternative -->
+Remove the stopped VMs when you no longer need them:
 
 ```sh
-sbxr host remove dev
+sbxr vm rm dev
+sbxr vm rm dev-copy
+unset DOCKER_HOST
 ```
 
-For a noninteractive run, use this alternative instead:
-
-<!-- quickstart: remove foreground -->
-
-```sh
-sbxr host remove dev --yes
-```
-
-## Reproduce the offline walkthrough
-
-`mise run test:quickstart prepare` caches the three platform-specific images pinned in `e2e/quickstart/images.lock`. This is the only fixture step that needs public registry access. The runner needs the project Go tools, Docker CLI, `uv` with a local Python 3, and a free non-loopback TCP port 443. On an otherwise unused VM-capable host with no installed sbxr user service, run `mise run test:quickstart /absolute/path/to/archive.tar.gz TRUSTED_SHA256`. The gate does not download images or rebuild `sbxr`.
-
-The fixture configures `dns.upstreams` in `config.yaml` and sets `registry_mirrors`, a temporary mirror IP `/32` allow rule, `ports.allow`, and `ca_key_store: file` in `hosts/dev.yaml` before creating the host. It pre-pulls curl and removes the mirror allow rule before the denial, since the registry and HTTPS fixture share a non-loopback IP. The fixture's authoritative DNS resolves the exact test domain. The private HTTPS server supplies its certificate chain. The client receives only the public CA. A public-internet smoke run uses the example defaults and is not release-gate evidence.
+Keep or remove `dev.tar.zst` separately. Removing a VM does not remove its exported archive.
+See the [CLI reference](cli.md) for port publishing, execution, logs, and autostart.
