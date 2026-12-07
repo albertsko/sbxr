@@ -99,31 +99,47 @@ func runExec(command *cobra.Command, args []string) error {
 	)
 	defer resize()
 
-	inputResult := make(chan error, 1)
+	return execStream(conn, input, command.OutOrStdout(), command.ErrOrStderr(), send)
+}
+
+func execStream(
+	conn io.ReadWriteCloser,
+	input io.Reader,
+	stdout, stderr io.Writer,
+	send func(proto.ExecFrame) error,
+) error {
+	var (
+		mu       sync.Mutex
+		inputErr error
+	)
 
 	go func() {
-		err := sendExecInput(input, send)
-		inputResult <- err
-
+		err := sendExecInput(input, send, func(err error) {
+			mu.Lock()
+			inputErr = err
+			mu.Unlock()
+		})
 		if err != nil {
 			_ = conn.Close()
 		}
 	}()
 
-	outputErr := receiveExecOutput(conn, command.OutOrStdout(), command.ErrOrStderr())
+	outputErr := receiveExecOutput(conn, stdout, stderr)
 
-	select {
-	case inputErr := <-inputResult:
-		return errors.Join(inputErr, outputErr)
-	default:
-		return outputErr
-	}
+	mu.Lock()
+	defer mu.Unlock()
+
+	return errors.Join(inputErr, outputErr)
 }
 
-func sendExecInput(input io.Reader, send func(proto.ExecFrame) error) error {
+func sendExecInput(input io.Reader, send func(proto.ExecFrame) error, readFailed func(error)) error {
 	buffer := make([]byte, 32<<10)
 	for {
 		n, err := input.Read(buffer)
+		if err != nil && !errors.Is(err, io.EOF) {
+			readFailed(fmt.Errorf("read command input: %w", err))
+		}
+
 		if n > 0 {
 			if sendErr := send(proto.ExecFrame{Type: 1, Data: buffer[:n]}); sendErr != nil &&
 				(err == nil || errors.Is(err, io.EOF)) {

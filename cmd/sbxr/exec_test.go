@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/proto"
 )
@@ -157,8 +158,79 @@ func TestExecInputAllowsGuestToCloseStdin(t *testing.T) {
 
 	err := sendExecInput(bytes.NewBufferString("unused input"), func(frame proto.ExecFrame) error {
 		return proto.WriteExecFrame(writer, frame)
-	})
+	}, func(error) {})
 	if err != nil {
 		t.Fatalf("closed guest stdin overrode command result: %v", err)
+	}
+}
+
+func TestExecReadErrorPrecedesBlockedInputWrite(t *testing.T) {
+	t.Parallel()
+
+	conn, guest := net.Pipe()
+	defer conn.Close()
+	defer guest.Close()
+
+	inputErr := errors.New("partial read failed")
+	writing := make(chan struct{})
+	release := make(chan struct{})
+	sent := make(chan struct{})
+
+	t.Cleanup(func() { close(release); <-sent })
+
+	go func() {
+		<-writing
+
+		_ = proto.WriteExecFrame(guest, proto.ExecFrame{Type: 6, Data: []byte{0, 0, 0, 0}})
+	}()
+
+	err := execStream(conn, partialInput{inputErr}, io.Discard, io.Discard, func(frame proto.ExecFrame) error {
+		defer close(sent)
+
+		if frame.Type != 1 || string(frame.Data) != "prefix" {
+			t.Errorf("input frame = %+v", frame)
+		}
+
+		close(writing)
+		<-release
+
+		return nil
+	})
+	if !errors.Is(err, inputErr) {
+		t.Fatalf("guest success lost an observed read error: %v", err)
+	}
+}
+
+type partialInput struct{ err error }
+
+func (r partialInput) Read(data []byte) (int, error) { return copy(data, "prefix"), r.err }
+
+func TestExecSuccessDoesNotWaitForIdleInput(t *testing.T) {
+	t.Parallel()
+
+	conn, guest := net.Pipe()
+	defer conn.Close()
+	defer guest.Close()
+
+	input, writer := io.Pipe()
+	defer input.Close()
+	defer writer.Close()
+
+	go func() { _ = proto.WriteExecFrame(guest, proto.ExecFrame{Type: 6, Data: []byte{0, 0, 0, 0}}) }()
+
+	result := make(chan error, 1)
+	go func() {
+		result <- execStream(conn, input, io.Discard, io.Discard, func(frame proto.ExecFrame) error {
+			return proto.WriteExecFrame(conn, frame)
+		})
+	}()
+
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("clean guest exit: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("guest exit waited for idle stdin")
 	}
 }
