@@ -103,7 +103,7 @@ func ShellFallbackImage(t *testing.T) (string, func()) {
 		t.Fatal(err)
 	}
 
-	config.Config.User = "123:456"
+	config.Config.User = nonRootUser
 	config.Config.Cmd = []string{"sleep", "3600"}
 
 	image, err = mutate.ConfigFile(image, config)

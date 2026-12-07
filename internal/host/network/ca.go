@@ -88,13 +88,16 @@ func (a *authority) certificate(host string, now time.Time) (*tls.Certificate, e
 		return nil, err
 	}
 
-	expiry := now.Add(24 * time.Hour)
+	// Backdate for guest clock skew without extending the 24-hour validity window.
+	start := now.Add(-5 * time.Minute)
+
+	expiry := start.Add(24 * time.Hour)
 	if expiry.After(a.root.NotAfter) {
 		expiry = a.root.NotAfter
 	}
 
 	template := &x509.Certificate{ //nolint:exhaustruct_v5 // Only server leaf certificate fields are needed.
-		SerialNumber: serial, NotBefore: now, NotAfter: expiry, DNSNames: []string{host},
+		SerialNumber: serial, NotBefore: start, NotAfter: expiry, DNSNames: []string{host},
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 	}

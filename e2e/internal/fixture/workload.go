@@ -56,7 +56,7 @@ func workloadImage(t *testing.T, args ...string) v1.Image {
 	image := buildImage(
 		t,
 		[]imageFile{{"workload", 0o755, data}, {"etc/ssl/certs/ca-certificates.crt", 0o444, roots.PEM()}},
-		v1.Config{Entrypoint: []string{"/workload"}, Cmd: args, User: "123:456"},
+		v1.Config{Entrypoint: []string{"/workload"}, Cmd: args, User: nonRootUser},
 	)
 
 	return image

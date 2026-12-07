@@ -65,7 +65,7 @@ func TestBootAuthority(t *testing.T) {
 		t.Fatal("missing parsed leaf")
 	}
 
-	if leaf.NotAfter.Sub(leaf.NotBefore) != 24*time.Hour || !leaf.NotBefore.Equal(now) {
+	if leaf.NotAfter.Sub(leaf.NotBefore) != 24*time.Hour || !leaf.NotBefore.Equal(now.Add(-5*time.Minute)) {
 		t.Fatal("wrong leaf lifetime")
 	}
 
@@ -190,5 +190,36 @@ func TestBootAuthorityReuseAndRenewal(t *testing.T) {
 		if _, err := a.certificate(host, now); err == nil {
 			t.Errorf("issued leaf for %q", host)
 		}
+	}
+}
+
+func TestBootLeafGuestClockSkew(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	authority, err := newAuthority(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leaf, err := authority.certificate(helloTestHost, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	roots := x509.NewCertPool()
+	roots.AddCert(authority.root)
+
+	for _, behind := range []time.Duration{time.Second, 5 * time.Minute} {
+		if _, err := leaf.Leaf.Verify(
+			x509.VerifyOptions{Roots: roots, DNSName: helloTestHost, CurrentTime: now.Add(-behind)},
+		); err != nil {
+			t.Fatalf("guest clock %s behind host must verify freshly issued leaf: %v", behind, err)
+		}
+	}
+
+	if leaf.Leaf.NotAfter.Sub(leaf.Leaf.NotBefore) != 24*time.Hour {
+		t.Fatal("clock skew extended leaf validity beyond 24 hours")
 	}
 }
