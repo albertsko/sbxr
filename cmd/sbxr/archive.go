@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/spf13/cobra"
@@ -19,10 +20,10 @@ func exportCommand() *cobra.Command {
 
 		if err := store.Export(command.Context(), args[0], args[1]); err != nil {
 			if errors.Is(err, vmstore.ErrBusy) {
-				return fmt.Errorf("export VM: stop it first with sbxr vm stop %s: %w", args[0], err)
+				return fmt.Errorf("stop it first with sbxr vm stop %s: %w", args[0], err)
 			}
 
-			return fmt.Errorf("export VM: %w", err)
+			return err //nolint:wrapcheck // Store.Export owns the operation context.
 		}
 
 		return nil
@@ -45,31 +46,31 @@ func importCommand() *cobra.Command {
 		}
 
 		result, err := store.Import(command.Context(), args[0], args[1])
-		if result.Published {
-			for _, host := range result.DroppedHosts {
-				if _, writeErr := fmt.Fprintf(command.ErrOrStderr(),
-					"Dropped credential rule for %s; re-add with sbxr vm cred add %s --host %s --secret SECRET\n",
-					host, args[1], host); writeErr != nil {
-					err = errors.Join(
-						err,
-						fmt.Errorf("VM was imported but writing credential diagnostics failed: %w", writeErr),
-					)
-
-					break
-				}
-			}
-		}
-
 		if errors.Is(err, vmstore.ErrBusy) {
-			return fmt.Errorf("import VM: stop it first with sbxr vm stop %s: %w", args[1], err)
+			return fmt.Errorf("choose an unused name or retry after the other operation finishes: %w", err)
 		}
 
-		if err != nil {
-			return fmt.Errorf("import VM: %w", err)
-		}
-
-		return nil
+		return reportImportedVM(args[1], result, err, command.ErrOrStderr())
 	}
 
 	return command
+}
+
+func reportImportedVM(name string, result vmstore.ImportResult, err error, writer io.Writer) error {
+	if !result.Published {
+		return err
+	}
+
+	for _, host := range result.DroppedHosts {
+		if _, writeErr := fmt.Fprintf(writer,
+			"Dropped credential rule for %s; re-add with sbxr vm cred add %s --host %s --secret SECRET\n",
+			host, name, host); writeErr != nil {
+			return errors.Join(
+				err,
+				fmt.Errorf("VM was imported but writing credential diagnostics failed: %w", writeErr),
+			)
+		}
+	}
+
+	return err
 }

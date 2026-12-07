@@ -2,9 +2,11 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,11 +15,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/vm"
+	"github.com/klauspost/compress/zstd"
 )
 
 const (
+	archiveConfigMember = "vm.json"
 	archiveLinuxOS      = "linux"
 	archiveExportVerb   = "export"
 	archiveImportVerb   = "import"
@@ -122,7 +127,7 @@ func TestArchiveCommandErrors(t *testing.T) {
 		{[]string{archiveImportVerb, filename, "../invalid-archive-name"}, "name must contain"},
 		{[]string{archiveExportVerb, archiveSourceName, filename}, "file already exists"},
 		{[]string{archiveImportVerb, filename, archiveSourceName}, "exist"},
-		{[]string{archiveImportVerb, filename, "malformed"}, "import VM"},
+		{[]string{archiveImportVerb, filename, "malformed"}, "read archive stream failed"},
 	} {
 		var stdout, stderr bytes.Buffer
 
@@ -134,6 +139,10 @@ func TestArchiveCommandErrors(t *testing.T) {
 		if stdout.Len() != 0 || stderr.Len() != 0 {
 			t.Errorf("failed command streams: %q %q", stdout.String(), stderr.String())
 		}
+	}
+
+	if _, err := store.Read("malformed"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("malformed import published VM: %v", err)
 	}
 
 	lock, err := store.Lock(archiveSourceName)
@@ -148,8 +157,17 @@ func TestArchiveCommandErrors(t *testing.T) {
 		{archiveImportVerb, filename, archiveSourceName},
 	} {
 		err := run(append([]string{"vm"}, args...), io.Discard, io.Discard)
-		if !errors.Is(err, vmstore.ErrBusy) || !strings.Contains(err.Error(), "stop it first") {
-			t.Errorf("busy %v: %v", args, err)
+		if !errors.Is(err, vmstore.ErrBusy) {
+			t.Fatalf("busy %v: %v", args, err)
+		}
+
+		if args[0] == archiveExportVerb && !strings.Contains(err.Error(), "stop it first") {
+			t.Errorf("busy export lacks stop hint: %v", err)
+		}
+
+		if args[0] == archiveImportVerb &&
+			(!strings.Contains(err.Error(), "unused name") || strings.Contains(err.Error(), "sbxr vm stop")) {
+			t.Errorf("busy import must advise destination contention: %v", err)
 		}
 	}
 
@@ -172,8 +190,9 @@ func TestArchiveCommandErrors(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		if err := command.ExecuteContext(ctx); !errors.Is(err, context.Canceled) {
-			t.Errorf("cancelled %s: %v", name, err)
+		err := command.ExecuteContext(ctx)
+		if !errors.Is(err, context.Canceled) || strings.Count(err.Error(), name+" VM:") != 1 {
+			t.Errorf("cancelled %s must have one operation prefix: %v", name, err)
 		}
 
 		if _, err := os.Stat(filename + ".cancelled"); !os.IsNotExist(err) {
@@ -217,7 +236,7 @@ func TestImportDiagnosticWriterFailure(t *testing.T) {
 	}
 }
 
-func TestImportExistingSecretName(t *testing.T) {
+func TestImportRemovesRulesWithoutChangingSecretStorage(t *testing.T) {
 	store, filename := archiveCommandFixture(t, []vm.Credential{
 		{Host: archiveAPIHost, Secret: archiveSecretName, Header: archiveAuthHeader, Template: archiveAuthTemplate},
 	})
@@ -315,5 +334,135 @@ func TestArchiveUpgradeFailure(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(store.Run, "vms")); !os.IsNotExist(err) {
 		t.Fatalf("started VM: %v", err)
+	}
+}
+
+func TestImportErrorsHideArchiveData(t *testing.T) {
+	const marker = "PRIVATE-ARCHIVE-MARKER"
+
+	store := daemonTestStore(t)
+
+	manifest := fmt.Sprintf(
+		`{"version":1,"boot_abi":1,"arch":%q,
+ "config":{"size":2,"sha256":"sha256:%s"},
+ "disk":{"size":1,"sha256":"sha256:%s"}}`,
+		runtime.GOARCH,
+		strings.Repeat("a", 64),
+		strings.Repeat("a", 64),
+	)
+	for _, test := range []struct{ name, manifest, config, member string }{
+		{"architecture", strings.Replace(manifest, runtime.GOARCH, marker, 1), "{}", archiveConfigMember},
+		{
+			"manifest unknown key", strings.Replace(manifest, `"version":1`, `"`+marker+`":1`, 1),
+			"{}", archiveConfigMember,
+		},
+		{
+			"manifest type", strings.Replace(manifest, `"version":1`, `"version":"`+marker+`"`, 1),
+			"{}", archiveConfigMember,
+		},
+		{"config unknown key", manifest, `{"` + marker + `":1}`, archiveConfigMember},
+		{"tar name", manifest, "{}", marker},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), "private.zst")
+
+			var encoded bytes.Buffer
+
+			encoder, err := zstd.NewWriter(&encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			writer := tar.NewWriter(encoder)
+			for _, member := range []struct{ name, data string }{
+				{test.member, test.config}, {"disk.raw", "x"}, {"manifest.json", test.manifest},
+			} {
+				if err := writer.WriteHeader(
+					&tar.Header{
+						Name:     member.name,
+						Size:     int64(len(member.data)),
+						Typeflag: tar.TypeReg,
+						Format:   tar.FormatGNU,
+					},
+				); err != nil {
+					t.Fatal(err)
+				}
+
+				if _, err := io.WriteString(writer, member.data); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := encoder.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(filename, encoded.Bytes(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var stdout, stderr bytes.Buffer
+
+			err = run([]string{"vm", archiveImportVerb, filename, "rejected"}, &stdout, &stderr)
+			if err == nil {
+				t.Fatal("accepted private malformed archive")
+			}
+
+			fmt.Fprintln(&stderr, "sbxr:", err)
+
+			if strings.Contains(stderr.String(), marker) || stdout.Len() != 0 {
+				t.Fatalf("archive bytes in final diagnostic: %q %q", stdout.String(), stderr.String())
+			}
+
+			if _, err := store.Read("rejected"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("published rejected VM: %v", err)
+			}
+		})
+	}
+}
+
+func TestImportPublishedDiagnostics(t *testing.T) {
+	syncErr := fmt.Errorf("sync imported directory: %w", state.ErrDurability)
+
+	for _, published := range []bool{false, true} {
+		var output bytes.Buffer
+
+		result := vmstore.ImportResult{Published: published, DroppedHosts: []string{archiveAPIHost}}
+
+		err := reportImportedVM(archiveRestoredName, result, syncErr, &output)
+		if !errors.Is(err, state.ErrDurability) {
+			t.Fatalf("lost sync error: %v", err)
+		}
+
+		want := ""
+		if published {
+			want = "Dropped credential rule for api.example; re-add with " +
+				"sbxr vm cred add restored --host api.example --secret SECRET\n"
+		}
+
+		if output.String() != want {
+			t.Errorf("published=%t diagnostics=%q want=%q", published, output.String(), want)
+		}
+	}
+
+	file, err := os.CreateTemp(t.TempDir(), "closed-writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	result := vmstore.ImportResult{Published: true, DroppedHosts: []string{archiveAPIHost}}
+
+	err = reportImportedVM(archiveRestoredName, result, syncErr, file)
+	if !errors.Is(err, state.ErrDurability) || !errors.Is(err, os.ErrClosed) ||
+		!strings.Contains(err.Error(), "VM was imported") {
+		t.Fatalf("published sync and writer errors: %v", err)
 	}
 }

@@ -679,7 +679,10 @@ func TestImportRejectsZeroCorruption(t *testing.T) {
 	s := importStore(t)
 
 	result, err := s.Import(t.Context(), corrupted, "corrupted")
-	if err == nil || !strings.Contains(err.Error(), "digest") || result.Published || len(result.DroppedHosts) != 0 {
+
+	var verification *archiveVerificationError
+	if !errors.As(err, &verification) || !strings.Contains(verification.cause.Error(), "digest") || result.Published ||
+		len(result.DroppedHosts) != 0 {
 		t.Fatalf("corruption: %+v %v", result, err)
 	}
 

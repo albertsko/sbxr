@@ -24,9 +24,17 @@ type ImportResult struct {
 }
 
 // Import verifies and publishes a stopped VM archive.
+//
+//nolint:wrapcheck // The deferred boundary adds operation context after cleanup.
 func (s Store) Import(ctx context.Context, filename, name string) (result ImportResult, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("import VM: %w", err)
+		}
+	}()
+
 	if err := paths.ValidateVMName(name); err != nil {
-		return ImportResult{}, fmt.Errorf("import VM: %w", err)
+		return ImportResult{}, err
 	}
 
 	for _, socket := range []string{"ctl.sock", "docker.sock"} {
@@ -43,7 +51,7 @@ func (s Store) Import(ctx context.Context, filename, name string) (result Import
 	defer func() { _ = lock.Close() }()
 
 	if err := ctx.Err(); err != nil {
-		return ImportResult{}, fmt.Errorf("import VM: %w", err)
+		return ImportResult{}, err
 	}
 
 	target, err := s.prepareUnusedTarget(name)
@@ -92,12 +100,12 @@ func (s Store) Import(ctx context.Context, filename, name string) (result Import
 
 	contents, err := readImportArchive(ctx, input, disk)
 	if err != nil {
-		return ImportResult{}, err
+		return ImportResult{}, &archiveVerificationError{message: "read archive stream failed", cause: err}
 	}
 
 	config, err := verifyImport(contents)
 	if err != nil {
-		return ImportResult{}, err
+		return ImportResult{}, &archiveVerificationError{message: "verify archive contents failed", cause: err}
 	}
 
 	hosts := make([]string, 0, len(config.Credentials))
@@ -199,3 +207,12 @@ func verifyImport(contents archiveContents) (vm.Config, error) {
 
 	return config, nil
 }
+
+// archiveVerificationError keeps archive-controlled bytes out of public diagnostics while preserving error identity.
+type archiveVerificationError struct {
+	message string
+	cause   error
+}
+
+func (e *archiveVerificationError) Error() string { return e.message }
+func (e *archiveVerificationError) Unwrap() error { return e.cause }

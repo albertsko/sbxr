@@ -21,7 +21,15 @@ import (
 )
 
 // Export writes a stopped VM to an archive without replacing an existing destination.
+//
+//nolint:wrapcheck // The deferred boundary adds operation context after cleanup.
 func (s Store) Export(ctx context.Context, name, filename string) (resultErr error) {
+	defer func() {
+		if resultErr != nil {
+			resultErr = fmt.Errorf("export VM: %w", resultErr)
+		}
+	}()
+
 	lock, err := s.Lock(name)
 	if err != nil {
 		return err
@@ -29,7 +37,7 @@ func (s Store) Export(ctx context.Context, name, filename string) (resultErr err
 	defer func() { _ = lock.Close() }()
 
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("export VM: %w", err)
+		return err
 	}
 
 	if err := s.checkRoot(); err != nil {

@@ -177,7 +177,13 @@ func assertRejectedImport(t *testing.T, encoded []byte, message string) {
 	}
 
 	result, err := s.Import(t.Context(), filename, archiveTargetName)
-	if err == nil || result.Published || len(result.DroppedHosts) != 0 || !strings.Contains(err.Error(), message) {
+
+	var verification *archiveVerificationError
+	if !errors.As(err, &verification) {
+		t.Fatalf("expected archive verification failure: %v", err)
+	}
+
+	if result.Published || len(result.DroppedHosts) != 0 || !strings.Contains(verification.cause.Error(), message) {
 		t.Fatalf("unsafe archive: result=%+v error=%v, want %q", result, err, message)
 	}
 
@@ -410,5 +416,23 @@ func corruptArchiveMember(t *testing.T, writer io.Writer, reader io.Reader, memb
 
 	if _, err := writer.Write(changed); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestImportVerificationErrorIdentity(t *testing.T) {
+	t.Parallel()
+
+	filename := filepath.Join(t.TempDir(), "window.zst")
+	if err := os.WriteFile(filename, []byte{0x28, 0xb5, 0x2f, 0xfd, 0, 0x70, 1, 0, 0}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := importStore(t).Import(t.Context(), filename, archiveTargetName)
+	if !errors.Is(err, zstd.ErrWindowSizeExceeded) || result.Published {
+		t.Fatalf("lost decompressor sentinel: %+v %v", result, err)
+	}
+
+	if got := err.Error(); got != "import VM: read archive stream failed" {
+		t.Fatalf("public verification message=%q", got)
 	}
 }
