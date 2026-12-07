@@ -1,5 +1,4 @@
-// Package stack provides one policy-neutral gVisor network stack per host VM.
-package stack
+package network
 
 import (
 	"context"
@@ -14,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/albertsko/sbxr/internal/host/network/link"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -29,6 +27,7 @@ import (
 )
 
 const (
+	udpTransport                       = "udp"
 	nicID                  tcpip.NICID = 1
 	defaultTCPMaxInFlight              = 128
 	defaultDialTimeout                 = 30 * time.Second
@@ -49,12 +48,6 @@ type Dialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 }
 
-// FlowHandler authorizes and relays guest flows to their original destinations.
-type FlowHandler interface {
-	HandleTCP(ctx context.Context, guest net.Conn, dst netip.AddrPort, reset func()) error
-	HandleUDP(ctx context.Context, guest net.Conn, dst netip.AddrPort, reset func()) error
-}
-
 // DNSQuery describes an intercepted DNS request.
 type DNSQuery struct {
 	Transport   string
@@ -68,14 +61,10 @@ type Resolver interface {
 	Resolve(ctx context.Context, query DNSQuery, send func([]byte) error) error
 }
 
-// Options configures a Stack.
-type Options struct {
-	// AcquireActivity runs before dispatch. A nil release refuses the flow.
-	//exhaustruct:optional
-	AcquireActivity func(string) func()
-	Link            *link.Endpoint
+// stackOptions configures a Stack.
+type stackOptions struct {
+	Link            *Endpoint
 	Dialer          Dialer
-	FlowHandler     FlowHandler
 	Resolver        Resolver
 	TCPMaxInFlight  int
 	DialTimeout     time.Duration
@@ -83,8 +72,8 @@ type Options struct {
 	UDPIdleTimeout  time.Duration
 }
 
-// Stats is a snapshot of forwarding counters.
-type Stats struct {
+// forwardingStats is a snapshot of forwarding counters.
+type forwardingStats struct {
 	DialAttempts uint64
 	DialErrors   uint64
 	DNSQueries   uint64
@@ -95,12 +84,10 @@ type Stats struct {
 
 // Stack owns a gVisor network stack and its forwarding goroutines.
 type Stack struct {
-	acquireActivity func(string) func()
-	link            *link.Endpoint
-	netstack        *gvstack.Stack
-	dialer          Dialer
-	flowHandler     FlowHandler
-	resolver        Resolver
+	link     *Endpoint
+	netstack *gvstack.Stack
+	dialer   Dialer
+	resolver Resolver
 
 	dialTimeout     time.Duration
 	resolverTimeout time.Duration
@@ -117,8 +104,8 @@ type Stack struct {
 	stats stackStats
 }
 
-// New creates a dual-stack gateway with TCP, UDP, ARP, and NDP enabled.
-func New(ctx context.Context, opts Options) (*Stack, error) {
+// newStack creates a dual-stack gateway with TCP, UDP, ARP, and NDP enabled.
+func newStack(ctx context.Context, opts stackOptions) (*Stack, error) {
 	if ctx == nil {
 		return nil, errors.New("context is required")
 	}
@@ -127,8 +114,8 @@ func New(ctx context.Context, opts Options) (*Stack, error) {
 		return nil, errors.New("network link is required")
 	}
 
-	if opts.FlowHandler == nil && opts.Dialer == nil {
-		return nil, errors.New("network flow handler is required")
+	if opts.Dialer == nil {
+		return nil, errors.New("network dialer is required")
 	}
 
 	if opts.Resolver == nil {
@@ -191,17 +178,10 @@ func New(ctx context.Context, opts Options) (*Stack, error) {
 
 	stackCtx, cancel := context.WithCancel(ctx)
 
-	acquire := opts.AcquireActivity
-	if acquire == nil {
-		acquire = func(string) func() { return func() {} }
-	}
-
 	s := &Stack{
-		acquireActivity: acquire,
 		link:            opts.Link,
 		netstack:        netstack,
 		dialer:          opts.Dialer,
-		flowHandler:     opts.FlowHandler,
 		resolver:        opts.Resolver,
 		dialTimeout:     opts.DialTimeout,
 		resolverTimeout: opts.ResolverTimeout,
@@ -213,9 +193,6 @@ func New(ctx context.Context, opts Options) (*Stack, error) {
 		closing:         false,
 		close:           sync.Once{},
 		stats:           stackStats{},
-	}
-	if s.flowHandler == nil {
-		s.flowHandler = &directFlowHandler{stack: s}
 	}
 
 	if err := s.configure(opts.TCPMaxInFlight); err != nil {
@@ -229,6 +206,12 @@ func New(ctx context.Context, opts Options) (*Stack, error) {
 }
 
 func (s *Stack) configure(tcpMaxInFlight int) error {
+	// Install handlers before CreateNIC publishes the dispatcher to the link worker.
+	tcpForwarder := tcp.NewForwarder(s.netstack, 0, tcpMaxInFlight, s.handleTCP)
+	s.netstack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
+	udpForwarder := udp.NewForwarder(s.netstack, s.handleUDP)
+	s.netstack.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
+
 	if err := s.netstack.CreateNIC(nicID, s.link); err != nil {
 		return fmt.Errorf("create network NIC: %s", err)
 	}
@@ -282,11 +265,6 @@ func (s *Stack) configure(tcpMaxInFlight int) error {
 		},
 	})
 
-	tcpForwarder := tcp.NewForwarder(s.netstack, 0, tcpMaxInFlight, s.handleTCP)
-	s.netstack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
-	udpForwarder := udp.NewForwarder(s.netstack, s.handleUDP)
-	s.netstack.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
-
 	return nil
 }
 
@@ -305,13 +283,8 @@ func (s *Stack) Close() {
 }
 
 // Stats returns a snapshot of forwarding counters.
-func (s *Stack) Stats() Stats {
+func (s *Stack) Stats() forwardingStats {
 	return s.stats.snapshot()
-}
-
-// Netstack returns the owned gVisor stack for controlled host-side consumers.
-func (s *Stack) Netstack() *gvstack.Stack {
-	return s.netstack
 }
 
 // DialGuest opens a connection through this stack to the guest IPv4 address.
@@ -339,7 +312,7 @@ func (s *Stack) DialGuest(ctx context.Context, network string, port uint16) (net
 		}
 
 		return conn, nil
-	case "udp":
+	case udpTransport:
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("dial guest UDP port %d: %w", port, err)
 		}
@@ -387,23 +360,10 @@ func (s *Stack) handleTCP(request *tcp.ForwarderRequest) {
 
 	id := request.ID()
 	if id.LocalPort == 53 {
-		release := s.acquireActivity("dns_queries")
-		if release == nil {
-			request.Complete(true)
-			return
-		}
-
-		s.handleTCPDNS(request, id, release)
+		s.handleTCPDNS(request, id)
 
 		return
 	}
-
-	release := s.acquireActivity("egress_tcp")
-	if release == nil {
-		request.Complete(true)
-		return
-	}
-	defer release()
 
 	var queue waiter.Queue
 
@@ -423,35 +383,27 @@ func (s *Stack) handleTCP(request *tcp.ForwarderRequest) {
 		_ = guest.Close()
 	}()
 
-	var reset sync.Once
-
-	resetGuest := func() {
-		reset.Do(func() {
-			endpoint.Abort()
-
-			_ = guest.Close()
-		})
+	host, err := s.dial(s.ctx, destination(id), tcp.ProtocolNumber)
+	if err != nil {
+		endpoint.Abort()
+		return
 	}
 
-	if err := s.flowHandler.HandleTCP(s.ctx, guest, destination(id), resetGuest); err != nil {
-		s.stats.dialErrors.Add(1)
-		resetGuest()
-	}
+	s.proxyTCP(guest, host)
 }
 
-func (s *Stack) handleTCPDNS(request *tcp.ForwarderRequest, id gvstack.TransportEndpointID, release func()) {
+func (s *Stack) handleTCPDNS(request *tcp.ForwarderRequest, id gvstack.TransportEndpointID) {
 	var queue waiter.Queue
 
 	endpoint, tcpErr := request.CreateEndpoint(&queue)
 	request.Complete(false)
 
 	if tcpErr != nil {
-		release()
 		return
 	}
 
 	guest := gonet.NewTCPConn(&queue, endpoint)
-	s.serveTCPDNS(guest, id, release)
+	s.serveTCPDNS(guest, id)
 }
 
 func (s *Stack) handleUDP(request *udp.ForwarderRequest) bool {
@@ -461,22 +413,10 @@ func (s *Stack) handleUDP(request *udp.ForwarderRequest) bool {
 
 	id := request.ID()
 
-	kind := "egress_udp"
-	if id.LocalPort == 53 {
-		kind = "dns_queries"
-	}
-
-	release := s.acquireActivity(kind)
-	if release == nil {
-		s.endFlow()
-		return true
-	}
-
 	var queue waiter.Queue
 
 	endpoint, udpErr := request.CreateEndpoint(&queue)
 	if udpErr != nil {
-		release()
 		s.endFlow()
 
 		return false
@@ -488,11 +428,10 @@ func (s *Stack) handleUDP(request *udp.ForwarderRequest) bool {
 		defer s.endFlow()
 
 		if id.LocalPort == 53 {
-			s.serveUDPDNS(guest, id, release)
+			s.serveUDPDNS(guest, id)
 			return
 		}
 
-		defer release()
 		defer func() {
 			_ = guest.Close()
 		}()
@@ -500,20 +439,13 @@ func (s *Stack) handleUDP(request *udp.ForwarderRequest) bool {
 		s.stats.udpFlows.Add(1)
 		s.stats.dialAttempts.Add(1)
 
-		var reset sync.Once
-
-		resetGuest := func() {
-			reset.Do(func() {
-				endpoint.Abort()
-
-				_ = guest.Close()
-			})
+		host, err := s.dial(s.ctx, destination(id), udp.ProtocolNumber)
+		if err != nil {
+			endpoint.Abort()
+			return
 		}
 
-		if err := s.flowHandler.HandleUDP(s.ctx, guest, destination(id), resetGuest); err != nil {
-			s.stats.dialErrors.Add(1)
-			resetGuest()
-		}
+		s.proxyUDP(guest, host)
 	}()
 
 	return true
@@ -559,44 +491,6 @@ func destination(id gvstack.TransportEndpointID) netip.AddrPort {
 	}
 
 	return netip.AddrPortFrom(address.Unmap(), id.LocalPort)
-}
-
-type directFlowHandler struct {
-	stack *Stack
-}
-
-func (h *directFlowHandler) HandleTCP(
-	ctx context.Context,
-	guest net.Conn,
-	dst netip.AddrPort,
-	reset func(),
-) error {
-	host, err := h.stack.dial(ctx, dst, tcp.ProtocolNumber)
-	if err != nil {
-		reset()
-		return err
-	}
-
-	h.stack.proxyTCP(guest, host)
-
-	return nil
-}
-
-func (h *directFlowHandler) HandleUDP(
-	ctx context.Context,
-	guest net.Conn,
-	dst netip.AddrPort,
-	reset func(),
-) error {
-	host, err := h.stack.dial(ctx, dst, udp.ProtocolNumber)
-	if err != nil {
-		reset()
-		return err
-	}
-
-	h.stack.proxyUDP(guest, host)
-
-	return nil
 }
 
 func (s *Stack) proxyTCP(guest, host net.Conn) {
@@ -687,29 +581,14 @@ func resetReadDeadlines(first, second net.Conn, idle time.Duration) {
 	_ = second.SetReadDeadline(deadline)
 }
 
-func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID, release func()) {
+func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID) {
 	defer func() {
 		_ = conn.Close()
-
-		if release != nil {
-			release()
-		}
 	}()
 
 	for {
 		var sizeBytes [2]byte
-		if _, err := io.ReadFull(conn, sizeBytes[:1]); err != nil {
-			return
-		}
-
-		if release == nil {
-			release = s.acquireActivity("dns_queries")
-			if release == nil {
-				return
-			}
-		}
-
-		if _, err := io.ReadFull(conn, sizeBytes[1:]); err != nil {
+		if _, err := io.ReadFull(conn, sizeBytes[:]); err != nil {
 			return
 		}
 
@@ -731,19 +610,12 @@ func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID, relea
 		); err != nil {
 			return
 		}
-
-		release()
-		release = nil
 	}
 }
 
-func (s *Stack) serveUDPDNS(conn net.Conn, id gvstack.TransportEndpointID, release func()) {
+func (s *Stack) serveUDPDNS(conn net.Conn, id gvstack.TransportEndpointID) {
 	defer func() {
 		_ = conn.Close()
-
-		if release != nil {
-			release()
-		}
 	}()
 
 	buf := make([]byte, maxDNSMessageSize)
@@ -758,24 +630,14 @@ func (s *Stack) serveUDPDNS(conn net.Conn, id gvstack.TransportEndpointID, relea
 			return
 		}
 
-		if release == nil {
-			release = s.acquireActivity("dns_queries")
-			if release == nil {
-				return
-			}
-		}
-
 		if err := s.resolve(
-			"udp",
+			udpTransport,
 			id,
 			buf[:n],
 			func(response []byte) error { return sendDNS(conn, response, false) },
 		); err != nil {
 			return
 		}
-
-		release()
-		release = nil
 	}
 }
 
@@ -856,8 +718,8 @@ type stackStats struct {
 	udpFlows     atomic.Uint64
 }
 
-func (s *stackStats) snapshot() Stats {
-	return Stats{
+func (s *stackStats) snapshot() forwardingStats {
+	return forwardingStats{
 		DialAttempts: s.dialAttempts.Load(),
 		DialErrors:   s.dialErrors.Load(),
 		DNSQueries:   s.dnsQueries.Load(),

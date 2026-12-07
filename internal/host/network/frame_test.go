@@ -1,11 +1,9 @@
-package link_test
+package network
 
 import (
 	"encoding/binary"
 	"errors"
 	"testing"
-
-	"github.com/albertsko/sbxr/internal/host/network/link"
 )
 
 func TestValidateFrame(t *testing.T) {
@@ -19,26 +17,26 @@ func TestValidateFrame(t *testing.T) {
 		{name: "ARP", frame: arpFrame()},
 		{name: "IPv4", frame: ipv4Frame()},
 		{name: "IPv6", frame: ipv6Frame()},
-		{name: "short Ethernet", frame: make([]byte, 13), want: link.ErrFrameTooShort},
-		{name: "oversize", frame: make([]byte, link.MaxFrameSize+1), want: link.ErrFrameTooLarge},
-		{name: "unsupported EtherType", frame: ethernetFrame(0x88b5, nil), want: link.ErrUnsupportedEtherType},
-		{name: "tagged", frame: ethernetFrame(0x8100, make([]byte, 46)), want: link.ErrUnsupportedEtherType},
-		{name: "short ARP", frame: ethernetFrame(0x0806, make([]byte, 27)), want: link.ErrFrameTooShort},
-		{name: "invalid ARP hardware", frame: invalidARPFrame(), want: link.ErrMalformedFrame},
-		{name: "short IPv4", frame: ethernetFrame(0x0800, make([]byte, 19)), want: link.ErrFrameTooShort},
-		{name: "invalid IPv4 version", frame: mutate(ipv4Frame(), 14, 0x65), want: link.ErrMalformedFrame},
-		{name: "invalid IPv4 header size", frame: mutate(ipv4Frame(), 14, 0x44), want: link.ErrMalformedFrame},
-		{name: "invalid IPv4 total size", frame: mutate(ipv4Frame(), 17, 21), want: link.ErrMalformedFrame},
-		{name: "short IPv6", frame: ethernetFrame(0x86dd, make([]byte, 39)), want: link.ErrFrameTooShort},
-		{name: "invalid IPv6 version", frame: mutate(ipv6Frame(), 14, 0x40), want: link.ErrMalformedFrame},
-		{name: "invalid IPv6 payload size", frame: mutate(ipv6Frame(), 19, 1), want: link.ErrMalformedFrame},
+		{name: "short Ethernet", frame: make([]byte, 13), want: ErrFrameTooShort},
+		{name: "oversize", frame: make([]byte, MaxFrameSize+1), want: ErrFrameTooLarge},
+		{name: "unsupported EtherType", frame: ethernetFrame(0x88b5, nil), want: ErrUnsupportedEtherType},
+		{name: "tagged", frame: ethernetFrame(0x8100, make([]byte, 46)), want: ErrUnsupportedEtherType},
+		{name: "short ARP", frame: ethernetFrame(0x0806, make([]byte, 27)), want: ErrFrameTooShort},
+		{name: "invalid ARP hardware", frame: invalidARPFrame(), want: ErrMalformedFrame},
+		{name: "short IPv4", frame: ethernetFrame(0x0800, make([]byte, 19)), want: ErrFrameTooShort},
+		{name: "invalid IPv4 version", frame: mutate(ipv4Frame(), 14, 0x65), want: ErrMalformedFrame},
+		{name: "invalid IPv4 header size", frame: mutate(ipv4Frame(), 14, 0x44), want: ErrMalformedFrame},
+		{name: "invalid IPv4 total size", frame: mutate(ipv4Frame(), 17, 21), want: ErrMalformedFrame},
+		{name: "short IPv6", frame: ethernetFrame(0x86dd, make([]byte, 39)), want: ErrFrameTooShort},
+		{name: "invalid IPv6 version", frame: mutate(ipv6Frame(), 14, 0x40), want: ErrMalformedFrame},
+		{name: "invalid IPv6 payload size", frame: mutate(ipv6Frame(), 19, 1), want: ErrMalformedFrame},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			err := link.ValidateFrame(tt.frame)
+			err := ValidateFrame(tt.frame)
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("ValidateFrame() error = %v, want %v", err, tt.want)
 			}
@@ -49,16 +47,16 @@ func TestValidateFrame(t *testing.T) {
 func TestValidateFrameMTUBoundary(t *testing.T) {
 	t.Parallel()
 
-	packet := make([]byte, link.IPMTU)
+	packet := make([]byte, IPMTU)
 	packet[0] = 0x45
-	binary.BigEndian.PutUint16(packet[2:4], link.IPMTU)
+	binary.BigEndian.PutUint16(packet[2:4], IPMTU)
 
 	frame := ethernetFrame(0x0800, packet)
-	if got := len(frame); got != link.MaxFrameSize {
-		t.Fatalf("frame size = %d, want %d", got, link.MaxFrameSize)
+	if got := len(frame); got != MaxFrameSize {
+		t.Fatalf("frame size = %d, want %d", got, MaxFrameSize)
 	}
 
-	if err := link.ValidateFrame(frame); err != nil {
+	if err := ValidateFrame(frame); err != nil {
 		t.Fatalf("ValidateFrame() error = %v", err)
 	}
 }
@@ -69,15 +67,15 @@ func FuzzValidateFrame(f *testing.F) {
 		arpFrame(),
 		ipv4Frame(),
 		ipv6Frame(),
-		make([]byte, link.MaxFrameSize),
-		make([]byte, link.MaxFrameSize+1),
+		make([]byte, MaxFrameSize),
+		make([]byte, MaxFrameSize+1),
 	} {
 		f.Add(seed)
 	}
 
 	f.Fuzz(func(t *testing.T, frame []byte) {
-		err := link.ValidateFrame(frame)
-		if err == nil && (len(frame) < 14 || len(frame) > link.MaxFrameSize) {
+		err := ValidateFrame(frame)
+		if err == nil && (len(frame) < 14 || len(frame) > MaxFrameSize) {
 			t.Fatalf("ValidateFrame() accepted frame of size %d", len(frame))
 		}
 	})

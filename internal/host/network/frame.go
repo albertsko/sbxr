@@ -1,5 +1,4 @@
-// Package link provides an Ethernet link endpoint over a Unix datagram socket.
-package link
+package network
 
 import (
 	"encoding/binary"
@@ -9,7 +8,7 @@ import (
 )
 
 const (
-	IPMTU        = guestapi.NetworkMTU        // IPMTU is the maximum IPv4 or IPv6 packet size carried by the link.
+	IPMTU        = guestapi.NetworkMTU        // IPMTU is the maximum IPv4 or IPv6 packet size carried by the
 	MaxFrameSize = IPMTU + ethernetHeaderSize // MaxFrameSize is the IP MTU plus an untagged Ethernet header.
 
 	ethernetHeaderSize = 14

@@ -1,4 +1,4 @@
-package stack_test
+package network
 
 import (
 	"bytes"
@@ -16,8 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/albertsko/sbxr/internal/host/network/link"
-	networkstack "github.com/albertsko/sbxr/internal/host/network/stack"
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
@@ -47,17 +45,17 @@ func TestARPAndNDP(t *testing.T) {
 	}{
 		{
 			name:     "ARP",
-			remote:   networkstack.GatewayIPv4,
-			local:    networkstack.GuestIPv4,
+			remote:   GatewayIPv4,
+			local:    GuestIPv4,
 			protocol: ipv4.ProtocolNumber,
-			wantLink: link.GatewayMAC,
+			wantLink: GatewayMAC,
 		},
 		{
 			name:     "NDP",
-			remote:   networkstack.GatewayIPv6,
-			local:    networkstack.GuestIPv6,
+			remote:   GatewayIPv6,
+			local:    GuestIPv6,
 			protocol: ipv6.ProtocolNumber,
-			wantLink: link.GatewayMAC,
+			wantLink: GatewayMAC,
 		},
 	}
 
@@ -101,28 +99,7 @@ func TestTCPAndUDPForwardersUseRealSockets(t *testing.T) {
 	udpEcho := startUDPEcho(t)
 	dns := startDNSServer(t)
 
-	var tcp, udp atomic.Int32
-
-	fixture := newActivityFixture(
-		t,
-		[]string{tcpEcho.address(), udpEcho.address()},
-		dns.resolver(),
-		func(kind string) func() {
-			count := &tcp
-
-			switch kind {
-			case "egress_tcp":
-			case "egress_udp":
-				count = &udp
-			default:
-				t.Errorf("unexpected activity %q", kind)
-			}
-
-			count.Add(1)
-
-			return func() { count.Add(-1) }
-		},
-	)
+	fixture := newFixture(t, []string{tcpEcho.address(), udpEcho.address()}, dns.resolver())
 
 	tcpConn, err := gonet.DialContextTCP(
 		t.Context(),
@@ -170,15 +147,7 @@ func TestTCPAndUDPForwardersUseRealSockets(t *testing.T) {
 		t.Fatalf("flow counts = TCP %d, UDP %d, want 1 each", stats.TCPFlows, stats.UDPFlows)
 	}
 
-	if tcp.Load() != 1 || udp.Load() != 1 {
-		t.Fatalf("active TCP=%d UDP=%d, want one each", tcp.Load(), udp.Load())
-	}
-
 	fixture.host.Close()
-
-	if tcp.Load() != 0 || udp.Load() != 0 {
-		t.Fatal("active flows remain after stack shutdown")
-	}
 }
 
 func TestDialGuestUsesOnlyTheGuestStack(t *testing.T) {
@@ -194,7 +163,7 @@ func TestDialGuestUsesOnlyTheGuestStack(t *testing.T) {
 
 	tcpListener, err := gonet.ListenTCP(fixture.guest, tcpip.FullAddress{
 		NIC:      1,
-		Addr:     addressFromNetip(networkstack.GuestIPv4),
+		Addr:     addressFromNetip(GuestIPv4),
 		Port:     tcpPort,
 		LinkAddr: "",
 	}, ipv4.ProtocolNumber)
@@ -237,7 +206,7 @@ func TestDialGuestUsesOnlyTheGuestStack(t *testing.T) {
 
 	udpServer, err := gonet.DialUDP(fixture.guest, &tcpip.FullAddress{
 		NIC:      1,
-		Addr:     addressFromNetip(networkstack.GuestIPv4),
+		Addr:     addressFromNetip(GuestIPv4),
 		Port:     udpPort,
 		LinkAddr: "",
 	}, nil, ipv4.ProtocolNumber)
@@ -303,12 +272,7 @@ func TestDNSInterceptsArbitraryDestinations(t *testing.T) {
 	t.Parallel()
 
 	dns := startDNSServer(t)
-	releases := make(chan string, 4)
-	starts := make(chan struct{}, 4)
-	fixture := newActivityFixture(t, nil, dns.resolver(), func(kind string) func() {
-		starts <- struct{}{}
-		return func() { releases <- kind }
-	})
+	fixture := newFixture(t, nil, dns.resolver())
 	query := dnsQuery()
 
 	udpRemote := tcpip.FullAddress{
@@ -376,43 +340,6 @@ func TestDNSInterceptsArbitraryDestinations(t *testing.T) {
 
 	assertDNSResponse(t, tcpResponse)
 
-	for range 2 {
-		select {
-		case <-starts:
-		case <-time.After(testTimeout):
-			t.Fatal("DNS activity was not acquired")
-		}
-
-		select {
-		case kind := <-releases:
-			if kind != "dns_queries" {
-				t.Fatalf("DNS counted as %q", kind)
-			}
-		case <-time.After(testTimeout):
-			t.Fatal("DNS activity survived the response on an idle socket")
-		}
-	}
-
-	if _, err := tcpConn.Write([]byte{0}); err != nil {
-		t.Fatal(err)
-	}
-
-	select {
-	case <-starts:
-	case <-time.After(testTimeout):
-		t.Fatal("incomplete next DNS header did not acquire activity")
-	}
-
-	if err := tcpConn.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	select {
-	case <-releases:
-	case <-time.After(testTimeout):
-		t.Fatal("incomplete DNS query survived connection close")
-	}
-
 	stats := fixture.host.Stats()
 	if stats.DNSQueries != 2 {
 		t.Fatalf("DNS queries = %d, want 2", stats.DNSQueries)
@@ -450,7 +377,7 @@ func TestMTUBoundaryAndOversizeDrop(t *testing.T) {
 
 	before := fixture.hostLink.Stats().InboundDrops.Oversize
 
-	if _, err := fixture.guestFile.Write(make([]byte, link.MaxFrameSize+1)); err != nil {
+	if _, err := fixture.guestFile.Write(make([]byte, MaxFrameSize+1)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -494,27 +421,17 @@ func TestClosedStackDialsNothing(t *testing.T) {
 
 type fixture struct {
 	guestFile *os.File
-	host      *networkstack.Stack
-	hostLink  *link.Endpoint
+	host      *Stack
+	hostLink  *Endpoint
 	guest     *gvstack.Stack
-	guestLink *link.Endpoint
+	guestLink *Endpoint
 }
 
-func newFixture(t *testing.T, allowed []string, resolver networkstack.Resolver) *fixture {
-	t.Helper()
-	return newActivityFixture(t, allowed, resolver, nil)
-}
-
-func newActivityFixture(
-	t *testing.T,
-	allowed []string,
-	resolver networkstack.Resolver,
-	acquire func(string) func(),
-) *fixture {
+func newFixture(t *testing.T, allowed []string, resolver Resolver) *fixture {
 	t.Helper()
 	hostFile, guestFile := socketPair(t)
 
-	hostLink, err := link.New(hostFile)
+	hostLink, err := newEndpoint(hostFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -524,8 +441,7 @@ func newActivityFixture(
 		allowedSet[address] = struct{}{}
 	}
 
-	host, err := networkstack.New(t.Context(), networkstack.Options{
-		AcquireActivity: acquire,
+	host, err := newStack(t.Context(), stackOptions{
 		Link:            hostLink,
 		Dialer:          &allowlistDialer{allowed: allowedSet},
 		Resolver:        resolver,
@@ -537,12 +453,12 @@ func newActivityFixture(
 		t.Fatal(err)
 	}
 
-	guestLink, err := link.New(guestFile)
+	guestLink, err := newEndpoint(guestFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	guestLink.SetLinkAddress(link.GuestMAC)
+	guestLink.SetLinkAddress(GuestMAC)
 	guest := newGuestStack(t, guestLink)
 
 	t.Cleanup(func() {
@@ -591,14 +507,14 @@ func newGuestStack(t *testing.T, endpoint gvstack.LinkEndpoint) *gvstack.Stack {
 		{
 			Protocol: ipv4.ProtocolNumber,
 			AddressWithPrefix: tcpip.AddressWithPrefix{
-				Address:   addressFromNetip(networkstack.GuestIPv4),
+				Address:   addressFromNetip(GuestIPv4),
 				PrefixLen: 24,
 			},
 		},
 		{
 			Protocol: ipv6.ProtocolNumber,
 			AddressWithPrefix: tcpip.AddressWithPrefix{
-				Address:   addressFromNetip(networkstack.GuestIPv6),
+				Address:   addressFromNetip(GuestIPv6),
 				PrefixLen: 64,
 			},
 		},
@@ -613,12 +529,12 @@ func newGuestStack(t *testing.T, endpoint gvstack.LinkEndpoint) *gvstack.Stack {
 	guest.SetRouteTable([]tcpip.Route{
 		{
 			Destination: header.IPv4EmptySubnet,
-			Gateway:     addressFromNetip(networkstack.GatewayIPv4),
+			Gateway:     addressFromNetip(GatewayIPv4),
 			NIC:         1,
 		},
 		{
 			Destination: header.IPv6EmptySubnet,
-			Gateway:     addressFromNetip(networkstack.GatewayIPv6),
+			Gateway:     addressFromNetip(GatewayIPv6),
 			NIC:         1,
 		},
 	})
@@ -649,7 +565,7 @@ type udpResolver struct {
 	dialer  net.Dialer
 }
 
-func (r *udpResolver) Resolve(ctx context.Context, query networkstack.DNSQuery, send func([]byte) error) error {
+func (r *udpResolver) Resolve(ctx context.Context, query DNSQuery, send func([]byte) error) error {
 	conn, err := r.dialer.DialContext(ctx, "udp4", r.address)
 	if err != nil {
 		return fmt.Errorf("dial test DNS server: %w", err)
@@ -712,7 +628,7 @@ func startTCPEcho(t *testing.T) *tcpEchoServer {
 			wg.Go(func() {
 				defer conn.Close()
 
-				buf := make([]byte, link.IPMTU)
+				buf := make([]byte, IPMTU)
 				for {
 					n, err := conn.Read(buf)
 					if err != nil {
@@ -832,7 +748,7 @@ func startDNSServer(t *testing.T) *dnsServer {
 	return &dnsServer{conn: conn}
 }
 
-func (s *dnsServer) resolver() networkstack.Resolver {
+func (s *dnsServer) resolver() Resolver {
 	return &udpResolver{address: s.conn.LocalAddr().String()}
 }
 
@@ -877,14 +793,6 @@ func fullAddress(t *testing.T, address net.Addr) tcpip.FullAddress {
 		t.Fatalf("unsupported address type %T", address)
 		return tcpip.FullAddress{}
 	}
-}
-
-func addressFromNetip(address netip.Addr) tcpip.Address {
-	if address.Is4() {
-		return tcpip.AddrFrom4(address.As4())
-	}
-
-	return tcpip.AddrFrom16(address.As16())
 }
 
 func assertEcho(t *testing.T, conn net.Conn, payload []byte) {

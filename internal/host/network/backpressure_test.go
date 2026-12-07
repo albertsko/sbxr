@@ -1,4 +1,4 @@
-package link
+package network
 
 import (
 	"bytes"
@@ -44,7 +44,7 @@ func TestEndpointReturnsBackpressureWhenQueueFills(t *testing.T) {
 		_ = peer.Close()
 	})
 
-	endpoint, err := New(host)
+	endpoint, err := newEndpoint(host)
 	_ = host.Close()
 
 	if err != nil {
@@ -171,7 +171,7 @@ func TestLinkStartsWithFirstFrame(t *testing.T) {
 
 	t.Cleanup(func() { _ = host.Close(); _ = peer.Close() })
 
-	endpoint, err := New(host)
+	endpoint, err := newEndpoint(host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestLinkCloseJoinsDispatchWorker(t *testing.T) {
 
 	t.Cleanup(func() { _ = host.Close(); _ = peer.Close() })
 
-	endpoint, err := New(host)
+	endpoint, err := newEndpoint(host)
 	if err != nil {
 		t.Fatal(err)
 	}

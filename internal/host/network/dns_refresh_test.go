@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/albertsko/sbxr/internal/host/network/stack"
 	"github.com/albertsko/sbxr/internal/vm"
 	"github.com/miekg/dns"
 )
@@ -160,7 +159,7 @@ func resolveRefreshQuery(t *testing.T, service *dnsService, name string) *dns.Ms
 
 	if err := service.Resolve(
 		t.Context(),
-		stack.DNSQuery{Transport: udpNetwork, Message: wire},
+		DNSQuery{Transport: udpNetwork, Message: wire},
 		func(data []byte) error { return answer.Unpack(data) },
 	); err != nil {
 		t.Error(err)

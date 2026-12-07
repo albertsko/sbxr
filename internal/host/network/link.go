@@ -1,4 +1,4 @@
-package link
+package network
 
 import (
 	"errors"
@@ -37,8 +37,8 @@ type DropStats struct {
 	IO        uint64
 }
 
-// Stats is a consistent snapshot of endpoint counters.
-type Stats struct {
+// linkStats is a consistent snapshot of endpoint counters.
+type linkStats struct {
 	ReceivedFrames uint64
 	ReceivedBytes  uint64
 	SentFrames     uint64
@@ -64,8 +64,8 @@ func mustParseLinkAddress(value string) tcpip.LinkAddress {
 	return tcpip.LinkAddress(address)
 }
 
-// New duplicates the borrowed descriptor and starts one endpoint for its lifetime.
-func New(file *os.File) (*Endpoint, error) {
+// newEndpoint duplicates the borrowed descriptor and starts one endpoint for its lifetime.
+func newEndpoint(file *os.File) (*Endpoint, error) {
 	if file == nil {
 		return nil, fmt.Errorf("create unixgram endpoint: nil file")
 	}
@@ -111,7 +111,7 @@ func (e *Endpoint) SetMTU(uint32) {
 }
 
 // Stats returns a snapshot of endpoint counters.
-func (e *Endpoint) Stats() Stats {
+func (e *Endpoint) Stats() linkStats {
 	return e.raw.stats.snapshot()
 }
 
@@ -445,8 +445,8 @@ type endpointStats struct {
 	outbound       dropCounters
 }
 
-func (s *endpointStats) snapshot() Stats {
-	return Stats{
+func (s *endpointStats) snapshot() linkStats {
+	return linkStats{
 		ReceivedFrames: s.receivedFrames.Load(),
 		ReceivedBytes:  s.receivedBytes.Load(),
 		SentFrames:     s.sentFrames.Load(),

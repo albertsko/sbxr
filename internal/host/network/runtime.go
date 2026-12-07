@@ -10,16 +10,14 @@ import (
 
 	"github.com/albertsko/sbxr/internal/vm"
 
-	"github.com/albertsko/sbxr/internal/host/network/link"
-	"github.com/albertsko/sbxr/internal/host/network/stack"
 	"golang.org/x/sys/unix"
 )
 
 // Runtime owns one VM's network and the descriptor passed to libkrun.
 type Runtime struct {
 	Guest *os.File
-	stack *stack.Stack
-	link  *link.Endpoint
+	stack *Stack
+	link  *Endpoint
 	dns   *dnsService
 }
 
@@ -37,7 +35,7 @@ func New(ctx context.Context, egress vm.Egress, config vm.DNS) (*Runtime, error)
 
 	defer func() { _ = host.Close() }()
 
-	endpoint, err := link.New(host)
+	endpoint, err := newEndpoint(host)
 	if err != nil {
 		_ = guest.Close()
 		return nil, fmt.Errorf("create VM network: %w", err)
@@ -58,7 +56,7 @@ func New(ctx context.Context, egress vm.Egress, config vm.DNS) (*Runtime, error)
 	dns.start(ctx, dnsSource{read: readSysDNS, watch: watchSysDNS, fallback: readHostDNS, retry: time.Second})
 
 	//nolint:exhaustruct_v5 // Stack supplies forwarding timeouts and limits.
-	network, err := stack.New(ctx, stack.Options{Link: endpoint, Dialer: g, Resolver: dns})
+	network, err := newStack(ctx, stackOptions{Link: endpoint, Dialer: g, Resolver: dns})
 	if err != nil {
 		dns.close()
 		return fail(err)

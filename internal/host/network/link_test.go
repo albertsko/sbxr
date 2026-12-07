@@ -1,4 +1,4 @@
-package link_test
+package network
 
 import (
 	"os"
@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/albertsko/sbxr/internal/host/network/link"
 	"golang.org/x/sys/unix"
 	gvstack "gvisor.dev/gvisor/pkg/tcpip/stack"
 )
@@ -14,17 +13,17 @@ import (
 func TestEndpointWireContract(t *testing.T) {
 	t.Parallel()
 
-	endpoint := newEndpoint(t)
-	if got := endpoint.MTU(); got != link.IPMTU {
-		t.Fatalf("MTU = %d, want %d", got, link.IPMTU)
+	endpoint := testEndpoint(t)
+	if got := endpoint.MTU(); got != IPMTU {
+		t.Fatalf("MTU = %d, want %d", got, IPMTU)
 	}
 
 	if got := endpoint.MaxHeaderLength(); got != 14 {
 		t.Fatalf("maximum header length = %d, want 14", got)
 	}
 
-	if got := endpoint.LinkAddress(); got != link.GatewayMAC {
-		t.Fatalf("link address = %s, want %s", got, link.GatewayMAC)
+	if got := endpoint.LinkAddress(); got != GatewayMAC {
+		t.Fatalf("link address = %s, want %s", got, GatewayMAC)
 	}
 
 	capabilities := endpoint.Capabilities()
@@ -37,32 +36,32 @@ func TestEndpointWireContract(t *testing.T) {
 
 func TestEndpointCountsOversizeFrames(t *testing.T) {
 	t.Parallel()
-	host, peer := socketPair(t)
+	host, peer := linkSocketPair(t)
 
-	endpoint, err := link.New(host)
+	endpoint, err := newEndpoint(host)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	t.Cleanup(endpoint.Close)
 
-	if _, err := peer.Write(make([]byte, link.MaxFrameSize+1)); err != nil {
+	if _, err := peer.Write(make([]byte, MaxFrameSize+1)); err != nil {
 		t.Fatal(err)
 	}
 
-	waitFor(t, func() bool { return endpoint.Stats().InboundDrops.Oversize == 1 })
+	linkWaitFor(t, func() bool { return endpoint.Stats().InboundDrops.Oversize == 1 })
 
 	if got := endpoint.Stats().ReceivedFrames; got != 1 {
 		t.Fatalf("received frames = %d, want 1", got)
 	}
 }
 
-func newEndpoint(t *testing.T) *link.Endpoint {
+func testEndpoint(t *testing.T) *Endpoint {
 	t.Helper()
 
-	host, _ := socketPair(t)
+	host, _ := linkSocketPair(t)
 
-	endpoint, err := link.New(host)
+	endpoint, err := newEndpoint(host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +71,7 @@ func newEndpoint(t *testing.T) *link.Endpoint {
 	return endpoint
 }
 
-func socketPair(t *testing.T) (*os.File, *os.File) {
+func linkSocketPair(t *testing.T) (*os.File, *os.File) {
 	t.Helper()
 
 	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
@@ -91,7 +90,7 @@ func socketPair(t *testing.T) (*os.File, *os.File) {
 	return first, second
 }
 
-func waitFor(t *testing.T, condition func() bool) {
+func linkWaitFor(t *testing.T, condition func() bool) {
 	t.Helper()
 
 	deadline := time.Now().Add(5 * time.Second)

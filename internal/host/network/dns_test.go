@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/albertsko/sbxr/internal/host/network/stack"
 	"github.com/albertsko/sbxr/internal/vm"
 	"github.com/miekg/dns"
 )
@@ -86,7 +85,7 @@ func testRouteChangeDuringAnswer(t *testing.T, identity bool) {
 	done := make(chan error, 1)
 
 	go func() {
-		query := stack.DNSQuery{Transport: udpNetwork, Message: wire}
+		query := DNSQuery{Transport: udpNetwork, Message: wire}
 		done <- service.Resolve(t.Context(), query, func(data []byte) error {
 			response := new(dns.Msg)
 
@@ -196,7 +195,7 @@ func TestDNSDelivery(t *testing.T) {
 
 			deliveredSize := 0
 
-			err = service.Resolve(ctx, stack.DNSQuery{Transport: udpNetwork, Message: wire}, func(data []byte) error {
+			err = service.Resolve(ctx, DNSQuery{Transport: udpNetwork, Message: wire}, func(data []byte) error {
 				if mode == dnsFailedWrite {
 					return io.ErrShortWrite
 				}
@@ -286,7 +285,7 @@ func TestDNSRejectsInvalidQuery(t *testing.T) {
 
 			err = service.Resolve(
 				t.Context(),
-				stack.DNSQuery{Transport: udpNetwork, Message: wire},
+				DNSQuery{Transport: udpNetwork, Message: wire},
 				func([]byte) error { delivered = true; return nil },
 			)
 			if err == nil || delivered || requests.Load() != 0 {
@@ -388,7 +387,7 @@ func TestDNSDiscoveryRecovery(t *testing.T) {
 
 				if err := service.Resolve(
 					ctx,
-					stack.DNSQuery{Transport: udpNetwork, Message: wire},
+					DNSQuery{Transport: udpNetwork, Message: wire},
 					func(data []byte) error { return result.Unpack(data) },
 				); err != nil {
 					t.Fatal(err)
@@ -489,7 +488,7 @@ func TestDNSRejectsTrailingHostAnswer(t *testing.T) {
 
 	if err := service.Resolve(
 		t.Context(),
-		stack.DNSQuery{Transport: udpNetwork, Message: wire},
+		DNSQuery{Transport: udpNetwork, Message: wire},
 		func(data []byte) error { return answer.Unpack(data) },
 	); err != nil {
 		t.Fatal(err)
@@ -526,7 +525,7 @@ func TestDNSCloseCancelsExchange(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		query := stack.DNSQuery{Transport: udpNetwork, Message: wire}
+		query := DNSQuery{Transport: udpNetwork, Message: wire}
 		done <- service.Resolve(t.Context(), query, func([]byte) error { return nil })
 	}()
 
@@ -638,7 +637,7 @@ func TestDNSRoutingAndPackets(t *testing.T) {
 
 			if err := service.Resolve(
 				t.Context(),
-				stack.DNSQuery{Transport: tcpNetwork, Message: wire},
+				DNSQuery{Transport: tcpNetwork, Message: wire},
 				func(data []byte) error { return answer.Unpack(data) },
 			); err != nil {
 				t.Fatal(err)
@@ -686,7 +685,7 @@ func TestDNSHandoffSerializesDial(t *testing.T) {
 
 	dial := make(chan bool, 1)
 
-	if err := service.Resolve(t.Context(), stack.DNSQuery{Transport: tcpNetwork, Message: wire}, func([]byte) error {
+	if err := service.Resolve(t.Context(), DNSQuery{Transport: tcpNetwork, Message: wire}, func([]byte) error {
 		started := make(chan struct{})
 		go func() { close(started); dial <- service.gate.allows(netip.MustParseAddr("192.0.2.7"), time.Now()) }()
 
@@ -884,7 +883,7 @@ func TestDNSLossInvalidatesBeforeFallback(t *testing.T) {
 
 		if err := service.Resolve(
 			t.Context(),
-			stack.DNSQuery{Transport: udpNetwork, Message: wire},
+			DNSQuery{Transport: udpNetwork, Message: wire},
 			func(data []byte) error { return answer.Unpack(data) },
 		); err != nil {
 			t.Fatal(err)

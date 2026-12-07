@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/albertsko/sbxr/internal/host/network/stack"
 	"github.com/albertsko/sbxr/internal/vm"
 	"github.com/miekg/dns"
 )
@@ -49,7 +48,7 @@ func (s *dnsService) publish(state dnsSnapshot) bool {
 	return true
 }
 
-func (s *dnsService) Resolve(ctx context.Context, query stack.DNSQuery, send func([]byte) error) error {
+func (s *dnsService) Resolve(ctx context.Context, query DNSQuery, send func([]byte) error) error {
 	s.gate.mu.Lock()
 	if s.closing {
 		s.gate.mu.Unlock()
@@ -124,7 +123,7 @@ func (s *dnsService) Resolve(ctx context.Context, query stack.DNSQuery, send fun
 		answer = new(dns.Msg).SetRcode(q, dns.RcodeServerFailure)
 	}
 
-	if query.Transport == "udp" {
+	if query.Transport == udpTransport {
 		size := 512
 		if opt := q.IsEdns0(); opt != nil {
 			size = max(size, int(opt.UDPSize()))
