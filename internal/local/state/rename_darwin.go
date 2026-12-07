@@ -1,0 +1,16 @@
+package state
+
+import (
+	"os"
+
+	"golang.org/x/sys/unix"
+)
+
+// RenameNoReplace moves a file or directory without replacing an existing destination.
+func RenameNoReplace(oldpath, newpath string) error {
+	if err := unix.RenameatxNp(unix.AT_FDCWD, oldpath, unix.AT_FDCWD, newpath, unix.RENAME_EXCL); err != nil {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: err}
+	}
+
+	return nil
+}

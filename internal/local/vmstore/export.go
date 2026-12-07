@@ -1,0 +1,239 @@
+package vmstore
+
+import (
+	"archive/tar"
+	"context"
+	"crypto/sha256"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"syscall"
+
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/albertsko/sbxr/internal/local/state"
+	"github.com/albertsko/sbxr/internal/vm"
+)
+
+// Export writes a stopped VM to an archive without replacing an existing destination.
+func (s Store) Export(ctx context.Context, name, filename string) error {
+	lock, err := s.Lock(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("export VM: %w", err)
+	}
+
+	if err := s.checkRoot(); err != nil {
+		return err
+	}
+
+	dir := filepath.Join(s.State, "vms", name)
+	if err := checkDirectory(dir); err != nil {
+		return err
+	}
+
+	configFile, err := openExportFile(filepath.Join(dir, archiveConfigName))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = configFile.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(configFile, archiveConfigLimit+1))
+	if err != nil {
+		return fmt.Errorf("read export config: %w", err)
+	}
+
+	config, err := decodeArchiveConfig(data, runtime.GOARCH)
+	if err != nil {
+		return err
+	}
+
+	disk, err := openExportFile(filepath.Join(dir, "disk.raw"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = disk.Close() }()
+
+	info, err := disk.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect export disk: %w", err)
+	}
+
+	if info.Size() != config.DiskGiB<<30 {
+		return errors.New("export disk size does not match VM config")
+	}
+
+	if _, err := os.Lstat(filename); err == nil {
+		return fmt.Errorf("export destination: %w", os.ErrExist)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect export destination: %w", err)
+	}
+
+	temp, err := os.CreateTemp(filepath.Dir(filename), "."+filepath.Base(filename)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create export temporary file: %w", err)
+	}
+
+	published := false
+
+	defer func() {
+		_ = temp.Close()
+		if !published {
+			_ = os.Remove(temp.Name())
+		}
+	}()
+
+	if err := temp.Chmod(0o600); err != nil {
+		return fmt.Errorf("set export archive mode: %w", err)
+	}
+
+	if err := writeExport(ctx, temp, data, config, disk); err != nil {
+		return err
+	}
+
+	if err := temp.Sync(); err != nil {
+		return fmt.Errorf("sync export archive: %w", err)
+	}
+
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("close export archive: %w", err)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("publish export: %w", err)
+	}
+
+	if err := state.RenameNoReplace(temp.Name(), filename); err != nil {
+		return fmt.Errorf("publish export: %w", err)
+	}
+
+	published = true
+
+	if err := state.SyncDirectory(filepath.Dir(filename)); err != nil {
+		return fmt.Errorf("complete archive is visible but durability is uncertain: %w: %w", state.ErrDurability, err)
+	}
+
+	return nil
+}
+
+func openExportFile(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open export source: %w", err)
+	}
+
+	if err := checkFile(file); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+
+	return file, nil
+}
+
+func writeExport(ctx context.Context, output io.Writer, data []byte, config vm.Config, disk *os.File) error {
+	encoder, err := zstd.NewWriter(output, zstd.WithEncoderConcurrency(1),
+		zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithWindowSize(8<<20))
+	if err != nil {
+		return fmt.Errorf("create export compressor: %w", err)
+	}
+	defer func() { _ = encoder.Close() }()
+
+	writer := tar.NewWriter(encoder)
+	if err := writeExportMember(writer, archiveConfigName, data); err != nil {
+		return err
+	}
+
+	diskSize := config.DiskGiB << 30
+	if err := writeExportHeader(writer, "disk.raw", diskSize); err != nil {
+		return err
+	}
+
+	hash := sha256.New()
+	buffer := make([]byte, 1<<20)
+
+	for remaining := diskSize; remaining > 0; {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("copy export disk: %w", err)
+		}
+
+		block := buffer[:min(int64(len(buffer)), remaining)]
+		if _, err := io.ReadFull(disk, block); err != nil {
+			return fmt.Errorf("read export disk: %w", err)
+		}
+
+		if _, err := writer.Write(block); err != nil {
+			return fmt.Errorf("write export disk: %w", err)
+		}
+
+		_, _ = hash.Write(block)
+		remaining -= int64(len(block))
+	}
+
+	info, err := disk.Stat()
+	if err != nil {
+		return fmt.Errorf("inspect completed export disk: %w", err)
+	}
+
+	if info.Size() != diskSize {
+		return errors.New("export disk size changed while copying")
+	}
+
+	manifest := archiveManifest{
+		Version: archiveVersion, BootABI: vm.BootABI, Arch: config.Arch,
+		Config: archiveFile{Size: int64(len(data)), SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256(data))},
+		Disk:   archiveFile{Size: diskSize, SHA256: fmt.Sprintf("sha256:%x", hash.Sum(nil))},
+	}
+
+	manifestData, err := json.Marshal(manifest)
+	if err != nil {
+		return fmt.Errorf("encode export manifest: %w", err)
+	}
+
+	if err := writeExportMember(writer, "manifest.json", manifestData); err != nil {
+		return err
+	}
+
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("close export tar: %w", err)
+	}
+
+	if err := encoder.Close(); err != nil {
+		return fmt.Errorf("close export compressor: %w", err)
+	}
+
+	return nil
+}
+
+func writeExportHeader(writer *tar.Writer, name string, size int64) error {
+	// GNU headers represent disks above 8 GiB without emitting extension members.
+	var header tar.Header
+
+	header.Name, header.Mode, header.Size = name, 0o600, size
+
+	header.Typeflag, header.Format = tar.TypeReg, tar.FormatGNU
+	if err := writer.WriteHeader(&header); err != nil {
+		return fmt.Errorf("write export header: %w", err)
+	}
+
+	return nil
+}
+
+func writeExportMember(writer *tar.Writer, name string, data []byte) error {
+	if err := writeExportHeader(writer, name, int64(len(data))); err != nil {
+		return err
+	}
+
+	if _, err := writer.Write(data); err != nil {
+		return fmt.Errorf("write export member: %w", err)
+	}
+
+	return nil
+}

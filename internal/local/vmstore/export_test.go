@@ -1,0 +1,520 @@
+package vmstore_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/klauspost/compress/zstd"
+	"golang.org/x/sys/unix"
+
+	"github.com/albertsko/sbxr/internal/local/state"
+	"github.com/albertsko/sbxr/internal/local/vmstore"
+	"github.com/albertsko/sbxr/internal/vm"
+)
+
+func exportFixture(t *testing.T) (vmstore.Store, []byte) {
+	t.Helper()
+	s := newStore(t)
+	c := config()
+	c.DiskGiB = 1
+	c.Autostart = true
+
+	c.Credentials = []vm.Credential{{Host: "example.test", Secret: "metadata-only"}}
+	if err := s.Create("alpha", c, noInstall); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(s.State, "vms", "alpha", "vm.json")
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data = append([]byte(" \n"), data...)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	disk, err := os.OpenFile(filepath.Join(s.State, "vms", "alpha", "disk.raw"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+
+	for _, offset := range []int64{17, 1 << 29, (1 << 30) - 7} {
+		if _, err := disk.WriteAt([]byte("payload"), offset); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return s, data
+}
+
+func TestExportStoppedVM(t *testing.T) {
+	t.Parallel()
+	s, wantConfig := exportFixture(t)
+	filename := filepath.Join(t.TempDir(), "vm.tar.zst")
+	lock, err := s.Lock("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Export(t.Context(), "alpha", filename); !errors.Is(err, vmstore.ErrBusy) {
+		t.Fatalf("held lock: %v", err)
+	}
+
+	lock.Close()
+
+	if err := s.Export(t.Context(), "alpha", filename); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(filename)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("archive mode: %v %v", info, err)
+	}
+
+	file, err := os.Open(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	decoder, err := zstd.NewReader(file, zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+
+	reader := tar.NewReader(decoder)
+
+	var (
+		names    []string
+		manifest struct {
+			Version int    `json:"version"`
+			BootABI int    `json:"boot_abi"`
+			Arch    string `json:"arch"`
+			Config  struct {
+				Size   int64  `json:"size"`
+				SHA256 string `json:"sha256"`
+			} `json:"config"`
+			Disk struct {
+				Size   int64  `json:"size"`
+				SHA256 string `json:"sha256"`
+			} `json:"disk"`
+		}
+		diskDigest string
+	)
+
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		names = append(names, header.Name)
+		if header.Typeflag != tar.TypeReg {
+			t.Fatalf("nonregular member: %+v", header)
+		}
+
+		switch header.Name {
+		case "vm.json":
+			data, err := io.ReadAll(reader)
+			if err != nil || !bytes.Equal(data, wantConfig) {
+				t.Fatalf("config changed: %q, %v", data, err)
+			}
+		case "disk.raw":
+			hash := sha256.New()
+
+			size, err := io.Copy(hash, reader)
+			if err != nil || size != 1<<30 {
+				t.Fatalf("disk size = %d, %v", size, err)
+			}
+
+			diskDigest = fmt.Sprintf("sha256:%x", hash.Sum(nil))
+		case "manifest.json":
+			data, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if !reflect.DeepEqual(names, []string{"vm.json", "disk.raw", "manifest.json"}) {
+		t.Fatalf("members: %v", names)
+	}
+
+	source, err := os.Open(filepath.Join(s.State, "vms", "alpha", "disk.raw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, source); err != nil {
+		t.Fatal(err)
+	}
+
+	if diskDigest != fmt.Sprintf("sha256:%x", hash.Sum(nil)) || manifest.Disk.SHA256 != diskDigest ||
+		manifest.Disk.Size != 1<<30 || manifest.Config.Size != int64(len(wantConfig)) ||
+		manifest.Config.SHA256 != fmt.Sprintf("sha256:%x", sha256.Sum256(wantConfig)) ||
+		manifest.Version != 1 || manifest.BootABI != 1 || manifest.Arch != runtime.GOARCH {
+		t.Fatalf("manifest mismatch: %+v, disk digest %s", manifest, diskDigest)
+	}
+}
+
+func TestExportNoReplace(t *testing.T) {
+	const (
+		fileKind        = "file"
+		danglingSymlink = "dangling symlink"
+	)
+
+	t.Parallel()
+
+	for _, kind := range []string{fileKind, "symlink", danglingSymlink, "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			target := filepath.Join(root, "target")
+			filename := filepath.Join(root, "archive")
+
+			if err := os.WriteFile(target, []byte("keep me"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			switch kind {
+			case fileKind:
+				if err := os.WriteFile(filename, []byte("keep me"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink", danglingSymlink:
+				link := target
+				if kind == danglingSymlink {
+					link += "-absent"
+				}
+
+				if err := os.Symlink(link, filename); err != nil {
+					t.Fatal(err)
+				}
+			case "directory":
+				if err := os.Mkdir(filename, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			before, err := os.Lstat(filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			local, _ := exportFixture(t)
+			if err := local.Export(t.Context(), "alpha", filename); !errors.Is(err, os.ErrExist) {
+				t.Fatalf("collision: %v", err)
+			}
+
+			after, err := os.Lstat(filename)
+			if err != nil || !os.SameFile(before, after) {
+				t.Fatalf("destination replaced: %v", err)
+			}
+
+			data, err := os.ReadFile(target)
+			if err != nil || string(data) != "keep me" {
+				t.Fatalf("symlink target changed: %q %v", data, err)
+			}
+
+			if kind == fileKind {
+				data, err = os.ReadFile(filename)
+				if err != nil || string(data) != "keep me" {
+					t.Fatalf("destination changed: %q %v", data, err)
+				}
+			}
+
+			assertNoExportTemps(t, root)
+		})
+	}
+}
+
+func TestExportRejectsUnsafeSource(t *testing.T) {
+	const (
+		shortDisk = "short disk"
+		longDisk  = "long disk"
+	)
+
+	t.Parallel()
+
+	for _, kind := range []string{
+		"config symlink", "disk symlink", "config fifo", "disk fifo", "config public",
+		"disk public", shortDisk, longDisk, "large config", "invalid config", "public directory",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			s, _ := exportFixture(t)
+			dir := filepath.Join(s.State, "vms", "alpha")
+
+			path := filepath.Join(dir, "vm.json")
+			if strings.HasPrefix(kind, "disk") || kind == shortDisk || kind == longDisk {
+				path = filepath.Join(dir, "disk.raw")
+			}
+
+			switch kind {
+			case "config symlink", "disk symlink":
+				if err := os.Rename(path, path+"-real"); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.Symlink(path+"-real", path); err != nil {
+					t.Fatal(err)
+				}
+			case "config fifo", "disk fifo":
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := unix.Mkfifo(path, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "config public", "disk public":
+				if err := os.Chmod(path, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case shortDisk, longDisk:
+				size := int64(1<<30) - 1
+				if kind == longDisk {
+					size += 2
+				}
+
+				if err := os.Truncate(path, size); err != nil {
+					t.Fatal(err)
+				}
+			case "large config":
+				if err := os.WriteFile(path, bytes.Repeat([]byte(" "), (1<<20)+1), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid config":
+				if err := os.WriteFile(path, []byte(`{"unknown":true}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "public directory":
+				if err := os.Chmod(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			root := t.TempDir()
+
+			filename := filepath.Join(root, "archive")
+			if err := s.Export(t.Context(), "alpha", filename); err == nil {
+				t.Fatal("unsafe source exported")
+			}
+
+			if _, err := os.Lstat(filename); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("archive published: %v", err)
+			}
+
+			assertNoExportTemps(t, root)
+		})
+	}
+}
+
+func TestExportCanceled(t *testing.T) {
+	t.Parallel()
+	s, _ := exportFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	root := t.TempDir()
+
+	filename := filepath.Join(root, "archive")
+	if err := s.Export(ctx, "alpha", filename); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation: %v", err)
+	}
+
+	if _, err := os.Lstat(filename); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("archive published: %v", err)
+	}
+
+	assertNoExportTemps(t, root)
+}
+
+func assertNoExportTemps(t *testing.T, root string) {
+	t.Helper()
+
+	entries, err := filepath.Glob(filepath.Join(root, ".*.tmp-*"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("temporary files remain: %v, %v", entries, err)
+	}
+}
+
+func TestExportDuringCopy(t *testing.T) {
+	const (
+		collision     = "collision"
+		canceled      = "cancel"
+		grown         = "grow"
+		directorySync = "directory sync"
+	)
+
+	t.Parallel()
+
+	for _, kind := range []string{collision, canceled, "shrink", grown, directorySync} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			s, _ := exportFixture(t)
+			root := t.TempDir()
+			filename := filepath.Join(root, "archive")
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			result := make(chan error, 1)
+			go func() { result <- s.Export(ctx, "alpha", filename) }()
+
+			for {
+				select {
+				case err := <-result:
+					t.Fatalf("export ended before copy observation: %v", err)
+				case <-t.Context().Done():
+					t.Fatal("copy not observed")
+				default:
+				}
+
+				entries, err := os.ReadDir(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if len(entries) > 0 {
+					break
+				}
+
+				runtime.Gosched()
+			}
+
+			switch kind {
+			case collision:
+				if err := os.WriteFile(filename, []byte("concurrent winner"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case canceled:
+				cancel()
+			case "shrink", grown:
+				size := int64(0)
+				if kind == grown {
+					size = (1 << 30) + 1
+				}
+
+				if err := os.Truncate(filepath.Join(s.State, "vms", "alpha", "disk.raw"), size); err != nil {
+					t.Fatal(err)
+				}
+			case directorySync:
+				t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+
+				if err := os.Chmod(root, 0o300); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			err := <-result
+			if err == nil {
+				t.Fatal("copy mutation succeeded")
+			}
+
+			switch kind {
+			case collision:
+				if !errors.Is(err, os.ErrExist) {
+					t.Fatalf("publication collision: %v", err)
+				}
+
+				data, readErr := os.ReadFile(filename)
+				if readErr != nil || string(data) != "concurrent winner" {
+					t.Fatalf("winner changed: %q, %v", data, readErr)
+				}
+			case canceled:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancellation: %v", err)
+				}
+			case directorySync:
+				if !errors.Is(err, state.ErrDurability) ||
+					!strings.Contains(err.Error(), "complete archive is visible") {
+					t.Fatalf("post-publication failure: %v", err)
+				}
+
+				if err := os.Chmod(root, 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				if _, err := os.Stat(filename); err != nil {
+					t.Fatalf("published result removed: %v", err)
+				}
+			}
+
+			if kind != collision && kind != directorySync {
+				if _, err := os.Lstat(filename); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("partial archive published: %v", err)
+				}
+			}
+
+			assertNoExportTemps(t, root)
+
+			lock, err := s.Lock("alpha")
+			if err != nil {
+				t.Fatalf("lock retained: %v", err)
+			}
+
+			lock.Close()
+		})
+	}
+}
+
+func TestExportPrivateMode(t *testing.T) {
+	if os.Getenv("SBXR_TEST_EXPORT_UMASK") == "1" {
+		s, _ := exportFixture(t)
+		filename := filepath.Join(t.TempDir(), "archive")
+		previous := unix.Umask(0o777)
+		err := s.Export(t.Context(), "alpha", filename)
+
+		unix.Umask(previous)
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		info, err := os.Stat(filename)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("archive mode: %v, %v", info, err)
+		}
+
+		return
+	}
+
+	t.Parallel()
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestExportPrivateMode$")
+
+	command.Env = append(os.Environ(), "SBXR_TEST_EXPORT_UMASK=1")
+
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("private-mode child: %v\n%s", err, output)
+	}
+}
