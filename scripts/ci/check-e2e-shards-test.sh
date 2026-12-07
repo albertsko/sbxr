@@ -4,13 +4,14 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 status=0
-for fixture in exact quoted block missing extra expression other-job internal-space unrelated-job; do
+for fixture in exact quoted block missing extra expression other-job internal-space multiline unrelated-job; do
 	case "$fixture" in
 	block) shards='\n          - vm\n          - network\n          - docker\n          - daemon' ;;
 	exact) shards='[vm, network, docker, daemon]' ;;
 	quoted) shards="['vm', \"network\", docker, daemon]" ;;
 	other-job | unrelated-job) shards='[vm, network, docker, daemon]' ;;
 	internal-space) shards='[v m, network, docker, daemon]' ;;
+	multiline) shards='["vm\\nnetwork", docker, daemon]' ;;
 	missing) shards='[vm, network, docker]' ;;
 	extra) shards='[vm, network, docker, daemon, bogus]' ;;
 	expression)

@@ -74,17 +74,33 @@ LC_ALL=en_US.UTF-8 tasks/guest/build --arch arm64 --out bin/guest >"$tmp/build.l
 	echo 'FAIL: complete manifest rebuilt verified tools' >&2
 	exit 1
 }
-LC_ALL=C scripts/guest-tools/inputs.sh >"$tmp/c-inputs"
-LC_ALL=en_US.UTF-8 scripts/guest-tools/inputs.sh >"$tmp/utf8-inputs"
+LC_ALL=C scripts/guest-tools/inputs.sh arm64 >"$tmp/c-inputs"
+LC_ALL=en_US.UTF-8 scripts/guest-tools/inputs.sh arm64 >"$tmp/utf8-inputs"
 cmp "$tmp/c-inputs" "$tmp/utf8-inputs"
 printf '\n' >>internal/proto/guestapi/frame.go
-scripts/guest-tools/inputs.sh >"$tmp/changed-inputs"
+scripts/guest-tools/inputs.sh arm64 >"$tmp/changed-inputs"
 if cmp -s "$tmp/c-inputs" "$tmp/changed-inputs"; then
 	echo 'FAIL: transitive Go input did not change receipt' >&2
 	exit 1
 fi
 cp "$root/internal/proto/guestapi/frame.go" internal/proto/guestapi/frame.go
 echo 'PASS: receipts are locale-stable and cover transitive Go inputs'
+mkdir internal/archfixture
+printf 'package archfixture\n' >internal/archfixture/archfixture.go
+printf 'package install\n\nimport _ "github.com/albertsko/sbxr/internal/archfixture"\n' \
+	>internal/guest/install/archfixture_amd64.go
+scripts/guest-tools/inputs.sh amd64 >"$tmp/amd64-inputs"
+scripts/guest-tools/inputs.sh arm64 >"$tmp/arm64-inputs"
+grep -q ' internal/archfixture/archfixture.go$' "$tmp/amd64-inputs" || {
+	echo 'FAIL: amd64 receipt missed an amd64-only Go input' >&2
+	exit 1
+}
+if grep -q ' internal/archfixture/' "$tmp/arm64-inputs"; then
+	echo 'FAIL: arm64 receipt includes an amd64-only Go input' >&2
+	exit 1
+fi
+rm -r internal/archfixture internal/guest/install/archfixture_amd64.go
+echo 'PASS: receipts follow the target architecture'
 sed '$d' bin/guest-tools/linux-arm64/inputs >"$tmp/truncated"
 mv "$tmp/truncated" bin/guest-tools/linux-arm64/inputs
 shasum -a 256 --check --status bin/guest-tools/linux-arm64/inputs

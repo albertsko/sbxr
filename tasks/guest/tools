@@ -51,7 +51,7 @@ if [[ "${SBXR_GUEST_TOOLS_SKIP_TESTS:-0}" != 1 ]]; then
 		trap "umount /fixture" EXIT
 		TMPDIR=/fixture /test/install.test -test.v
 	'
-	scripts/guest-tools/inputs.sh >"$stage/inputs"
+	scripts/guest-tools/inputs.sh "$arch" >"$stage/inputs"
 fi
 rm -f "$out/inputs"
 mv "$stage/crun" "$stage/mke2fs" "$out/"

@@ -46,11 +46,11 @@ cleanup() {
 	[[ -z "$stage" ]] || rm -rf -- "$stage"
 }
 trap cleanup EXIT
-scripts/guest-tools/inputs.sh >"$stage/inputs"
 CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$stage/sbxr-build" ./cmd/sbxr-build
 
 for target_arch in "${arches[@]}"; do
 	tools="bin/guest-tools/linux-$target_arch"
+	scripts/guest-tools/inputs.sh "$target_arch" >"$stage/inputs"
 	if [[ ! -x "$tools/crun" || ! -x "$tools/mke2fs" || ! -f "$tools/inputs" ]]; then
 		echo "guest tools for linux-$target_arch are missing; rebuilding" >&2
 		tasks/guest/tools --arch "$target_arch"

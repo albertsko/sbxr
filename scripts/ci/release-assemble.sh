@@ -27,8 +27,8 @@ SBXR_SIGNED_MAIN_RECEIPT=$SBXR_RELEASE_STAGE/signed-main.sha256
 notices=$PWD/THIRD-PARTY-NOTICES
 
 trap 'rm -rf -- "$candidate" "$SBXR_RELEASE_STAGE" "$notices"' EXIT
-scripts/guest-tools/inputs.sh >"$SBXR_RELEASE_STAGE/guest-tools.inputs"
 for arch in amd64 arm64; do
+	scripts/guest-tools/inputs.sh "$arch" >"$SBXR_RELEASE_STAGE/guest-tools.inputs"
 	tools=bin/guest-tools/linux-$arch
 	rm -rf -- "$tools"
 	for input in crun mke2fs inputs; do
