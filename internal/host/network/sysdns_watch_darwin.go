@@ -156,7 +156,11 @@ func watchSysDNSDirectory(ctx context.Context, directory string, changed func())
 			return errors.New("DNS notification source stopped")
 		}
 
-		updated, err := pollDNSChanges(queue, routeFD, directory, &files)
+		updated, err := pollDNSChanges(ctx, queue, routeFD, directory, &files)
+		if ctx.Err() != nil {
+			return nil
+		}
+
 		if err != nil {
 			return err
 		}
@@ -254,6 +258,11 @@ func watchDNSRoutes(queue int) (int, error) {
 		return -1, fmt.Errorf("open route notifications: %w", err)
 	}
 
+	if err := unix.SetNonblock(fd, true); err != nil {
+		_ = unix.Close(fd)
+		return -1, fmt.Errorf("set route notifications nonblocking: %w", err)
+	}
+
 	event := unix.Kevent_t{}
 	unix.SetKevent(&event, fd, unix.EVFILT_READ, unix.EV_ADD)
 
@@ -265,36 +274,81 @@ func watchDNSRoutes(queue int) (int, error) {
 	return fd, nil
 }
 
-func pollDNSChanges(queue, routeFD int, directory string, files *[]int) (bool, error) {
-	events := make([]unix.Kevent_t, 1)
+func pollDNSChanges(ctx context.Context, queue, routeFD int, directory string, files *[]int) (bool, error) {
+	events := make([]unix.Kevent_t, 16)
+	changed, filesChanged := false, false
 
-	n, err := unix.Kevent(queue, nil, events, &unix.Timespec{})
-	if errors.Is(err, unix.EINTR) {
-		return false, nil
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("poll DNS changes: %w", err)
+		}
+
+		n, err := unix.Kevent(queue, nil, events, &unix.Timespec{})
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+
+		if err != nil {
+			return false, fmt.Errorf("read DNS notifications: %w", err)
+		}
+
+		if n == 0 {
+			break
+		}
+
+		for _, event := range events[:n] {
+			if event.Filter != unix.EVFILT_READ {
+				filesChanged = true
+				continue
+			}
+
+			updated, err := drainDNSRoutes(ctx, routeFD)
+			if err != nil {
+				return false, err
+			}
+
+			changed = changed || updated
+		}
 	}
 
-	if err != nil {
-		return false, fmt.Errorf("read DNS notifications: %w", err)
-	}
-
-	if n == 0 {
-		return false, nil
-	}
-
-	if events[0].Filter != unix.EVFILT_READ {
+	if filesChanged {
 		return true, watchResolverFiles(queue, directory, files)
 	}
 
+	return changed, nil
+}
+
+func drainDNSRoutes(ctx context.Context, fd int) (bool, error) {
 	wire := make([]byte, 8192)
+	changed := false
 
-	count, err := unix.Read(routeFD, wire)
-	if err != nil {
-		return false, fmt.Errorf("read route notification: %w", err)
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("poll DNS changes: %w", err)
+		}
+
+		count, err := unix.Read(fd, wire)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+
+		if errors.Is(err, unix.EAGAIN) {
+			return changed, nil
+		}
+
+		if err != nil {
+			return false, fmt.Errorf("read route notification: %w", err)
+		}
+
+		if count == 0 {
+			return false, errors.New("DNS route notification socket closed")
+		}
+
+		updated, err := dnsRouteChanged(wire[:count])
+		if err != nil {
+			return false, err
+		}
+
+		changed = changed || updated
 	}
-
-	if count == 0 {
-		return false, errors.New("DNS route notification socket closed")
-	}
-
-	return dnsRouteChanged(wire[:count])
 }

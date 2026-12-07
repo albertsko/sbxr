@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/netip"
@@ -17,9 +18,11 @@ import (
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"golang.org/x/sys/unix"
 )
 
 const (
+	resolverSearchOrder     = "search_order"
 	coreFoundationPath      = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 	systemConfigurationPath = "/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration"
 	globalDNSKey            = "State:/Network/Global/DNS"
@@ -71,7 +74,7 @@ func openNativeAPI() (*nativeAPI, error) {
 	if err != nil {
 		return nil, errors.Join(
 			fmt.Errorf(
-				"load SystemConfigurationuration at %s: %w",
+				"load SystemConfiguration at %s: %w",
 				systemConfigurationPath,
 				err,
 			),
@@ -222,6 +225,10 @@ func (api *nativeAPI) readServices(store uintptr, config *dnsSnapshot) error {
 			return parseErr
 		}
 
+		if first == len(config.Split) {
+			continue
+		}
+
 		index, err := api.serviceInterface(store, key)
 		if err != nil {
 			return err
@@ -246,6 +253,10 @@ func (api *nativeAPI) scopesFromDictionary(dictionary uintptr) ([]dnsScope, erro
 	servers, err := api.servers(dictionary)
 	if err != nil {
 		return nil, fmt.Errorf("read scoped DNS servers: %w", err)
+	}
+
+	if len(servers) == 0 {
+		return nil, nil
 	}
 
 	order, err := api.numberValue(dictionary, "SearchOrder", math.MaxInt32)
@@ -544,7 +555,7 @@ func readResolverFiles(directory string) ([]dnsScope, error) {
 			continue
 		}
 
-		data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
+		data, err := readResolverFile(filepath.Join(directory, entry.Name()))
 		if err != nil {
 			return nil, fmt.Errorf("read resolver %s: %w", entry.Name(), err)
 		}
@@ -561,7 +572,7 @@ func readResolverFiles(directory string) ([]dnsScope, error) {
 }
 
 func parseResolver(name, text string) (dnsScope, error) {
-	scope := dnsScope{Domains: []string{name}, Order: 200000, Servers: nil, IfIndex: 0}
+	scope := dnsScope{Domains: []string{normalizeName(name)}, Order: 200000, Servers: nil, IfIndex: 0}
 	port := uint16(dnsPort)
 
 	scanner := bufio.NewScanner(strings.NewReader(text))
@@ -570,6 +581,11 @@ func parseResolver(name, text string) (dnsScope, error) {
 
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
+			if len(fields) == 1 &&
+				slices.Contains([]string{"nameserver", "domain", "port", resolverSearchOrder}, fields[0]) {
+				return dnsScope{}, fmt.Errorf("missing operand for %s", fields[0])
+			}
+
 			continue
 		}
 
@@ -583,13 +599,13 @@ func parseResolver(name, text string) (dnsScope, error) {
 			}
 
 			scope.Servers = append(scope.Servers, netip.AddrPortFrom(addr.Unmap(), dnsPort))
-		case "port", "search_order":
+		case "port", resolverSearchOrder:
 			number, err := strconv.ParseUint(fields[1], 10, 31)
 			if err != nil {
 				return dnsScope{}, fmt.Errorf("%s: %w", fields[0], err)
 			}
 
-			if fields[0] == "search_order" {
+			if fields[0] == resolverSearchOrder {
 				scope.Order = int32(number)
 				continue
 			}
@@ -604,6 +620,10 @@ func parseResolver(name, text string) (dnsScope, error) {
 
 	if err := scanner.Err(); err != nil {
 		return dnsScope{}, fmt.Errorf("scan resolver: %w", err)
+	}
+
+	if len(scope.Servers) == 0 {
+		return dnsScope{}, errors.New("resolver has no nameservers")
 	}
 
 	for i, server := range scope.Servers {
@@ -724,4 +744,28 @@ func (api *nativeAPI) serviceInterface(store, key uintptr) (int, error) {
 	}
 
 	return 0, nil
+}
+
+func readResolverFile(path string) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open resolver: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat resolver: %w", err)
+	}
+
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("resolver %s is not a regular file", path)
+	}
+
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, fmt.Errorf("read resolver: %w", err)
+	}
+
+	return data, nil
 }

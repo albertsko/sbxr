@@ -1,6 +1,7 @@
 package network
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -72,9 +73,17 @@ func resolverInterface(address netip.Addr) (*net.Interface, error) {
 		return nil, fmt.Errorf("query DNS route: %w", err)
 	}
 
+	return routeReplyInterface(request, func(buffer []byte) (int, error) { return unix.Read(fd, buffer) })
+}
+
+func routeReplyInterface(request *route.RouteMessage, read func([]byte) (int, error)) (*net.Interface, error) {
 	buffer := make([]byte, 8192)
 	for {
-		n, err := unix.Read(fd, buffer)
+		n, err := read(buffer)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+
 		if err != nil {
 			return nil, fmt.Errorf("read DNS route: %w", err)
 		}
@@ -153,9 +162,9 @@ func completeDNSRoutes(state *dnsSnapshot, lookup func(netip.Addr) (*net.Interfa
 			continue
 		}
 
-		iface, err := lookup(scope.Servers[0].Addr())
+		iface, err := firstRoutedResolver(scope, lookup)
 		if err != nil {
-			return fmt.Errorf("route to DNS server %s: %w", scope.Servers[0], err)
+			return err
 		}
 
 		scope.IfIndex = iface.Index
@@ -166,4 +175,22 @@ func completeDNSRoutes(state *dnsSnapshot, lookup func(netip.Addr) (*net.Interfa
 	}
 
 	return nil
+}
+
+func firstRoutedResolver(scope *dnsScope, lookup func(netip.Addr) (*net.Interface, error)) (*net.Interface, error) {
+	var routeErr error
+
+	for index, server := range scope.Servers {
+		iface, err := lookup(server.Addr())
+		if err != nil {
+			routeErr = errors.Join(routeErr, fmt.Errorf("route to DNS server %s: %w", server, err))
+			continue
+		}
+
+		scope.Servers[0], scope.Servers[index] = scope.Servers[index], scope.Servers[0]
+
+		return iface, nil
+	}
+
+	return nil, routeErr
 }

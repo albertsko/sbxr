@@ -412,3 +412,14 @@ func TestHostExchangeTCPUsesRemainingDeadline(t *testing.T) {
 			elapsed, err, tcpRequests.Load())
 	}
 }
+
+func TestMatchedScopeBareName(t *testing.T) {
+	t.Parallel()
+
+	state := dnsSnapshot{Split: []dnsScope{{Domains: []string{"bare.example"}, IfIndex: 7}}}
+
+	scope, matched := matchedScope(state, "DB.BARE.EXAMPLE")
+	if !matched || scope.IfIndex != 7 {
+		t.Fatalf("bare-name route = %+v, matched=%v; want interface 7", scope, matched)
+	}
+}

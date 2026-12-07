@@ -54,6 +54,7 @@ func chooseRoute(cfg vm.DNS, state dnsSnapshot, name string) dnsRoute {
 }
 
 func matchedScope(state dnsSnapshot, name string) (dnsScope, bool) {
+	name = strings.ToLower(dns.Fqdn(name))
 	best := state.Default
 	length := -1
 
