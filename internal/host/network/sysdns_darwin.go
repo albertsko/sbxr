@@ -1,16 +1,19 @@
-// Package dnsconfig reads and watches the macOS resolver configuration.
-package dnsconfig
+package network
 
 import (
-	"cmp"
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
-	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -25,133 +28,10 @@ const (
 	cfStringEncodingUTF8    = uint32(0x08000100)
 	cfNumberSInt32Type      = int64(3)
 	dnsPort                 = 53
-	resolverPollInterval    = 500 * time.Millisecond
 )
 
-// Scope maps domain suffixes to DNS servers. Lower Order wins for equal suffixes.
-type Scope struct {
-	Domains []string
-	Servers []netip.AddrPort
-	Order   int32
-}
-
-// Config is the physical host's DNS server configuration.
-type Config struct {
-	Default []netip.AddrPort
-	Scoped  []Scope
-}
-
-// Read reads DNS state from SCDynamicStore.
-func Read(ctx context.Context) (Config, error) {
-	if err := ctx.Err(); err != nil {
-		return Config{}, fmt.Errorf("read DNS configuration: %w", err)
-	}
-
-	return readDynamicStore()
-}
-
-// Watch calls onChange when effective DNS state or read availability changes.
-// The callback must return promptly.
-func Watch(ctx context.Context, onChange func()) error {
-	if onChange == nil {
-		return errors.New("DNS configuration change callback is nil")
-	}
-
-	previous, err := Read(ctx)
-	if err != nil && ctx.Err() != nil {
-		return err
-	}
-
-	ticker := time.NewTicker(resolverPollInterval)
-	defer ticker.Stop()
-
-	available := err == nil
-	if !available {
-		onChange()
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-			current, err := Read(ctx)
-			if err != nil {
-				if available {
-					available = false
-
-					onChange()
-				}
-
-				continue
-			}
-
-			if !available {
-				available = true
-				previous = current
-
-				onChange()
-
-				continue
-			}
-
-			if configsEqual(previous, current) {
-				continue
-			}
-
-			previous = current
-
-			onChange()
-		}
-	}
-}
-
-// ServersFor returns servers for the longest matching domain scope.
-func (c Config) ServersFor(name string) []netip.AddrPort {
-	name = normalizeName(name)
-	best := -1
-	bestOrder := int32(math.MaxInt32)
-
-	var servers []netip.AddrPort
-
-	for _, scope := range c.Scoped {
-		for _, domain := range scope.Domains {
-			domain = normalizeName(domain)
-			if !domainMatches(name, domain) {
-				continue
-			}
-
-			if len(domain) < best {
-				continue
-			}
-
-			if len(domain) > best {
-				best = len(domain)
-				bestOrder = scope.Order
-				servers = servers[:0]
-			}
-
-			if scope.Order > bestOrder {
-				continue
-			}
-
-			if scope.Order < bestOrder {
-				bestOrder = scope.Order
-				servers = servers[:0]
-			}
-
-			servers = appendUnique(servers, scope.Servers...)
-		}
-	}
-
-	if best >= 0 {
-		return slices.Clone(servers)
-	}
-
-	return slices.Clone(c.Default)
-}
-
 type nativeAPI struct {
+	scError             func() int32
 	coreFoundation      uintptr
 	systemConfiguration uintptr
 
@@ -191,7 +71,7 @@ func openNativeAPI() (*nativeAPI, error) {
 	if err != nil {
 		return nil, errors.Join(
 			fmt.Errorf(
-				"load SystemConfiguration at %s: %w",
+				"load SystemConfigurationuration at %s: %w",
 				systemConfigurationPath,
 				err,
 			),
@@ -226,6 +106,7 @@ func openNativeAPI() (*nativeAPI, error) {
 		{coreFoundation, "CFArrayGetValueAtIndex", &api.cfArrayGetValueAtIndex},
 		{coreFoundation, "CFDictionaryGetValue", &api.cfDictionaryGetValue},
 		{coreFoundation, "CFNumberGetValue", &api.cfNumberGetValue},
+		{systemConfiguration, "SCError", &api.scError},
 		{systemConfiguration, "SCDynamicStoreCreate", &api.scDynamicStoreCreate},
 		{systemConfiguration, "SCDynamicStoreCopyValue", &api.scDynamicStoreCopyValue},
 		{
@@ -257,10 +138,10 @@ func (api *nativeAPI) close() error {
 	)
 }
 
-func readDynamicStore() (config Config, err error) {
+func readDynamicStore() (config dnsSnapshot, err error) {
 	api, err := openNativeAPI()
 	if err != nil {
-		return Config{}, err
+		return dnsSnapshot{}, err
 	}
 	defer func() {
 		err = errors.Join(err, api.close())
@@ -268,105 +149,98 @@ func readDynamicStore() (config Config, err error) {
 
 	name, err := api.makeString(storeName)
 	if err != nil {
-		return Config{}, err
+		return dnsSnapshot{}, err
 	}
 	defer api.cfRelease(name)
 
 	store := api.scDynamicStoreCreate(0, name, 0, 0)
 	if store == 0 {
-		return Config{}, errors.New("create SCDynamicStore")
+		return dnsSnapshot{}, errors.New("create SCDynamicStore")
 	}
 	defer api.cfRelease(store)
 
 	global, found, err := api.copyDictionary(store, globalDNSKey)
 	if err != nil {
-		return Config{}, err
+		return dnsSnapshot{}, err
 	}
 
 	if found {
 		defer api.cfRelease(global)
 
-		config.Default, err = api.servers(global)
+		err = api.addDictionary(&config, global, true)
 		if err != nil {
-			return Config{}, fmt.Errorf("read global DNS servers: %w", err)
+			return dnsSnapshot{}, fmt.Errorf("read global DNS servers: %w", err)
 		}
 	}
 
-	config.Scoped, err = api.scopes(store)
+	err = api.readServices(store, &config)
 	if err != nil {
-		return Config{}, err
+		return dnsSnapshot{}, err
 	}
 
 	return config, nil
 }
 
-func (api *nativeAPI) scopes(store uintptr) ([]Scope, error) {
+func (api *nativeAPI) readServices(store uintptr, config *dnsSnapshot) error {
+	runtime.LockOSThread()
+
+	defer runtime.UnlockOSThread()
+
 	pattern, err := api.makeString(serviceDNSPattern)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer api.cfRelease(pattern)
 
 	keys := api.scDynamicStoreCopyKeyList(store, pattern)
 	if keys == 0 {
-		return nil, nil
+		return fmt.Errorf("list native DNS services: SCError %d", api.scError())
 	}
 	defer api.cfRelease(keys)
 
 	if api.cfGetTypeID(keys) != api.cfArrayGetTypeID() {
-		return nil, errors.New("SCDynamicStore DNS keys are not an array")
+		return errors.New("SCDynamicStore DNS keys are not an array")
 	}
-
-	var scopes []Scope
 
 	for index := range api.cfArrayGetCount(keys) {
 		key := api.cfArrayGetValueAtIndex(keys, index)
 
 		dictionary, found, err := api.copyDictionaryValue(store, key)
 		if err != nil {
-			return nil, err
+			return err
 		}
 
 		if !found {
 			continue
 		}
 
-		dictionaryScopes, parseErr := api.scopesFromDictionary(dictionary)
+		first := len(config.Split)
+		parseErr := api.addDictionary(config, dictionary, false)
 		api.cfRelease(dictionary)
 
 		if parseErr != nil {
-			return nil, parseErr
+			return parseErr
 		}
 
-		scopes = append(scopes, dictionaryScopes...)
+		index, err := api.serviceInterface(store, key)
+		if err != nil {
+			return err
+		}
+
+		for i := first; i < len(config.Split); i++ {
+			if config.Split[i].IfIndex == 0 {
+				config.Split[i].IfIndex = index
+			}
+		}
 	}
 
-	slices.SortFunc(scopes, func(left, right Scope) int {
-		if order := strings.Compare(
-			strings.Join(left.Domains, "\x00"),
-			strings.Join(right.Domains, "\x00"),
-		); order != 0 {
-			return order
-		}
-
-		return cmp.Compare(left.Order, right.Order)
-	})
-
-	return scopes, nil
+	return nil
 }
 
-func (api *nativeAPI) scopesFromDictionary(dictionary uintptr) ([]Scope, error) {
+func (api *nativeAPI) scopesFromDictionary(dictionary uintptr) ([]dnsScope, error) {
 	domains, err := api.stringArrayValue(dictionary, "SupplementalMatchDomains")
 	if err != nil {
 		return nil, fmt.Errorf("read supplemental match domains: %w", err)
-	}
-
-	supplemental := len(domains) > 0
-	if len(domains) == 0 {
-		domains, err = api.stringArrayValue(dictionary, "SearchDomains")
-		if err != nil {
-			return nil, fmt.Errorf("read scoped search domains: %w", err)
-		}
 	}
 
 	servers, err := api.servers(dictionary)
@@ -380,14 +254,28 @@ func (api *nativeAPI) scopesFromDictionary(dictionary uintptr) ([]Scope, error) 
 	}
 
 	var orders []int32
-	if supplemental {
+	if len(domains) > 0 {
 		orders, err = api.numberArrayValue(dictionary, "SupplementalMatchOrders")
 		if err != nil {
 			return nil, fmt.Errorf("read supplemental match orders: %w", err)
 		}
 	}
 
-	return makeScopes(domains, orders, order, servers)
+	scopes, err := makeScopes(domains, orders, order, servers)
+	if err != nil {
+		return nil, err
+	}
+
+	index, err := api.interfaceIndex(dictionary)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range scopes {
+		scopes[i].IfIndex = index
+	}
+
+	return scopes, nil
 }
 
 func (api *nativeAPI) servers(dictionary uintptr) ([]netip.AddrPort, error) {
@@ -432,9 +320,18 @@ func (api *nativeAPI) copyDictionary(store uintptr, key string) (uintptr, bool, 
 }
 
 func (api *nativeAPI) copyDictionaryValue(store, key uintptr) (uintptr, bool, error) {
+	runtime.LockOSThread()
+
+	defer runtime.UnlockOSThread()
+
 	dictionary := api.scDynamicStoreCopyValue(store, key)
 	if dictionary == 0 {
-		return 0, false, nil
+		code := api.scError()
+		if code == 1004 {
+			return 0, false, nil
+		} // Missing optional keys are successful empty snapshots.
+
+		return 0, false, fmt.Errorf("read native DNS dictionary: SCError %d", code)
 	}
 
 	if api.cfGetTypeID(dictionary) != api.cfDictionaryGetTypeID() {
@@ -565,7 +462,7 @@ func makeScopes(
 	orders []int32,
 	fallbackOrder int32,
 	servers []netip.AddrPort,
-) ([]Scope, error) {
+) ([]dnsScope, error) {
 	if fallbackOrder < 0 {
 		return nil, errors.New("scoped DNS search order is negative")
 	}
@@ -589,36 +486,29 @@ func makeScopes(
 			normalized = append(normalized, domain)
 		}
 
-		return []Scope{{
+		return []dnsScope{{
 			Domains: normalized,
+			IfIndex: 0,
 			Servers: slices.Clone(servers),
 			Order:   fallbackOrder,
 		}}, nil
 	}
 
-	scopes := make([]Scope, 0, len(domains))
+	scopes := make([]dnsScope, 0, len(domains))
 	for index, domain := range domains {
 		if orders[index] < 0 {
 			return nil, errors.New("supplemental DNS search order is negative")
 		}
 
-		scopes = append(scopes, Scope{
+		scopes = append(scopes, dnsScope{
 			Domains: []string{normalizeName(domain)},
+			IfIndex: 0,
 			Servers: slices.Clone(servers),
 			Order:   orders[index],
 		})
 	}
 
 	return scopes, nil
-}
-
-func configsEqual(left, right Config) bool {
-	return slices.Equal(left.Default, right.Default) &&
-		slices.EqualFunc(left.Scoped, right.Scoped, func(left, right Scope) bool {
-			return slices.Equal(left.Domains, right.Domains) &&
-				slices.Equal(left.Servers, right.Servers) &&
-				left.Order == right.Order
-		})
 }
 
 func appendUnique(servers []netip.AddrPort, additions ...netip.AddrPort) []netip.AddrPort {
@@ -637,10 +527,201 @@ func normalizeName(name string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
 }
 
-func domainMatches(name, domain string) bool {
-	if domain == "" {
-		return true
+func readResolverFiles(directory string) ([]dnsScope, error) {
+	entries, err := os.ReadDir(directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
 
-	return name == domain || strings.HasSuffix(name, "."+domain)
+	if err != nil {
+		return nil, fmt.Errorf("read resolver directory: %w", err)
+	}
+
+	var scopes []dnsScope
+
+	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+
+		data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
+		if err != nil {
+			return nil, fmt.Errorf("read resolver %s: %w", entry.Name(), err)
+		}
+
+		scope, err := parseResolver(entry.Name(), string(data))
+		if err != nil {
+			return nil, fmt.Errorf("parse resolver %s: %w", entry.Name(), err)
+		}
+
+		scopes = append(scopes, scope)
+	}
+
+	return scopes, nil
+}
+
+func parseResolver(name, text string) (dnsScope, error) {
+	scope := dnsScope{Domains: []string{name}, Order: 200000, Servers: nil, IfIndex: 0}
+	port := uint16(dnsPort)
+
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	for scanner.Scan() {
+		line, _, _ := strings.Cut(scanner.Text(), "#")
+
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+
+		switch fields[0] {
+		case "domain":
+			scope.Domains = []string{normalizeName(fields[1])}
+		case "nameserver":
+			addr, err := netip.ParseAddr(fields[1])
+			if err != nil {
+				return dnsScope{}, fmt.Errorf("nameserver: %w", err)
+			}
+
+			scope.Servers = append(scope.Servers, netip.AddrPortFrom(addr.Unmap(), dnsPort))
+		case "port", "search_order":
+			number, err := strconv.ParseUint(fields[1], 10, 31)
+			if err != nil {
+				return dnsScope{}, fmt.Errorf("%s: %w", fields[0], err)
+			}
+
+			if fields[0] == "search_order" {
+				scope.Order = int32(number)
+				continue
+			}
+
+			if number == 0 || number > 65535 {
+				return dnsScope{}, fmt.Errorf("invalid resolver port %d", number)
+			}
+
+			port = uint16(number)
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return dnsScope{}, fmt.Errorf("scan resolver: %w", err)
+	}
+
+	for i, server := range scope.Servers {
+		scope.Servers[i] = netip.AddrPortFrom(server.Addr(), port)
+	}
+
+	return scope, nil
+}
+
+func (api *nativeAPI) addDictionary(state *dnsSnapshot, dict uintptr, global bool) error {
+	search, err := api.stringArrayValue(dict, "SearchDomains")
+	if err != nil {
+		return err
+	}
+
+	for _, domain := range search {
+		if !slices.Contains(state.Search, domain) {
+			state.Search = append(state.Search, domain)
+		}
+	}
+
+	if global {
+		servers, err := api.servers(dict)
+		if err != nil {
+			return err
+		}
+
+		state.Default.Servers = servers
+	}
+
+	scopes, err := api.scopesFromDictionary(dict)
+	state.Split = append(state.Split, scopes...)
+
+	return err
+}
+
+func readSysDNS(ctx context.Context) (dnsSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return dnsSnapshot{}, fmt.Errorf("read DNS: %w", err)
+	}
+
+	state, err := readDynamicStore()
+	if err != nil {
+		return dnsSnapshot{}, err
+	}
+
+	scopes, err := readResolverFiles("/etc/resolver")
+	if err != nil {
+		return dnsSnapshot{}, err
+	}
+
+	state.Split = append(state.Split, scopes...)
+	if err := completeDNSRoutes(&state, resolverInterface); err != nil {
+		return dnsSnapshot{}, err
+	}
+
+	if err := ctx.Err(); err != nil {
+		return dnsSnapshot{}, fmt.Errorf("read DNS: %w", err)
+	}
+
+	return state, nil
+}
+
+func (api *nativeAPI) interfaceIndex(dictionary uintptr) (int, error) {
+	index, err := api.numberValue(dictionary, "InterfaceIndex", 0)
+	if err != nil {
+		return 0, err
+	}
+
+	if index < 0 {
+		return 0, errors.New("negative DNS interface index")
+	}
+
+	if index > 0 {
+		return int(index), nil
+	}
+
+	value, err := api.dictionaryValue(dictionary, "InterfaceName")
+	if err != nil || value == 0 {
+		return 0, err
+	}
+
+	name, err := api.goString(value)
+	if err != nil {
+		return 0, err
+	}
+
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return 0, fmt.Errorf("find DNS interface %s: %w", name, err)
+	}
+
+	return iface.Index, nil
+}
+
+func (api *nativeAPI) serviceInterface(store, key uintptr) (int, error) {
+	name, err := api.goString(key)
+	if err != nil {
+		return 0, err
+	}
+
+	for _, family := range []string{"IPv4", "IPv6"} {
+		dict, found, err := api.copyDictionary(store, strings.TrimSuffix(name, "DNS")+family)
+		if err != nil {
+			return 0, err
+		}
+
+		if !found {
+			continue
+		}
+
+		index, err := api.interfaceIndex(dict)
+		api.cfRelease(dict)
+
+		if err != nil || index != 0 {
+			return index, err
+		}
+	}
+
+	return 0, nil
 }
