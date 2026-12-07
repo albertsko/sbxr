@@ -136,7 +136,9 @@ func TestCredentialSessionProtocolsAndClose(t *testing.T) {
 					return
 				}
 
-				serving <- interceptor.serveHTTP(t.Context(), conn, netip.MustParseAddrPort("192.0.2.1:443"), rule)
+				serving <- interceptor.serveHTTP(
+					t.Context(), conn, netip.MustParseAddrPort("192.0.2.1:443"), rule, defaultDialTimeout,
+				)
 			}()
 
 			pool := x509.NewCertPool()
@@ -436,7 +438,11 @@ func TestCredentialSessionReadTimeout(t *testing.T) {
 			defer client.Close()
 
 			done := make(chan error, 1)
-			go func() { done <- i.serveHTTP(t.Context(), server, netip.MustParseAddrPort("192.0.2.1:443"), rule) }()
+			go func() {
+				done <- i.serveHTTP(
+					t.Context(), server, netip.MustParseAddrPort("192.0.2.1:443"), rule, defaultDialTimeout,
+				)
+			}()
 
 			conn := client
 
@@ -510,7 +516,11 @@ func TestCredentialRuleSnapshot(t *testing.T) {
 	done := make(chan error, 1)
 
 	normalized, _ := rule.Normalized()
-	go func() { done <- i.serveHTTP(t.Context(), server, netip.MustParseAddrPort("192.0.2.1:443"), normalized) }()
+	go func() {
+		done <- i.serveHTTP(
+			t.Context(), server, netip.MustParseAddrPort("192.0.2.1:443"), normalized, defaultDialTimeout,
+		)
+	}()
 
 	pool := x509.NewCertPool()
 	pool.AddCert(i.authority.root)
@@ -569,7 +579,7 @@ func credentialSessionFixture(
 
 		destination := netip.MustParseAddrPort("192.0.2.1:443")
 		if transport == nil {
-			done <- i.serveHTTP(t.Context(), c, destination, rule)
+			done <- i.serveHTTP(t.Context(), c, destination, rule, defaultDialTimeout)
 			return
 		}
 

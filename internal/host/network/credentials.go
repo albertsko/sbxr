@@ -97,8 +97,9 @@ func (i *interceptor) serveHTTP(
 	guest net.Conn,
 	destination netip.AddrPort,
 	rule vm.Credential,
+	dialTimeout time.Duration,
 ) error {
-	transport := credentialTransport(rule.Host, destination, i.roots, credentialDial(i.gate, rule.Host))
+	transport := credentialTransport(rule.Host, destination, i.roots, credentialDial(i.gate, rule.Host, dialTimeout))
 	return i.serveSession(ctx, guest, destination, rule, transport)
 }
 
@@ -326,12 +327,19 @@ type credentialConn struct {
 
 func (c *credentialConn) Close() error { return c.listener.Close() }
 
-func credentialDial(g *gate, host string) func(context.Context, string, string) (net.Conn, error) {
+func credentialDial(
+	g *gate,
+	host string,
+	timeout time.Duration,
+) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		destination, err := netip.ParseAddrPort(address)
 		if err != nil || !g.allowsName(host, destination.Addr(), time.Now()) {
 			return nil, errors.New("credential name grant unavailable")
 		}
+
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
 
 		return g.DialContext(ctx, network, address)
 	}

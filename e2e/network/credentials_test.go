@@ -33,7 +33,7 @@ func TestGuestCredentialBoot(t *testing.T) {
 
 	command.Stdin = strings.NewReader(token)
 	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("store synthetic test secret: %v\n%s", err, output)
+		t.Fatalf("store synthetic test secret: %v (output bytes=%d)", err, len(output))
 	}
 
 	t.Cleanup(func() {
@@ -44,17 +44,29 @@ func TestGuestCredentialBoot(t *testing.T) {
 
 		command.Env = host.Env
 		if output, err := command.CombinedOutput(); err != nil {
-			t.Errorf("remove synthetic secret: %v\n%s", err, output)
+			t.Errorf("remove synthetic secret: %v (output bytes=%d)", err, len(output))
 		}
 	})
-	host.MustRun(t, "vm", "create", "credential", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
+	fixture.RunCredentialCommand(
+		t,
+		host,
+		"vm",
+		"create",
+		"credential",
+		"--image",
+		ref,
+		"--disk-gib",
+		"1",
+		"--memory-mib",
+		"256",
+	)
 	editVMConfig(t, host, "credential", func(cfg *vm.Config) {
 		cfg.Credentials = []vm.Credential{
 			{Host: "httpbingo.org", Secret: secretName, Header: "X-Sbxr-Test-Token", Template: "{secret}"},
 		}
 	})
 	host.StopOnCleanup(t, "credential")
-	host.MustRun(t, "vm", "start", "credential")
+	fixture.RunCredentialCommand(t, host, "vm", "start", "credential")
 
 	first := ""
 
@@ -66,7 +78,7 @@ func TestGuestCredentialBoot(t *testing.T) {
 			}
 
 			if result.Issuer != "sbxr boot CA" || !result.Trust || result.Root == "" {
-				t.Fatalf("guest trust: %+v", result)
+				t.Fatal("guest boot trust mismatch")
 			}
 
 			if first != "" && first != result.Root {
@@ -77,8 +89,8 @@ func TestGuestCredentialBoot(t *testing.T) {
 		})
 	}
 
-	host.MustRun(t, "vm", "stop", "credential")
-	host.MustRun(t, "vm", "start", "credential")
+	fixture.RunCredentialCommand(t, host, "vm", "stop", "credential")
+	fixture.RunCredentialCommand(t, host, "vm", "start", "credential")
 
 	next := credentialProbe(t, host, "credential", "http1", "intercepted")
 	if next.Root == first || next.Root == "" {
@@ -89,17 +101,29 @@ func TestGuestCredentialBoot(t *testing.T) {
 		t.Fatal("second boot did not inject token")
 	}
 
-	host.MustRun(t, "vm", "stop", "credential")
-	host.MustRun(t, "vm", "create", "raw", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
+	fixture.RunCredentialCommand(t, host, "vm", "stop", "credential")
+	fixture.RunCredentialCommand(
+		t,
+		host,
+		"vm",
+		"create",
+		"raw",
+		"--image",
+		ref,
+		"--disk-gib",
+		"1",
+		"--memory-mib",
+		"256",
+	)
 	host.StopOnCleanup(t, "raw")
-	host.MustRun(t, "vm", "start", "raw")
+	fixture.RunCredentialCommand(t, host, "vm", "start", "raw")
 
 	raw := credentialProbe(t, host, "raw", "http2", "raw")
 	if raw.Header != "" || raw.Issuer == "sbxr boot CA" || raw.Root != "" {
-		t.Fatalf("raw control was intercepted: %+v", raw)
+		t.Fatalf("raw control mismatch: header_bytes=%d root_present=%t", len(raw.Header), raw.Root != "")
 	}
 
-	host.MustRun(t, "vm", "stop", "raw")
+	fixture.RunCredentialCommand(t, host, "vm", "stop", "raw")
 }
 
 type credentialProbeResult struct {
@@ -112,16 +136,16 @@ type credentialProbeResult struct {
 
 func credentialProbe(t *testing.T, host fixture.VM, name, protocol, mode string) credentialProbeResult {
 	t.Helper()
-	output := host.MustRun(t, "vm", "exec", name, "--", "/workload", "https", protocol, mode)
+	output := fixture.RunCredentialCommand(t, host, "vm", "exec", name, "--", "/workload", "https", protocol, mode)
 
 	var result credentialProbeResult
 	if err := json.Unmarshal([]byte(output), &result); err != nil {
-		t.Fatalf("HTTPS probe: %v\n%s", err, output)
+		t.Fatalf("invalid HTTPS probe response (bytes=%d)", len(output))
 	}
 
 	want := map[string]string{"http1": "HTTP/1.1", "http2": "HTTP/2.0"}[protocol]
 	if result.Protocol != want {
-		t.Fatalf("protocol = %s, want %s", result.Protocol, want)
+		t.Fatalf("HTTPS protocol mismatch: got_bytes=%d want_bytes=%d", len(result.Protocol), len(want))
 	}
 
 	return result

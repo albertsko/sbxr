@@ -29,7 +29,7 @@ func TestCredentialImageTrust(t *testing.T) {
 			defer closeRegistry()
 
 			fixture.CreateCredentialVM(t, host, ref, secret)
-			host.MustRun(t, "vm", "start", "credential")
+			fixture.RunCredentialCommand(t, host, "vm", "start", "credential")
 			initial := fixture.ReadInitialCredentialProbe(t, host)
 			fixture.WantCredential(t, initial, image.protocol, "Bearer image-token")
 			live := fixture.RunCredentialProbe(t, host, image.protocol)
@@ -47,9 +47,9 @@ func TestCredentialImageTrust(t *testing.T) {
 				t.Fatalf("stop workload exec: %v", err)
 			}
 
-			status := host.MustRun(t, "vm", "ls", "--json")
+			status := fixture.RunCredentialCommand(t, host, "vm", "ls", "--json")
 			if !strings.Contains(status, `"workload":"exited"`) {
-				t.Fatalf("workload did not exit: %s", status)
+				t.Fatalf("workload did not exit (status bytes=%d)", len(status))
 			}
 
 			after := fixture.RunCredentialProbe(t, host, image.protocol)
@@ -60,9 +60,9 @@ func TestCredentialImageTrust(t *testing.T) {
 			}
 
 			fixture.WantCredentialPrivate(t, host, "image-token")
-			host.MustRun(t, "vm", "stop", "credential")
-			host.MustRun(t, "vm", "cred", "rm", "credential", "httpbingo.org")
-			host.MustRun(t, "vm", "start", "credential")
+			fixture.RunCredentialCommand(t, host, "vm", "stop", "credential")
+			fixture.RunCredentialCommand(t, host, "vm", "cred", "rm", "credential", "httpbingo.org")
+			fixture.RunCredentialCommand(t, host, "vm", "start", "credential")
 
 			if image.base == "" {
 				output, err := host.Command(
@@ -76,7 +76,11 @@ func TestCredentialImageTrust(t *testing.T) {
 					image.protocol,
 				)
 				if err == nil || !strings.Contains(output, "certificate signed by unknown authority") {
-					t.Fatalf("scratch without rules did not report untrusted public TLS: %v %s", err, output)
+					t.Fatalf(
+						"scratch without rules did not report untrusted public TLS: failed=%t output_bytes=%d",
+						err != nil,
+						len(output),
+					)
 				}
 			} else {
 				plain := fixture.RunCredentialProbe(t, host, image.protocol)
@@ -86,9 +90,20 @@ func TestCredentialImageTrust(t *testing.T) {
 			}
 
 			fixture.CheckImageTrustUnchanged(t, host)
-			host.MustRun(t, "vm", "stop", "credential")
-			host.MustRun(t, "vm", "cred", "add", "credential", "--host", "httpbingo.org", "--secret", secret)
-			host.MustRun(t, "vm", "start", "credential")
+			fixture.RunCredentialCommand(t, host, "vm", "stop", "credential")
+			fixture.RunCredentialCommand(
+				t,
+				host,
+				"vm",
+				"cred",
+				"add",
+				"credential",
+				"--host",
+				"httpbingo.org",
+				"--secret",
+				secret,
+			)
+			fixture.RunCredentialCommand(t, host, "vm", "start", "credential")
 			added := fixture.RunCredentialProbe(t, host, image.protocol)
 			fixture.WantCredential(t, added, image.protocol, "Bearer image-token")
 
@@ -96,7 +111,7 @@ func TestCredentialImageTrust(t *testing.T) {
 				t.Fatal("restart retained CA")
 			}
 
-			host.MustRun(t, "vm", "stop", "credential")
+			fixture.RunCredentialCommand(t, host, "vm", "stop", "credential")
 		})
 	}
 
@@ -108,14 +123,14 @@ func TestCredentialImageTrust(t *testing.T) {
 		defer closeRegistry()
 
 		fixture.CreateCredentialVM(t, host, ref, secret)
-		host.MustRun(t, "vm", "start", "credential")
+		fixture.RunCredentialCommand(t, host, "vm", "start", "credential")
 		fixture.WantCredential(
 			t,
 			fixture.RunCredentialProbe(t, host, credentialHTTP1),
 			credentialHTTP1,
 			"Bearer empty-token",
 		)
-		host.MustRun(t, "vm", "stop", "credential")
+		fixture.RunCredentialCommand(t, host, "vm", "stop", "credential")
 	})
 }
 
@@ -128,7 +143,7 @@ func TestCredentialSecretRefresh(t *testing.T) {
 	defer closeRegistry()
 
 	fixture.CreateCredentialVM(t, host, ref, secret)
-	host.MustRun(t, "vm", "start", "credential")
+	fixture.RunCredentialCommand(t, host, "vm", "start", "credential")
 	session := fixture.NewCredentialSession(t, host)
 	first := session.Request(t)
 	fixture.WantCredential(t, first, credentialHTTP2, "Bearer original-token")
@@ -140,7 +155,7 @@ func TestCredentialSecretRefresh(t *testing.T) {
 		t.Fatal("replacement did not use the same HTTP/2 session")
 	}
 
-	host.MustRun(t, "secret", "rm", secret)
+	fixture.RunCredentialCommand(t, host, "secret", "rm", secret)
 
 	missing := session.Request(t)
 	if missing.Status != 502 || missing.Header != "" || !missing.Reused {
@@ -149,5 +164,5 @@ func TestCredentialSecretRefresh(t *testing.T) {
 
 	fixture.WantCredentialPrivate(t, host, "original-token", "replacement-token")
 	session.Close(t)
-	host.MustRun(t, "vm", "stop", "credential")
+	fixture.RunCredentialCommand(t, host, "vm", "stop", "credential")
 }

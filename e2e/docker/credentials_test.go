@@ -27,10 +27,10 @@ func TestNestedCredentialTrust(t *testing.T) {
 	defer closeRegistry()
 
 	fixture.CreateCredentialVM(t, host, ref, secret)
-	host.MustRun(t, "vm", "start", "credential")
+	fixture.RunCredentialCommand(t, host, "vm", "start", "credential")
 	socket := fixture.DockerSocket(host, "credential")
 	fixture.WaitDocker(t, host, "credential", socket)
-	fixture.MustDocker(t, socket, fixture.CredentialDockerArchive(t), "load")
+	fixture.RunCredentialDocker(t, socket, fixture.CredentialDockerArchive(t), "load")
 
 	for _, protocol := range []string{"http1", "http2"} {
 		t.Run(protocol, func(t *testing.T) {
@@ -46,21 +46,21 @@ func TestNestedCredentialTrust(t *testing.T) {
 				protocol,
 			)
 			if err == nil || !strings.Contains(output, "certificate signed by unknown authority") {
-				t.Fatalf("nested request without opt-in must fail certificate verification: %v %s", err, output)
+				t.Fatalf("nested request without opt-in: failed=%t output_bytes=%d", err != nil, len(output))
 			}
 
-			output = fixture.MustDocker(t, socket, nil, "run", "--rm", "--network=host",
+			output = fixture.RunCredentialDocker(t, socket, nil, "run", "--rm", "--network=host",
 				"-v", "/run/sbxr:/run/sbxr:ro", "-e", "SSL_CERT_FILE=/run/sbxr/ca-bundle.pem",
 				"credential-probe", "nested", protocol)
 
 			var result fixture.CredentialResult
 			if err := json.Unmarshal([]byte(output), &result); err != nil {
-				t.Fatal(err)
+				t.Fatalf("invalid nested probe response (bytes=%d)", len(output))
 			}
 
 			fixture.WantCredential(t, result, protocol, "Bearer nested-token")
 		})
 	}
 
-	host.MustRun(t, "vm", "stop", "credential")
+	fixture.RunCredentialCommand(t, host, "vm", "stop", "credential")
 }

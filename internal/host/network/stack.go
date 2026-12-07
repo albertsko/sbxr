@@ -368,6 +368,11 @@ func (s *Stack) handleTCP(request *tcp.ForwarderRequest) {
 		return
 	}
 
+	if s.interceptor != nil && id.LocalPort == 443 && !s.interceptor.gate.allows(destination(id).Addr(), time.Now()) {
+		request.Complete(true)
+		return
+	}
+
 	var queue waiter.Queue
 
 	endpoint, tcpErr := request.CreateEndpoint(&queue)
@@ -403,7 +408,7 @@ func (s *Stack) handleTCP(request *tcp.ForwarderRequest) {
 		}
 
 		if rule != nil {
-			_ = s.interceptor.serveHTTP(s.ctx, replay, destination(id), *rule)
+			_ = s.interceptor.serveHTTP(s.ctx, replay, destination(id), *rule, s.dialTimeout)
 			return
 		}
 

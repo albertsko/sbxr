@@ -41,7 +41,7 @@ func TestRuntimeSelectiveCredentials(t *testing.T) {
 				t.Run(map[bool]string{false: credentialHTTP1, true: credentialHTTP2}[h2], func(t *testing.T) {
 					t.Parallel()
 					f := newRuntimeCredentialFixture(t, mode, false)
-					client := f.client(t, credentialTestHost, 443, h2)
+					client := f.client(t, h2)
 					req, _ := http.NewRequestWithContext(
 						t.Context(),
 						http.MethodGet,
@@ -62,7 +62,11 @@ func TestRuntimeSelectiveCredentials(t *testing.T) {
 					}
 
 					if string(body) != "Bearer boot-token" {
-						t.Fatalf("eligible upstream header = %q, want Bearer boot-token", body)
+						t.Fatalf(
+							"eligible header mismatch: got_bytes=%d want_bytes=%d",
+							len(body),
+							len("Bearer boot-token"),
+						)
 					}
 
 					if resp.ProtoMajor != map[bool]int{false: 1, true: 2}[h2] {
@@ -186,17 +190,17 @@ func newRuntimeCredentialFixture(t *testing.T, mode string, withoutRules bool) *
 	return f
 }
 
-func (f *runtimeCredentialFixture) client(t *testing.T, host string, port uint16, h2 bool) *http.Client {
+func (f *runtimeCredentialFixture) client(t *testing.T, h2 bool) *http.Client {
 	t.Helper()
 
 	tr := &http.Transport{
-		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: f.pool, ServerName: host},
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: f.pool, ServerName: credentialTestHost},
 		ForceAttemptHTTP2: h2,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return gonet.DialContextTCP(
 				ctx,
 				f.guest.guest,
-				tcpip.FullAddress{Addr: addressFromNetip(netip.MustParseAddr("192.0.2.10")), Port: port},
+				tcpip.FullAddress{Addr: addressFromNetip(netip.MustParseAddr("192.0.2.10")), Port: 443},
 				ipv4.ProtocolNumber,
 			)
 		},
@@ -298,7 +302,7 @@ func TestRuntimeCredentialClose(t *testing.T) {
 				_ = conn.SetReadDeadline(time.Time{})
 			default:
 				_ = conn.Close()
-				client := f.client(t, credentialTestHost, 443, stage == credentialHTTP2)
+				client := f.client(t, stage == credentialHTTP2)
 
 				done := make(chan struct{})
 				go func() {
@@ -401,7 +405,18 @@ func TestRuntimeCredentialRawReplay(t *testing.T) {
 			f.gate.dialPhysical = func(ctx context.Context, network, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
 			}
-			received := make(chan []byte, 1)
+
+			type receipt struct {
+				data []byte
+				err  error
+			}
+
+			received := make(chan receipt, 1)
+
+			tcpListener := listener.(*net.TCPListener)
+			if err := tcpListener.SetDeadline(time.Now().Add(testTimeout)); err != nil {
+				t.Fatal(err)
+			}
 
 			finished := make(chan struct{})
 			go func() {
@@ -409,6 +424,7 @@ func TestRuntimeCredentialRawReplay(t *testing.T) {
 
 				conn, err := listener.Accept()
 				if err != nil {
+					received <- receipt{err: err}
 					return
 				}
 				defer conn.Close()
@@ -416,8 +432,12 @@ func TestRuntimeCredentialRawReplay(t *testing.T) {
 				_ = conn.SetDeadline(time.Now().Add(testTimeout))
 				data := make([]byte, len(original))
 
-				_, _ = io.ReadFull(conn, data)
-				received <- data
+				_, err = io.ReadFull(conn, data)
+				received <- receipt{data: data, err: err}
+
+				if err != nil {
+					return
+				}
 
 				_, _ = io.WriteString(conn, "raw response")
 				_ = conn.(*net.TCPConn).CloseWrite()
@@ -449,7 +469,10 @@ func TestRuntimeCredentialRawReplay(t *testing.T) {
 				t.Errorf("raw half-close response = %q, %v", reply, err)
 			}
 
-			if !bytes.Equal(<-received, original) {
+			got := <-received
+			if got.err != nil {
+				t.Errorf("receive raw stream: %v", got.err)
+			} else if !bytes.Equal(got.data, original) {
 				t.Error("raw stream did not preserve original bytes")
 			}
 
@@ -489,7 +512,7 @@ func TestRuntimeCredentialGateAndUpstream(t *testing.T) {
 				f.interceptor.roots = x509.NewCertPool()
 			}
 
-			client := f.client(t, credentialTestHost, 443, false)
+			client := f.client(t, false)
 			req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+credentialTestHost+"/", nil)
 
 			resp, err := client.Do(req)
@@ -630,5 +653,107 @@ func TestRuntimeCredentialTrustRoots(t *testing.T) {
 	got, err := credentialTrustRoots(custom, nil)
 	if err != nil || !got.Equal(custom) {
 		t.Fatal("usable system roots were replaced")
+	}
+}
+
+func TestRuntimeCredentialDialTimeout(t *testing.T) {
+	t.Parallel()
+	f := newRuntimeCredentialFixture(t, egressAll, false)
+	f.runtime.stack.dialTimeout = 50 * time.Millisecond
+	f.gate.dialPhysical = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+			return nil, context.DeadlineExceeded
+		}
+	}
+	client := f.client(t, false)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+credentialTestHost+"/", nil)
+	started := time.Now()
+
+	response, err := client.Do(req)
+	elapsed := time.Since(started)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status=%d, want 502", response.StatusCode)
+	}
+
+	if elapsed > time.Second {
+		t.Fatalf("upstream connect ignored stack timeout: %s", elapsed)
+	}
+}
+
+func TestRuntimeCredentialDeniedBeforeHello(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"excluded", noneMode, "ungranted"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			mode := egressHostnames
+			if kind == noneMode {
+				mode = noneMode
+			}
+
+			f := newRuntimeCredentialFixture(t, mode, false)
+
+			ip := netip.MustParseAddr("192.0.2.10")
+			if kind == "excluded" {
+				ip = netip.MustParseAddr("127.0.0.1")
+			}
+
+			if kind == "ungranted" {
+				f.gate.mu.Lock()
+				clear(f.gate.grants)
+				f.gate.mu.Unlock()
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+
+			done := make(chan error, 1)
+
+			go func() {
+				conn, err := gonet.DialContextTCP(
+					ctx,
+					f.guest.guest,
+					tcpip.FullAddress{Addr: addressFromNetip(ip), Port: 443},
+					ipv4.ProtocolNumber,
+				)
+				if err != nil {
+					done <- err
+					return
+				}
+				defer conn.Close()
+
+				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+
+				_, err = conn.Read(make([]byte, 1))
+				done <- err
+			}()
+
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("denied connection accepted application bytes")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("denied connection waited for ClientHello")
+			}
+
+			if f.reads.Load() != 0 || f.dials.Load() != 0 {
+				t.Fatal("denied connection accessed secret or physical socket")
+			}
+		})
 	}
 }

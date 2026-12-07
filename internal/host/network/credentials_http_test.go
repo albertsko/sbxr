@@ -460,7 +460,7 @@ func TestCredentialDialRequiresFreshName(t *testing.T) {
 		g.names[nameGrant{host: credentialTestHost, ip: ip}] = time.Now().Add(time.Minute)
 		g.names[nameGrant{host: credentialOtherHost, ip: ip}] = time.Now().Add(time.Minute)
 		g.grants[ip] = time.Now().Add(time.Minute)
-		dial := credentialDial(g, credentialTestHost)
+		dial := credentialDial(g, credentialTestHost, defaultDialTimeout)
 
 		conn, err := dial(t.Context(), "tcp", listener.Addr().String())
 		if err != nil {

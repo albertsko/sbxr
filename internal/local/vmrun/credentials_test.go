@@ -165,7 +165,7 @@ func TestCredentialNetworkStartupResources(t *testing.T) {
 	}
 
 	freePort := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
+	defer listener.Close()
 
 	occupied, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -182,6 +182,8 @@ func TestCredentialNetworkStartupResources(t *testing.T) {
 			Proto:     credentialTCP,
 		},
 	}
+	_ = listener.Close()
+
 	if _, release, err := startNetwork(t.Context(), filepath.Join(t.TempDir(), "state"), cfg); err == nil {
 		release()
 		t.Fatal("occupied publication succeeded")
