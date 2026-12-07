@@ -1,6 +1,7 @@
 package workload
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -233,5 +234,91 @@ func TestDeferredExecResourcesAreSwept(t *testing.T) {
 
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("pending bundle retained: %v", err)
+	}
+}
+
+func TestStopExecWaitsForDeferredResources(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	group := filepath.Join(root, "exec-delayed")
+	bundle := filepath.Join(t.TempDir(), "bundle")
+
+	state := filepath.Join(t.TempDir(), "state")
+	for _, dir := range []string{group, bundle, state} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	events := filepath.Join(group, "cgroup.events")
+	if err := os.WriteFile(events, []byte("populated 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	exited := make(chan error, 1)
+
+	go func() {
+		deadline := time.Now().Add(time.Second)
+
+		for {
+			if data, _ := os.ReadFile(filepath.Join(group, "cgroup.kill")); string(data) == "1" {
+				break
+			}
+
+			if time.Now().After(deadline) {
+				exited <- errors.New("kill not requested")
+				return
+			}
+
+			time.Sleep(time.Millisecond)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+		// Ordinary files represent cgroup controls in this filesystem regression.
+		exited <- errors.Join(os.Remove(filepath.Join(group, "cgroup.kill")), os.Remove(events))
+	}()
+
+	defer func() {
+		if err := <-exited; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	err := finishExecStop(ctx, func(context.Context) error {
+		return cleanupExecResource(bundle, group, func() error { return os.Remove(state) })
+	}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{group, bundle, state} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("stop returned with retained resource %s: %v", path, err)
+		}
+	}
+}
+
+func TestStopExecReportsDeferredGroupDeadline(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+
+	group := filepath.Join(root, "exec-stuck")
+	if err := os.Mkdir(group, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(group, "cgroup.events"), []byte("populated 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	err := finishExecStop(ctx, func(context.Context) error { return nil }, root)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stop accepted a surviving group: %v", err)
 	}
 }

@@ -31,7 +31,9 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 		return nil, fmt.Errorf("exec request: %w", err)
 	}
 
-	if err := errors.Join(s.sweepExecResources(ctx), sweepGuestExecGroups(false)); err != nil {
+	if err := errors.Join(s.sweepExecResources(ctx),
+		sweepExecGroups(ctx, "/sys/fs/cgroup/sbxr/workload", false),
+		sweepExecGroups(ctx, "/sys/fs/cgroup/sbxr", false)); err != nil {
 		return nil, err
 	}
 

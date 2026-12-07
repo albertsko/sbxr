@@ -23,7 +23,10 @@ type Execution struct {
 }
 
 func (s *Supervisor) stopExec(ctx context.Context) (err error) {
-	defer func() { err = errors.Join(err, sweepGuestExecGroups(true), s.sweepExecResources(ctx)) }()
+	defer func() {
+		err = errors.Join(err, finishExecStop(ctx, s.sweepExecResources,
+			"/sys/fs/cgroup/sbxr/workload", "/sys/fs/cgroup/sbxr"))
+	}()
 
 	s.mu.Lock()
 

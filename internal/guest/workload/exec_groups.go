@@ -67,7 +67,7 @@ func removeEmptyExecGroup(group string) error {
 	return nil
 }
 
-func sweepExecGroups(root string, terminate bool) error {
+func sweepExecGroups(ctx context.Context, root string, terminate bool) error {
 	entries, err := os.ReadDir(root)
 	if os.IsNotExist(err) {
 		return nil
@@ -86,20 +86,13 @@ func sweepExecGroups(root string, terminate bool) error {
 
 		group := filepath.Join(root, entry.Name())
 		if terminate {
-			result = errors.Join(result, killExecGroup(group))
+			result = errors.Join(result, killExecGroup(group), waitExecGroupEmpty(ctx, group))
 		}
 
 		result = errors.Join(result, removeEmptyExecGroup(group))
 	}
 
 	return result
-}
-
-func sweepGuestExecGroups(terminate bool) error {
-	return errors.Join(
-		sweepExecGroups("/sys/fs/cgroup/sbxr/workload", terminate),
-		sweepExecGroups("/sys/fs/cgroup/sbxr", terminate),
-	)
 }
 
 func waitExecGroupEmpty(ctx context.Context, group string) error {
@@ -144,4 +137,14 @@ func cleanupExecResource(dir, group string, deleteContainer func() error) error 
 	}
 
 	return nil
+}
+
+// finishExecStop completes cleanup even when no active session remains.
+func finishExecStop(ctx context.Context, cleanup func(context.Context) error, roots ...string) error {
+	var result error
+	for _, root := range roots {
+		result = errors.Join(result, sweepExecGroups(ctx, root, true))
+	}
+
+	return errors.Join(result, cleanup(ctx))
 }

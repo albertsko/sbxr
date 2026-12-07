@@ -166,7 +166,7 @@ func TestExecCgroupAbortTreeAndSweep(t *testing.T) {
 		t.Fatalf("surviving exec members: %q %v", data, err)
 	}
 
-	if err := sweepExecGroups(root, false); err != nil {
+	if err := sweepExecGroups(t.Context(), root, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -223,7 +223,7 @@ func TestExecCgroupNaturalExitSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := sweepExecGroups(root, false); err != nil {
+	if err := sweepExecGroups(t.Context(), root, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -244,7 +244,7 @@ func TestExecCgroupNaturalExitSweep(t *testing.T) {
 		t.Fatal("child did not exit")
 	}
 
-	if err := sweepExecGroups(root, false); err != nil {
+	if err := sweepExecGroups(t.Context(), root, false); err != nil {
 		t.Fatal(err)
 	}
 

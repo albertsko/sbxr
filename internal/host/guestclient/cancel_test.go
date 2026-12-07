@@ -16,6 +16,23 @@ import (
 
 func TestCancelRetriesFailedControlConnection(t *testing.T) {
 	t.Parallel()
+
+	testCancelRetry(t, guestapi.MethodDockerCancel, func(client *Client) error {
+		session := &DockerSession{Conn: nil, client: client, id: "0123456789abcdef0123456789abcdef"}
+		return CancelWithRetry(t.Context(), session.Cancel)
+	})
+}
+
+func TestExecCancelRetriesFailedControlConnection(t *testing.T) {
+	t.Parallel()
+	testCancelRetry(t, guestapi.MethodExecCancel, func(client *Client) error {
+		session := &ExecSession{Conn: nil, client: client, id: "0123456789abcdef0123456789abcdef"}
+		return session.Cancel(t.Context())
+	})
+}
+
+func testCancelRetry(t *testing.T, expectedMethod guestapi.Method, send func(*Client) error) {
+	t.Helper()
 	//nolint:usetesting // macOS Unix sockets require a short path.
 	dir, err := os.MkdirTemp("/tmp", "cancel-")
 	if err != nil {
@@ -36,7 +53,7 @@ func TestCancelRetriesFailedControlConnection(t *testing.T) {
 	go func() { _, err := backend.Write([]byte("blocked backend output")); writeDone <- err }()
 
 	serverDone := make(chan error, 1)
-	go func() { defer close(serverDone); serverDone <- serveCancelAfterFailure(listener, peer) }()
+	go func() { defer close(serverDone); serverDone <- serveCancelAfterFailure(listener, peer, expectedMethod) }()
 
 	t.Cleanup(func() { _ = listener.Close(); _ = backend.Close(); _ = peer.Close(); <-serverDone })
 
@@ -46,17 +63,7 @@ func TestCancelRetriesFailedControlConnection(t *testing.T) {
 	case <-time.After(20 * time.Millisecond):
 	}
 
-	client := New(socket)
-
-	send := func(ctx context.Context) error {
-		return client.call(
-			ctx,
-			guestapi.MethodDockerCancel,
-			guestapi.DockerSessionRequest{SessionID: "0123456789abcdef0123456789abcdef"},
-			&struct{}{},
-		)
-	}
-	if err := CancelWithRetry(t.Context(), send); err != nil {
+	if err := send(New(socket)); err != nil {
 		t.Fatalf("cancel did not reach guest after failed first connection: %v", err)
 	}
 
@@ -71,7 +78,7 @@ func TestCancelRetriesFailedControlConnection(t *testing.T) {
 	}
 }
 
-func serveCancelAfterFailure(listener net.Listener, backend net.Conn) error {
+func serveCancelAfterFailure(listener net.Listener, backend net.Conn, expectedMethod guestapi.Method) error {
 	first, err := listener.Accept()
 	if err != nil {
 		return fmt.Errorf("serve cancellation: %w", err)
@@ -101,7 +108,7 @@ func serveCancelAfterFailure(listener net.Listener, backend net.Conn) error {
 		return fmt.Errorf("serve cancellation: %w", err)
 	}
 
-	if request.Method != guestapi.MethodDockerCancel {
+	if request.Method != expectedMethod {
 		return fmt.Errorf("method = %q", request.Method)
 	}
 
