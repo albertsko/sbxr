@@ -478,56 +478,39 @@ func TestForwardHardlinkBindsBeforeParentSymlinkReplacement(t *testing.T) {
 	}
 }
 
-const temporaryParent = "parent"
-
 func TestForwardHardlinkWaitsThroughTemporaryFileParent(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
 
-	applyEntries(t, root, "plain", []*tar.Header{
-		{Name: "bound", Typeflag: tar.TypeLink, Linkname: "parent/" + fileName},
-		{Name: temporaryParent, Typeflag: tar.TypeReg, Mode: 0o600, Size: 3},
-		{Name: temporaryParent, Typeflag: tar.TypeDir, Mode: 0o755},
-		{Name: "parent/" + fileName, Typeflag: tar.TypeReg, Mode: 0o600, Size: 3},
-	}, "tmp", "new")
+	for _, order := range []string{"link-first", "parent-first"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
 
-	target, err := os.Stat(filepath.Join(root, temporaryParent, fileName))
-	if err != nil {
-		t.Fatal(err)
-	}
+			entries := []*tar.Header{
+				{Name: "bound", Typeflag: tar.TypeLink, Linkname: "parent/" + fileName},
+				{Name: "parent", Typeflag: tar.TypeReg, Mode: 0o600, Size: 3},
+				{Name: "parent", Typeflag: tar.TypeDir, Mode: 0o755},
+				{Name: "parent/" + fileName, Typeflag: tar.TypeReg, Mode: 0o600, Size: 3},
+			}
+			if order == "parent-first" {
+				entries[0], entries[1] = entries[1], entries[0]
+			}
 
-	linked, err := os.Stat(filepath.Join(root, "bound"))
-	if err != nil {
-		t.Fatal(err)
-	}
+			applyEntries(t, root, "plain", entries, "tmp", "new")
 
-	if !os.SameFile(target, linked) {
-		t.Fatal("forward hardlink does not share the final target inode")
-	}
-}
+			target, err := os.Stat(filepath.Join(root, "parent", fileName))
+			if err != nil {
+				t.Fatal(err)
+			}
 
-func TestForwardHardlinkWithExistingTemporaryFileParent(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
+			linked, err := os.Stat(filepath.Join(root, "bound"))
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	applyEntries(t, root, "plain", []*tar.Header{
-		{Name: temporaryParent, Typeflag: tar.TypeReg, Mode: 0o600, Size: 3},
-		{Name: "bound", Typeflag: tar.TypeLink, Linkname: "parent/" + fileName},
-		{Name: temporaryParent, Typeflag: tar.TypeDir, Mode: 0o755},
-		{Name: "parent/" + fileName, Typeflag: tar.TypeReg, Mode: 0o600, Size: 3},
-	}, "tmp", "new")
-
-	target, err := os.Stat(filepath.Join(root, temporaryParent, fileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	linked, err := os.Stat(filepath.Join(root, "bound"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !os.SameFile(target, linked) {
-		t.Fatal("forward hardlink does not share the final target inode")
+			if !os.SameFile(target, linked) {
+				t.Fatal("forward hardlink does not share the final target inode")
+			}
+		})
 	}
 }
