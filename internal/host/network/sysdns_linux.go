@@ -430,7 +430,7 @@ func (source linuxDNSSource) watchChanges(
 
 		case <-reconcile.C:
 			snapshot, failure := source.watchSnapshot(ctx, connection)
-			if failure == "" && source.published != nil && reflect.DeepEqual(snapshot, source.published()) {
+			if source.matchesPublished(snapshot, failure) {
 				continue
 			}
 
@@ -459,6 +459,19 @@ func (source linuxDNSSource) watchChanges(
 
 		changed()
 	}
+}
+
+func (source linuxDNSSource) matchesPublished(snapshot dnsSnapshot, failure string) bool {
+	if source.published == nil {
+		return false
+	}
+
+	published := source.published()
+	if failure != "" {
+		return published.ReadErr != nil
+	}
+
+	return reflect.DeepEqual(snapshot, published)
 }
 
 func linuxDNSWatchEnded(ctx context.Context, reason string) error {

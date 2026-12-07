@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -24,6 +23,7 @@ import (
 )
 
 const (
+	resolvedGetAllMethod    = "GetAll"
 	linuxTestDomain         = "corp.example"
 	linuxTestAuto           = "auto"
 	resolvedDomainsProperty = "Domains"
@@ -202,7 +202,7 @@ func TestLinuxDNSAbsentAndUnavailable(t *testing.T) {
 
 		source, server := resolvedFixture(t)
 		if err := server.ExportMethodTable(map[string]any{
-			"GetAll": func(_ string) (map[string]dbus.Variant, *dbus.Error) {
+			resolvedGetAllMethod: func(_ string) (map[string]dbus.Variant, *dbus.Error) {
 				return nil, dbus.NewError("org.freedesktop.DBus.Error.AccessDenied", []any{"denied"})
 			},
 		}, resolvedPath, "org.freedesktop.DBus.Properties"); err != nil {
@@ -594,6 +594,15 @@ func TestLinuxDNSRouteNotifications(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	state, err := source.read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service := &dnsService{gate: newGate("hostnames")}
+	service.publish(state)
+	source.published = service.publishedSnapshot
+
 	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -938,18 +947,14 @@ func TestLinuxDNSWatchReconcileCanceled(t *testing.T) {
 
 	t.Cleanup(func() { close(release) })
 
-	var calls atomic.Int32
-
 	if err := server.ExportMethodTable(map[string]any{
-		"GetAll": func(_ string) (map[string]dbus.Variant, *dbus.Error) {
-			if calls.Add(1) > 0 {
-				select {
-				case entered <- struct{}{}:
-				case <-release:
-				}
-
-				<-release
+		resolvedGetAllMethod: func(_ string) (map[string]dbus.Variant, *dbus.Error) {
+			select {
+			case entered <- struct{}{}:
+			case <-release:
 			}
+
+			<-release
 
 			return map[string]dbus.Variant{
 				resolvedDomainsProperty: dbus.MakeVariant([]resolvedDomain{}),
