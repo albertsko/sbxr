@@ -83,6 +83,13 @@ func (s Store) Export(ctx context.Context, name, filename string) (resultErr err
 	}
 	defer func() { _ = parent.Close() }()
 
+	var targetInfo unix.Stat_t
+	if err := unix.Fstatat(int(parent.Fd()), basename, &targetInfo, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		return fmt.Errorf("export destination: %w", os.ErrExist)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect export destination: %w", err)
+	}
+
 	tempName := ".sbxr-export-" + rand.Text()
 
 	fd, err := unix.Openat(int(parent.Fd()), tempName, unix.O_CREAT|unix.O_EXCL|unix.O_RDWR|unix.O_CLOEXEC, 0o600)

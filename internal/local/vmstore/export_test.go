@@ -15,8 +15,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/sys/unix"
@@ -400,7 +400,7 @@ func TestExportDuringCopy(t *testing.T) {
 			s, _ := exportFixture(t)
 			root := t.TempDir()
 			filename := filepath.Join(root, "archive")
-			command, _, resultPath, control := pausedExport(t, s, root)
+			_, cancel, finish := pausedExport(t, s, root)
 
 			switch kind {
 			case collision:
@@ -417,9 +417,7 @@ func TestExportDuringCopy(t *testing.T) {
 					t.Fatal(err)
 				}
 			case canceled:
-				if err := control.Close(); err != nil {
-					t.Fatal(err)
-				}
+				cancel()
 			case "shrink", grown:
 				size := int64(0)
 				if kind == grown {
@@ -451,27 +449,27 @@ func TestExportDuringCopy(t *testing.T) {
 				}
 			}
 
-			result := resumeExport(t, command, resultPath)
+			err := finish()
 			if kind == directorySync || kind == movedParent {
 				if err := os.Chmod(root, 0o700); err != nil {
 					t.Fatal(err)
 				}
 
-				if result.Message != "" {
-					t.Fatalf("sync of pinned parent failed: %+v", result)
+				if err != nil {
+					t.Fatalf("sync of pinned parent failed: %v", err)
 				}
 
 				if _, err := os.Stat(filename); err != nil {
 					t.Fatal(err)
 				}
-			} else if result.Message == "" {
+			} else if err == nil {
 				t.Fatal("copy mutation succeeded")
 			}
 
 			switch kind {
 			case collision:
-				if !result.Exists {
-					t.Fatalf("publication collision: %+v", result)
+				if !errors.Is(err, os.ErrExist) {
+					t.Fatalf("publication collision: %v", err)
 				}
 
 				data, err := os.ReadFile(filename)
@@ -479,8 +477,8 @@ func TestExportDuringCopy(t *testing.T) {
 					t.Fatalf("winner changed: %q, %v", data, err)
 				}
 			case canceled:
-				if !result.Canceled {
-					t.Fatalf("cancellation: %+v", result)
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancellation: %v", err)
 				}
 			}
 
@@ -604,24 +602,22 @@ func TestExportCleanupFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	command, temp, resultPath, control := pausedExport(t, s, root)
+	temp, cancel, finish := pausedExport(t, s, root)
 	t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
 
 	if err := os.Chmod(root, 0o500); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := control.Close(); err != nil {
-		t.Fatal(err)
-	}
+	cancel()
 
-	result := resumeExport(t, command, resultPath)
+	err := finish()
 	if err := os.Chmod(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	if !result.Canceled || !result.Permission || !strings.Contains(result.Message, temp) {
-		t.Fatalf("cleanup error lost primary error, permission failure or path %s: %+v", temp, result)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), temp) {
+		t.Fatalf("cleanup error lost primary error, permission failure or path %s: %v", temp, err)
 	}
 
 	if err := os.Remove(temp); err != nil {
@@ -629,152 +625,63 @@ func TestExportCleanupFailure(t *testing.T) {
 	}
 }
 
-type exportProcessResult struct {
-	Message                      string
-	Canceled, Permission, Exists bool
+type exportCopyContext struct {
+	context.Context
+	reached, release chan struct{}
+	checks           int
 }
 
-func TestExportProcess(t *testing.T) {
-	t.Parallel()
-
-	if os.Getenv("SBXR_TEST_EXPORT_PROCESS") != "1" {
-		return
+//nolint:wrapcheck // Context.Err must preserve the parent context error.
+func (c *exportCopyContext) Err() error {
+	c.checks++
+	if c.checks == 2 { // The first check admits Export. The second begins disk copying.
+		close(c.reached)
+		<-c.release
 	}
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	return c.Context.Err()
+}
 
+func pausedExport(t *testing.T, s vmstore.Store, root string) (string, context.CancelFunc, func() error) {
+	t.Helper()
+	parent, cancel := context.WithCancel(t.Context())
+
+	ctx := &exportCopyContext{Context: parent, reached: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(ctx.release) })
+	result := make(chan error, 1)
+
+	done := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		defer close(done)
 
-		cancel()
+		result <- s.Export(ctx, "alpha", filepath.Join(root, "archive"))
 	}()
 
-	s := vmstore.Store{State: os.Getenv("SBXR_TEST_EXPORT_STATE")}
-	err := s.Export(ctx, "alpha", os.Getenv("SBXR_TEST_EXPORT_DESTINATION"))
+	t.Cleanup(func() { cancel(); release(); <-done })
 
-	result := exportProcessResult{
-		Canceled: errors.Is(
-			err,
-			context.Canceled,
-		),
-		Permission: errors.Is(err, os.ErrPermission),
-		Exists:     errors.Is(err, os.ErrExist),
-	}
-	if err != nil {
-		result.Message = err.Error()
+	select {
+	case <-ctx.reached:
+	case err := <-result:
+		t.Fatalf("export ended before copy-loop context check: %v", err)
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
 	}
 
-	data, err := json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(os.Getenv("SBXR_TEST_EXPORT_RESULT"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func pausedExport(t *testing.T, s vmstore.Store, root string) (*exec.Cmd, string, string, io.WriteCloser) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	t.Cleanup(cancel)
-	resultPath := filepath.Join(t.TempDir(), "result.json")
-	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestExportProcess$")
-
-	command.Env = append(os.Environ(), "SBXR_TEST_EXPORT_PROCESS=1", "SBXR_TEST_EXPORT_STATE="+s.State,
-		"SBXR_TEST_EXPORT_DESTINATION="+filepath.Join(root, "archive"), "SBXR_TEST_EXPORT_RESULT="+resultPath)
-
-	control, err := command.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = control.Close() })
-
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		_ = command.Process.Kill()
-		if command.ProcessState == nil {
-			_ = command.Wait()
-		}
-	})
-
-	var temp string
-	for temp == "" {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), ".sbxr-export-") {
-				temp = filepath.Join(root, entry.Name())
-			}
-		}
-
-		if _, err := os.Stat(resultPath); err == nil {
-			t.Fatal("export finished before pause")
-		}
-
-		select {
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		default:
-		}
-
-		runtime.Gosched()
-	}
-
-	if err := command.Process.Signal(unix.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-
-	var status unix.WaitStatus
-	if _, err := unix.Wait4(command.Process.Pid, &status, unix.WUNTRACED, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	if status.Exited() || status.Signaled() {
-		t.Fatalf("export process did not stop: %v", status)
-	}
-
-	if _, err := os.Stat(temp); err != nil {
-		t.Fatalf("staging file disappeared before pause: %v", err)
+	entries, err := filepath.Glob(filepath.Join(root, ".sbxr-export-*"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("staging files at copy-loop barrier: %v, %v", entries, err)
 	}
 
 	if _, err := os.Stat(filepath.Join(root, "archive")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("export published before pause: %v", err)
+		t.Fatalf("export published before copy-loop context check: %v", err)
 	}
 
-	return command, temp, resultPath, control
-}
-
-func resumeExport(t *testing.T, command *exec.Cmd, resultPath string) exportProcessResult {
-	t.Helper()
-
-	if err := command.Process.Signal(unix.SIGCONT); err != nil {
-		t.Fatal(err)
+	finish := func() error {
+		release()
+		return <-result
 	}
 
-	if err := command.Wait(); err != nil {
-		t.Fatal(err)
-	}
-
-	data, err := os.ReadFile(resultPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var result exportProcessResult
-	if err := json.Unmarshal(data, &result); err != nil {
-		t.Fatal(err)
-	}
-
-	return result
+	return entries[0], cancel, finish
 }
 
 func requireDirectoryReadPermission(t *testing.T) {
@@ -800,5 +707,46 @@ func requireDirectoryReadPermission(t *testing.T) {
 
 	if !errors.Is(openErr, os.ErrPermission) {
 		t.Fatal(openErr)
+	}
+}
+
+func TestExportExistingDestinationWithoutWritePermission(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"file", "dangling symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			s, _ := exportFixture(t)
+			root := t.TempDir()
+
+			filename := filepath.Join(root, "archive")
+			if kind == "file" {
+				if err := os.WriteFile(filename, []byte("keep me"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Symlink("missing", filename); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+
+			if err := os.Chmod(root, 0o500); err != nil {
+				t.Fatal(err)
+			}
+
+			probe, err := os.CreateTemp(root, "probe-")
+			if err == nil {
+				probe.Close()
+				t.Skip("process bypasses directory write permissions")
+			}
+
+			if !errors.Is(err, os.ErrPermission) {
+				t.Fatal(err)
+			}
+
+			if err := s.Export(t.Context(), "alpha", filename); !errors.Is(err, os.ErrExist) {
+				t.Fatalf("existing destination must be refused before staging: %v", err)
+			}
+		})
 	}
 }
