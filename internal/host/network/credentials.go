@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	trustroots "github.com/albertsko/sbxr/internal/host/roots"
@@ -316,7 +317,13 @@ func credentialTransport(
 			return secure, nil
 		}
 
-		return &credentialHTTP1Conn{Conn: secure, header: nil, body: false}, nil
+		return &credentialHTTP1Conn{
+			Conn:      secure,
+			header:    nil,
+			line:      0,
+			final:     false,
+			nominated: atomic.Pointer[[]string]{},
+		}, nil
 	}
 
 	return transport

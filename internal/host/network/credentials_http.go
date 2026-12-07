@@ -5,14 +5,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"errors"
 	"io"
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/textproto"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/host/secrets"
@@ -62,12 +63,29 @@ func credentialHandler(
 		stripCredentialHopHeaders(request.Header)
 		request.Header.Set(rule.Header, rendered)
 
+		var upstream atomic.Pointer[credentialHTTP1Conn]
+
+		trace := new(httptrace.ClientTrace)
+		trace.GotConn = func(info httptrace.GotConnInfo) {
+			conn, _ := info.Conn.(*credentialHTTP1Conn)
+			upstream.Store(conn)
+		}
+		request = request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
+
 		response, err := transport.RoundTrip(request)
 		if err != nil {
 			http.Error(w, "Bad Gateway", http.StatusBadGateway)
 			return
 		}
 		defer func() { _ = response.Body.Close() }()
+
+		if conn := upstream.Load(); conn != nil {
+			if names := conn.nominated.Load(); names != nil {
+				for _, name := range *names {
+					response.Header.Del(name)
+				}
+			}
+		}
 
 		stripCredentialHopHeaders(response.Header)
 
@@ -231,87 +249,82 @@ func (c *credentialH2Conn) finishFrame() {
 	}
 }
 
-// credentialHTTP1Conn preserves Connection nominations before net/http removes a field containing close.
-// Upstream connections already serve exactly one request, so removing that token cannot enable reuse.
+// credentialHTTP1Conn observes response nominations without changing the bytes or Go's header budget.
+// Upstream connections serve one request, so observation ends at the final response header.
 type credentialHTTP1Conn struct {
 	net.Conn
-	header *bytes.Reader
-	body   bool
+	header    []byte
+	line      int
+	final     bool
+	nominated atomic.Pointer[[]string]
 }
 
-//nolint:wrapcheck // Preserve net.Conn read errors for the HTTP transport.
 func (c *credentialHTTP1Conn) Read(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
+	n, err := c.Conn.Read(p)
+	c.observe(p[:n])
 
-	if c.header != nil && c.header.Len() > 0 {
-		return c.header.Read(p)
-	}
+	return n, err //nolint:wrapcheck // Preserve net.Conn read errors for the HTTP transport.
+}
 
-	if c.body {
-		return c.Conn.Read(p)
+func (c *credentialHTTP1Conn) observe(p []byte) {
+	for len(p) > 0 && !c.final {
+		end := bytes.IndexByte(p, '\n')
+		if end < 0 {
+			c.header = append(c.header, p...)
+			return
+		}
+
+		c.header = append(c.header, p[:end+1]...)
+		p = p[end+1:]
+		line := c.header[c.line:]
+
+		c.line = len(c.header)
+		if !bytes.Equal(line, []byte("\r\n")) && !bytes.Equal(line, []byte("\n")) {
+			continue
+		}
+
+		c.observeHeader()
+		c.header = nil
+		c.line = 0
 	}
-	// Read one byte at a time through the bounded reader to leave body bytes on the TLS connection.
-	limited := &io.LimitedReader{R: &credentialHeaderReader{Reader: c.Conn}, N: 64 << 10}
-	reader := bufio.NewReader(limited)
+}
+
+func (c *credentialHTTP1Conn) observeHeader() {
+	reader := bufio.NewReader(bytes.NewReader(c.header))
 
 	status, err := reader.ReadString('\n')
 	if err != nil {
-		return 0, err
+		return
 	}
 
 	fields := strings.Fields(status)
 	if len(fields) < 2 {
-		return 0, errors.New("invalid upstream HTTP status")
+		return
 	}
 
 	code, err := strconv.Atoi(fields[1])
 	if err != nil {
-		return 0, errors.New("invalid upstream HTTP status")
+		return
 	}
+
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		return
+	}
+
+	c.final = true
 
 	header, err := textproto.NewReader(reader).ReadMIMEHeader()
 	if err != nil {
-		return 0, err
+		return // The transport owns validation and error reporting.
 	}
 
-	if limited.N == 0 {
-		return 0, errors.New("upstream response headers too large")
-	}
+	var names []string
 
-	values := header.Values("Connection")
-	header.Del("Connection")
-
-	for _, value := range values {
-		for token := range strings.SplitSeq(value, ",") {
-			token = strings.TrimSpace(token)
-			if strings.EqualFold(token, "close") {
-				header.Del("Close")
-				continue
-			}
-
-			header.Add("Connection", token)
+	for _, value := range header.Values("Connection") {
+		for name := range strings.SplitSeq(value, ",") {
+			names = append(names, strings.TrimSpace(name))
 		}
 	}
 
-	var output bytes.Buffer
-	output.WriteString(status)
-
-	if err := http.Header(header).Write(&output); err != nil {
-		return 0, err
-	}
-
-	output.WriteString("\r\n")
-	c.header = bytes.NewReader(output.Bytes())
-	c.body = code < 100 || code >= 200 || code == http.StatusSwitchingProtocols
-
-	return c.header.Read(p)
-}
-
-type credentialHeaderReader struct{ io.Reader }
-
-//nolint:wrapcheck // Preserve the underlying reader error.
-func (r *credentialHeaderReader) Read(p []byte) (int, error) {
-	return r.Reader.Read(p[:min(len(p), 1)])
+	c.nominated.Store(&names)
 }

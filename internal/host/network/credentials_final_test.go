@@ -3,9 +3,7 @@ package network
 import (
 	"context"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/http/httptrace"
 	"net/netip"
 	"os"
@@ -192,49 +190,16 @@ func TestCredentialHTTP1ResponseFraming(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				conn, buffer, err := w.(http.Hijacker).Hijack()
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				defer conn.Close()
-
-				_, _ = buffer.WriteString(tc.wire)
-				_ = buffer.Flush()
-			}))
-			defer upstream.Close()
-
-			tr := credentialTransport(
-				"example.com",
-				netip.MustParseAddrPort(upstream.Listener.Addr().String()),
-				upstream.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs,
-				(&net.Dialer{}).DialContext,
-			)
-
-			tr.ForceAttemptHTTP2 = false
-			defer tr.CloseIdleConnections()
-
-			req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com/", nil)
-
-			response, err := tr.RoundTrip(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer response.Body.Close()
-
-			body, err := io.ReadAll(response.Body)
-			if err != nil || string(body) != tc.body {
+			response := credentialWireResponse(t, tc.wire)
+			if response.Code != http.StatusOK || response.Body.String() != tc.body {
 				t.Fatal("response framing changed")
 			}
 
-			stripCredentialHopHeaders(response.Header)
-
-			if response.Header.Get("X-Remove") != "" {
+			if response.Header().Get("X-Remove") != "" {
 				t.Error("nominated header survived")
 			}
 
-			if response.Header.Get("Close") != tc.closeHeader {
+			if response.Header().Get("Close") != tc.closeHeader {
 				t.Error("Close header nomination was not respected")
 			}
 		})

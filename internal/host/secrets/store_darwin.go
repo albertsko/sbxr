@@ -82,6 +82,8 @@ func (store *Store) openLock() (*os.File, error) {
 			return nil, errStorage
 		}
 
+		// The private 0700 directory excludes other users.
+		// Same-user processes can replace this file, so the stat/chmod race is not a privilege boundary.
 		if unix.Fchmodat(dirfd, name, 0o600, unix.AT_SYMLINK_NOFOLLOW) != nil {
 			return nil, errStorage
 		}
