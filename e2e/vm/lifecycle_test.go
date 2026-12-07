@@ -1,8 +1,8 @@
 package vm_test
 
 import (
+	"context"
 	"encoding/json/v2"
-	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -16,7 +16,6 @@ import (
 
 	"github.com/albertsko/sbxr/e2e/internal/fixture"
 	"github.com/albertsko/sbxr/internal/local/unixpeer"
-	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -43,26 +42,14 @@ func TestLifecycle(t *testing.T) {
 		go func() { _, err := host.Command(t, "vm", "start", name); started <- err }()
 	}
 
-	store := vmstore.Store{State: host.State}
-	deadline := time.Now().Add(10 * time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
 
-	for {
-		lock, err := store.Lock(lifecycleName)
-		if errors.Is(err, vmstore.ErrBusy) {
-			break
-		}
-
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		lock.Close()
-
-		if time.Now().After(deadline) {
-			t.Fatal("start never acquired disk ownership")
-		}
-
-		time.Sleep(time.Millisecond)
+	if err := fixture.WaitForControl(
+		ctx,
+		filepath.Join(vmRuntime(host), "vms", lifecycleName, "ctl.sock"),
+	); err != nil {
+		t.Fatal(err)
 	}
 
 	if output, err := host.Command(t, "vm", "rm", lifecycleName); err == nil || !strings.Contains(output, "busy") {
@@ -254,12 +241,7 @@ func waitList(t *testing.T, host fixture.VM, want string) {
 func killHost(t *testing.T, host fixture.VM, name string, child bool) {
 	t.Helper()
 
-	home := filepath.Dir(filepath.Dir(host.State))
-
-	run := filepath.Join(home, "run", "sbxr")
-	if runtime.GOOS == "darwin" {
-		run = filepath.Join(home, ".sbxr", "run")
-	}
+	run := vmRuntime(host)
 
 	for _, socket := range []string{"ctl.sock", "agent.sock"} {
 		info, err := os.Stat(filepath.Join(run, "vms", name, socket))
@@ -321,4 +303,15 @@ func waitStopped(t *testing.T, host fixture.VM, name string) {
 	}
 
 	t.Fatal("killed host/child retained disk ownership")
+}
+
+func vmRuntime(host fixture.VM) string {
+	home := filepath.Dir(filepath.Dir(host.State))
+
+	run := filepath.Join(home, "run", "sbxr")
+	if runtime.GOOS == "darwin" {
+		run = filepath.Join(home, ".sbxr", "run")
+	}
+
+	return run
 }

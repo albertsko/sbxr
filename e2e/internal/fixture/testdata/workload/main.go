@@ -16,14 +16,23 @@ func main() {
 	hostname, _ := os.Hostname()
 	cgroups, _ := os.ReadFile("/proc/self/cgroup")
 	fmt.Printf("IDENTITY uid=%d gid=%d hostname=%s cgroup=%s\n", os.Getuid(), os.Getgid(), hostname, cgroups)
- if len(os.Args)>1 && os.Args[1]=="cgroups" {
-  child:="/sys/fs/cgroup/task7"
-  if err:=os.Mkdir(child,0o755);err != nil {fmt.Println("CGROUP ERROR",err);os.Exit(1)}
-  if err:=os.WriteFile(child+"/cgroup.procs",[]byte(fmt.Sprint(os.Getpid())),0o600);err != nil {fmt.Println("CGROUP ERROR",err);os.Exit(1)}
-  if err:=os.WriteFile("/sys/fs/cgroup/cgroup.subtree_control",[]byte("+memory"),0o600);err != nil {fmt.Println("CGROUP ERROR",err);os.Exit(1)}
-  fmt.Println("CGROUP OK")
-  return
- }
+	if len(os.Args) > 1 && os.Args[1] == "cgroups" {
+		child := "/sys/fs/cgroup/task7"
+		if err := os.Mkdir(child, 0o755); err != nil {
+			fmt.Println("CGROUP ERROR", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(child+"/cgroup.procs", []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
+			fmt.Println("CGROUP ERROR", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile("/sys/fs/cgroup/cgroup.subtree_control", []byte("+memory"), 0o600); err != nil {
+			fmt.Println("CGROUP ERROR", err)
+			os.Exit(1)
+		}
+		fmt.Println("CGROUP OK")
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "exit42" {
 		os.Exit(42)
 	}
@@ -56,11 +65,11 @@ func network() error {
 		return fmt.Errorf("addresses: %s", text)
 	}
 	routes, err := os.ReadFile("/proc/net/route")
-	if err != nil || !strings.Contains(string(routes), "00000000\t0100C80A") {
+	if err != nil || !hasDefaultRoute(string(routes), false) {
 		return fmt.Errorf("IPv4 route: %s %v", routes, err)
 	}
 	routes, err = os.ReadFile("/proc/net/ipv6_route")
-	if err != nil || !strings.Contains(string(routes), "fd005b58000000000000000000000001") {
+	if err != nil || !hasDefaultRoute(string(routes), true) {
 		return fmt.Errorf("IPv6 route: %s %v", routes, err)
 	}
 	dns, err := os.ReadFile("/etc/resolv.conf")
@@ -91,4 +100,19 @@ func network() error {
 		}
 	}
 	return nil
+}
+
+func hasDefaultRoute(routes string, ipv6 bool) bool {
+	for line := range strings.SplitSeq(routes, "\n") {
+		fields := strings.Fields(line)
+		if !ipv6 && len(fields) >= 8 && fields[0] == "eth0" && fields[1] == "00000000" &&
+			fields[2] == "0100C80A" && fields[7] == "00000000" {
+			return true
+		}
+		if ipv6 && len(fields) == 10 && fields[0] == "00000000000000000000000000000000" &&
+			fields[1] == "00" && fields[4] == "fd005b58000000000000000000000001" && fields[9] == "eth0" {
+			return true
+		}
+	}
+	return false
 }

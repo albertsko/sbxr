@@ -78,7 +78,7 @@ func Install(
 		ConsolePath: filepath.Join(run, "console.log"),
 	}
 
-	child, release, err := launchChild(ctx, executable, lock, boot)
+	child, release, err := launchChild(ctx, executable, "install", lock, boot)
 	if err != nil {
 		return err
 	}

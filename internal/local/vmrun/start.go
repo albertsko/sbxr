@@ -79,14 +79,21 @@ func Start(ctx context.Context, store vmstore.Store, name string) (proto.Status,
 	go func() { _ = child.Wait(); close(waited) }()
 
 	stop := context.AfterFunc(ctx, func() { _ = child.Process.Kill(); _ = reader.Close() })
-	defer stop()
 
-	status, err := startupResult(reader)
-	if err != nil && status.State != "running" {
+	status, err := awaitStartup(reader, stop)
+	if err != nil && status.State != vmRunning {
 		_ = child.Process.Kill()
 
 		<-waited
 	}
+
+	return status, err
+}
+
+func awaitStartup(reader io.Reader, stop func() bool) (proto.Status, error) {
+	status, err := startupResult(reader)
+
+	stop()
 
 	return status, err
 }

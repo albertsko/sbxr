@@ -24,6 +24,11 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
+const (
+	vmRunning  = "running"
+	vmStarting = "starting"
+)
+
 // Host supervises a VM and reports its launch result through inherited fd 3.
 func Host(ctx context.Context, store vmstore.Store, name string) error {
 	syscall.Umask(0o077) // This dedicated process and its child bind private sockets from creation.
@@ -110,7 +115,7 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 
 	_ = console.Close()
 
-	child, release, err := launchChild(context.Background(), executable, lock, boot, netRuntime.Guest)
+	child, release, err := launchChild(context.Background(), executable, "normal", lock, boot, netRuntime.Guest)
 	if err != nil {
 		return fmt.Errorf("VM host: %w", err)
 	}
@@ -124,9 +129,9 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 	guest := guestclient.New(filepath.Join(run, "agent.sock"))
 	state := &hostControl{
 		guest:  guest,
-		stop:   make(chan bool, 1),
+		stop:   make(chan stopRequest),
 		done:   make(chan struct{}),
-		status: proto.Status{State: "starting", Workload: "pending", Reason: "", ExitCode: nil, Signal: ""},
+		status: proto.Status{State: vmStarting, Workload: "pending", Reason: "", ExitCode: nil, Signal: ""},
 		mu:     sync.Mutex{},
 	}
 	//nolint:exhaustruct_v5 // Other HTTP settings use defaults for the private socket.
@@ -238,7 +243,7 @@ type hostControl struct {
 	mu     sync.Mutex
 	guest  *guestclient.Client
 	status proto.Status
-	stop   chan bool
+	stop   chan stopRequest
 	done   chan struct{}
 }
 
@@ -251,7 +256,7 @@ func (h *hostControl) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		status := h.status
 		h.mu.Unlock()
 
-		if status.State == "running" {
+		if status.State == vmRunning {
 			current, err := h.guest.Workload(request.Context(), proto.WorkloadStatus, struct{}{})
 			if err != nil {
 				http.Error(writer, err.Error(), http.StatusServiceUnavailable)
@@ -264,8 +269,9 @@ func (h *hostControl) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		writer.Header().Set("Content-Type", "application/json")
 		_ = json.MarshalWrite(writer, status)
 	case request.Method == http.MethodPost && request.URL.Path == "/v1/stop":
+		failed := make(chan error, 1)
 		select {
-		case h.stop <- request.URL.Query().Get("force") == "1":
+		case h.stop <- stopRequest{force: request.URL.Query().Get("force") == "1", failed: failed}:
 		case <-h.done:
 		case <-request.Context().Done():
 			return
@@ -277,6 +283,8 @@ func (h *hostControl) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 		select {
 		case <-h.done:
 			writer.WriteHeader(http.StatusOK)
+		case err := <-failed:
+			http.Error(writer, err.Error(), http.StatusBadGateway)
 		case <-timer.C:
 			http.Error(writer, "VM stop timed out; use --force", http.StatusGatewayTimeout)
 		case <-request.Context().Done():
@@ -286,18 +294,111 @@ func (h *hostControl) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	}
 }
 
+type stopRequest struct {
+	force  bool
+	failed chan error
+}
+
+type hostStop struct {
+	stopping, forced, inFlight, acknowledged bool
+	waiters                                  []chan error
+	result                                   chan error
+}
+
+func (stop *hostStop) accept(request stopRequest, state *hostControl, child *os.Process) {
+	if !stop.acknowledged {
+		stop.waiters = append(stop.waiters, request.failed)
+	}
+
+	stop.stopping = true
+
+	state.mu.Lock()
+	state.status.State = "stopping"
+	state.mu.Unlock()
+
+	if request.force {
+		stop.forced = true
+		_ = child.Kill()
+	}
+}
+
+func (stop *hostStop) deliver(ctx context.Context, state *hostControl) {
+	if !stop.stopping || stop.forced || stop.inFlight || stop.acknowledged {
+		return
+	}
+
+	stop.inFlight = true
+	go func() { stop.result <- state.guest.StopWorkload(ctx) }()
+}
+
+func (stop *hostStop) completed(err error, state *hostControl) {
+	stop.inFlight = false
+	if stop.forced {
+		return
+	}
+
+	if err == nil {
+		stop.acknowledged = true
+		stop.waiters = nil
+
+		return
+	}
+
+	stop.stopping = false
+
+	state.mu.Lock()
+	state.status.State = vmRunning
+	state.mu.Unlock()
+
+	for _, waiter := range stop.waiters {
+		if waiter != nil {
+			waiter <- err
+		}
+	}
+
+	stop.waiters = nil
+}
+
+func reportStartup(ready io.Writer, reply startup) error {
+	err := guestapi.WriteFrame(ready, reply)
+	if file, ok := ready.(*os.File); ok {
+		_ = file.Close()
+	}
+
+	if err != nil {
+		return fmt.Errorf("write startup result: %w", err)
+	}
+
+	return nil
+}
+
 func superviseHost(
 	ctx context.Context, state *hostControl, child *os.Process, exited <-chan error,
 	serving <-chan error, initialized <-chan startup, ready io.Writer,
 ) (bool, error) {
-	reported, stopping := false, false
+	reported, bootReady := false, false
+	stop := hostStop{
+		result:       make(chan error, 1),
+		stopping:     false,
+		forced:       false,
+		inFlight:     false,
+		acknowledged: false,
+		waiters:      nil,
+	}
 
-	var result error
+	var (
+		result error
+		boot   startup
+	)
 
 	for {
 		select {
 		case reply := <-initialized:
 			initialized = nil
+
+			if stop.forced {
+				continue
+			}
 
 			if reply.Error != "" {
 				_ = child.Kill()
@@ -306,57 +407,54 @@ func superviseHost(
 				continue
 			}
 
+			bootReady = true
+			boot = reply
+
 			state.mu.Lock()
+
 			state.status = reply.Status
+			if stop.stopping {
+				state.status.State = "stopping"
+			}
 			state.mu.Unlock()
+			stop.deliver(ctx, state)
+		case request := <-state.stop:
+			stop.accept(request, state, child)
 
-			reported = true
-
-			if err := guestapi.WriteFrame(ready, reply); err != nil {
-				_ = child.Kill()
-				result = fmt.Errorf("report startup: %w", err)
+			if bootReady {
+				stop.deliver(ctx, state)
 			}
-
-			if file, ok := ready.(*os.File); ok {
-				_ = file.Close()
-			}
-		case force := <-state.stop:
-			if force {
-				_ = child.Kill()
-				stopping = true
-
-				continue
-			}
-
-			if stopping {
-				continue
-			}
-
-			stopping = true
-
-			state.mu.Lock()
-			state.status.State = "stopping"
-
-			state.mu.Unlock()
-			go func() { _, _ = state.guest.Workload(ctx, proto.WorkloadStop, struct{}{}) }()
+		case err := <-stop.result:
+			stop.completed(err, state)
 		case err := <-exited:
-			if err != nil && !stopping {
+			if err != nil && !stop.stopping {
 				result = errors.Join(result, fmt.Errorf("VM child exited: %w", err))
+			}
+
+			if !reported {
+				result = errors.Join(result, errors.New("VM stopped before startup completed"))
 			}
 
 			return reported, result
 		case <-ctx.Done():
 			_ = child.Kill()
-
 			childErr := <-exited
 
 			return reported, errors.Join(fmt.Errorf("VM host cancelled: %w", ctx.Err()), childErr)
 		case err := <-serving:
 			_ = child.Kill()
-
 			childErr := <-exited
 
 			return reported, errors.Join(fmt.Errorf("serve VM control: %w", err), childErr)
+		}
+
+		if bootReady && !reported && !stop.stopping {
+			reported = true
+
+			if err := reportStartup(ready, boot); err != nil {
+				_ = child.Kill()
+				result = fmt.Errorf("report startup: %w", err)
+			}
 		}
 	}
 }

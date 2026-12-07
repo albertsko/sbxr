@@ -57,6 +57,7 @@ func Child() error {
 func launchChild(
 	ctx context.Context,
 	executable string,
+	mode string,
 	lock *os.File,
 	cfg vmm.Config,
 	network ...*os.File,
@@ -80,7 +81,7 @@ func launchChild(
 
 	defer func() { _ = lifetime.Close() }()
 
-	child := exec.CommandContext(ctx, executable, "__vm", "install")
+	child := exec.CommandContext(ctx, executable, "__vm", mode)
 
 	child.ExtraFiles = append([]*os.File{params, lifetime, lock}, network...)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr

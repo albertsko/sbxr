@@ -2,12 +2,7 @@
 package fixture
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
-	"io"
-	"log"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,12 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/google/go-containerregistry/pkg/registry"
-	"github.com/google/go-containerregistry/pkg/v1/empty"
-	"github.com/google/go-containerregistry/pkg/v1/mutate"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/google/go-containerregistry/pkg/v1/tarball"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
 // VM supplies the normal signed executable with private per-test directories.
@@ -104,71 +94,20 @@ func NewVM(t *testing.T) VM {
 func Image(t *testing.T, invalid bool) string {
 	t.Helper()
 
-	server := httptest.NewServer(registry.New(registry.Logger(log.New(io.Discard, "", 0))))
-	t.Cleanup(server.Close)
-
-	image := empty.Image
-
-	for _, content := range []string{"first", "last"} {
-		var data bytes.Buffer
-
-		archive := tar.NewWriter(&data)
-
-		filename := "installed"
-		if invalid {
-			filename = "../escape"
-		}
-
-		//nolint:exhaustruct_v5 // The fixture uses a regular file with default ownership and timestamps.
-		header := &tar.Header{Name: filename, Mode: 0o644, Size: int64(len(content))}
-		if err := archive.WriteHeader(header); err != nil {
-			t.Fatal(err)
-		}
-
-		if _, err := io.WriteString(archive, content); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := archive.Close(); err != nil {
-			t.Fatal(err)
-		}
-
-		layer, err := tarball.LayerFromOpener(
-			func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data.Bytes())), nil },
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		image, err = mutate.AppendLayers(image, layer)
-		if err != nil {
-			t.Fatal(err)
-		}
+	filename := "installed"
+	if invalid {
+		filename = "../escape"
 	}
 
-	config, err := image.ConfigFile()
-	if err != nil {
-		t.Fatal(err)
-	}
+	//nolint:exhaustruct_v5 // The image sets only the process metadata needed by this fixture.
+	image := buildImage(
+		t,
+		[]imageFile{{filename, 0o644, []byte("first")}, {filename, 0o644, []byte("last")}},
+		v1.Config{Cmd: []string{}},
+	)
+	ref, _ := publishImage(t, image)
 
-	config.Architecture, config.OS = runtime.GOARCH, "linux"
-	config.Config.Cmd = []string{}
-
-	image, err = mutate.ConfigFile(image, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ref, err := name.NewTag(strings.TrimPrefix(server.URL, "http://") + "/fixture:latest")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := remote.Write(ref, image, remote.WithContext(t.Context())); err != nil {
-		t.Fatal(err)
-	}
-
-	return ref.Name()
+	return ref
 }
 
 // Command runs the public CLI with a bounded lifetime and isolated roots.
