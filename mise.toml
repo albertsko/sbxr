@@ -16,16 +16,16 @@ description = "Build a native Linux guest kernel candidate"
 run = "scripts/guest-kernel/build.sh"
 
 [tools]
-rust = "1.100.0"
+rust = "1.100.1"
 go = "1.27.4"
-perl = "5.42.2.0"
+perl = "5.44.0.0"
 "github:golangci/golangci-lint" = "2.15.0"
 "github:goreleaser/goreleaser" = "2.20.3"
-"github:jdx/hk" = "2.14.0"
-"github:jdx/jactionlint" = "2.6.0"
+"github:jdx/hk" = "2.15.0"
+"github:jdx/jactionlint" = "2.7.0"
 "github:koalaman/shellcheck" = "0.11.0"
 "github:mvdan/sh" = { version = "3.14.1", rename_exe = "shfmt" }
-"github:oxc-project/oxc" = { version = "0.80.0", version_prefix = "oxfmt_v", bin = "oxfmt" }
+"github:oxc-project/oxc" = { version = "0.81.0", version_prefix = "oxfmt_v", bin = "oxfmt" }
 
 [tools."github:indygreg/apple-platform-rs"]
 version = "0.29.0"
