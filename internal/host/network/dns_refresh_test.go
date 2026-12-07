@@ -122,6 +122,9 @@ func TestDNSNotificationBlocksStaleRoutes(t *testing.T) {
 				t.Error("old grant remained usable during refresh")
 			}
 
+			wantNameGrant(t, service.gate, "old.corp.example", netip.MustParseAddr("192.0.2.7"), time.Now(), false)
+			wantNameGrant(t, service.gate, "seed.corp.example", netip.MustParseAddr("192.0.2.9"), time.Now(), false)
+
 			before := requests.Load()
 
 			if answer := resolveRefreshQuery(t, service, "new.corp.example."); answer.Rcode != dns.RcodeServerFailure {
@@ -151,6 +154,9 @@ func TestDNSNotificationBlocksStaleRoutes(t *testing.T) {
 
 				time.Sleep(time.Millisecond)
 			}
+
+			wantNameGrant(t, service.gate, "seed.corp.example", netip.MustParseAddr("192.0.2.9"), time.Now(), !changed)
+			wantNameGrant(t, service.gate, "old.corp.example", netip.MustParseAddr("192.0.2.7"), time.Now(), false)
 
 			if allowed := service.gate.allows(netip.MustParseAddr("192.0.2.9"), time.Now()); allowed == changed {
 				t.Errorf("preserved seed grant=%v, changed=%v", allowed, changed)

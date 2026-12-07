@@ -19,7 +19,13 @@ var (
 	gatewayIPv6          = netip.MustParseAddr("fd00:5b58::1")
 )
 
+type nameGrant struct {
+	host string
+	ip   netip.Addr
+}
+
 type gate struct {
+	names      map[nameGrant]time.Time
 	dnsPending bool
 	mode       string
 	mu         sync.Mutex
@@ -27,7 +33,13 @@ type gate struct {
 }
 
 func newGate(mode string) *gate {
-	return &gate{dnsPending: false, mode: mode, mu: sync.Mutex{}, grants: make(map[netip.Addr]time.Time)}
+	return &gate{
+		names:      make(map[nameGrant]time.Time),
+		dnsPending: false,
+		mode:       mode,
+		mu:         sync.Mutex{},
+		grants:     make(map[netip.Addr]time.Time),
+	}
 }
 
 func (g *gate) remember(answer *dns.Msg, now time.Time) {
@@ -84,7 +96,19 @@ func (g *gate) rememberLocked(answer *dns.Msg, now time.Time) {
 		}
 	}
 
+	for key, expires := range g.names {
+		if !now.Before(expires) {
+			delete(g.names, key)
+		}
+	}
+
+	host := strings.TrimSuffix(grantName(question.Name), ".")
 	for ip, expires := range grants {
+		key := nameGrant{host: host, ip: ip}
+		if host != "" && expires.After(g.names[key]) {
+			g.names[key] = expires
+		}
+
 		if expires.After(g.grants[ip]) {
 			g.grants[ip] = expires
 		}
@@ -99,12 +123,12 @@ func answerRecords(answer *dns.Msg) ([]dns.RR, uint32) {
 			continue
 		}
 
-		owner := strings.ToLower(rr.Header().Name)
+		owner := grantName(rr.Header().Name)
 		owners[owner] = append(owners[owner], rr)
 	}
 
 	visited := make(map[string]bool)
-	owner := strings.ToLower(answer.Question[0].Name)
+	owner := grantName(answer.Question[0].Name)
 	ttl := ^uint32(0)
 
 	for !visited[owner] {
@@ -146,7 +170,7 @@ func aliasTarget(records []dns.RR) (string, uint32, bool) {
 			return "", 0, false
 		}
 
-		next := strings.ToLower(cname.Target)
+		next := grantName(cname.Target)
 		if target != "" && target != next {
 			return "", 0, false
 		}
@@ -223,4 +247,40 @@ func (g *gate) DialContext(ctx context.Context, network, address string) (net.Co
 	}
 
 	return conn, nil
+}
+
+func (g *gate) allowsName(host string, ip netip.Addr, now time.Time) bool {
+	if ip.Zone() != "" || excludedAddress(ip.Unmap()) || (g.mode != "all" && g.mode != "hostnames") {
+		return false
+	}
+
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return !g.dnsPending && now.Round(0).Before(g.names[nameGrant{host: host, ip: ip.Unmap()}])
+}
+
+// grantName canonicalizes decoded labels while preserving escaped label separators.
+func grantName(name string) string {
+	var wire [255]byte
+
+	end, err := dns.PackDomainName(dns.Fqdn(name), wire[:], 0, nil, false)
+	if err != nil {
+		return ""
+	}
+
+	for i := range end {
+		if wire[i] >= 'A' && wire[i] <= 'Z' {
+			wire[i] += 'a' - 'A'
+		}
+	}
+
+	canonical, _, err := dns.UnpackDomainName(wire[:end], 0)
+	if err != nil {
+		return ""
+	}
+
+	return canonical
 }

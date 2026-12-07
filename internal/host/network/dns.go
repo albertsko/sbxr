@@ -44,6 +44,7 @@ func (s *dnsService) publish(state dnsSnapshot) bool {
 	s.state = state
 	s.epoch++
 	clear(s.gate.grants)
+	clear(s.gate.names)
 
 	return true
 }
@@ -329,6 +330,7 @@ func (s *dnsService) invalidateDiscovery() bool {
 	s.state.ReadErr = errDNSDiscovery
 	s.epoch++
 	clear(s.gate.grants)
+	clear(s.gate.names)
 
 	return true
 }

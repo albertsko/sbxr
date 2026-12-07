@@ -214,6 +214,8 @@ func TestDNSDelivery(t *testing.T) {
 			}
 
 			want := mode == "delivered" || mode == dnsDuplicate
+			wantNameGrant(t, g, "db.corp.example", netip.MustParseAddr("192.0.2.7"), time.Now(), want)
+
 			if allowed := g.allows(netip.MustParseAddr("192.0.2.7"), time.Now()); allowed != want {
 				t.Errorf("grant = %v, want %v", allowed, want)
 			}
