@@ -22,6 +22,7 @@ import (
 const (
 	dnsLinux = "linux"
 	echoUDP  = "udp"
+	echoTCP  = "tcp"
 )
 
 //nolint:paralleltest // Linux DNS cases share one controlled resolved link.
@@ -43,7 +44,7 @@ func TestGuestDNS(t *testing.T) {
 	createDNSVM(t, host, "auto")
 
 	for _, destination := range []string{"10.200.0.1:53", "8.8.8.8:53"} {
-		for _, transport := range []string{echoUDP, "tcp"} {
+		for _, transport := range []string{echoUDP, echoTCP} {
 			answer := guestDNS(t, host, transport, destination, name, "A")
 			if answer.Rcode != dns.RcodeSuccess || !hasDNSAddress(answer, want) {
 				t.Fatalf("%s %s: %v", transport, destination, answer)
@@ -51,22 +52,21 @@ func TestGuestDNS(t *testing.T) {
 		}
 	}
 
-	large := "google.com."
-	if runtime.GOOS == dnsLinux {
-		large = "large.sbxr-e2e.internal."
-	}
-
-	for _, destination := range []string{"10.200.0.1:53", "8.8.8.8:53"} {
-		answer := guestDNS(t, host, echoUDP, destination, large, "TXT")
-		if !answer.Truncated {
-			t.Fatalf("large UDP answer was not truncated: %v", answer)
+	t.Run("controlled_large_answer", func(t *testing.T) {
+		if runtime.GOOS != dnsLinux {
+			t.Skip("controlled macOS DNS fixture unavailable; large-answer guest evidence pending")
 		}
 
-		answer = guestDNS(t, host, "tcp", destination, large, "TXT")
-		if answer.Truncated || answer.Rcode != dns.RcodeSuccess || len(answer.Answer) == 0 {
-			t.Fatalf("TCP retry failed: %v", answer)
+		for _, destination := range []string{"10.200.0.1:53", "8.8.8.8:53"} {
+			answer := guestDNS(t, host, echoUDP, destination, "large.sbxr-e2e.internal.", "TXT")
+			if !answer.Truncated {
+				t.Fatalf("large UDP answer was not truncated: %v", answer)
+			}
+
+			answer = guestDNS(t, host, echoTCP, destination, "large.sbxr-e2e.internal.", "TXT")
+			assertLargeDNSAnswer(t, answer)
 		}
-	}
+	})
 
 	if wrongRoute != nil && wrongRoute.Load() != 0 {
 		t.Fatalf("wrong-route DNS queries = %d, want zero", wrongRoute.Load())
@@ -78,12 +78,12 @@ func TestCloudflareMalware(t *testing.T) {
 	host := fixture.NewVM(t)
 	createDNSVM(t, host, "cloudflare")
 
-	answer := guestDNS(t, host, "tcp", "10.200.0.1:53", "malware.testcategory.com.", "A")
+	answer := guestDNS(t, host, echoTCP, "10.200.0.1:53", "malware.testcategory.com.", "A")
 	if answer.Rcode != dns.RcodeSuccess || !hasDNSAddress(answer, "0.0.0.0") {
 		t.Fatalf("malware was not blocked: %v", answer)
 	}
 
-	control := guestDNS(t, host, "tcp", "10.200.0.1:53", "one.one.one.one.", "A")
+	control := guestDNS(t, host, echoTCP, "10.200.0.1:53", "one.one.one.one.", "A")
 	if control.Rcode != dns.RcodeSuccess || !hasDNSAddress(control, "1.1.1.1") {
 		t.Fatalf("positive control failed: %v", control)
 	}
@@ -96,21 +96,30 @@ func TestCloudflareMalware(t *testing.T) {
 
 //nolint:paralleltest // This case changes the dedicated resolved fixture's route.
 func TestVPNRouteChange(t *testing.T) {
-	host := fixture.NewVM(t)
 	if runtime.GOOS != dnsLinux {
 		t.Skip("physical Viscosity split/full/search/reconnect profiles are pending milestone evidence")
 	}
 
+	host := fixture.NewVM(t)
 	link := requireDNSLink(t)
+	domain, trap := requireDNSRoutingFixture(t)
 	startGuestDNSServer(t, "192.0.2.53:1053", "192.0.2.53")
-	startGuestDNSServer(t, "192.0.2.54:1053", "192.0.2.8")
+	replacement := startGuestDNSServer(t, "192.0.2.54:1053", "192.0.2.8")
 	tcp, udp := startEchoes(t, "192.0.2.53")
 	createDNSVM(t, host, "auto")
+
+	privateName := "answer." + domain + "."
+	for _, name := range []string{trap, privateName} {
+		answer := guestDNS(t, host, echoTCP, "10.200.0.1:53", name, "A")
+		if answer.Rcode != dns.RcodeNameError {
+			t.Fatalf("initial public route for %s: %v", name, answer)
+		}
+	}
 
 	if answer := guestDNS(
 		t,
 		host,
-		"tcp",
+		echoTCP,
 		"10.200.0.1:53",
 		"before.sbxr-e2e.internal.",
 		"A",
@@ -121,17 +130,28 @@ func TestVPNRouteChange(t *testing.T) {
 		t.Fatalf("initial route: %v", answer)
 	}
 
-	guestEcho(t, host, "dns", "tcp", tcp, true)
+	guestEcho(t, host, "dns", echoTCP, tcp, true)
 	guestEcho(t, host, "dns", echoUDP, udp, true)
 
-	setResolvedDNS(t, link, "192.0.2.54:1053")
 	t.Cleanup(func() { setResolvedDNS(t, link, "192.0.2.53:1053") })
+	t.Cleanup(func() { setResolvedDomains(t, link) })
+	setResolvedDNS(t, link, "192.0.2.54:1053")
+	setResolvedDomains(t, link, "~"+domain)
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		answer := guestDNS(t, host, "tcp", "10.200.0.1:53", "after.sbxr-e2e.internal.", "A")
+		answer := guestDNS(t, host, echoTCP, "10.200.0.1:53", privateName, "A")
 		if hasDNSAddress(answer, "192.0.2.8") {
-			guestEcho(t, host, "dns", "tcp", tcp, false)
+			if replacement.Load() == 0 {
+				t.Fatal("new route did not reach controlled DNS server")
+			}
+
+			trapAnswer := guestDNS(t, host, echoTCP, "10.200.0.1:53", trap, "A")
+			if trapAnswer.Rcode != dns.RcodeNameError {
+				t.Fatalf("refresh fell back to host DNS: %v", trapAnswer)
+			}
+
+			guestEcho(t, host, "dns", echoTCP, tcp, false)
 			guestEcho(t, host, "dns", echoUDP, udp, false)
 
 			return
@@ -235,7 +255,7 @@ func setResolvedDNS(t *testing.T, link, address string) {
 func startGuestDNSServer(t *testing.T, address, answerAddress string) *atomic.Int32 {
 	t.Helper()
 
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), echoTCP, address)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,8 +275,8 @@ func startGuestDNSServer(t *testing.T, address, answerAddress string) *atomic.In
 
 		question := q.Question[0]
 		if question.Qtype == dns.TypeTXT {
-			for range 8 {
-				rr, _ := dns.NewRR(question.Name + ` 0 IN TXT "` + strings.Repeat("x", 200) + `"`)
+			for index := range 8 {
+				rr, _ := dns.NewRR(question.Name + ` 0 IN TXT "` + strings.Repeat(string(rune('a'+index)), 200) + `"`)
 				answer.Answer = append(answer.Answer, rr)
 			}
 		} else {
@@ -289,4 +309,130 @@ func startGuestDNSServer(t *testing.T, address, answerAddress string) *atomic.In
 	}
 
 	return count
+}
+
+func TestControlledLargeDNSAnswer(t *testing.T) {
+	t.Parallel()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), echoTCP, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	address := listener.Addr().String()
+	listener.Close()
+	startGuestDNSServer(t, address, "192.0.2.7")
+
+	client := &dns.Client{Net: echoTCP, Timeout: time.Second}
+
+	answer, _, err := client.ExchangeContext(
+		t.Context(),
+		new(dns.Msg).SetQuestion("large.corp.example.", dns.TypeTXT),
+		address,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertLargeDNSAnswer(t, answer)
+}
+
+func assertLargeDNSAnswer(t *testing.T, answer *dns.Msg) {
+	t.Helper()
+
+	if answer.Truncated || answer.Rcode != dns.RcodeSuccess || len(answer.Answer) != 8 {
+		t.Fatalf("incomplete TCP answer: %v", answer)
+	}
+
+	got := make(map[string]bool)
+
+	for _, rr := range answer.Answer {
+		txt, ok := rr.(*dns.TXT)
+		if !ok || len(txt.Txt) != 1 {
+			t.Fatalf("unexpected TXT record: %v", rr)
+		}
+
+		got[txt.Txt[0]] = true
+	}
+
+	for _, letter := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		if !got[strings.Repeat(letter, 200)] {
+			t.Errorf("missing distinct TXT record %q", letter)
+		}
+	}
+}
+
+//nolint:paralleltest // Keep accelerated DNS cases sequential with the shared resolved fixture.
+func TestGuestDNSArguments(t *testing.T) {
+	host := fixture.NewVM(t)
+	createDNSVM(t, host, "auto")
+
+	for _, args := range [][]string{{"dns-dial"}, {"dns-dial", "127.0.0.1:1", "extra"}} {
+		command := append([]string{"vm", "exec", "dns", "--", "/workload"}, args...)
+
+		output, err := host.Command(t, command...)
+		if err == nil || !strings.Contains(output, "dns-dial requires one address") {
+			t.Errorf("invalid arguments: %v %s", err, output)
+		}
+	}
+}
+
+func requireDNSRoutingFixture(t *testing.T) (string, string) {
+	t.Helper()
+
+	domain, trap := os.Getenv("SBXR_DNS_DOMAIN"), os.Getenv("SBXR_DNS_TRAP")
+	if domain == "" || trap == "" {
+		t.Fatal("required DNS routing domain or hosts trap is missing")
+	}
+
+	data, err := os.ReadFile("/etc/hosts")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	found := false
+
+	for line := range strings.SplitSeq(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "192.0.2.250" && fields[1] == trap {
+			found = true
+		}
+	}
+
+	if !found {
+		t.Fatal("required Linux DNS trap entry is missing from /etc/hosts")
+	}
+
+	fallback, err := dns.ClientConfigFromFile("/etc/resolv.conf")
+	if err != nil || len(fallback.Servers) == 0 {
+		t.Fatalf("current host fallback is unavailable: %v", err)
+	}
+
+	endpoint := net.JoinHostPort(fallback.Servers[0], fallback.Port)
+	client := &dns.Client{Net: echoTCP, Timeout: time.Second}
+
+	answer, _, err := client.ExchangeContext(
+		t.Context(),
+		new(dns.Msg).SetQuestion(dns.Fqdn(trap), dns.TypeA),
+		endpoint,
+	)
+	if err != nil || !hasDNSAddress(answer, "192.0.2.250") {
+		t.Fatalf("current host fallback does not resolve the hosts trap: %v %v", err, answer)
+	}
+
+	return domain, trap
+}
+
+func setResolvedDomains(t *testing.T, link string, domains ...string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+	defer cancel()
+
+	args := append([]string{"-n", "resolvectl", "domain", link, "~sbxr-e2e.internal"}, domains...)
+
+	command := exec.CommandContext(ctx, "sudo", args...)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("replace controlled DNS domain: %v: %s", err, output)
+	}
 }

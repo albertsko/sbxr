@@ -19,7 +19,10 @@ if [[ $SHARD == network ]]; then
 	sudo apt-get install -y --no-install-recommends systemd-resolved iproute2
 	sudo systemctl start systemd-resolved
 	sudo ip link add sbxr-dns type dummy
-	trap 'sudo resolvectl revert sbxr-dns; sudo ip link delete sbxr-dns' EXIT
+	trap 'sudo sed -i "/# sbxr-e2e-dns$/d" /etc/hosts || true; sudo resolvectl revert sbxr-dns || true; sudo ip link delete sbxr-dns || true' EXIT
+	export SBXR_DNS_TRAP="sbxr-trap-${RANDOM}-${RANDOM}.example.com"
+	export SBXR_DNS_DOMAIN="sbxr-split-${RANDOM}-${RANDOM}.example.com"
+	printf '192.0.2.250 %s # sbxr-e2e-dns\n' "$SBXR_DNS_TRAP" | sudo tee -a /etc/hosts >/dev/null
 	sudo ip address add 192.0.2.53/32 dev sbxr-dns
 	sudo ip address add 192.0.2.54/32 dev sbxr-dns
 	sudo ip link set sbxr-dns up

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,20 +17,24 @@ import (
 )
 
 type dnsService struct {
-	gate       *gate
-	config     vm.DNS
-	state      dnsSnapshot
-	epoch      uint64
-	public     *http.Client
-	ctx        context.Context
-	cancel     context.CancelFunc
-	done       chan struct{}
-	exchanges  sync.WaitGroup
-	closing    bool
-	diagnostic func(string)
+	gate         *gate
+	config       vm.DNS
+	state        dnsSnapshot
+	epoch        uint64
+	notified     uint64
+	watchHealthy bool
+	public       *http.Client
+	ctx          context.Context
+	cancel       context.CancelFunc
+	done         chan struct{}
+	exchanges    sync.WaitGroup
+	closing      bool
+	diagnostic   func(string)
 }
 
 func (s *dnsService) publish(state dnsSnapshot) bool {
+	state = cloneDNSState(state)
+
 	s.gate.mu.Lock()
 	defer s.gate.mu.Unlock()
 
@@ -37,7 +42,7 @@ func (s *dnsService) publish(state dnsSnapshot) bool {
 		return false
 	}
 
-	s.state = cloneDNSState(state)
+	s.state = state
 	s.epoch++
 	clear(s.gate.grants)
 
@@ -85,6 +90,7 @@ func (s *dnsService) Resolve(ctx context.Context, query stack.DNSQuery, send fun
 
 	s.gate.mu.Lock()
 	epoch := s.epoch
+	pending := s.gate.dnsPending
 	route := chooseRoute(s.config, s.state, q.Question[0].Name)
 	s.gate.mu.Unlock()
 
@@ -92,9 +98,13 @@ func (s *dnsService) Resolve(ctx context.Context, query stack.DNSQuery, send fun
 		answer *dns.Msg
 		err    error
 	)
-	if route.Public {
+
+	switch {
+	case pending:
+		answer = new(dns.Msg).SetRcode(q, dns.RcodeServerFailure)
+	case route.Public:
 		answer, err = exchangeDoH(ctx, s.public, q)
-	} else {
+	default:
 		answer, err = exchangeHost(ctx, route.Host, q)
 	}
 
@@ -110,7 +120,7 @@ func (s *dnsService) Resolve(ctx context.Context, query stack.DNSQuery, send fun
 		return fmt.Errorf("deliver DNS: %w", err)
 	}
 
-	if epoch != s.epoch {
+	if epoch != s.epoch || s.gate.dnsPending {
 		answer = new(dns.Msg).SetRcode(q, dns.RcodeServerFailure)
 	}
 
@@ -165,11 +175,15 @@ func (s *dnsService) monitor(source dnsSource, initialized chan struct{}) {
 
 		go func() {
 			_ = source.watch(s.ctx, func() {
+				s.notifyRefresh(true)
+
 				select {
 				case changed <- struct{}{}:
 				default:
 				}
 			})
+
+			s.notifyRefresh(false)
 
 			ended <- struct{}{}
 		}()
@@ -179,18 +193,21 @@ func (s *dnsService) monitor(source dnsSource, initialized chan struct{}) {
 	ticker := time.NewTicker(source.retry)
 	defer ticker.Stop()
 
-	first := true
+	ready := sync.OnceFunc(func() { close(initialized) })
+	defer ready()
+
 	diagnosticPending := false
 
-	var lastDiagnostic time.Time
+	var (
+		lastDiagnostic time.Time
+		state          dnsSnapshot
+	)
 
 	for {
+		refresh := true
+
 		select {
 		case <-s.ctx.Done():
-			if first {
-				close(initialized)
-			}
-
 			if active {
 				<-ended
 			}
@@ -206,31 +223,29 @@ func (s *dnsService) monitor(source dnsSource, initialized chan struct{}) {
 			default:
 			}
 		case <-ticker.C:
+			refresh = !healthy || state.ReadErr != nil
+			if !refresh && !diagnosticPending {
+				continue
+			}
+
 			if !active {
 				startWatch()
 			}
 		}
 
-		state, changed := s.refresh(source, healthy)
+		if s.ctx.Err() != nil {
+			continue
+		}
+
+		changed := false
+		if refresh {
+			state, changed = s.refreshPending(source, healthy)
+		}
 
 		diagnosticPending = diagnosticPending || changed
-		if diagnosticPending && s.diagnostic != nil && time.Since(lastDiagnostic) >= time.Second {
-			message := "DNS routing snapshot refreshed"
-			if state.ReadErr != nil {
-				message = "DNS discovery unavailable; using current host DNS only"
-			}
+		diagnosticPending, lastDiagnostic = s.reportTransition(state, diagnosticPending, lastDiagnostic)
 
-			s.diagnostic(message)
-
-			lastDiagnostic = time.Now()
-			diagnosticPending = false
-		}
-
-		if first {
-			close(initialized)
-
-			first = false
-		}
+		ready()
 	}
 }
 
@@ -245,6 +260,12 @@ func cloneDNSState(state dnsSnapshot) dnsSnapshot {
 	}
 
 	state.Search = slices.Clone(state.Search)
+	for i, domain := range state.Search {
+		state.Search[i] = strings.ToLower(dns.Fqdn(domain))
+	}
+
+	slices.Sort(state.Search)
+	state.Search = slices.Compact(state.Search)
 
 	return state
 }
@@ -304,4 +325,43 @@ func (s *dnsService) invalidateDiscovery() bool {
 	clear(s.gate.grants)
 
 	return true
+}
+
+func (s *dnsService) notifyRefresh(healthy bool) {
+	s.gate.mu.Lock()
+	defer s.gate.mu.Unlock()
+
+	s.notified++
+	s.watchHealthy = healthy
+	s.gate.dnsPending = true
+}
+
+func (s *dnsService) refreshPending(source dnsSource, healthy bool) (dnsSnapshot, bool) {
+	s.gate.mu.Lock()
+	version := s.notified
+	healthy = healthy && s.watchHealthy
+	s.gate.mu.Unlock()
+	state, changed := s.refresh(source, healthy)
+	s.gate.mu.Lock()
+	if version == s.notified {
+		s.gate.dnsPending = false
+	}
+	s.gate.mu.Unlock()
+
+	return state, changed
+}
+
+func (s *dnsService) reportTransition(state dnsSnapshot, pending bool, last time.Time) (bool, time.Time) {
+	if !pending || s.diagnostic == nil || time.Since(last) < time.Second {
+		return pending, last
+	}
+
+	message := "DNS routing snapshot refreshed"
+	if state.ReadErr != nil {
+		message = "DNS discovery unavailable; using current host DNS only"
+	}
+
+	s.diagnostic(message)
+
+	return false, time.Now()
 }

@@ -20,13 +20,14 @@ var (
 )
 
 type gate struct {
-	mode   string
-	mu     sync.Mutex
-	grants map[netip.Addr]time.Time
+	dnsPending bool
+	mode       string
+	mu         sync.Mutex
+	grants     map[netip.Addr]time.Time
 }
 
 func newGate(mode string) *gate {
-	return &gate{mode: mode, mu: sync.Mutex{}, grants: make(map[netip.Addr]time.Time)}
+	return &gate{dnsPending: false, mode: mode, mu: sync.Mutex{}, grants: make(map[netip.Addr]time.Time)}
 }
 
 func (g *gate) remember(answer *dns.Msg, now time.Time) {
@@ -192,7 +193,7 @@ func (g *gate) allows(ip netip.Addr, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	return now.Round(0).Before(g.grants[ip])
+	return !g.dnsPending && now.Round(0).Before(g.grants[ip])
 }
 
 func excludedAddress(ip netip.Addr) bool {

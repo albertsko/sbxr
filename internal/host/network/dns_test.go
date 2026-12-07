@@ -694,7 +694,7 @@ func TestDNSHandoffSerializesDial(t *testing.T) {
 
 		select {
 		case <-dial:
-			t.Error("dial observed incomplete DNS handoff")
+			return errors.New("dial observed incomplete DNS handoff")
 		case <-time.After(20 * time.Millisecond):
 		}
 
@@ -729,8 +729,22 @@ func TestDNSDiagnosticIsBounded(t *testing.T) {
 			return dnsSnapshot{}, nil
 		},
 		fallback: func(context.Context) (dnsScope, error) { return dnsScope{}, nil },
-		watch:    func(ctx context.Context, changed func()) error { changed(); <-ctx.Done(); return nil },
-		retry:    time.Millisecond,
+		watch: func(ctx context.Context, changed func()) error {
+			changed()
+
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+
+			for {
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-ticker.C:
+					changed()
+				}
+			}
+		},
+		retry: time.Millisecond,
 	}
 	service.start(t.Context(), source)
 

@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
- "github.com/miekg/dns"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"io"
 	"net"
 	"os"
@@ -14,24 +12,40 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/miekg/dns"
+	"golang.org/x/sys/unix"
 )
 
 func main() {
- if len(os.Args)>1 && os.Args[1]=="egress-echo" {
-  if err:=egressEcho(); err!=nil { fmt.Println("ECHO DENIED",err); os.Exit(1) }
-  return
- }
+	if len(os.Args) > 1 && os.Args[1] == "egress-echo" {
+		if err := egressEcho(); err != nil {
+			fmt.Println("ECHO DENIED", err)
+			os.Exit(1)
+		}
+		return
+	}
 
- if len(os.Args)>1 && os.Args[1]=="dns" {
-  if err:=queryDNS(); err!=nil { fmt.Println("DNS ERROR",err); os.Exit(1) }
-  return
- }
- if len(os.Args)>1 && os.Args[1]=="dns-dial" {
-  conn,err:=net.DialTimeout("tcp",os.Args[2],3*time.Second)
-  if err!=nil { fmt.Println("DIAL DENIED",err); os.Exit(1) }
-  conn.Close()
-  return
- }
+	if len(os.Args) > 1 && os.Args[1] == "dns" {
+		if err := queryDNS(); err != nil {
+			fmt.Println("DNS ERROR", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "dns-dial" {
+		if len(os.Args) != 3 {
+			fmt.Println("dns-dial requires one address")
+			os.Exit(1)
+		}
+		conn, err := net.DialTimeout("tcp", os.Args[2], 3*time.Second)
+		if err != nil {
+			fmt.Println("DIAL DENIED", err)
+			os.Exit(1)
+		}
+		conn.Close()
+		return
+	}
 
 	if len(os.Args) > 1 && os.Args[1] == "nested-cgroup" {
 		data, err := os.ReadFile("/proc/self/cgroup")
@@ -357,27 +371,45 @@ func checkExecMember(kind string, alive bool) error {
 }
 
 func queryDNS() error {
- if len(os.Args)!=6 { return fmt.Errorf("dns requires transport, destination, name and type") }
- q:=new(dns.Msg).SetQuestion(dns.Fqdn(os.Args[4]),dns.StringToType[os.Args[5]])
- client:=&dns.Client{Net:os.Args[2],Timeout:5*time.Second}
- answer,_,err:=client.ExchangeContext(context.Background(),q,os.Args[3])
- if err!=nil { return err }
- wire,err:=answer.Pack()
- if err!=nil { return err }
- fmt.Printf("%x\n",wire)
- return nil
+	if len(os.Args) != 6 {
+		return fmt.Errorf("dns requires transport, destination, name and type")
+	}
+	q := new(dns.Msg).SetQuestion(dns.Fqdn(os.Args[4]), dns.StringToType[os.Args[5]])
+	client := &dns.Client{Net: os.Args[2], Timeout: 5 * time.Second}
+	answer, _, err := client.ExchangeContext(context.Background(), q, os.Args[3])
+	if err != nil {
+		return err
+	}
+	wire, err := answer.Pack()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%x\n", wire)
+	return nil
 }
 
 func egressEcho() error {
- if len(os.Args)!=5 { return fmt.Errorf("echo requires transport, destination and nonce") }
- conn,err:=net.DialTimeout(os.Args[2],os.Args[3],3*time.Second)
- if err!=nil { return err }
- defer conn.Close()
- if err:=conn.SetDeadline(time.Now().Add(3*time.Second)); err!=nil { return err }
- if _,err:=conn.Write([]byte(os.Args[4])); err!=nil { return err }
- reply:=make([]byte,len(os.Args[4]))
- if _,err:=io.ReadFull(conn,reply); err!=nil { return err }
- if string(reply)!=os.Args[4] { return fmt.Errorf("unexpected echo %q",reply) }
- fmt.Println(string(reply))
- return nil
+	if len(os.Args) != 5 {
+		return fmt.Errorf("echo requires transport, destination and nonce")
+	}
+	conn, err := net.DialTimeout(os.Args[2], os.Args[3], 3*time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		return err
+	}
+	if _, err := conn.Write([]byte(os.Args[4])); err != nil {
+		return err
+	}
+	reply := make([]byte, len(os.Args[4]))
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		return err
+	}
+	if string(reply) != os.Args[4] {
+		return fmt.Errorf("unexpected echo %q", reply)
+	}
+	fmt.Println(string(reply))
+	return nil
 }
