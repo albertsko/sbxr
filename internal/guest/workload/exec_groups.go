@@ -7,11 +7,48 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
+// execOwners names exec resources that a live Exec call or Execution tears down itself.
+type execOwners struct {
+	mu  sync.Mutex
+	ids map[string]struct{}
+}
+
+// claim marks id as owned until the returned release runs.
+func (owners *execOwners) claim(id string) func() {
+	owners.mu.Lock()
+	owners.ids[id] = struct{}{}
+	owners.mu.Unlock()
+
+	return func() {
+		owners.mu.Lock()
+		delete(owners.ids, id)
+		owners.mu.Unlock()
+	}
+}
+
+func (owners *execOwners) owned(id string) bool {
+	owners.mu.Lock()
+	defer owners.mu.Unlock()
+
+	_, ok := owners.ids[id]
+
+	return ok
+}
+
+// execGroupGone reports a group removed before or during access.
+// Kernfs returns ENODEV for a file of a cgroup removed after the file was opened.
+func execGroupGone(err error) bool {
+	return os.IsNotExist(err) || errors.Is(err, unix.ENODEV)
+}
+
 func killExecGroup(group string) error {
-	if err := os.WriteFile(filepath.Join(group, "cgroup.kill"), []byte("1"), 0o600); err != nil && !os.IsNotExist(err) {
+	if err := os.WriteFile(filepath.Join(group, "cgroup.kill"), []byte("1"), 0o600); err != nil && !execGroupGone(err) {
 		return fmt.Errorf("kill exec cgroup: %w", err)
 	}
 
@@ -20,7 +57,7 @@ func killExecGroup(group string) error {
 
 func execGroupEmpty(group string) (bool, error) {
 	data, err := os.ReadFile(filepath.Join(group, "cgroup.events"))
-	if os.IsNotExist(err) {
+	if execGroupGone(err) {
 		return true, nil
 	}
 
@@ -44,7 +81,7 @@ func removeEmptyExecGroup(group string) error {
 	}
 
 	entries, err := os.ReadDir(group)
-	if os.IsNotExist(err) {
+	if execGroupGone(err) {
 		return nil
 	}
 
@@ -60,14 +97,15 @@ func removeEmptyExecGroup(group string) error {
 		}
 	}
 
-	if err := os.Remove(group); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(group); err != nil && !execGroupGone(err) {
 		return fmt.Errorf("remove exec cgroup: %w", err)
 	}
 
 	return nil
 }
 
-func sweepExecGroups(ctx context.Context, terminate bool, roots ...string) error {
+// sweepExecGroups skips groups that owned reports; a nil owned sweeps every group.
+func sweepExecGroups(ctx context.Context, terminate bool, owned func(string) bool, roots ...string) error {
 	var (
 		groups []string
 		result error
@@ -85,8 +123,9 @@ func sweepExecGroups(ctx context.Context, terminate bool, roots ...string) error
 		}
 
 		for _, entry := range entries {
-			if entry.IsDir() && strings.HasPrefix(entry.Name(), "exec-") {
-				groups = append(groups, filepath.Join(root, entry.Name()))
+			name := entry.Name()
+			if entry.IsDir() && strings.HasPrefix(name, "exec-") && (owned == nil || !owned(name)) {
+				groups = append(groups, filepath.Join(root, name))
 			}
 		}
 	}
@@ -154,5 +193,5 @@ func cleanupExecResource(dir, group string, deleteContainer func() error) error 
 
 // finishExecStop completes cleanup even when no active session remains.
 func finishExecStop(ctx context.Context, cleanup func(context.Context) error, roots ...string) error {
-	return errors.Join(sweepExecGroups(ctx, true, roots...), cleanup(ctx))
+	return errors.Join(sweepExecGroups(ctx, true, nil, roots...), cleanup(ctx))
 }

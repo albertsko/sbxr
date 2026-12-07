@@ -32,8 +32,9 @@ func (s *Supervisor) stopExec(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 
-	err := finishExecStop(ctx, s.sweepExecResources,
-		"/sys/fs/cgroup/sbxr/workload", "/sys/fs/cgroup/sbxr")
+	// Stop sweeps owned resources too because Execution.Close waits for the operation lock that Stop holds.
+	sweep := func(ctx context.Context) error { return s.sweepExecResources(ctx, nil) }
+	err := finishExecStop(ctx, sweep, "/sys/fs/cgroup/sbxr/workload", "/sys/fs/cgroup/sbxr")
 
 	for _, execution := range active {
 		select {

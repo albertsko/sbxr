@@ -29,6 +29,7 @@ type Supervisor struct {
 	name              string
 	image             vm.ImageConfig
 	execs             map[*Execution]struct{}
+	owners            execOwners
 	children          *Children
 	status            proto.Status
 	initialized       bool
@@ -60,6 +61,7 @@ func New(root string, children *Children) *Supervisor {
 		name:              "",
 		image:             vm.ImageConfig{},
 		execs:             make(map[*Execution]struct{}),
+		owners:            execOwners{mu: sync.Mutex{}, ids: make(map[string]struct{})},
 		children:          children,
 		exited:            make(chan struct{}),
 		status: proto.Status{

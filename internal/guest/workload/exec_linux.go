@@ -28,8 +28,9 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 		return nil, fmt.Errorf("exec request: %w", err)
 	}
 
-	if err := errors.Join(s.sweepExecResources(ctx),
-		sweepExecGroups(ctx, false, "/sys/fs/cgroup/sbxr/workload", "/sys/fs/cgroup/sbxr")); err != nil {
+	roots := []string{"/sys/fs/cgroup/sbxr/workload", "/sys/fs/cgroup/sbxr"}
+	if err := errors.Join(s.sweepExecResources(ctx, s.owners.owned),
+		sweepExecGroups(ctx, false, s.owners.owned, roots...)); err != nil {
 		return nil, err
 	}
 
@@ -46,10 +47,14 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 	if err != nil {
 		return nil, fmt.Errorf("create exec directory: %w", err)
 	}
+	// Sweeps skip this exec's bundle and group until its own cleanup has run.
+	release := s.owners.claim(filepath.Base(dir))
 
 	args, cleanup, err := s.execArgs(dir, request)
 	if err != nil {
 		cleanup()
+		release()
+
 		return nil, err
 	}
 
@@ -58,13 +63,15 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 		group = "/sys/fs/cgroup/sbxr/workload/" + filepath.Base(dir)
 		if err := os.Mkdir(group, 0o700); err != nil {
 			cleanup()
+			release()
+
 			return nil, fmt.Errorf("create exec group: %w", err)
 		}
 
 		args = append(args[:len(args)-1], "--cgroup", filepath.Base(dir), containerID)
 	}
 
-	cleanup = func() { _ = s.cleanupExecDirectory(context.Background(), dir) }
+	cleanup = func() { _ = s.cleanupExecDirectory(context.Background(), dir); release() }
 	launch := &execLaunch{
 		pidPath:  filepath.Join(dir, "pid"),
 		children: s.children,
@@ -273,7 +280,8 @@ func receiveConsole(listener *net.UnixListener) (*os.File, error) {
 }
 
 // sweepExecResources owns bundles retained while descendants are still running.
-func (s *Supervisor) sweepExecResources(ctx context.Context) error {
+// It skips bundles that owned reports; a nil owned sweeps every bundle.
+func (s *Supervisor) sweepExecResources(ctx context.Context, owned func(string) bool) error {
 	entries, err := os.ReadDir(runtimeDirectory)
 	if os.IsNotExist(err) {
 		return nil
@@ -286,8 +294,9 @@ func (s *Supervisor) sweepExecResources(ctx context.Context) error {
 	var result error
 
 	for _, entry := range entries {
-		if entry.IsDir() && strings.HasPrefix(entry.Name(), "exec-") {
-			result = errors.Join(result, s.cleanupExecDirectory(ctx, filepath.Join(runtimeDirectory, entry.Name())))
+		name := entry.Name()
+		if entry.IsDir() && strings.HasPrefix(name, "exec-") && (owned == nil || !owned(name)) {
+			result = errors.Join(result, s.cleanupExecDirectory(ctx, filepath.Join(runtimeDirectory, name)))
 		}
 	}
 
