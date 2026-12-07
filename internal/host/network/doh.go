@@ -82,6 +82,11 @@ func exchangeDoH(ctx context.Context, client *http.Client, q *dns.Msg) (*dns.Msg
 	}
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, 65536))
+
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("read DoH response: %w", ctx.Err())
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("read DoH response: %w", err)
 	}
