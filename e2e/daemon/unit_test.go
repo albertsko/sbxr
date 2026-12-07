@@ -255,16 +255,25 @@ func TestDaemonParallelLogout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := request.Write(conn); err == nil {
-		response, err = http.ReadResponse(reader, request)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, response.Body)
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
-			_ = response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				t.Error("shutdown admitted a competing start after its stop set was frozen")
-			}
-		}
+	if err := request.Write(conn); err != nil {
+		t.Fatal(err)
+	}
+
+	response, err = http.ReadResponse(reader, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, readErr := io.ReadAll(response.Body)
+
+	_ = response.Body.Close()
+	if readErr != nil || response.StatusCode != http.StatusServiceUnavailable ||
+		!strings.Contains(string(body), "daemon is shutting down") {
+		t.Fatalf("late start response: status=%d body=%s error=%v", response.StatusCode, body, readErr)
 	}
 
 	if err := <-stopped; err != nil {

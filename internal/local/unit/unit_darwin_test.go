@@ -22,6 +22,7 @@ import (
 
 const (
 	testInstallOperation          = "install"
+	testStartOperation            = "start"
 	launchdDeadlineTestTimeout    = 2 * time.Second
 	launchdDeadlineCleanupTimeout = 15 * time.Second
 )
@@ -499,8 +500,8 @@ func TestUnitMutationsSerialize(t *testing.T) {
 
 	manager.executable = next
 
-	lockPath := filepath.Join(manager.stateHome, "sbxr", "unit.lock")
-	for _, operation := range []string{testInstallOperation, "uninstall"} {
+	lockPath := filepath.Join(manager.home, "Library", "LaunchAgents", ".sbxr-locks", manager.label+".lock")
+	for _, operation := range []string{testInstallOperation, testStartOperation, "uninstall"} {
 		lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
 			t.Fatal(err)
@@ -520,7 +521,7 @@ func TestUnitMutationsSerialize(t *testing.T) {
 		}
 
 		workers := 1
-		if operation == testInstallOperation {
+		if operation != "uninstall" {
 			workers = 2
 		}
 
@@ -531,8 +532,19 @@ func TestUnitMutationsSerialize(t *testing.T) {
 			ready := filepath.Join(root, fmt.Sprintf("%s-%d-ready", operation, index))
 			child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestUnitMutationProcess$")
 
-			child.Env = append(os.Environ(), "SBXR_TEST_UNIT_ROOT="+root, "SBXR_TEST_UNIT_LABEL="+label,
-				"SBXR_TEST_UNIT_EXECUTABLE="+next, "SBXR_TEST_UNIT_OPERATION="+operation, "SBXR_TEST_UNIT_READY="+ready)
+			childOperation := operation
+			if operation == testStartOperation && index == 1 {
+				childOperation = testInstallOperation
+			}
+
+			child.Env = append(
+				os.Environ(),
+				"SBXR_TEST_UNIT_ROOT="+root,
+				"SBXR_TEST_UNIT_LABEL="+label,
+				"SBXR_TEST_UNIT_EXECUTABLE="+next,
+				"SBXR_TEST_UNIT_OPERATION="+childOperation,
+				"SBXR_TEST_UNIT_READY="+ready,
+			)
 			output := new(bytes.Buffer)
 
 			child.Stdout, child.Stderr = output, output
@@ -640,9 +652,13 @@ func TestUnitMutationProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if os.Getenv("SBXR_TEST_UNIT_OPERATION") == testInstallOperation {
+	switch os.Getenv("SBXR_TEST_UNIT_OPERATION") {
+	case testInstallOperation:
 		err = manager.Install(t.Context())
-	} else {
+	case testStartOperation:
+		manager.stateHome = filepath.Join(root, "another-state")
+		err = manager.Start(t.Context())
+	default:
 		err = manager.Uninstall(t.Context())
 	}
 
@@ -655,12 +671,12 @@ func TestUnitMutationLockHonorsContext(t *testing.T) {
 	t.Parallel()
 	manager := newLaunchdTestManager(t, t.TempDir(), "dev.sbxr.test."+strings.ToLower(rand.Text()))
 
-	root := filepath.Join(manager.stateHome, "sbxr")
+	root := filepath.Join(manager.home, "Library", "LaunchAgents", ".sbxr-locks")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	lock, err := os.OpenFile(filepath.Join(root, "unit.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(filepath.Join(root, manager.label+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +686,7 @@ func TestUnitMutationLockHonorsContext(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, operation := range []func(context.Context) error{manager.Install, manager.Uninstall} {
+	for _, operation := range []func(context.Context) error{manager.Install, manager.Uninstall, manager.Start} {
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		err := operation(ctx)
 

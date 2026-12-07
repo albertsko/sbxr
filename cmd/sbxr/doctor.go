@@ -104,10 +104,12 @@ func systemDoctorProbes() doctorProbes {
 func runDoctor(ctx context.Context, output io.Writer, probes doctorProbes, asJSON bool) error {
 	report := diagnose(ctx, probes)
 	if failure, ok := ctx.Value(upgradeFailureKey{}).(*upgradeFailure); ok {
-		detail := strings.ReplaceAll(failure.err.Error(), "\n", "; ")
-		for _, check := range report.Checks {
-			if check.State == checkError && strings.Contains(detail, check.Detail) {
-				failure.reported = true
+		if probe, ok := errors.AsType[*daemon.UpgradeProbeError](failure.err); ok {
+			detail := strings.ReplaceAll(probe.Err.Error(), "\n", "; ")
+			for _, check := range report.Checks {
+				if check.Name == checkDaemon && check.State == checkError && detail == check.Detail {
+					failure.reported = true
+				}
 			}
 		}
 	}

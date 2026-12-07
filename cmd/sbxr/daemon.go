@@ -137,13 +137,17 @@ func observeDaemon(ctx context.Context) (daemonStatus, error) {
 
 	manager, dirs, err := daemonUnit()
 	if err == nil {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
+		nativeCtx, cancelNative := context.WithTimeout(ctx, 5*time.Second)
+		result.Unit, err = manager.Status(nativeCtx)
 
-		var nativeErr error
+		cancelNative()
 
-		result.Unit, nativeErr = manager.Status(ctx)
-		_, result.DaemonVersion, err = (daemon.Client{Run: dirs.Runtime}).List(ctx)
+		nativeErr := err
+
+		daemonCtx, cancelDaemon := context.WithTimeout(ctx, 5*time.Second)
+		result.DaemonVersion, err = (daemon.Client{Run: dirs.Runtime}).Observe(daemonCtx)
+
+		cancelDaemon()
 
 		result.DaemonRunning = err == nil
 		if errors.Is(err, os.ErrNotExist) {

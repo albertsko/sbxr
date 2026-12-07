@@ -98,12 +98,22 @@ func inspect(ctx context.Context, store vmstore.Store, name string) Entry {
 		diagnostics = append(diagnostics, err.Error())
 	}
 
-	entry.Error = strings.Join(diagnostics, "; ")
-	if len(entry.Error) > 4096 {
-		const marker = "... [truncated]"
-
-		entry.Error = strings.ToValidUTF8(entry.Error[:4096-len(marker)], "") + marker
+	entry.Reason = boundDiagnostic(entry.Reason, 1024)
+	if entry.DNS != nil {
+		entry.DNS.DiscoveryError = boundDiagnostic(entry.DNS.DiscoveryError, 1024)
 	}
 
+	entry.Error = boundDiagnostic(strings.Join(diagnostics, "; "), 4096)
+
 	return entry
+}
+
+func boundDiagnostic(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+
+	const marker = "... [truncated]"
+
+	return strings.ToValidUTF8(value[:limit-len(marker)], "") + marker
 }

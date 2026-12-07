@@ -1,10 +1,14 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -522,3 +526,78 @@ const (
 	scanLive           = "a-live"
 	scanMalformed      = "b-malformed"
 )
+
+const (
+	testFailedWorkload = "workloadfailed"
+	testWorkloadFailed = "failed"
+)
+
+func TestDaemonStartFailureHTTPStatus(t *testing.T) {
+	store := daemonHostStore(t, "busy", "broken", testFailedWorkload)
+	t.Setenv("SBXR_TEST_REAL_HOST", "1")
+	hostGate(t, store, "workloadfailed.bind")
+	hostGate(t, store, "workloadfailed.ready")
+	lock, err := store.Lock("busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	s := newServer(store, testVersion, slog.New(slog.DiscardHandler))
+	serveUnix(t, filepath.Join(store.Run, "daemon.sock"), s)
+
+	for _, test := range []struct {
+		name string
+		code int
+	}{
+		{"missing", http.StatusNotFound},
+		{"busy", http.StatusConflict},
+		{"broken", http.StatusInternalServerError},
+		{testFailedWorkload, http.StatusOK},
+		{"closed", http.StatusServiceUnavailable},
+	} {
+		if test.name == "closed" {
+			s.closeAdmission()
+		}
+
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", filepath.Join(store.Run, "daemon.sock"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		request, err := http.NewRequestWithContext(
+			t.Context(),
+			http.MethodPost,
+			"http://daemon/v1/vms/"+test.name+"/start",
+			strings.NewReader("{}"),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := request.Write(conn); err != nil {
+			t.Fatal(err)
+		}
+
+		response, err := http.ReadResponse(bufio.NewReader(conn), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		_ = conn.Close()
+
+		if err != nil || response.StatusCode != test.code {
+			t.Errorf("%s: status=%d want=%d body=%s error=%v", test.name, response.StatusCode, test.code, body, err)
+		}
+
+		if test.name == testFailedWorkload {
+			var result StartResult
+			if err := json.Unmarshal(body, &result); err != nil || result.Status.Workload != testWorkloadFailed ||
+				!strings.Contains(result.Error, "workload failed") {
+				t.Fatalf("workload failure lost: %s (%v)", body, err)
+			}
+		}
+	}
+}

@@ -48,6 +48,8 @@ func Host(ctx context.Context, store vmstore.Store, name string, ports *[]vm.Por
 
 func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer, ports *[]vm.Port) (result error) {
 	reported := false
+	failure := ""
+
 	defer func() {
 		if !reported {
 			message := "VM exited before startup"
@@ -55,12 +57,13 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 				message = result.Error()
 			}
 
-			_ = guestapi.WriteFrame(ready, startup{Error: message, Status: proto.Status{}})
+			_ = guestapi.WriteFrame(ready, startup{Error: message, Status: proto.Status{}, Failure: failure})
 		}
 	}()
 
 	lock, err := store.Lock(name)
 	if err != nil {
+		failure = startupFailure(err)
 		return fmt.Errorf("VM host: %w", err)
 	}
 
@@ -68,6 +71,7 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 
 	config, err := store.Read(name)
 	if err != nil {
+		failure = startupFailure(err)
 		return fmt.Errorf("VM host: %w", err)
 	}
 

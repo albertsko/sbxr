@@ -79,6 +79,12 @@ func Unavailable(err error) bool {
 	return absent(err) || interrupted(err)
 }
 
+// UpgradeProbeError identifies failure of the initial daemon status observation.
+type UpgradeProbeError struct{ Err error }
+
+func (e *UpgradeProbeError) Error() string { return "probe daemon upgrade: " + e.Err.Error() }
+func (e *UpgradeProbeError) Unwrap() error { return e.Err }
+
 // discoverVersion returns the running daemon version, or "" when no daemon runs.
 // An interrupted probe means another CLI is detaching the daemon, so discovery waits for its replacement.
 func discoverVersion(ctx context.Context, client Client) (string, error) {
@@ -98,7 +104,7 @@ func discoverVersion(ctx context.Context, client Client) (string, error) {
 		case absent(err) && !detaching:
 			return "", nil
 		case !absent(err):
-			return "", fmt.Errorf("probe daemon upgrade: %w", err)
+			return "", &UpgradeProbeError{Err: err}
 		}
 
 		select {

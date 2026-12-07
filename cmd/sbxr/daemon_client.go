@@ -102,7 +102,7 @@ func ensureDaemonRunning(
 
 func listVMs(ctx context.Context, store vmstore.Store) ([]daemon.Entry, error) {
 	entries, _, err := (daemon.Client{Run: store.Run}).List(ctx)
-	if daemonAbsent(err) {
+	if daemonAbsent(err) || errors.Is(err, daemon.ErrResponseTooLarge) {
 		entries, err = daemon.List(ctx, store)
 	}
 

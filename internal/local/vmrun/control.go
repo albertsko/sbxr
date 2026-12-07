@@ -154,6 +154,7 @@ func controlRequestVersion(
 		return "", fmt.Errorf("inspect VM runtime: %w", err)
 	}
 
+	// Inspection and dial assume the state directory is private (0700), so same-user races are not a boundary.
 	info, err = os.Lstat(socket)
 	if err == nil && info.Mode()&os.ModeSocket == 0 {
 		return "", errors.New("VM control path is not a socket")

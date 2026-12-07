@@ -388,3 +388,30 @@ func TestConsoleWindowKeepsLastPrintedBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestConsolePreCanceledDirectory(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if err := copyConsole(ctx, io.Discard, t.TempDir(), true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type shortConsoleWriter struct{}
+
+func (shortConsoleWriter) Write([]byte) (int, error) { return 0, nil }
+
+func TestConsoleShortWrite(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "console.log")
+	if err := os.WriteFile(path, []byte("output"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := copyConsole(t.Context(), shortConsoleWriter{}, path, false); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("copy = %v", err)
+	}
+}

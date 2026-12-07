@@ -17,9 +17,16 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
+const (
+	startupMissing = "missing"
+	startupBusy    = "busy"
+)
+
 type startup struct {
 	Status proto.Status `json:"status"`
 	Error  string       `json:"error,omitzero"`
+	//exhaustruct:optional
+	Failure string `json:"failure,omitzero"`
 }
 
 func startupResult(reader io.Reader) (proto.Status, error) {
@@ -29,7 +36,14 @@ func startupResult(reader io.Reader) (proto.Status, error) {
 	}
 
 	if result.Error != "" {
-		return result.Status, errors.New(result.Error)
+		switch result.Failure {
+		case startupMissing:
+			return result.Status, fmt.Errorf("%w: %s", os.ErrNotExist, result.Error)
+		case startupBusy:
+			return result.Status, fmt.Errorf("%w: %s", vmstore.ErrBusy, result.Error)
+		default:
+			return result.Status, errors.New(result.Error)
+		}
 	}
 
 	if result.Status.Workload == "failed" {
@@ -125,4 +139,15 @@ func hostArguments(name string, ports *[]vm.Port) ([]string, error) {
 	}
 
 	return args, nil
+}
+
+func startupFailure(err error) string {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return startupMissing
+	case errors.Is(err, vmstore.ErrBusy):
+		return startupBusy
+	default:
+		return ""
+	}
 }

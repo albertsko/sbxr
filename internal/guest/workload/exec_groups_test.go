@@ -1,11 +1,17 @@
 package workload
 
 import (
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestSweepSkipsGroupsOfInFlightExecs(t *testing.T) {
@@ -86,5 +92,82 @@ func TestSweepRemovesReleasedEmptyGroups(t *testing.T) {
 
 	if _, err := os.Stat(group); !os.IsNotExist(err) {
 		t.Fatalf("released empty group remains: %v", err)
+	}
+}
+
+func TestSweepGroupWrappedErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, cause := range []error{unix.ENODEV, unix.EIO} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			t.Parallel()
+
+			failure := &os.PathError{Op: "read", Path: "cgroup.events", Err: cause}
+
+			err := sweepExecGroup(t.Context(), false, "exec-test", func(string) error { return failure })
+			if errors.Is(cause, unix.ENODEV) && err != nil {
+				t.Fatalf("removed cgroup: %v", err)
+			}
+
+			if errors.Is(cause, unix.EIO) && !errors.Is(err, unix.EIO) {
+				t.Fatalf("lost IO failure: %v", err)
+			}
+		})
+	}
+}
+
+func TestExecSweepsUseOwnerPredicate(t *testing.T) {
+	t.Parallel()
+
+	file, err := parser.ParseFile(token.NewFileSet(), "exec_linux.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	found := make(map[string]bool)
+
+	ast.Inspect(file, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+
+		name, index := "", 0
+
+		switch fun := call.Fun.(type) {
+		case *ast.Ident:
+			name, index = fun.Name, 2
+		case *ast.SelectorExpr:
+			name, index = fun.Sel.Name, 1
+		}
+
+		if name != "sweepExecGroups" && name != "sweepExecResources" {
+			return true
+		}
+
+		if len(call.Args) <= index {
+			return true
+		}
+
+		predicate, ok := call.Args[index].(*ast.SelectorExpr)
+		if !ok || predicate.Sel.Name != "owned" {
+			return true
+		}
+
+		owners, ok := predicate.X.(*ast.SelectorExpr)
+		if !ok || owners.Sel.Name != "owners" {
+			return true
+		}
+
+		receiver, ok := owners.X.(*ast.Ident)
+		if ok && receiver.Name == "s" {
+			found[name] = true
+		}
+
+		return true
+	})
+
+	if !found["sweepExecGroups"] || !found["sweepExecResources"] {
+		t.Fatalf("production owner predicates: %v", found)
 	}
 }

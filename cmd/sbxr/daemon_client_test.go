@@ -465,3 +465,17 @@ func TestDaemonListAllowsSlowInventory(t *testing.T) {
 		t.Fatalf("slow inventory: %+v %v", entries, err)
 	}
 }
+
+func TestListVMsFallsBackForLargeResponse(t *testing.T) {
+	store := daemonTestStore(t)
+	createTestVM(t, store)
+	daemonTestServer(t, store, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Sbxr-Version", buildVersion())
+		_, _ = io.WriteString(w, "[]"+strings.Repeat(" ", 1<<20))
+	})
+
+	entries, err := listVMs(t.Context(), store)
+	if err != nil || len(entries) != 1 || entries[0].Name != daemonTestVM {
+		t.Fatalf("local inventory count=%d error=%v", len(entries), err)
+	}
+}

@@ -14,7 +14,7 @@ sbxr doctor --json
 
 Installation creates `~/Library/LaunchAgents/dev.sbxr.daemon.plist` in the GUI login domain on macOS, or `$XDG_CONFIG_HOME/systemd/user/sbxr.service` (`~/.config/systemd/user/sbxr.service` by default) on Linux. Installation starts the unit. It requires a reachable native user manager. Linux also requires `XDG_RUNTIME_DIR`. See [`internal/local/unit`](../internal/local/unit).
 
-`daemon status` reports installed, loaded, and running native unit state, native PID, daemon reachability, and CLI and daemon versions. `doctor` checks virtualization, payload and guest tools, user unit, runtime/socket permissions and lengths, daemon version, VM-host versions, and DNS diagnostics. Failed checks include a reason and a suggested fix. Doctor does not change settings or restart VMs. See [`cmd/sbxr/doctor.go`](../cmd/sbxr/doctor.go).
+`daemon status` reports installed, loaded, and running native unit state, native PID, daemon reachability, and CLI and daemon versions. `doctor` checks virtualization, presence of the kernel, initramfs and libkrun payload files, user unit, socket path lengths, daemon version, VM-host versions, and DNS diagnostics. Failed checks include a reason and a suggested fix. Doctor does not change settings or restart VMs. See [`cmd/sbxr/doctor.go`](../cmd/sbxr/doctor.go).
 
 To stop the unit and its VMs and remove the unit file:
 
@@ -54,7 +54,7 @@ Exec, shell, stop, and live status connect directly to the owning VM host if the
 
 `env NAME` prints a shell-quoted `export DOCKER_HOST=unix://...` line for the VM relay. The line supports spaces and apostrophes in paths. Evaluate it in the shell that will run Docker. sbxr does not select a Docker context.
 
-Logs start at byte zero. A new VM boot truncates the console log. Follow mode polls every 200 ms and follows truncation, replacement, or changes in the last 64 printed bytes across boots. If a log regrows past the old offset between polls and those 64 bytes match, output before that offset can be missed. Follow until interrupted. See [`cmd/sbxr/logs.go`](../cmd/sbxr/logs.go).
+Logs start at byte zero. A new VM boot truncates the console log. Follow mode polls every 200 ms and follows truncation, replacement, or changes in the last up to 64 printed bytes across boots. If a log regrows to at least the old offset between polls and those bytes match, output before that offset can be missed. Follow until interrupted. See [`cmd/sbxr/logs.go`](../cmd/sbxr/logs.go).
 
 ## Crash, upgrade, restart, and logout
 

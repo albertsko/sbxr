@@ -29,9 +29,9 @@ func logsCommand() *cobra.Command {
 		Long: "Print a VM console log from the beginning. " +
 			"With -f, keep following it across VM restarts until interrupted. " +
 			"Follow mode polls every 200 ms and detects a restart when the log shrinks below the printed length, " +
-			"is replaced, or changes in the 64 bytes printed last. " +
-			"If a restart regrows the log past the printed length within one poll " +
-			"and those 64 bytes match, the new output before that point is not printed.",
+			"is replaced, or changes in the last up to 64 printed bytes. " +
+			"If a restart regrows the log to at least the printed length within one poll " +
+			"and those bytes match, the new output before that point is not printed.",
 		Args: cobra.ExactArgs(1),
 	}
 	command.Flags().BoolVarP(&follow, "follow", "f", false, "Follow the log until interrupted")
@@ -98,6 +98,12 @@ func newConsoleFile(path string, output io.Writer) *consoleFile {
 }
 
 func (c *consoleFile) poll(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return nil
+	default:
+	}
+
 	if c.file != nil {
 		if err := c.copyNew(ctx); err != nil {
 			return err
@@ -191,6 +197,10 @@ func (c *consoleFile) copyNew(ctx context.Context) error {
 		written, writeErr := c.output.Write(c.buffer[:read])
 		c.remember(c.buffer[:written])
 		c.offset += int64(written)
+
+		if writeErr == nil && written != read {
+			writeErr = io.ErrShortWrite
+		}
 
 		if writeErr != nil {
 			return fmt.Errorf("write console output: %w", writeErr)

@@ -96,18 +96,17 @@ func TestDaemonCommands(t *testing.T) {
 					}
 
 					server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						if r.Method != http.MethodGet || r.URL.Path != "/v1/vms" {
+						if r.Method != http.MethodGet || r.URL.Path != "/v1/status" {
 							t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 						}
-
-						w.Header().Set("X-Sbxr-Version", "0.2.0")
 
 						if mode == daemonMalformed {
 							_, _ = w.Write([]byte("invalid"))
 							return
 						}
 
-						_, _ = w.Write([]byte("[]"))
+						w.Header().Set("X-Sbxr-Version", "0.2.0")
+						_, _ = w.Write([]byte("invalid inventory"))
 					})}
 					go func() { _ = server.Serve(listener) }()
 

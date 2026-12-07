@@ -152,6 +152,12 @@ func (manager *Manager) Uninstall(ctx context.Context) error {
 
 // Start starts the installed user unit.
 func (manager *Manager) Start(ctx context.Context) error {
+	lock, err := manager.lockMutation(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
 	return manager.start(ctx)
 }
 
@@ -340,13 +346,20 @@ func validateSystemdExecutable(path string) error {
 }
 
 func (manager *Manager) lockMutation(ctx context.Context) (*os.File, error) {
-	root := filepath.Join(manager.stateHome, "sbxr")
+	root := filepath.Join(manager.home, ".config", "systemd", "user", ".sbxr-locks")
+
+	identity := manager.systemdName()
+	if manager.goos == "darwin" {
+		root = filepath.Join(manager.home, "Library", "LaunchAgents", ".sbxr-locks")
+		identity = manager.label
+	}
+
 	if err := paths.EnsureRuntime(root); err != nil {
-		return nil, fmt.Errorf("unit state directory: %w", err)
+		return nil, fmt.Errorf("unit lock directory: %w", err)
 	}
 
 	file, err := os.OpenFile(
-		filepath.Join(root, "unit.lock"),
+		filepath.Join(root, identity+".lock"),
 		os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK,
 		0o600,
 	)

@@ -118,6 +118,9 @@ func TestUpgradePreflightValidation(t *testing.T) {
 		{"completion", "bash"},
 		{"vm", daemonStartCommand},
 		{"vm", daemonStartCommand, daemonTestVM, "--unknown"},
+		{"vm", daemonStartCommand, daemonTestVM, "-p", "bad"},
+		{"vm", daemonStartCommand, daemonTestVM, "-p", daemonPublishedPort, daemonClearPortsFlag},
+		{"vm", daemonStartCommand, "../bad"},
 		{upgradeSecretCommand, "ls", "unexpected"},
 	} {
 		_ = run(args, io.Discard, io.Discard)
@@ -280,11 +283,15 @@ func TestUpgradeStartReadinessInterrupted(t *testing.T) {
 func TestUpgradeStartReadinessOlderDaemonWithoutStatus(t *testing.T) {
 	store := upgradeCLI(t)
 
-	var detached atomic.Bool
+	var (
+		detached    atomic.Bool
+		replacement atomic.Int32
+	)
 
 	manager := newTestDaemonUnit(t, store, func() {
 		daemonTestServer(t, store, func(w http.ResponseWriter, r *http.Request) {
 			if detached.Load() {
+				replacement.Add(1)
 				w.Header().Set("X-Sbxr-Version", "0.2.1")
 				io.WriteString(w, "{}")
 
@@ -303,7 +310,7 @@ func TestUpgradeStartReadinessOlderDaemonWithoutStatus(t *testing.T) {
 		})
 	})
 
-	if _, err := ensureDaemon(t.Context(), store, manager); err != nil || !detached.Load() {
+	if _, err := ensureDaemon(t.Context(), store, manager); err != nil || !detached.Load() || replacement.Load() == 0 {
 		t.Fatalf("older daemon without status route: detached=%t error=%v", detached.Load(), err)
 	}
 }

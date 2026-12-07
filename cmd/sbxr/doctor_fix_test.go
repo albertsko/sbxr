@@ -58,7 +58,26 @@ func TestDoctorConcurrentDeadline(t *testing.T) {
 	probes := healthyDoctorProbes(t)
 	synctest.Test(t, func(t *testing.T) {
 		started := make(chan struct{}, 4)
-		block := func(ctx context.Context) { started <- struct{}{}; <-ctx.Done() }
+		release := make(chan struct{})
+		block := func(ctx context.Context) {
+			started <- struct{}{}
+
+			select {
+			case <-release:
+				<-ctx.Done()
+			case <-ctx.Done():
+				t.Error("probe deadline elapsed before every probe entered")
+			}
+		}
+
+		go func() {
+			for range 4 {
+				<-started
+			}
+
+			close(release)
+		}()
+
 		probes.platform = func(ctx context.Context) []doctorCheck { block(ctx); return nil }
 		probes.unit = func(ctx context.Context) (unit.Status, error) { block(ctx); return unit.Status{}, ctx.Err() }
 		probes.daemon = func(ctx context.Context, _ vmstore.Store) (string, error) { block(ctx); return "", ctx.Err() }
@@ -69,7 +88,7 @@ func TestDoctorConcurrentDeadline(t *testing.T) {
 		before := time.Now()
 
 		report := diagnose(t.Context(), probes)
-		if len(started) != 4 || time.Since(before) > 20*time.Second {
+		if time.Since(before) > 20*time.Second {
 			t.Fatalf("checks took %s: %+v", time.Since(before), report)
 		}
 	})
@@ -191,5 +210,34 @@ func TestDoctorCommandJSONPreflight(t *testing.T) {
 				t.Fatalf("missing distinct preflight diagnostic: %s", &diagnostics)
 			}
 		})
+	}
+}
+
+func TestDoctorReportsDetachErrorMatchingStatusDetail(t *testing.T) {
+	store := upgradeCLI(t)
+	daemonTestServer(t, store, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Sbxr-Version", "0.2.0")
+
+		if r.Method == http.MethodPost {
+			http.Error(w, "same failure", http.StatusInternalServerError)
+			return
+		}
+	})
+	probes := healthyDoctorProbes(t)
+	probes.daemon = func(context.Context, vmstore.Store) (string, error) { return "", errors.New("same failure") }
+	command := newDoctorCommand(probes)
+	root := &cobra.Command{Use: "sbxr [command]", SilenceErrors: true, SilenceUsage: true}
+	root.AddCommand(command)
+	addUpgradePreflight(root)
+
+	var diagnostics strings.Builder
+
+	root.SetOut(io.Discard)
+	root.SetErr(&diagnostics)
+	root.SetArgs([]string{"doctor"})
+
+	_ = root.ExecuteContext(t.Context())
+	if !strings.Contains(diagnostics.String(), "detach daemon") {
+		t.Fatalf("missing distinct detach failure: %s", &diagnostics)
 	}
 }

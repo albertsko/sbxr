@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/local/vmrun"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/proto"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
@@ -24,6 +25,19 @@ func TestMain(m *testing.M) {
 	for _, arg := range os.Args[1:] {
 		if arg == "__vm-host" || arg == "__vm" {
 			if len(os.Args) > 2 && os.Args[1] == "__vm-host" && os.Getenv("SBXR_TEST_DAEMON_HOST") == "1" {
+				if os.Getenv("SBXR_TEST_REAL_HOST") == "1" && os.Args[2] != testFailedWorkload {
+					store := vmstore.Store{
+						State: os.Getenv("SBXR_PRIVATE_STATE"),
+						Run:   os.Getenv("SBXR_PRIVATE_RUN"),
+						Cache: os.Getenv("SBXR_PRIVATE_CACHE"),
+					}
+					if err := vmrun.Host(context.Background(), store, os.Args[2], nil); err != nil {
+						os.Exit(3)
+					}
+
+					os.Exit(0)
+				}
+
 				if err := daemonTestHost(os.Args[2]); err != nil {
 					fmt.Fprintln(os.Stderr, err)
 					os.Exit(3)
@@ -129,9 +143,14 @@ func daemonTestHost(name string) error {
 			return err
 		}
 
+		status := proto.Status{State: testRunning, Workload: "none"}
+		if name == testFailedWorkload {
+			status.Workload, status.Reason = testWorkloadFailed, "missing executable"
+		}
+
 		if err := guestapi.WriteFrame(ready, struct {
 			Status proto.Status `json:"status"`
-		}{Status: proto.Status{State: testRunning, Workload: "none"}}); err != nil {
+		}{Status: status}); err != nil {
 			return err
 		}
 

@@ -18,16 +18,30 @@ import (
 
 func lifecycleCommands() []*cobra.Command {
 	//nolint:exhaustruct_v5 // Cobra commands set only supported behavior.
-	start := &cobra.Command{Use: "start NAME", Short: "Start a VM", Args: cobra.ExactArgs(1)}
+	start := &cobra.Command{
+		Use:   "start NAME",
+		Short: "Start a VM",
+		Args: func(command *cobra.Command, args []string) error {
+			if err := cobra.ExactArgs(1)(command, args); err != nil {
+				return err
+			}
+
+			if _, err := requestedPorts(command); err != nil {
+				return err
+			}
+
+			if err := paths.ValidateVMName(args[0]); err != nil {
+				return fmt.Errorf("start VM: %w", err)
+			}
+
+			return nil
+		},
+	}
 	portFlags(start)
 	start.RunE = func(command *cobra.Command, args []string) error {
 		ports, err := requestedPorts(command)
 		if err != nil {
 			return err
-		}
-
-		if err := paths.ValidateVMName(args[0]); err != nil {
-			return fmt.Errorf("start VM: %w", err)
 		}
 
 		store, err := commandStore()

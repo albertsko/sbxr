@@ -452,3 +452,39 @@ func TestInventoryCarriesHostDNS(t *testing.T) {
 		t.Fatalf("older host entry = %+v", older)
 	}
 }
+
+func TestInventoryBoundsValidHostReason(t *testing.T) {
+	t.Parallel()
+
+	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortDirectory(t)}
+	for _, name := range []string{testVM, testBroken} {
+		serveUnix(
+			t,
+			filepath.Join(store.Run, "vms", name, "ctl.sock"),
+			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Sbxr-Version", testVersion)
+
+				reason := ""
+				if name == testBroken {
+					reason = strings.Repeat("界", ((1<<20)-256)/3)
+				}
+
+				_ = json.MarshalWrite(
+					w,
+					map[string]string{"state": testRunning, "workload": testWorkloadFailed, "reason": reason},
+				)
+			}),
+		)
+	}
+
+	serveUnix(t, filepath.Join(store.Run, "daemon.sock"), newServer(store, testVersion, slog.New(slog.DiscardHandler)))
+
+	entries, _, err := (Client{Run: store.Run}).List(t.Context())
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("inventory count=%d error=%v", len(entries), err)
+	}
+
+	if entries[0].Name != testVM || entries[0].State != testRunning || len(entries[1].Reason) > 1024 {
+		t.Fatalf("inventory reason bytes=%d", len(entries[1].Reason))
+	}
+}

@@ -25,6 +25,9 @@ import (
 // ErrAmbiguous means a start request was written but its result could not be established.
 var ErrAmbiguous = errors.New("daemon start result is unknown")
 
+// ErrResponseTooLarge means the daemon reply exceeded the client response limit.
+var ErrResponseTooLarge = errors.New("daemon response exceeds 1 MiB")
+
 // Probe checks authenticated daemon availability without inspecting VM hosts.
 func (c Client) Probe(ctx context.Context) (string, error) {
 	return c.request(ctx, http.MethodGet, "/v1/status", nil, nil, nil)
@@ -207,7 +210,7 @@ func (c Client) request(
 	}
 
 	if len(data) > 1<<20 {
-		return version, errors.New("daemon response exceeds 1 MiB")
+		return version, ErrResponseTooLarge
 	}
 
 	if result != nil {

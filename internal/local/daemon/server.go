@@ -19,6 +19,7 @@ import (
 	"github.com/albertsko/sbxr/internal/local/unixpeer"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/logging"
+	"github.com/albertsko/sbxr/internal/proto"
 )
 
 // ErrDetached requests a nonzero exit after daemon resources have been released.
@@ -204,12 +205,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.logger.Error("VM start failed", slog.String(vmNameKey, name), logging.Err(err))
 		}
 
-		code := http.StatusOK
-		if err != nil && status.State != "running" {
-			code = http.StatusServiceUnavailable
-		}
-
-		s.writeStartResult(w, result, code)
+		s.writeStartResult(w, result, startResponseCode(status, err))
 
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/detach":
 		s.mu.Lock()
@@ -284,5 +280,20 @@ func (l daemonListener) Accept() (net.Conn, error) {
 		}
 
 		_ = conn.Close()
+	}
+}
+
+func startResponseCode(status proto.Status, err error) int {
+	switch {
+	case err == nil || status.State == "running":
+		return http.StatusOK
+	case errors.Is(err, errClosing):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, vmstore.ErrBusy):
+		return http.StatusConflict
+	case errors.Is(err, os.ErrNotExist):
+		return http.StatusNotFound
+	default:
+		return http.StatusInternalServerError
 	}
 }

@@ -137,14 +137,24 @@ func sweepExecGroups(ctx context.Context, terminate bool, owned func(string) boo
 	}
 
 	for _, group := range groups {
-		if terminate {
-			result = errors.Join(result, waitExecGroupEmpty(ctx, group))
-		}
-
-		result = errors.Join(result, removeEmptyExecGroup(group))
+		result = errors.Join(result, sweepExecGroup(ctx, terminate, group, removeEmptyExecGroup))
 	}
 
 	return result
+}
+
+func sweepExecGroup(ctx context.Context, terminate bool, group string, remove func(string) error) error {
+	var result error
+	if terminate {
+		result = waitExecGroupEmpty(ctx, group)
+	}
+
+	err := remove(group)
+	if execGroupGone(err) {
+		err = nil
+	}
+
+	return errors.Join(result, err)
 }
 
 func waitExecGroupEmpty(ctx context.Context, group string) error {
