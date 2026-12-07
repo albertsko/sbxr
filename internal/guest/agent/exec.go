@@ -16,10 +16,16 @@ import (
 )
 
 func (s *Server) serveExec(ctx context.Context, conn net.Conn) error {
-	var request proto.ExecRequest
-	if err := guestapi.ReadFrame(conn, &request); err != nil {
+	var setup proto.ExecSetup
+	if err := guestapi.ReadFrame(conn, &setup); err != nil {
 		return fmt.Errorf("read exec request: %w", err)
 	}
+
+	if err := validateSessionID(setup.SessionID); err != nil {
+		return writeResizeResult(conn, err)
+	}
+
+	request := setup.Request
 
 	if err := request.Validate(); err != nil {
 		return writeResizeResult(conn, err)
@@ -60,6 +66,16 @@ func (s *Server) serveExec(ctx context.Context, conn net.Conn) error {
 	_ = outputW.Close()
 	_ = errorW.Close()
 
+	disconnected := make(chan struct{})
+
+	disconnect := sync.OnceFunc(func() { close(disconnected) })
+	if !s.addExecSession(setup.SessionID, disconnect) {
+		_ = execution.Signal(unix.SIGKILL)
+		return writeResizeResult(conn, fmt.Errorf("exec session already exists"))
+	}
+
+	defer s.removeExecSession(setup.SessionID)
+
 	if err := writeResizeResult(conn, nil); err != nil {
 		_ = execution.Signal(unix.SIGKILL)
 		return err
@@ -90,9 +106,6 @@ func (s *Server) serveExec(ctx context.Context, conn net.Conn) error {
 	}{{outputR, 3}, {errorR, 4}} {
 		output.Go(func() { copyExecOutput(stream.file, stream.kind, send) })
 	}
-
-	disconnected := make(chan struct{})
-	disconnect := sync.OnceFunc(func() { close(disconnected) })
 
 	stopWatching := watchExecDisconnect(ctx, conn, disconnect)
 	defer stopWatching()
@@ -144,6 +157,8 @@ func (s *Server) serveExec(ctx context.Context, conn net.Conn) error {
 
 	data := make([]byte, 4)
 	binary.BigEndian.PutUint32(data, uint32(code)) // #nosec G115 -- wait status is an 8-bit exit code or 128+signal.
+
+	s.finishExecSession(setup.SessionID)
 
 	return send(proto.ExecFrame{Type: 6, Data: data})
 }

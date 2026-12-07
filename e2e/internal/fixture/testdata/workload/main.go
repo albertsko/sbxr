@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -64,10 +63,28 @@ func main() {
 		os.Exit(1)
 	}
 
-	if len(os.Args) > 1 && os.Args[1] == "stubborn-child" {
+	if len(os.Args) > 1 && (os.Args[1] == "stubborn-child" || os.Args[1] == "stubborn-leaf") {
 		signal.Ignore(syscall.SIGHUP, syscall.SIGTERM)
-		_ = os.WriteFile("/tmp/exec-child.pid", []byte(strconv.Itoa(os.Getpid())), 0600)
-		fmt.Println("CHILD READY")
+		kind := strings.TrimPrefix(os.Args[1], "stubborn-")
+		if kind == "child" {
+			child := exec.Command("/workload", "stubborn-leaf")
+			child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			child.Stdout = os.Stdout
+			child.Stderr = os.Stderr
+			if err := child.Start(); err != nil {
+				panic(err)
+			}
+			for {
+				if _, err := os.Stat("/tmp/exec-leaf.record"); err == nil {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+		saveExecMember(kind)
+		if kind == "child" {
+			fmt.Println("CHILD READY")
+		}
 		for {
 			time.Sleep(time.Second)
 		}
@@ -82,18 +99,19 @@ func main() {
 		_ = child.Wait()
 		return
 	}
-	if len(os.Args) > 1 && os.Args[1] == "check-child" {
-		data, err := os.ReadFile("/tmp/exec-child.pid")
-		if err != nil {
-			panic(err)
+	if len(os.Args) > 1 && (os.Args[1] == "check-child" || os.Args[1] == "check-live-child") {
+		alive := os.Args[1] == "check-live-child"
+		for _, kind := range []string{"child", "leaf"} {
+			if err := checkExecMember(kind, alive); err != nil {
+				fmt.Println(err)
+				os.Exit(1)
+			}
 		}
-		pid, _ := strconv.Atoi(string(data))
-		if syscall.Kill(pid, 0) == nil {
-			stat, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-			fmt.Println("CHILD ALIVE", string(stat))
-			os.Exit(1)
+		if alive {
+			fmt.Println("EXEC MEMBERS VERIFIED")
+		} else {
+			fmt.Println("CHILD GONE")
 		}
-		fmt.Println("CHILD GONE")
 		return
 	}
 
@@ -241,16 +259,69 @@ func metadata() error {
 			return fmt.Errorf("whiteout %s: %v", name, err)
 		}
 	}
-	if err := checkImageXattr("/metadata/owned", "user.bytes", "610062"); err != nil { return err }
- return checkImageXattr("/metadata/owned", "security.capability", "0100000200040000000000000000000000000000")
+	if err := checkImageXattr("/metadata/owned", "user.bytes", "610062"); err != nil {
+		return err
+	}
+	return checkImageXattr("/metadata/owned", "security.capability", "0100000200040000000000000000000000000000")
 }
 
 func checkImageXattr(path, name, want string) error {
- data := make([]byte, 64)
- n, err := unix.Getxattr(path, name, data)
- if err != nil { return fmt.Errorf("read xattr %s: %w", name, err) }
- if fmt.Sprintf("%x", data[:n]) != want {
-  return fmt.Errorf("xattr %s: %x %v", name, data[:n], err)
- }
- return nil
+	data := make([]byte, 64)
+	n, err := unix.Getxattr(path, name, data)
+	if err != nil {
+		return fmt.Errorf("read xattr %s: %w", name, err)
+	}
+	if fmt.Sprintf("%x", data[:n]) != want {
+		return fmt.Errorf("xattr %s: want %s, got %x", name, want, data[:n])
+	}
+	return nil
+}
+
+func saveExecMember(kind string) {
+	stat, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		panic(err)
+	}
+	group, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		panic(err)
+	}
+	record := fmt.Sprintf("%d\n%s\n%s", os.Getpid(), strings.Fields(string(stat))[21], strings.TrimSpace(strings.TrimPrefix(string(group), "0::")))
+	if err := os.WriteFile("/tmp/exec-"+kind+".record", []byte(record), 0600); err != nil {
+		panic(err)
+	}
+}
+
+func checkExecMember(kind string, alive bool) error {
+	data, err := os.ReadFile("/tmp/exec-" + kind + ".record")
+	if err != nil {
+		return err
+	}
+	record := strings.Split(string(data), "\n")
+	if len(record) != 3 || !strings.Contains(record[2], "/exec-") {
+		return fmt.Errorf("invalid exec identity: %q", data)
+	}
+	stat, statErr := os.ReadFile("/proc/" + record[0] + "/stat")
+	same := statErr == nil && strings.Fields(string(stat))[21] == record[1]
+	command, _ := os.ReadFile("/proc/" + record[0] + "/cmdline")
+	if same != alive {
+		return fmt.Errorf("exec %s identity alive=%v want=%v: %s %q", kind, same, alive, stat, command)
+	}
+	if alive && !strings.Contains(string(command), "stubborn-"+kind) {
+		return fmt.Errorf("wrong exec process: %q", command)
+	}
+	members, err := os.ReadFile("/sys/fs/cgroup" + record[2] + "/cgroup.procs")
+	if !alive && os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if alive && !strings.Contains("\n"+string(members), "\n"+record[0]+"\n") {
+		return fmt.Errorf("exec %s absent from cgroup %s: %s", kind, record[2], members)
+	}
+	if !alive && len(members) != 0 {
+		return fmt.Errorf("exec cgroup %s still populated: %s", record[2], members)
+	}
+	return nil
 }

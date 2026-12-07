@@ -61,3 +61,38 @@ func TestImageShellUsesConfiguredAccess(t *testing.T) {
 		t.Fatalf("non-owner shell: %s %v", shell, err)
 	}
 }
+
+func TestImageShellRejectsPrivateSymlinkTraversal(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, mode := range map[string]os.FileMode{"bin": 0o755, "private": 0o700, "usr": 0o755} {
+		if err := os.Mkdir(filepath.Join(root, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, name := range []string{"bin/sh", "usr/bash"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("shell"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for name, target := range map[string]string{"bin/bash": "/private/bash-link", "private/bash-link": "/usr/bash"} {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	supervisor := New(root, nil)
+	supervisor.image = vm.ImageConfig{User: "123:456"}
+
+	shell, err := supervisor.imageShell()
+	if err != nil || shell != "/bin/sh" {
+		t.Fatalf("private traversal shell: %s %v", shell, err)
+	}
+}

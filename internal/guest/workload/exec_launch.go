@@ -4,16 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // execLaunch owns a detached command until its execution is registered.
 type execLaunch struct {
+	pidPath  string
 	children *Children
 	group    string
 	console  *os.File
@@ -24,6 +22,8 @@ func (launch *execLaunch) finish(
 	pidPath string,
 	track func(int, *os.File, func()) (*Execution, error),
 ) (*Execution, error) {
+	launch.pidPath = pidPath
+
 	data, err := os.ReadFile(pidPath)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("read exec PID: %w", err), launch.abort())
@@ -49,39 +49,29 @@ func (launch *execLaunch) abort() error {
 		_ = launch.console.Close()
 	}
 
-	data, err := os.ReadFile(filepath.Join(launch.group, "cgroup.procs"))
+	if err := killExecGroup(launch.group); err != nil {
+		return err
+	}
+	// Only the detached direct child belongs to this wait owner. Other descendants may have their own parents.
+	data, err := os.ReadFile(launch.pidPath)
 	if err != nil {
-		return fmt.Errorf("read failed exec group: %w", err)
+		return nil
 	}
 
-	var waits []<-chan ChildExit
-
-	for field := range strings.FieldsSeq(string(data)) {
-		pid, err := strconv.Atoi(field)
-		if err != nil || pid <= 1 {
-			return errors.New("invalid failed exec group PID")
-		}
-
-		waits = append(waits, launch.children.Watch(pid))
-		_ = launch.children.Kill(pid, unix.SIGKILL)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 {
+		return nil
 	}
-	// Also kill children forked after the membership snapshot.
-	killErr := os.WriteFile(filepath.Join(launch.group, "cgroup.kill"), []byte("1"), 0o600)
+
+	done := launch.children.Watch(pid)
 
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
 
-	for _, done := range waits {
-		select {
-		case <-done:
-		case <-timer.C:
-			return errors.Join(killErr, errors.New("timed out reaping failed exec"))
-		}
+	select {
+	case <-done:
+		return nil
+	case <-timer.C:
+		return errors.New("timed out reaping failed exec child")
 	}
-
-	if killErr != nil {
-		return fmt.Errorf("kill failed exec group: %w", killErr)
-	}
-
-	return nil
 }

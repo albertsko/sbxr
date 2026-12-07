@@ -16,12 +16,24 @@ cd "crun-${GUEST_CRUN_VERSION}"
 patch -p1 <<'PATCH'
 --- a/src/libcrun/container.c
 +++ b/src/libcrun/container.c
-@@ -4017 +4016,0 @@
+@@ -4014,7 +4014,6 @@
+   TEMP_FAILURE_RETRY (close (pipefd1));
+   pipefd1 = -1;
+
 -  TEMP_FAILURE_RETRY (write (pipefd0, &pid, sizeof (pid)));
-@@ -4056,0 +4056,3 @@
+
+   if (seccomp_fd >= 0)
+     close_and_reset (&seccomp_fd);
+@@ -4054,6 +4053,9 @@
+             }
+         }
+     }
 +
 +  /* Set the initial terminal size before allowing the command to run. */
 +  TEMP_FAILURE_RETRY (write (pipefd0, &pid, sizeof (pid)));
+
+   ret = TEMP_FAILURE_RETRY (read (pipefd0, &ret_from_child, sizeof (ret_from_child)));
+   if (ret != sizeof (ret_from_child))
 PATCH
 grep -Fq 'GIT_COMMIT_ID=$(git rev-parse --short HEAD)' configure
 sed -i 's#GIT_COMMIT_ID=$(git rev-parse --short HEAD)#GIT_COMMIT_ID=$(git rev-parse --short HEAD 2>/dev/null || :)#' configure

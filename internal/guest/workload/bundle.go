@@ -143,6 +143,14 @@ func fullCapabilities() map[string][]string {
 
 // imagePath interprets absolute image symlinks inside the image root.
 func imagePath(root *os.Root, name string) (string, error) {
+	return imagePathAccess(root, name, nil)
+}
+
+func imagePathAccess(root *os.Root, name string, access func(os.FileInfo) bool) (string, error) {
+	if err := imageRootAccess(root, access); err != nil {
+		return "", err
+	}
+
 	pending := strings.Split(name, "/")
 	resolved := ""
 	links := 0
@@ -172,6 +180,10 @@ func imagePath(root *os.Root, name string) (string, error) {
 		}
 
 		if info.Mode()&os.ModeSymlink == 0 {
+			if access != nil && !access(info) {
+				return "", os.ErrPermission
+			}
+
 			if len(pending) > 0 && !info.IsDir() {
 				return "", fmt.Errorf("image path component %q is not a directory", next)
 			}
@@ -203,6 +215,23 @@ func imagePath(root *os.Root, name string) (string, error) {
 	}
 
 	return resolved, nil
+}
+
+func imageRootAccess(root *os.Root, access func(os.FileInfo) bool) error {
+	if access == nil {
+		return nil
+	}
+
+	info, err := root.Stat(".")
+	if err != nil {
+		return fmt.Errorf("stat image root: %w", err)
+	}
+
+	if !access(info) {
+		return os.ErrPermission
+	}
+
+	return nil
 }
 
 func accountFile(root *os.Root, name string) ([][]string, error) {

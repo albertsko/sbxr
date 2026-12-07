@@ -62,6 +62,7 @@ type Server struct {
 	dockerClient    *dockerHTTPClient
 
 	sessionsMu    sync.Mutex
+	execSessions  map[string]func()
 	sessions      map[string]*shellSession
 	sessionChange chan struct{}
 }
@@ -113,6 +114,7 @@ func New(config Config) *Server {
 		dockerClient:    newDockerHTTPClient(config.DockerSocket, config.InformationWait),
 		sessionsMu:      sync.Mutex{},
 		sessions:        make(map[string]*shellSession),
+		execSessions:    make(map[string]func()),
 		sessionChange:   make(chan struct{}),
 	}
 }

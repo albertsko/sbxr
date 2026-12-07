@@ -143,7 +143,9 @@ func TestControlHangupWithBufferedInput(t *testing.T) {
 	defer guest.Close()
 	defer peer.Close()
 
-	stop := watchControlDisconnect(t.Context(), connections[0], guest)
+	cancelled := make(chan struct{})
+
+	stop := watchControlDisconnect(t.Context(), connections[0], guest, func() { close(cancelled) })
 	defer stop()
 
 	if _, err := connections[1].Write([]byte("unread input")); err != nil {
@@ -159,5 +161,11 @@ func TestControlHangupWithBufferedInput(t *testing.T) {
 	var data [1]byte
 	if _, err := peer.Read(data[:]); !errors.Is(err, io.EOF) {
 		t.Fatalf("guest connection retained after client hangup: %v", err)
+	}
+
+	select {
+	case <-cancelled:
+	default:
+		t.Fatal("guest exec cancellation was not requested")
 	}
 }

@@ -123,3 +123,9 @@ func (request ExecRequest) Validate() error {
 
 	return nil
 }
+
+// ExecSetup binds the guest data stream to an independently cancellable session.
+type ExecSetup struct {
+	SessionID string      `json:"session_id"`
+	Request   ExecRequest `json:"request"`
+}

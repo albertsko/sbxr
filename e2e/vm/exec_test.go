@@ -3,7 +3,9 @@ package vm_test
 import (
 	"bufio"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -60,7 +62,7 @@ func TestExecDisconnectKillsGroup(t *testing.T) {
 	t.Parallel()
 	host := fixture.NewVM(t)
 
-	ref, closeRegistry := fixture.WorkloadImage(t)
+	ref, closeRegistry := fixture.ConfiguredWorkloadImage(t, func(config *v1.Config) { config.User = "0" })
 	defer closeRegistry()
 
 	host.MustRun(t, "vm", "create", "disconnect", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
@@ -91,6 +93,8 @@ func TestExecDisconnectKillsGroup(t *testing.T) {
 		t.Fatal(scanner.Err())
 	}
 
+	host.MustRun(t, "vm", "exec", "disconnect", "--", "/workload", "check-live-child")
+
 	_ = command.Process.Kill()
 	_ = command.Wait()
 
@@ -98,6 +102,8 @@ func TestExecDisconnectKillsGroup(t *testing.T) {
 
 	outputText, err := host.Command(t, "vm", "exec", "disconnect", "--", "/workload", "check-child")
 	if err != nil || !strings.Contains(outputText, "CHILD GONE") {
+		log, _ := os.ReadFile(filepath.Join(host.State, "vms", "disconnect", "console.log"))
+		t.Logf("console: %s", log)
 		t.Fatalf("disconnect group: %v %s", err, outputText)
 	}
 }
@@ -314,4 +320,27 @@ func TestShellFallsBackForConfiguredUser(t *testing.T) {
 	if err != nil || !strings.Contains(string(output), "123") || !strings.Contains(string(output), "SHELL FALLBACK") {
 		t.Fatalf("shell fallback: %v %s", err, output)
 	}
+}
+
+func TestExecCgroupOwnership(t *testing.T) {
+	t.Parallel()
+	host := fixture.NewVM(t)
+
+	ref, shutdown := fixture.ExecCgroupImage(t)
+	defer shutdown()
+
+	host.MustRun(t, "vm", "create", "exec-cgroup", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
+	host.StopOnCleanup(t, "exec-cgroup")
+	host.MustRun(t, "vm", "start", "exec-cgroup")
+	host.MustRun(
+		t,
+		"vm",
+		"exec",
+		"exec-cgroup",
+		"--",
+		"/exec.test",
+		"-test.v",
+		"-test.run=^TestExecCgroup(AbortTreeAndSweep|NaturalExitSweep)$",
+		"-test.timeout=30s",
+	)
 }

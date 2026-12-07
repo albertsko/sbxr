@@ -87,12 +87,16 @@ func upstreamImage(t *testing.T, variable string) v1.Image {
 	return image
 }
 
-// ShellFallbackImage has a root-only bash and an accessible busybox sh.
+// ShellFallbackImage routes bash through a private directory and leaves busybox sh accessible.
 func ShellFallbackImage(t *testing.T) (string, func()) {
 	t.Helper()
 	image := upstreamImage(t, "SBXR_E2E_ALPINE")
 	//nolint:exhaustruct_v5 // Only the file metadata matters for this fixture.
-	image = appendMetadataLayer(t, image, []tar.Header{{Name: "bin/bash", Mode: 0o700, Size: 3}})
+	image = appendMetadataLayer(t, image, []tar.Header{
+		{Name: "bin/bash", Typeflag: tar.TypeSymlink, Linkname: "/private/bash-link"},
+		{Name: "private", Typeflag: tar.TypeDir, Mode: 0o700},
+		{Name: "private/bash-link", Typeflag: tar.TypeSymlink, Linkname: "/bin/busybox"},
+	})
 
 	config, err := image.ConfigFile()
 	if err != nil {

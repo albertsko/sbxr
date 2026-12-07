@@ -2,9 +2,9 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
-	"path"
 	"slices"
 	"sync"
 	"syscall"
@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Execution owns one command's exit notification, process group and resources.
+// Execution owns one command's exit notification, cgroup and resources.
 type Execution struct {
 	Done    <-chan ChildExit
 	Exited  <-chan struct{}
@@ -22,7 +22,9 @@ type Execution struct {
 	Close   func()
 }
 
-func (s *Supervisor) stopExec(ctx context.Context) error {
+func (s *Supervisor) stopExec(ctx context.Context) (err error) {
+	defer func() { err = errors.Join(err, sweepGuestExecGroups(true)) }()
+
 	s.mu.Lock()
 
 	active := make([]*Execution, 0, len(s.execs))
@@ -114,33 +116,22 @@ func (s *Supervisor) imageShell() (string, error) {
 	}
 
 	for _, shell := range []string{"/bin/bash", "/bin/sh"} {
-		resolved, err := imagePath(root, shell)
+		resolved, err := imagePathAccess(
+			root,
+			shell,
+			func(info os.FileInfo) bool { return executableBy(info, uid, gid, groups) },
+		)
 		if err != nil {
 			continue
 		}
 
 		info, err := root.Stat(resolved)
-		if err == nil && info.Mode().IsRegular() && shellAccessible(root, resolved, uid, gid, groups) {
+		if err == nil && info.Mode().IsRegular() {
 			return shell, nil
 		}
 	}
 
 	return "", fmt.Errorf("image has no executable shell; use sbxr vm exec %s -- CMD [ARG...]", s.name)
-}
-
-func shellAccessible(root *os.Root, name string, uid, gid uint64, groups []uint64) bool {
-	for {
-		info, err := root.Stat(name)
-		if err != nil || !executableBy(info, uid, gid, groups) {
-			return false
-		}
-
-		if name == "." {
-			return true
-		}
-
-		name = path.Dir(name)
-	}
 }
 
 func executableBy(info os.FileInfo, uid, gid uint64, groups []uint64) bool {

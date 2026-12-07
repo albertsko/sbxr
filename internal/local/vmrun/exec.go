@@ -153,7 +153,12 @@ func (h *hostControl) exec(writer http.ResponseWriter, request *http.Request) {
 
 	defer func() { _ = client.Close() }()
 
-	stopWatching := watchControlDisconnect(request.Context(), client, guest)
+	stopWatching := watchControlDisconnect(request.Context(), client, guest, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		_ = guest.Cancel(ctx)
+	})
 	defer stopWatching()
 
 	if _, err := fmt.Fprintf(
@@ -182,7 +187,7 @@ func (h *hostControl) exec(writer http.ResponseWriter, request *http.Request) {
 }
 
 // watchControlDisconnect observes a closed client while the proxy is blocked writing guest stdin.
-func watchControlDisconnect(parent context.Context, client, guest net.Conn) func() {
+func watchControlDisconnect(parent context.Context, client, guest net.Conn, cancelExec func()) func() {
 	socket, ok := client.(*net.UnixConn)
 	if !ok {
 		return func() {}
@@ -215,7 +220,10 @@ func watchControlDisconnect(parent context.Context, client, guest net.Conn) func
 					descriptors[0].Revents&(unix.POLLHUP|unix.POLLERR|unix.POLLNVAL) != 0
 			})
 			if err != nil || closed {
+				cancelExec()
+
 				_ = guest.Close()
+
 				return
 			}
 

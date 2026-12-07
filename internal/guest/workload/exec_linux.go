@@ -31,6 +31,10 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 		return nil, fmt.Errorf("exec request: %w", err)
 	}
 
+	if err := sweepGuestExecGroups(false); err != nil {
+		return nil, err
+	}
+
 	if request.Shell {
 		shell, err := s.imageShell()
 		if err != nil {
@@ -63,8 +67,14 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 	}
 
 	originalCleanup := cleanup
-	cleanup = func() { originalCleanup(); _ = os.Remove(group) }
-	launch := &execLaunch{children: s.children, group: group, console: nil, cleanup: cleanup}
+	cleanup = func() { originalCleanup(); _ = removeEmptyExecGroup(group) }
+	launch := &execLaunch{
+		pidPath:  filepath.Join(dir, "pid"),
+		children: s.children,
+		group:    group,
+		console:  nil,
+		cleanup:  cleanup,
+	}
 
 	s.children.mu.Lock()
 	s.children.pending = make(map[int]ChildExit)
@@ -105,9 +115,7 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 			}
 		}
 
-		cleanup()
-
-		return nil, err
+		return nil, errors.Join(err, launch.abort())
 	}
 
 	if received != nil {
@@ -130,20 +138,11 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 }
 
 func (s *Supervisor) trackExecution(pid int, console *os.File, group string, cleanup func()) (*Execution, error) {
-	// The adoption window prevents the reaper from consuming this PID before pidfd_open.
-	s.children.mu.Lock()
-	fd, err := unix.PidfdOpen(pid, 0)
-	s.children.mu.Unlock()
-
-	if err != nil {
-		return nil, fmt.Errorf("open exec process handle: %w", err)
-	}
-
 	done := make(chan ChildExit, 1)
 	exited := make(chan struct{})
 
 	child := s.children.Watch(pid)
-	go func() { result := <-child; done <- result; close(done); close(exited) }()
+	go func() { result := <-child; _ = removeEmptyExecGroup(group); done <- result; close(done); close(exited) }()
 
 	terminal := &execConsole{file: console, mu: sync.Mutex{}, closed: false}
 	execution := &Execution{
@@ -151,8 +150,14 @@ func (s *Supervisor) trackExecution(pid int, console *os.File, group string, cle
 		Exited:  exited,
 		Console: console,
 		Resize:  terminal.resize,
-		Signal:  func(signal unix.Signal) error { return signalExecGroup(fd, pid, group, signal) },
-		Close:   nil,
+		Signal: func(signal unix.Signal) error {
+			if signal == unix.SIGKILL {
+				return killExecGroup(group)
+			}
+
+			return s.children.Kill(pid, signal)
+		},
+		Close: nil,
 	}
 
 	s.mu.Lock()
@@ -166,8 +171,6 @@ func (s *Supervisor) trackExecution(pid int, console *os.File, group string, cle
 		cleanup()
 
 		terminal.close()
-
-		_ = unix.Close(fd)
 	}
 
 	return execution, nil
@@ -329,12 +332,16 @@ func (s *Supervisor) execArgs(dir string, request proto.ExecRequest) ([]string, 
 
 		args = []string{"run", "--detach", "--no-pivot", "--pid-file", filepath.Join(dir, "pid"), "--bundle", dir, id}
 		cleanup = func() {
+			empty, err := execGroupEmpty("/sys/fs/cgroup/sbxr/" + id)
+			if err != nil || !empty {
+				return
+			}
+
 			_ = s.execCommand(
 				context.Background(),
 				dir,
 				[]*os.File{os.Stdin, os.Stdout, os.Stderr},
 				"delete",
-				"--force",
 				id,
 			)
 			_ = os.RemoveAll(dir)

@@ -1,102 +1,76 @@
 package workload
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
-	"time"
-
-	"golang.org/x/sys/unix"
 )
 
-func TestFailedExecRegistrationReapsLaunch(t *testing.T) {
+func TestAbortDoesNotSignalSnapshotPIDs(t *testing.T) {
 	t.Parallel()
+	children := NewChildren(t.Context(), false)
 
-	for _, failure := range []string{"missing-pid", "invalid-pid", "process-handle"} {
-		t.Run(failure, func(t *testing.T) {
-			t.Parallel()
+	process, err := os.StartProcess(
+		"/bin/sleep",
+		[]string{"sleep", "30"},
+		&os.ProcAttr{Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
+	defer func() { _ = process.Kill(); _, _ = process.Wait() }()
 
-			children := NewChildren(ctx, false)
+	group := t.TempDir()
+	if err := os.WriteFile(
+		filepath.Join(group, "cgroup.procs"),
+		fmt.Appendf(nil, "%d\n99999999\n", process.Pid),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
 
-			process, err := os.StartProcess(
-				"/bin/sleep",
-				[]string{"sleep", "30"},
-				&os.ProcAttr{Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}},
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
+	console, err := os.CreateTemp(t.TempDir(), "console")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer console.Close()
 
-			pid := process.Pid
-			_ = process.Release()
+	launch := &execLaunch{children: children, group: group, console: console, cleanup: func() {}}
+	if _, err := launch.finish(
+		filepath.Join(group, "missing-pid"),
+		func(int, *os.File, func()) (*Execution, error) {
+			t.Fatal("unexpected registration")
+			return nil, errors.New("unexpected registration")
+		},
+	); !errors.Is(
+		err,
+		os.ErrNotExist,
+	) {
+		t.Errorf("abort: %v", err)
+	}
+	// Signal 0 checks the unrelated process without changing its state.
+	if err := process.Signal(syscall.Signal(0)); err != nil {
+		t.Errorf("snapshot PID was signaled: %v", err)
+	}
 
-			reaped := false
-			defer func() {
-				if !reaped {
-					done := children.Watch(pid)
-					_ = children.Kill(pid, unix.SIGKILL)
+	children.mu.Lock()
+	waiting := len(children.waiting)
+	children.mu.Unlock()
 
-					<-done
-				}
-			}()
+	if waiting != 0 {
+		t.Errorf("stale snapshot registrations: %d", waiting)
+	}
 
-			dir := t.TempDir()
-			if err := os.WriteFile(
-				filepath.Join(dir, "cgroup.procs"),
-				fmt.Appendf(nil, "%d\n", pid),
-				0o600,
-			); err != nil {
-				t.Fatal(err)
-			}
+	data, err := os.ReadFile(filepath.Join(group, "cgroup.kill"))
+	if err != nil || string(data) != "1" {
+		t.Errorf("cgroup kill: %q %v", data, err)
+	}
 
-			console, err := os.CreateTemp(t.TempDir(), "console")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer console.Close()
-
-			launch := &execLaunch{children: children, group: dir, console: console, cleanup: func() {}}
-			pidPath := filepath.Join(dir, "pid")
-
-			if failure != "missing-pid" {
-				data := "broken"
-				if failure == "process-handle" {
-					data = fmt.Sprint(pid)
-				}
-
-				if err := os.WriteFile(pidPath, []byte(data), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			_, err = launch.finish(
-				pidPath,
-				func(int, *os.File, func()) (*Execution, error) { return nil, errors.New("process handle failure") },
-			)
-			if err == nil {
-				t.Fatal("registration unexpectedly succeeded")
-			}
-
-			if _, err := console.Stat(); !errors.Is(err, os.ErrClosed) {
-				t.Errorf("console remains open: %v", err)
-			}
-
-			deadline := time.Now().Add(time.Second)
-			for unix.Kill(pid, 0) == nil && time.Now().Before(deadline) {
-				time.Sleep(time.Millisecond)
-			}
-
-			if err := unix.Kill(pid, 0); !errors.Is(err, unix.ESRCH) {
-				t.Fatalf("launched command survived registration failure: %v", err)
-			}
-
-			reaped = true
-		})
+	if _, err := console.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("console: %v", err)
 	}
 }

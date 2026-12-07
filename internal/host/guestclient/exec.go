@@ -11,7 +11,12 @@ import (
 )
 
 // Exec opens a framed command session after the guest accepts the launch.
-func (c *Client) Exec(ctx context.Context, request proto.ExecRequest) (net.Conn, error) {
+func (c *Client) Exec(ctx context.Context, request proto.ExecRequest) (*ExecSession, error) {
+	sessionID, err := newSessionID()
+	if err != nil {
+		return nil, err
+	}
+
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", c.socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("dial guest exec: %w", err)
@@ -32,7 +37,7 @@ func (c *Client) Exec(ctx context.Context, request proto.ExecRequest) (net.Conn,
 		return nil, fmt.Errorf("exec helper: %w", err)
 	}
 
-	if err := guestapi.WriteFrame(conn, request); err != nil {
+	if err := guestapi.WriteFrame(conn, proto.ExecSetup{SessionID: sessionID, Request: request}); err != nil {
 		return nil, fmt.Errorf("exec helper: %w", err)
 	}
 
@@ -48,5 +53,17 @@ func (c *Client) Exec(ctx context.Context, request proto.ExecRequest) (net.Conn,
 	_ = conn.SetDeadline(time.Time{})
 	failed = false
 
-	return conn, nil
+	return &ExecSession{Conn: conn, client: c, id: sessionID}, nil
+}
+
+// ExecSession retains the control-plane identity independently of data-stream backpressure.
+type ExecSession struct {
+	net.Conn
+	client *Client
+	id     string
+}
+
+// Cancel requests the same guest escalation used for a disconnected exec stream.
+func (s *ExecSession) Cancel(ctx context.Context) error {
+	return s.client.call(ctx, guestapi.MethodExecCancel, guestapi.ExecCancelRequest{SessionID: s.id}, &struct{}{})
 }
