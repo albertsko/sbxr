@@ -3,7 +3,9 @@ package vm
 
 import (
 	"errors"
+	"fmt"
 	"math"
+	"net/netip"
 	"regexp"
 	"strings"
 )
@@ -144,8 +146,10 @@ func (c Config) Validate(hostArch string) error {
 		}
 	}
 
-	if len(c.Ports) != 0 {
-		return errors.New("published ports are not supported until P2")
+	for _, port := range c.Ports {
+		if _, err := port.Normalized(); err != nil {
+			return err
+		}
 	}
 
 	if len(c.Credentials) != 0 {
@@ -175,4 +179,31 @@ func validDNSSuffix(domain string) bool {
 	}
 
 	return true
+}
+
+// Normalized validates a published port and supplies defaults without changing the saved value.
+func (p Port) Normalized() (Port, error) {
+	if p.HostAddr == "" {
+		p.HostAddr = "127.0.0.1"
+	}
+
+	if p.Proto == "" {
+		p.Proto = "tcp"
+	}
+
+	address, err := netip.ParseAddr(p.HostAddr)
+	if err != nil {
+		return Port{}, fmt.Errorf("published host address must be numeric: %w", err)
+	}
+
+	p.HostAddr = address.Unmap().String()
+	if p.Proto != "tcp" && p.Proto != "udp" {
+		return Port{}, errors.New("published protocol must be tcp or udp")
+	}
+
+	if p.HostPort == 0 || p.GuestPort == 0 {
+		return Port{}, errors.New("published ports must be between 1 and 65535")
+	}
+
+	return p, nil
 }

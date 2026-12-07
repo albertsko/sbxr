@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/vm"
@@ -15,10 +16,14 @@ import (
 
 // Runtime owns one VM's network and the descriptor passed to libkrun.
 type Runtime struct {
-	Guest *os.File
-	stack *Stack
-	link  *Endpoint
-	dns   *dnsService
+	Guest   *os.File
+	stack   *Stack
+	link    *Endpoint
+	dns     *dnsService
+	portsMu sync.Mutex
+	ports   *publishedPorts
+	closed  bool
+	close   sync.Once
 }
 
 // New creates the all-mode network before the VM starts.
@@ -62,13 +67,28 @@ func New(ctx context.Context, egress vm.Egress, config vm.DNS) (*Runtime, error)
 		return fail(err)
 	}
 
-	return &Runtime{Guest: guest, stack: network, link: endpoint, dns: dns}, nil
+	return &Runtime{
+		Guest:   guest,
+		stack:   network,
+		link:    endpoint,
+		dns:     dns,
+		portsMu: sync.Mutex{},
+		ports:   nil,
+		closed:  false,
+		close:   sync.Once{},
+	}, nil
 }
 
 // Close stops network forwarding and releases descriptors.
 func (r *Runtime) Close() {
-	r.dns.close()
-	r.stack.Close()
-	r.link.Close()
-	_ = r.Guest.Close()
+	r.close.Do(func() {
+		r.portsMu.Lock()
+		r.closed = true
+		r.ports.close()
+		r.portsMu.Unlock()
+		r.dns.close()
+		r.stack.Close()
+		r.link.Close()
+		_ = r.Guest.Close()
+	})
 }

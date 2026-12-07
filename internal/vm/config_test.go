@@ -8,6 +8,8 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
+const portTCP = "tcp"
+
 const hostnameMode = "hostnames"
 
 func TestDefaults(t *testing.T) {
@@ -49,7 +51,7 @@ func TestValidation(t *testing.T) {
 			}
 		}},
 		{"ports", func(c *vm.Config) {
-			c.Ports = []vm.Port{{HostAddr: "127.0.0.1", HostPort: 8080, GuestPort: 80, Proto: "tcp"}}
+			c.Ports = []vm.Port{{HostAddr: "127.0.0.1", HostPort: 0, GuestPort: 80, Proto: portTCP}}
 		}},
 		{"private_dns", func(c *vm.Config) { c.DNS.PrivateDomains = []string{"*.private.test"} }},
 		{"dns", func(c *vm.Config) { c.DNS.Mode = "invalid" }},
@@ -149,6 +151,48 @@ func TestEgressModes(t *testing.T) {
 		c.Egress.Mode = mode
 		if err := c.Validate("arm64"); err == nil {
 			t.Errorf("invalid mode %q accepted", mode)
+		}
+	}
+}
+
+func TestPublishedPortConfig(t *testing.T) {
+	t.Parallel()
+
+	for _, p := range []vm.Port{
+		{HostPort: 8080, GuestPort: 80},
+		{HostAddr: "::1", HostPort: 65535, GuestPort: 65535, Proto: "udp"},
+		{HostAddr: "0.0.0.0", HostPort: 1, GuestPort: 1, Proto: portTCP},
+	} {
+		c := validConfig()
+
+		c.Ports = []vm.Port{p}
+		if err := c.Validate("arm64"); err != nil {
+			t.Errorf("valid port rejected: %v", err)
+		}
+
+		if c.Ports[0] != p {
+			t.Fatal("validation changed saved ports")
+		}
+	}
+}
+
+func TestPortNormalized(t *testing.T) {
+	t.Parallel()
+
+	p, err := (vm.Port{HostPort: 8080, GuestPort: 80}).Normalized()
+	if err != nil || p != (vm.Port{HostAddr: "127.0.0.1", HostPort: 8080, GuestPort: 80, Proto: portTCP}) {
+		t.Fatalf("defaults = %+v, %v", p, err)
+	}
+
+	for _, p := range []vm.Port{
+		{HostPort: 0, GuestPort: 80},
+		{HostPort: 80, GuestPort: 0},
+		{HostAddr: "localhost", HostPort: 80, GuestPort: 80},
+		{HostAddr: "[::1]", HostPort: 80, GuestPort: 80},
+		{HostPort: 80, GuestPort: 80, Proto: "sctp"},
+	} {
+		if _, err := p.Normalized(); err == nil {
+			t.Errorf("invalid port accepted: %+v", p)
 		}
 	}
 }

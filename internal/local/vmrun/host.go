@@ -117,6 +117,10 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 	}
 	defer netRuntime.Close()
 
+	if err := netRuntime.Publish(ctx, config.Ports); err != nil {
+		return fmt.Errorf("VM host: %w", err)
+	}
+
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate executable: %w", err)
