@@ -21,10 +21,15 @@ func TestDockerRelay(t *testing.T) {
 	t.Parallel()
 	host := fixture.NewVM(t)
 
+	dockerfile, err := buildDockerfile()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	ref, closeRegistry := fixture.UpstreamImage(t, "SBXR_E2E_DOCKER", func(config *v1.Config) {
 		config.Entrypoint = []string{"/bin/sh", "-c"}
 		config.Cmd = []string{
-			"set -e; mount -t tmpfs tmpfs /run; touch /run/ready; " +
+			"set -e; mount -t tmpfs tmpfs /run; " +
 				"while ! test -f /start-docker; do sleep 0.1; done; " +
 				"exec dockerd --host=unix:///var/run/docker.sock --storage-driver=vfs " +
 				"--iptables=false --ip6tables=false --bridge=none",
@@ -52,11 +57,11 @@ func TestDockerRelay(t *testing.T) {
 	}
 
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	data, _ := io.ReadAll(conn)
+	data, readErr := io.ReadAll(conn)
 	_ = conn.Close()
 
-	if len(data) != 0 {
-		t.Fatalf("injected Docker bytes: %q", data)
+	if readErr != nil || len(data) != 0 {
+		t.Fatalf("missing socket must close with EOF and no bytes: %q, error: %v", data, readErr)
 	}
 
 	console, err := os.ReadFile(filepath.Join(host.State, "vms", "docker", "console.log"))
@@ -89,7 +94,6 @@ func TestDockerRelay(t *testing.T) {
 
 	build := t.TempDir()
 
-	dockerfile := "FROM " + os.Getenv("SBXR_E2E_ALPINE") + "\nRUN printf built > /built\n"
 	if err := os.WriteFile(filepath.Join(build, "Dockerfile"), []byte(dockerfile), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -246,5 +250,106 @@ func waitDocker(t *testing.T, host fixture.VM, socket string) {
 		}
 
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func buildDockerfile() (string, error) {
+	if os.Getenv("SBXR_E2E_ALPINE") == "" {
+		return "", errors.New("missing fixture input SBXR_E2E_ALPINE; run with mise exec")
+	}
+
+	return "FROM " + os.Getenv("SBXR_E2E_ALPINE") + "\nRUN printf built > /built\n", nil
+}
+
+func TestDockerBaseImageRequired(t *testing.T) {
+	t.Setenv("SBXR_E2E_ALPINE", "")
+
+	_, err := buildDockerfile()
+	if err == nil || !strings.Contains(err.Error(), "SBXR_E2E_ALPINE") {
+		t.Fatalf("missing fixture input was not diagnosed: %v", err)
+	}
+}
+
+func TestDockerDisconnect(t *testing.T) {
+	t.Parallel()
+	host := fixture.NewVM(t)
+
+	ref, closeRegistry := fixture.DockerSocketImage(t)
+	defer closeRegistry()
+
+	host.MustRun(t, "vm", "create", "docker", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
+	host.StopOnCleanup(t, "docker")
+	host.MustRun(t, "vm", "start", "docker")
+	socket := dockerSocket(host)
+	waitDockerMarker(t, host, "/listening", "ready")
+
+	first, err := (&net.Dialer{}).DialContext(t.Context(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+
+	_ = first.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := first.(*net.UnixConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	response := make([]byte, len("AFTER_EOF"))
+	if _, err := io.ReadFull(first, response); err != nil || string(response) != "AFTER_EOF" {
+		t.Fatalf("half-close response: %q %v", response, err)
+	}
+
+	_ = first.Close()
+
+	waitDockerMarker(t, host, "/disconnected-0", "closed")
+
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	waitDockerMarker(t, host, "/accepted-1", "ready")
+
+	written := make(chan error, 1)
+
+	go func() { _, err := io.WriteString(conn, strings.Repeat("x", 16<<20)); written <- err }()
+
+	select {
+	case err := <-written:
+		t.Fatalf("fixture did not create blocked input: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	_ = conn.Close()
+
+	select {
+	case <-written:
+	case <-time.After(time.Second):
+		t.Fatal("client writer remained blocked after close")
+	}
+
+	waitDockerMarker(t, host, "/disconnected-1", "closed")
+	host.MustRun(t, "vm", "stop", "docker")
+}
+
+func waitDockerMarker(t *testing.T, host fixture.VM, path, want string) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		output, err := host.Command(t, "vm", "exec", "docker", "--", "/docker-probe", "read", path)
+		if err == nil && output == want {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("backend marker %s: %q %v", path, output, err)
+		}
+
+		time.Sleep(50 * time.Millisecond)
 	}
 }

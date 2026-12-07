@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"time"
@@ -14,6 +15,32 @@ func (s *Server) serveDocker(ctx context.Context, conn net.Conn) error {
 	if err := conn.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
 		return fmt.Errorf("set Docker deadline: %w", err)
 	}
+
+	var setup guestapi.DockerSessionRequest
+	if err := guestapi.ReadFrame(conn, &setup); err != nil {
+		return fmt.Errorf("read Docker session: %w", err)
+	}
+
+	if err := validateSessionID(setup.SessionID); err != nil {
+		return err
+	}
+
+	ctx, cancelSession := context.WithCancel(ctx)
+	defer cancelSession()
+
+	s.sessionsMu.Lock()
+
+	_, duplicate := s.dockerSessions[setup.SessionID]
+	if !duplicate {
+		s.dockerSessions[setup.SessionID] = cancelSession
+	}
+	s.sessionsMu.Unlock()
+
+	if duplicate {
+		return errors.New("duplicate Docker session")
+	}
+
+	defer func() { s.sessionsMu.Lock(); delete(s.dockerSessions, setup.SessionID); s.sessionsMu.Unlock() }()
 
 	dialCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
@@ -47,4 +74,14 @@ func (s *Server) serveDocker(ctx context.Context, conn net.Conn) error {
 	}
 
 	return nil
+}
+
+func (s *Server) cancelDockerSession(id string) {
+	s.sessionsMu.Lock()
+	cancel := s.dockerSessions[id]
+	s.sessionsMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
 }

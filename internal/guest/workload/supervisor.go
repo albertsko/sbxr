@@ -31,6 +31,7 @@ type Supervisor struct {
 	containerPossible bool
 	childTracked      bool
 	childPID          int
+	childRegistration <-chan ChildExit
 }
 
 // New returns an uninitialized workload supervisor.
@@ -44,6 +45,7 @@ func New(root string, children *Children) *Supervisor {
 		containerPossible: false,
 		childTracked:      false,
 		childPID:          0,
+		childRegistration: nil,
 		root:              root,
 		name:              "",
 		image:             vm.ImageConfig{},
@@ -193,6 +195,7 @@ func (s *Supervisor) track(done <-chan ChildExit) {
 	s.mu.Lock()
 	s.containerPossible = true
 	s.childTracked = true
+	s.childRegistration = done
 
 	s.mu.Unlock()
 	go s.recordExit(done)

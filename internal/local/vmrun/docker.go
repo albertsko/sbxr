@@ -2,7 +2,6 @@ package vmrun
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -10,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/proto/dockerstream"
-	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
 func startDocker(parent context.Context, run, console string, report func(error)) (func(), error) {
@@ -44,7 +43,7 @@ func startDocker(parent context.Context, run, console string, report func(error)
 			connections.Go(func() {
 				defer func() { _ = conn.Close() }()
 
-				guest, err := dialDocker(ctx, filepath.Join(run, "agent.sock"))
+				guest, err := guestclient.New(filepath.Join(run, "agent.sock")).Docker(ctx)
 				if report != nil {
 					report(err)
 				}
@@ -59,7 +58,12 @@ func startDocker(parent context.Context, run, console string, report func(error)
 					return
 				}
 
-				_ = dockerstream.Relay(ctx, conn, dockerstream.GuestStream(guest))
+				relayDocker(ctx, conn, guest, func() {
+					cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					defer cancel()
+
+					_ = guest.Cancel(cancelCtx)
+				})
 			})
 		}
 	}()
@@ -78,52 +82,59 @@ func (h *hostControl) recordDocker(err error) {
 	h.mu.Unlock()
 }
 
-func dialDocker(ctx context.Context, socket string) (net.Conn, error) {
-	handshake, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
+func relayDocker(ctx context.Context, client, guest net.Conn, cancelGuest func()) {
+	cancelGuest = sync.OnceFunc(cancelGuest)
 
-	guest, err := (&net.Dialer{}).DialContext(handshake, "unix", socket)
-	if err != nil {
-		return nil, fmt.Errorf("dial guest: %w", err)
-	}
-
-	stop := context.AfterFunc(handshake, func() { _ = guest.Close() })
+	stop := watchDockerDisconnect(ctx, client, guest, cancelGuest)
 	defer stop()
+	defer cancelGuest()
 
-	if err := dockerHandshake(guest); err != nil {
-		_ = guest.Close()
-		return nil, err
-	}
-
-	return guest, nil
+	_ = dockerstream.Relay(ctx, client, dockerstream.GuestStream(guest))
 }
 
-func dockerHandshake(guest net.Conn) error {
-	if err := guest.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return fmt.Errorf("set Docker handshake deadline: %w", err)
+func watchDockerDisconnect(parent context.Context, client, guest net.Conn, cancelGuest func()) func() {
+	socket, ok := client.(*net.UnixConn)
+	if !ok {
+		return func() {}
 	}
 
-	if err := guestapi.WriteFrame(
-		guest,
-		guestapi.Hello{Version: guestapi.ProtocolVersion, Stream: "docker", Shell: nil},
-	); err != nil {
-		return fmt.Errorf("request Docker stream: %w", err)
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		cancelGuest()
+
+		_ = guest.Close()
+
+		return func() {}
 	}
 
-	var ack struct {
-		Error string `json:"error"`
-	}
-	if err := guestapi.ReadFrame(guest, &ack); err != nil {
-		return fmt.Errorf("read Docker dial acknowledgment: %w", err)
-	}
+	ctx, cancel := context.WithCancel(parent)
 
-	if ack.Error != "" {
-		return errors.New(ack.Error)
-	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
 
-	if err := guest.SetDeadline(time.Time{}); err != nil {
-		return fmt.Errorf("clear Docker handshake deadline: %w", err)
-	}
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
 
-	return nil
+		for {
+			closed := false
+
+			err := raw.Control(func(fd uintptr) { closed = dockerClientClosed(fd) })
+			if err != nil || closed {
+				cancelGuest()
+
+				_ = guest.Close()
+
+				return
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
+	return func() { cancel(); <-done }
 }

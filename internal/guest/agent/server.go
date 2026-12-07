@@ -61,10 +61,11 @@ type Server struct {
 	logger          *slog.Logger
 	dockerClient    *dockerHTTPClient
 
-	sessionsMu    sync.Mutex
-	execSessions  map[string]func()
-	sessions      map[string]*shellSession
-	sessionChange chan struct{}
+	sessionsMu     sync.Mutex
+	execSessions   map[string]func()
+	dockerSessions map[string]context.CancelFunc
+	sessions       map[string]*shellSession
+	sessionChange  chan struct{}
 }
 
 type shellSession struct {
@@ -115,6 +116,7 @@ func New(config Config) *Server {
 		sessionsMu:      sync.Mutex{},
 		sessions:        make(map[string]*shellSession),
 		execSessions:    make(map[string]func()),
+		dockerSessions:  make(map[string]context.CancelFunc),
 		sessionChange:   make(chan struct{}),
 	}
 }

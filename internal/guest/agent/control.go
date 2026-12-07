@@ -101,6 +101,19 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 	}
 
 	switch request.Method {
+	case guestapi.MethodDockerCancel:
+		var params guestapi.DockerSessionRequest
+		if err := decodeParams(request.Params, &params); err != nil {
+			return errorResponse(request.ID, errorInvalidRequest, err.Error())
+		}
+
+		if err := validateSessionID(params.SessionID); err != nil {
+			return errorResponse(request.ID, errorInvalidRequest, err.Error())
+		}
+
+		s.cancelDockerSession(params.SessionID)
+
+		return resultResponse(request.ID, struct{}{})
 	case guestapi.MethodExecCancel:
 		var params guestapi.ExecCancelRequest
 		if err := decodeParams(request.Params, &params); err != nil {

@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/proto/dockerstream"
+	"golang.org/x/sys/unix"
+
 	"github.com/albertsko/sbxr/internal/proto"
 
 	"github.com/albertsko/sbxr/internal/guest/agent"
@@ -59,9 +62,9 @@ func TestDockerMissingWorkloadSocket(t *testing.T) {
 
 	_ = conn.SetDeadline(time.Now().Add(time.Second))
 
-	data, _ := io.ReadAll(conn)
-	if len(data) != 0 {
-		t.Fatalf("injected Docker bytes: %q", data)
+	data, readErr := io.ReadAll(conn)
+	if readErr != nil || len(data) != 0 {
+		t.Fatalf("missing socket must close with EOF and no bytes: %q, error: %v", data, readErr)
 	}
 
 	log, _ := os.ReadFile(console)
@@ -108,4 +111,104 @@ func TestDockerSocketRemovedOnStop(t *testing.T) {
 
 		t.Fatal("stopped relay accepted connection")
 	}
+}
+
+func TestDockerClientDisconnectClosesBothHops(t *testing.T) {
+	t.Parallel()
+	client, host := dockerPair(t)
+	transport, guest := dockerPair(t)
+	backend, daemon := dockerPair(t)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	guestCtx, cancelGuest := context.WithCancel(t.Context())
+	defer cancelGuest()
+
+	guestDone := make(chan struct{})
+	go func() { defer close(guestDone); _ = dockerstream.RelayGuest(guestCtx, guest, backend) }()
+
+	hostDone := make(chan struct{})
+	go func() { defer close(hostDone); relayDocker(ctx, host, transport, cancelGuest) }()
+
+	defer func() { cancel(); cancelGuest(); <-hostDone; <-guestDone }()
+
+	_, err := client.Write([]byte("request"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := client.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	input, err := io.ReadAll(daemon)
+	if err != nil || string(input) != "request" {
+		t.Fatalf("backend input: %q %v", input, err)
+	}
+	// A write half-close must leave the response direction and guest session alive.
+	select {
+	case <-hostDone:
+		t.Fatal("host ended on input half-close")
+	case <-guestDone:
+		t.Fatal("guest ended on input half-close")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	_, err = daemon.Write([]byte("AFTER_EOF"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data := make([]byte, len("AFTER_EOF"))
+	if _, err := io.ReadFull(client, data); err != nil || string(data) != "AFTER_EOF" {
+		t.Fatalf("response after half-close: %q %v", data, err)
+	}
+
+	_ = client.Close()
+
+	select {
+	case <-hostDone:
+	case <-time.After(time.Second):
+		t.Fatal("host retained silent backend after full client close")
+	}
+
+	select {
+	case <-guestDone:
+	case <-time.After(time.Second):
+		t.Fatal("guest hop retained silent backend")
+	}
+}
+
+func dockerPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+	t.Helper()
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	connections := make([]*net.UnixConn, 0, 2)
+
+	for _, fd := range fds {
+		file := os.NewFile(uintptr(fd), "docker")
+		conn, err := net.FileConn(file)
+		_ = file.Close()
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		socket, ok := conn.(*net.UnixConn)
+		if !ok {
+			t.Fatal("not a Unix connection")
+		}
+
+		t.Cleanup(func() { _ = socket.Close() })
+
+		_ = socket.SetDeadline(time.Now().Add(5 * time.Second))
+		connections = append(connections, socket)
+	}
+
+	return connections[0], connections[1]
 }

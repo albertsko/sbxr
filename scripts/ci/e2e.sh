@@ -20,7 +20,7 @@ export SBXR_KERNEL_DIR="$PWD/bin/guest-kernel/linux-amd64"
 mise exec -- scripts/guest-kernel/build.sh amd64 "$SBXR_KERNEL_DIR"
 mise run build
 if [[ $SHARD == docker ]]; then
-	go test -count=1 -timeout 20m -v ./e2e/docker
+	mise exec -- go test -count=1 -timeout 20m -v ./e2e/docker
 	exit 0
 fi
-go test -count=1 -timeout 20m -v ./e2e/vm ./e2e/network
+mise exec -- go test -count=1 -timeout 20m -v ./e2e/vm ./e2e/network

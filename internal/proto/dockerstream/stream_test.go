@@ -148,45 +148,17 @@ func TestHalfClosePreservesResponse(t *testing.T) {
 func TestDockerReturnsBytesAfterEOF(t *testing.T) {
 	t.Parallel()
 
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
+	host, guest := tcpPair(t)
 
-	host, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer host.Close()
-
-	guest, err := listener.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer guest.Close()
-
-	backend, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer backend.Close()
-
-	daemon, err := listener.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer daemon.Close()
-
-	for _, conn := range []net.Conn{host, guest, backend, daemon} {
-		_ = conn.SetDeadline(time.Now().Add(time.Second))
-	}
+	backend, daemon := tcpPair(t)
 	go func() {
 		data, _ := io.ReadAll(daemon)
 		_, _ = daemon.Write(append(data, '!'))
 		_ = daemon.Close()
 	}()
-	go func() { _ = RelayGuest(t.Context(), guest, backend) }()
+
+	done := make(chan error, 1)
+	go func() { done <- RelayGuest(t.Context(), guest, backend) }()
 
 	stream := GuestStream(host)
 	_, _ = stream.Write([]byte{0, 255, 'x'})
@@ -195,6 +167,10 @@ func TestDockerReturnsBytesAfterEOF(t *testing.T) {
 	got, err := io.ReadAll(stream)
 	if err != nil || string(got) != string([]byte{0, 255, 'x', '!'}) {
 		t.Fatalf("response = %v, error = %v", got, err)
+	}
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
