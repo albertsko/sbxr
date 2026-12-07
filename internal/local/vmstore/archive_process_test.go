@@ -777,7 +777,7 @@ func TestArchiveCancellationDuringCopy(t *testing.T) {
 
 			select {
 			case err := <-result:
-				if !errors.Is(err, context.Canceled) {
+				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), context.Canceled.Error()) {
 					t.Fatalf("in-flight cancellation: %v", err)
 				}
 			case <-deadline.C:

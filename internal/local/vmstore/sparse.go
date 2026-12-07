@@ -31,7 +31,7 @@ func copySparse(ctx context.Context, dst *os.File, src io.Reader, size int64) (s
 		_, _ = hash.Write(chunk)
 
 		if err := writeSparseChunk(dst, chunk); err != nil {
-			return "", err
+			return "", &sparseDestinationError{cause: err}
 		}
 
 		remaining -= int64(len(chunk))
@@ -42,7 +42,7 @@ func copySparse(ctx context.Context, dst *os.File, src io.Reader, size int64) (s
 	}
 
 	if err := dst.Truncate(size); err != nil {
-		return "", fmt.Errorf("truncate sparse disk: %w", err)
+		return "", &sparseDestinationError{cause: fmt.Errorf("truncate sparse disk: %w", err)}
 	}
 
 	return fmt.Sprintf("sha256:%x", hash.Sum(nil)), nil
@@ -83,3 +83,11 @@ func writeSparseChunk(dst *os.File, chunk []byte) error {
 
 	return nil
 }
+
+// sparseDestinationError distinguishes local disk I/O from archive input failures.
+type sparseDestinationError struct {
+	cause error
+}
+
+func (e *sparseDestinationError) Error() string { return e.cause.Error() }
+func (e *sparseDestinationError) Unwrap() error { return e.cause }

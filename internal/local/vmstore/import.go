@@ -100,7 +100,7 @@ func (s Store) Import(ctx context.Context, filename, name string) (result Import
 
 	contents, err := readImportArchive(ctx, input, disk)
 	if err != nil {
-		return ImportResult{}, &archiveVerificationError{message: "read archive stream failed", cause: err}
+		return ImportResult{}, importStreamError(err)
 	}
 
 	config, err := verifyImport(contents)
@@ -216,3 +216,15 @@ type archiveVerificationError struct {
 
 func (e *archiveVerificationError) Error() string { return e.message }
 func (e *archiveVerificationError) Unwrap() error { return e.cause }
+
+func importStreamError(err error) error {
+	if destination, ok := errors.AsType[*sparseDestinationError](err); ok {
+		return destination
+	}
+
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+
+	return &archiveVerificationError{message: "read archive stream failed", cause: err}
+}

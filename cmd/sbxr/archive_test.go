@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/vm"
 	"github.com/klauspost/compress/zstd"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -422,6 +425,67 @@ func TestImportErrorsHideArchiveData(t *testing.T) {
 				t.Fatalf("published rejected VM: %v", err)
 			}
 		})
+	}
+}
+
+func TestImportLocalWriteFailure(t *testing.T) {
+	const limitFileEnv = "SBXR_TEST_IMPORT_LIMIT_FILE"
+	if filename := os.Getenv(limitFileEnv); filename != "" {
+		signal.Ignore(unix.SIGXFSZ)
+
+		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: 1 << 20, Max: 1 << 20}); err != nil {
+			t.Fatal(err)
+		}
+
+		var stdout, stderr bytes.Buffer
+
+		err := run([]string{"vm", archiveImportVerb, filename, "limited"}, &stdout, &stderr)
+		if !errors.Is(err, unix.EFBIG) {
+			t.Fatalf("lost local write error: %v", err)
+		}
+
+		fmt.Fprintln(&stderr, "sbxr:", err)
+
+		if !strings.Contains(stderr.String(), "write sparse disk") ||
+			!strings.Contains(stderr.String(), unix.EFBIG.Error()) ||
+			strings.Contains(stderr.String(), "read archive stream failed") ||
+			stdout.Len() != 0 {
+			t.Fatalf("local write diagnostic: stdout=%q stderr=%q", stdout.String(), stderr.String())
+		}
+
+		return
+	}
+
+	store, filename := archiveCommandFixture(t, nil)
+
+	disk, err := os.OpenFile(filepath.Join(store.State, "vms", archiveSourceName, "disk.raw"), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = disk.Close() }()
+
+	if _, err := disk.WriteAt([]byte{1}, 2<<20); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := disk.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.Export(t.Context(), archiveSourceName, filename); err != nil {
+		t.Fatal(err)
+	}
+
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestImportLocalWriteFailure$")
+
+	command.Env = append(os.Environ(), limitFileEnv+"="+filename)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("limited import: %v\n%s", err, output)
+	}
+
+	if _, err := store.Read("limited"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("local write failure published VM: %v", err)
 	}
 }
 
