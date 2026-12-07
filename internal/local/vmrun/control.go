@@ -149,21 +149,9 @@ func controlRequestVersion(
 
 	//nolint:exhaustruct_v5 // Unix-only transport uses default HTTP settings.
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", controlPath(store, name))
+		conn, err := unixpeer.DialContext(ctx, socket)
 		if err != nil {
 			return nil, fmt.Errorf("dial VM control: %w", err)
-		}
-
-		unixConn, ok := conn.(*net.UnixConn)
-		if !ok {
-			_ = conn.Close()
-			return nil, errors.New("control connection is not a Unix socket")
-		}
-
-		peer, err := unixpeer.Credentials(unixConn)
-		if err != nil || int64(peer.UID) != int64(os.Getuid()) {
-			_ = conn.Close()
-			return nil, errors.New("VM control peer UID rejected")
 		}
 
 		return conn, nil

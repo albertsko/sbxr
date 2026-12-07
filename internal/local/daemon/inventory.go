@@ -96,6 +96,11 @@ func inspect(ctx context.Context, store vmstore.Store, name string) Entry {
 	}
 
 	entry.Error = strings.Join(diagnostics, "; ")
+	if len(entry.Error) > 4096 {
+		const marker = "... [truncated]"
+
+		entry.Error = strings.ToValidUTF8(entry.Error[:4096-len(marker)], "") + marker
+	}
 
 	return entry
 }

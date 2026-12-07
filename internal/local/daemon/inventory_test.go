@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -23,7 +24,7 @@ import (
 func TestInventoryInvalidEndpoints(t *testing.T) {
 	t.Parallel()
 
-	for _, kind := range []string{"empty-status", "null-status", "invalid-state", "file", "symlink"} {
+	for _, kind := range []string{"empty-status", "null-status", "invalid-state", "invalid-json", "file", "symlink"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortDirectory(t)}
@@ -55,14 +56,15 @@ func TestInventoryInvalidEndpoints(t *testing.T) {
 					w.Header().Set("X-Sbxr-Version", testVersion)
 
 					wire := map[string]string{
-						"empty-status": `{}`, "null-status": `null`, "invalid-state": `{"state":"potato"}`,
+						"empty-status": `{}`, "null-status": testNull, "invalid-state": `{"state":"potato"}`,
+						"invalid-json": "{",
 					}[kind]
 					_, _ = fmt.Fprint(w, wire)
 				}))
 			}
 
 			entries, err := List(t.Context(), store)
-			if err != nil || len(entries) != 1 || entries[0].State != "unknown" || entries[0].Error == "" {
+			if err != nil || len(entries) != 1 || entries[0].State != testUnknown || entries[0].Error == "" {
 				t.Fatalf("invalid endpoint: %+v %v", entries, err)
 			}
 		})
@@ -186,6 +188,8 @@ func TestInventoryUnion(t *testing.T) {
 		}
 	}
 
+	var stopped atomic.Bool
+
 	for _, name := range []string{testVM, testBroken, testLiveOnly, testTimeout, testUnavailable} {
 		serveUnix(
 			t,
@@ -193,11 +197,13 @@ func TestInventoryUnion(t *testing.T) {
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("X-Sbxr-Version", testVersion)
 
+				if name == testLiveOnly && r.Method == http.MethodPost && r.URL.Path == testStopEndpoint {
+					stopped.Store(true)
+				}
+
 				switch name {
 				case testTimeout:
 					<-r.Context().Done()
-				case testBroken:
-					_, _ = fmt.Fprint(w, "{")
 				case testUnavailable:
 					http.Error(w, "guest unavailable", http.StatusServiceUnavailable)
 				default:
@@ -258,6 +264,11 @@ func TestInventoryUnion(t *testing.T) {
 				!slices.Equal(entry.Ports, []string{"127.0.0.1:8080:80/tcp"}) {
 				t.Fatalf("alpha = %+v", entry)
 			}
+		case testBroken:
+			if entry.State != testRunning || entry.Version != testVersion ||
+				!strings.Contains(entry.Error, "decode VM config") {
+				t.Fatalf("malformed metadata hid live host: %+v", entry)
+			}
 		case testLiveOnly:
 			if entry.State != testRunning || entry.Image != "" || entry.Error == "" || len(entry.Ports) != 0 {
 				t.Fatalf("runtime-only = %+v", entry)
@@ -272,7 +283,7 @@ func TestInventoryUnion(t *testing.T) {
 				t.Fatalf("stopped = %+v", entry)
 			}
 		default:
-			if entry.State != "unknown" || entry.Error == "" {
+			if entry.State != testUnknown || entry.Error == "" {
 				t.Fatalf("failed probe = %+v", entry)
 			}
 
@@ -292,6 +303,10 @@ func TestInventoryUnion(t *testing.T) {
 
 	if err := vmrun.Stop(t.Context(), store, testLiveOnly, false); err != nil {
 		t.Fatalf("runtime-only host not stoppable: %v", err)
+	}
+
+	if !stopped.Load() {
+		t.Fatal("runtime-only host did not receive POST /v1/stop")
 	}
 }
 
@@ -360,3 +375,46 @@ const (
 )
 
 const testImage = "fixture"
+
+func TestInventoryBoundsHostDiagnostic(t *testing.T) {
+	t.Parallel()
+	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortDirectory(t)}
+	serveUnix(
+		t,
+		filepath.Join(store.Run, "vms", testBroken, "ctl.sock"),
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Sbxr-Version", testVersion)
+			_ = json.MarshalWrite(w, map[string]string{"state": strings.Repeat("\"", (1<<19)-128)})
+		}),
+	)
+	serveUnix(
+		t,
+		filepath.Join(store.Run, "vms", testVM, "ctl.sock"),
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Sbxr-Version", testVersion)
+			_, _ = fmt.Fprint(w, `{"state":"running","workload":"none"}`)
+		}),
+	)
+	server := newServer(store, testVersion, slog.New(slog.DiscardHandler))
+	serveUnix(t, filepath.Join(store.Run, "daemon.sock"), server)
+
+	entries, _, err := (Client{Run: store.Run}).List(t.Context())
+	if err != nil {
+		t.Fatalf("bad host made inventory unreadable: %v", err)
+	}
+
+	if len(entries) != 2 || entries[0].Name != testVM || entries[0].State != testRunning {
+		t.Fatalf("healthy host lost: %+v", entries)
+	}
+
+	diagnostic := entries[1].Error
+	if entries[1].State != testUnknown || len(diagnostic) > 4096 || !strings.HasSuffix(diagnostic, "[truncated]") {
+		t.Fatalf("unbounded diagnostic: state=%s bytes=%d", entries[1].State, len(diagnostic))
+	}
+}
+
+const (
+	testNull         = "null"
+	testUnknown      = "unknown"
+	testStopEndpoint = "/v1/stop"
+)

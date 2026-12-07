@@ -132,7 +132,7 @@ func TestDaemonWireContract(t *testing.T) {
 		}
 
 		for _, wire := range []string{
-			`{"ports":[],"unknown":true}`, `{} {}`, `{"ports":{}}`, "", "null", `{}` + strings.Repeat(" ", 64<<10),
+			`{"ports":[],testUnknown:true}`, `{} {}`, `{"ports":{}}`, "", testNull, `{}` + strings.Repeat(" ", 64<<10),
 		} {
 			if _, err := DecodeStart(strings.NewReader(wire)); err == nil {
 				t.Errorf("accepted malformed/oversize input: %.80s", wire)
@@ -234,4 +234,50 @@ func TestDaemonWireContract(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestDaemonListRequiresArray(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{testNull, "[]"} {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			run := shortDirectory(t)
+			serveUnix(
+				t,
+				filepath.Join(run, "daemon.sock"),
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("X-Sbxr-Version", testVersion)
+					_, _ = fmt.Fprint(w, body)
+				}),
+			)
+
+			entries, version, err := (Client{Run: run}).List(t.Context())
+			if version != testVersion {
+				t.Fatalf("version = %q", version)
+			}
+
+			if body == testNull {
+				if err == nil || !strings.Contains(err.Error(), "array") {
+					t.Fatalf("null list: %v", err)
+				}
+			} else if err != nil || entries == nil || len(entries) != 0 {
+				t.Fatalf("empty array: %+v %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestDaemonErrorRequiresVersion(t *testing.T) {
+	t.Parallel()
+	run := shortDirectory(t)
+	serveUnix(t, filepath.Join(run, "daemon.sock"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = fmt.Fprint(w, `{"error":"unavailable"}`)
+	}))
+
+	_, version, err := (Client{Run: run}).List(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "missing version header") || version != "" {
+		t.Fatalf("missing error version: %q %v", version, err)
+	}
 }

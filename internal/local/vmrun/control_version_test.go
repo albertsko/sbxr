@@ -36,9 +36,11 @@ func TestControlResponseVersions(t *testing.T) {
 						_, _ = fmt.Fprint(w, `{"state":"running","workload":"none"}`)
 					}),
 				}
-				go func() { _ = server.Serve(listener) }()
+				serving := make(chan struct{})
 
-				defer server.Close()
+				go func() { _ = server.Serve(listener); close(serving) }()
+
+				t.Cleanup(func() { _ = server.Close(); <-serving })
 
 				status, got, err := StatusVersion(t.Context(), store, "alpha")
 				if version == "" {
@@ -117,9 +119,11 @@ func TestControlResponseVersions(t *testing.T) {
 		control := versionListener(t, filepath.Join(run, "ctl.sock"))
 
 		server := &http.Server{Handler: &hostControl{guest: guestclient.New(guestPath)}, ReadHeaderTimeout: time.Second}
-		go func() { _ = server.Serve(control) }()
+		serving := make(chan struct{})
 
-		defer server.Close()
+		go func() { _ = server.Serve(control); close(serving) }()
+
+		t.Cleanup(func() { _ = server.Close(); <-serving })
 
 		conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", control.Addr().String())
 		if err != nil {
@@ -127,7 +131,9 @@ func TestControlResponseVersions(t *testing.T) {
 		}
 		defer conn.Close()
 
-		conn.SetDeadline(time.Now().Add(5 * time.Second))
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
 
 		request := httptest.NewRequestWithContext(
 			t.Context(),

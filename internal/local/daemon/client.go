@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -27,6 +26,9 @@ func (c Client) List(ctx context.Context) ([]Entry, string, error) {
 	var entries []Entry
 
 	version, err := c.request(ctx, http.MethodGet, "/v1/vms", nil, &entries)
+	if err == nil && entries == nil {
+		return nil, version, errors.New("daemon list response must be an array")
+	}
 
 	return entries, version, err
 }
@@ -90,21 +92,9 @@ func (c Client) request(ctx context.Context, method, endpoint string, body, resu
 	}
 	//nolint:exhaustruct_v5 // Unix-only transport has no proxy and uses HTTP/1.1 defaults.
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		conn, err := unixpeer.DialContext(ctx, socket)
 		if err != nil {
 			return nil, fmt.Errorf("dial daemon: %w", err)
-		}
-
-		unixConn, ok := conn.(*net.UnixConn)
-		if !ok {
-			_ = conn.Close()
-			return nil, errors.New("daemon connection is not a Unix socket")
-		}
-
-		peer, err := unixpeer.Credentials(unixConn)
-		if err != nil || int64(peer.UID) != int64(os.Getuid()) {
-			_ = conn.Close()
-			return nil, errors.New("daemon peer UID rejected")
 		}
 
 		return conn, nil
