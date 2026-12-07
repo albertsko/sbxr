@@ -109,7 +109,7 @@ func TestVPNRouteChange(t *testing.T) {
 	privateName := "answer." + domain + "."
 	for _, name := range []string{trap, privateName} {
 		answer := guestDNS(t, host, echoTCP, "10.200.0.1:53", name, "A")
-		if answer.Rcode != dns.RcodeNameError {
+		if !publicNegative(answer) {
 			t.Fatalf("initial public route for %s: %v", name, answer)
 		}
 	}
@@ -412,4 +412,15 @@ func setResolvedDomains(t *testing.T, link string, domains ...string) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("replace controlled DNS domain: %v: %s", err, output)
 	}
+}
+
+// publicNegative reports a public resolver's empty answer. Public DNS may
+// return NXDOMAIN or NOERROR without records for an unregistered label, while
+// the host trap and the private server always return an A record.
+func publicNegative(answer *dns.Msg) bool {
+	if answer.Rcode == dns.RcodeNameError {
+		return true
+	}
+
+	return answer.Rcode == dns.RcodeSuccess && len(answer.Answer) == 0
 }
