@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/local/paths"
-	"github.com/albertsko/sbxr/internal/local/unixpeer"
 	"github.com/albertsko/sbxr/internal/local/vmrun"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/logging"
@@ -159,13 +158,21 @@ func (s *server) shutdown(jobs map[string]*startJob) {
 		workers sync.WaitGroup
 		forced  sync.WaitGroup
 	)
-	forced.Add(len(targets))
+
+	for _, job := range targets {
+		if job != nil {
+			forced.Add(1)
+		}
+	}
 
 	for name, job := range targets {
 		workers.Go(func() {
 			err := s.stopPending(grace, name, job)
 			if err == nil {
-				forced.Done()
+				if job != nil {
+					forced.Done()
+				}
+
 				return
 			}
 
@@ -175,14 +182,7 @@ func (s *server) shutdown(jobs map[string]*startJob) {
 
 			s.logger.Warn("forcing VM stop", slog.String(vmNameKey, name))
 
-			forceCtx, cancelForce := context.WithTimeout(ctx, time.Second)
-			forceErr := s.stopHost(forceCtx, name, true)
-
-			cancelForce()
-			forced.Done()
-			forced.Wait() // Every host receives a force attempt before owned starts can be killed.
-
-			forceErr = s.reapStart(ctx, name, job, forceErr)
+			forceErr := s.forceStop(ctx, name, job, &forced)
 			if forceErr != nil {
 				s.logger.Error("incomplete VM shutdown", slog.String(vmNameKey, name), logging.Err(forceErr))
 			}
@@ -305,18 +305,12 @@ func (s *server) autostartOne(name string) {
 
 // stopHost treats an unreachable, unlocked disk as stopped even if its definition is corrupt.
 func (s *server) stopHost(ctx context.Context, name string, force bool) error {
-	err := vmrun.Stop(ctx, s.store, name, force)
+	err := vmrun.StopHost(ctx, s.store, name, force)
 	if err == nil {
 		return nil
 	}
 
-	conn, probeErr := unixpeer.DialContext(ctx, filepath.Join(s.store.Run, "vms", name, "ctl.sock"))
-	if probeErr == nil {
-		_ = conn.Close()
-		return fmt.Errorf("stop host: %w", err)
-	}
-
-	if !errors.Is(probeErr, os.ErrNotExist) && !errors.Is(probeErr, syscall.ECONNREFUSED) {
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
 		return fmt.Errorf("stop host: %w", err)
 	}
 
@@ -352,4 +346,26 @@ func (s *server) reapStart(ctx context.Context, name string, job *startJob, forc
 	}
 
 	return nil
+}
+
+func (s *server) forceStop(ctx context.Context, name string, job *startJob, forced *sync.WaitGroup) error {
+	if job == nil {
+		return s.stopHost(ctx, name, true)
+	}
+
+	select {
+	case <-job.done:
+		forced.Done()
+		return s.stopHost(ctx, name, true)
+	default:
+	}
+
+	forceCtx, cancelForce := context.WithTimeout(ctx, time.Second)
+	forceErr := s.stopHost(forceCtx, name, true)
+
+	cancelForce()
+	forced.Done()
+	forced.Wait() // Force every owned host before canceling pending starts.
+
+	return s.reapStart(ctx, name, job, forceErr)
 }

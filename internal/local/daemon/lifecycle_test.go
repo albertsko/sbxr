@@ -497,3 +497,120 @@ func (w blockedAutostartLog) Write(data []byte) (int, error) {
 
 	return len(data), nil
 }
+
+func TestDaemonWaitsForRunningHostForceCleanup(t *testing.T) {
+	t.Parallel()
+
+	for _, completed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("completed-start-%t", completed), func(t *testing.T) {
+			t.Parallel()
+			store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortDirectory(t)}
+			serveUnix(
+				t,
+				filepath.Join(store.Run, "vms", "running", "ctl.sock"),
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("X-Sbxr-Version", testVersion)
+
+					if r.URL.Query().Get("force") != "1" {
+						http.Error(w, "grace rejected", http.StatusBadGateway)
+						return
+					}
+
+					select {
+					case <-time.After(2 * time.Second):
+					case <-r.Context().Done():
+					}
+				}),
+			)
+
+			var output bytes.Buffer
+
+			s := newServer(store, testVersion, slog.New(slog.NewTextHandler(&output, nil)))
+			jobs := s.closeAdmission()
+
+			if completed {
+				done := make(chan struct{})
+				close(done)
+				jobs["running"] = &startJob{done: done, cancel: func() { t.Error("completed start canceled") }}
+			}
+
+			s.shutdown(jobs)
+
+			if strings.Contains(output.String(), "incomplete VM shutdown") ||
+				strings.Contains(output.String(), `msg="daemon shutdown deadline exceeded"`) {
+				t.Fatalf("force cleanup cut short despite remaining budget: %s", output.String())
+			}
+		})
+	}
+}
+
+func TestDaemonMalformedControlIsIncomplete(t *testing.T) {
+	t.Parallel()
+	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortDirectory(t)}
+	lock, err := store.Lock("malformed")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lock.Close()
+
+	directory := filepath.Join(store.Run, "vms", "malformed")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(directory, "missing.sock"), filepath.Join(directory, "ctl.sock")); err != nil {
+		t.Fatal(err)
+	}
+
+	var output bytes.Buffer
+
+	s := newServer(store, testVersion, slog.New(slog.NewTextHandler(&output, nil)))
+	s.shutdown(s.closeAdmission())
+
+	if !strings.Contains(output.String(), "incomplete VM shutdown") ||
+		!strings.Contains(output.String(), "not a socket") {
+		t.Fatalf("malformed endpoint reported stopped: %s", output.String())
+	}
+}
+
+func TestDaemonRunningForceDoesNotBlockOwnedCleanup(t *testing.T) {
+	t.Parallel()
+	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortDirectory(t)}
+	lock, err := store.Lock("pending")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	reaped := make(chan struct{})
+	job := &startJob{done: reaped, cancel: func() { lock.Close(); close(reaped) }}
+
+	serveUnix(
+		t,
+		filepath.Join(store.Run, "vms", "running", "ctl.sock"),
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Sbxr-Version", testVersion)
+
+			if r.URL.Query().Get("force") != "1" {
+				http.Error(w, "grace rejected", http.StatusBadGateway)
+				return
+			}
+
+			select {
+			case <-reaped:
+			case <-r.Context().Done():
+			}
+		}),
+	)
+
+	var output bytes.Buffer
+
+	s := newServer(store, testVersion, slog.New(slog.NewTextHandler(&output, nil)))
+	s.shutdown(map[string]*startJob{"pending": job})
+
+	if strings.Contains(output.String(), "incomplete VM shutdown") ||
+		strings.Contains(output.String(), `msg="daemon shutdown deadline exceeded"`) {
+		t.Fatalf("running host force reply blocked owned-start cleanup: %s", output.String())
+	}
+}

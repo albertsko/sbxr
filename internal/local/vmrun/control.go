@@ -84,12 +84,7 @@ func Stop(ctx context.Context, store vmstore.Store, name string, force bool) err
 		return fmt.Errorf("VM control: %w", err)
 	}
 
-	path := "/v1/stop"
-	if force {
-		path += "?force=1"
-	}
-
-	err := controlRequest(ctx, store, name, http.MethodPost, path, nil)
+	err := StopHost(ctx, store, name, force)
 	if err == nil {
 		return nil
 	}
@@ -108,6 +103,20 @@ func Stop(ctx context.Context, store vmstore.Store, name string, force bool) err
 	}
 
 	return nil
+}
+
+// StopHost sends a validated stop request without consulting the VM definition.
+func StopHost(ctx context.Context, store vmstore.Store, name string, force bool) error {
+	if err := paths.ValidateVMName(name); err != nil {
+		return fmt.Errorf("VM control: %w", err)
+	}
+
+	path := "/v1/stop"
+	if force {
+		path += "?force=1"
+	}
+
+	return controlRequest(ctx, store, name, http.MethodPost, path, nil)
 }
 
 func controlRequest(ctx context.Context, store vmstore.Store, name, method, path string, result any) error {
