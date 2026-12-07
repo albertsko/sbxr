@@ -322,3 +322,80 @@ func TestStopExecReportsDeferredGroupDeadline(t *testing.T) {
 		t.Fatalf("stop accepted a surviving group: %v", err)
 	}
 }
+
+func TestStopExecKillsBothRootsBeforeWaiting(t *testing.T) {
+	t.Parallel()
+	roots := []string{t.TempDir(), t.TempDir()}
+
+	groups := make([]string, 0, len(roots))
+	for _, root := range roots {
+		group := filepath.Join(root, "exec-pending")
+		if err := os.Mkdir(group, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(filepath.Join(group, "cgroup.events"), []byte("populated 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		groups = append(groups, group)
+	}
+
+	released := make(chan error, 1)
+
+	go func() {
+		deadline := time.Now().Add(2 * time.Second)
+
+		for {
+			allKilled := true
+
+			for _, group := range groups {
+				data, _ := os.ReadFile(filepath.Join(group, "cgroup.kill"))
+				if string(data) != "1" {
+					allKilled = false
+				}
+			}
+
+			if allKilled {
+				break
+			}
+
+			if time.Now().After(deadline) {
+				released <- errors.New("both kill requests were not queued")
+				return
+			}
+
+			time.Sleep(time.Millisecond)
+		}
+
+		var result error
+		for _, group := range groups {
+			result = errors.Join(
+				result,
+				os.Remove(filepath.Join(group, "cgroup.kill")),
+				os.Remove(filepath.Join(group, "cgroup.events")),
+			)
+		}
+
+		released <- result
+	}()
+
+	defer func() {
+		if err := <-released; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	if err := finishExecStop(ctx, func(context.Context) error { return nil }, roots...); err != nil {
+		t.Fatalf("stop waited before both kills: %v", err)
+	}
+
+	for _, group := range groups {
+		if _, err := os.Stat(group); !os.IsNotExist(err) {
+			t.Errorf("stop retained group: %v", err)
+		}
+	}
+}

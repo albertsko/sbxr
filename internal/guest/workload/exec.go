@@ -22,12 +22,7 @@ type Execution struct {
 	Close   func()
 }
 
-func (s *Supervisor) stopExec(ctx context.Context) (err error) {
-	defer func() {
-		err = errors.Join(err, finishExecStop(ctx, s.sweepExecResources,
-			"/sys/fs/cgroup/sbxr/workload", "/sys/fs/cgroup/sbxr"))
-	}()
-
+func (s *Supervisor) stopExec(ctx context.Context) error {
 	s.mu.Lock()
 
 	active := make([]*Execution, 0, len(s.execs))
@@ -37,15 +32,18 @@ func (s *Supervisor) stopExec(ctx context.Context) (err error) {
 	}
 	s.mu.Unlock()
 
+	err := finishExecStop(ctx, s.sweepExecResources,
+		"/sys/fs/cgroup/sbxr/workload", "/sys/fs/cgroup/sbxr")
+
 	for _, execution := range active {
 		select {
 		case <-execution.Exited:
 		case <-ctx.Done():
-			return fmt.Errorf("wait for exec groups: %w", ctx.Err())
+			return errors.Join(err, fmt.Errorf("wait for exec groups: %w", ctx.Err()))
 		}
 	}
 
-	return nil
+	return err
 }
 
 // execConsole owns terminal operations for one execution.

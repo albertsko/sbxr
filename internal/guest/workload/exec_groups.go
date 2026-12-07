@@ -67,26 +67,39 @@ func removeEmptyExecGroup(group string) error {
 	return nil
 }
 
-func sweepExecGroups(ctx context.Context, root string, terminate bool) error {
-	entries, err := os.ReadDir(root)
-	if os.IsNotExist(err) {
-		return nil
-	}
+func sweepExecGroups(ctx context.Context, terminate bool, roots ...string) error {
+	var (
+		groups []string
+		result error
+	)
 
-	if err != nil {
-		return fmt.Errorf("list exec cgroups: %w", err)
-	}
-
-	var result error
-
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "exec-") {
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if os.IsNotExist(err) {
 			continue
 		}
 
-		group := filepath.Join(root, entry.Name())
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("list exec cgroups: %w", err))
+			continue
+		}
+
+		for _, entry := range entries {
+			if entry.IsDir() && strings.HasPrefix(entry.Name(), "exec-") {
+				groups = append(groups, filepath.Join(root, entry.Name()))
+			}
+		}
+	}
+	// Queue every kill before spending the shared stop deadline on any group.
+	if terminate {
+		for _, group := range groups {
+			result = errors.Join(result, killExecGroup(group))
+		}
+	}
+
+	for _, group := range groups {
 		if terminate {
-			result = errors.Join(result, killExecGroup(group), waitExecGroupEmpty(ctx, group))
+			result = errors.Join(result, waitExecGroupEmpty(ctx, group))
 		}
 
 		result = errors.Join(result, removeEmptyExecGroup(group))
@@ -141,10 +154,5 @@ func cleanupExecResource(dir, group string, deleteContainer func() error) error 
 
 // finishExecStop completes cleanup even when no active session remains.
 func finishExecStop(ctx context.Context, cleanup func(context.Context) error, roots ...string) error {
-	var result error
-	for _, root := range roots {
-		result = errors.Join(result, sweepExecGroups(ctx, root, true))
-	}
-
-	return errors.Join(result, cleanup(ctx))
+	return errors.Join(sweepExecGroups(ctx, true, roots...), cleanup(ctx))
 }
