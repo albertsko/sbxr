@@ -250,6 +250,10 @@ func (s Store) Read(name string) (vm.Config, error) {
 	}
 
 	if err := s.checkRoot(); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return vm.Config{}, fmt.Errorf("%w: %w", ErrNotFound, err)
+		}
+
 		return vm.Config{}, err
 	}
 

@@ -617,3 +617,19 @@ func TestStartResponseCodeMissingExecutable(t *testing.T) {
 		t.Fatalf("missing executable status=%d, want 500", code)
 	}
 }
+
+func TestDaemonStartMissingVMFreshStore(t *testing.T) {
+	store := daemonHostStore(t)
+	t.Setenv("SBXR_TEST_REAL_HOST", "1")
+
+	if _, err := os.Stat(filepath.Join(store.State, "vms")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("fresh store unexpectedly has a VM root: %v", err)
+	}
+
+	serveUnix(t, filepath.Join(store.Run, "daemon.sock"), newServer(store, testVersion, slog.New(slog.DiscardHandler)))
+
+	_, err := (Client{Run: store.Run}).Start(t.Context(), "missing", nil)
+	if err == nil || !strings.Contains(err.Error(), "404 Not Found") {
+		t.Fatalf("missing VM in fresh store: %v", err)
+	}
+}

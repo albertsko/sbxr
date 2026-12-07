@@ -916,3 +916,42 @@ func TestReadDistinguishesMissingVMFromMissingConfig(t *testing.T) {
 		t.Fatalf("missing config error=%v", err)
 	}
 }
+
+func TestReadMissingVMRoot(t *testing.T) {
+	t.Parallel()
+
+	for _, stateExists := range []bool{false, true} {
+		t.Run(fmt.Sprint(stateExists), func(t *testing.T) {
+			t.Parallel()
+
+			store := newStore(t)
+			if stateExists {
+				if err := os.Mkdir(store.State, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			_, err := store.Read("missing")
+			if !errors.Is(err, vmstore.ErrNotFound) || !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("missing VM root error=%v", err)
+			}
+		})
+	}
+}
+
+func TestReadInvalidVMRoot(t *testing.T) {
+	t.Parallel()
+
+	store := newStore(t)
+	if err := os.Mkdir(store.State, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(store.State, "vms"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.Read("missing"); err == nil || errors.Is(err, vmstore.ErrNotFound) {
+		t.Fatalf("invalid VM root classified as missing: %v", err)
+	}
+}
