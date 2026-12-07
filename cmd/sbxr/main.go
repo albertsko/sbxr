@@ -76,7 +76,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		},
 		RunE: func(command *cobra.Command, _ []string) error { return command.Help() },
 	}
-	root.AddCommand(vmCommand(), vmChildCommand(), hostCommand())
+	root.AddCommand(vmCommand(), vmChildCommand(), hostCommand(), secretCommand())
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)

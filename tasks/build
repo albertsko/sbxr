@@ -4,6 +4,9 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 mkdir -p bin
 CGO_ENABLED=0 go build -o bin/sbxr ./cmd/sbxr
+if [[ "$(go env GOOS)" == darwin ]]; then
+	tasks/keychain-helper libexec/sbxr/sbxr-keychain-helper
+fi
 if [[ "$(go env GOOS)" == darwin && "${SBXR_SKIP_DARWIN_SIGNING:-}" != 1 ]]; then
 	codesign --force --sign - --entitlements packaging/entitlements.plist bin/sbxr
 	codesign --verify --strict bin/sbxr
