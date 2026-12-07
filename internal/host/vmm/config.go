@@ -111,6 +111,12 @@ func (cfg Config) Validate() error {
 		if cfg.NetFD != -1 || len(cfg.VsockPorts) != 1 || cfg.VsockPorts[0].Port != 1026 {
 			errs = append(errs, errors.New("install mode requires only the install bridge and no network"))
 		}
+	} else {
+		for _, port := range cfg.VsockPorts {
+			if port.Port == 1026 {
+				errs = append(errs, errors.New("install bridge requires install mode"))
+			}
+		}
 	}
 
 	return errors.Join(errs...)

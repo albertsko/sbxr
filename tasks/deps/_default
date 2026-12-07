@@ -24,4 +24,4 @@ payload=bin/libexec/sbxr
 mkdir -p "$payload"
 cp "$kernel_dir/kernel" "$payload/kernel"
 lib_dir="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps/libkrun/current/$target"
-cp -R "$lib_dir/" "$payload/"
+cp -Rf "$lib_dir/." "$payload/"

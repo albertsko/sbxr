@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/internal/local/vmstore"
+	"github.com/albertsko/sbxr/internal/proto"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -179,4 +181,75 @@ func TestChildParentLossRetainsLock(t *testing.T) {
 	}
 
 	other.Close()
+}
+
+//nolint:paralleltest // AllocsPerRun requires a serial test.
+func TestInvalidLayerValidationAllocations(t *testing.T) {
+	allocations := testing.AllocsPerRun(10, func() {
+		if err := sendLayer(io.Discard, "", proto.Layer{Digest: "invalid"}); err == nil {
+			t.Fatal("invalid digest accepted")
+		}
+	})
+	if allocations > 10 {
+		t.Fatalf("invalid descriptor validation allocated %.0f times, want at most 10", allocations)
+	}
+}
+
+func TestChildExitUnblocksPendingAccept(t *testing.T) {
+	t.Parallel()
+
+	for _, cancelChild := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancelChild), func(t *testing.T) {
+			t.Parallel()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+
+			script := "exit 0"
+			if cancelChild {
+				script = "exec sleep 30"
+			}
+
+			child := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer child.Process.Kill()
+
+			transfer := make(chan error, 1)
+
+			go func() {
+				conn, err := listener.Accept()
+				if err == nil {
+					conn.Close()
+
+					err = fmt.Errorf("unexpected connection")
+				}
+
+				transfer <- err
+			}()
+
+			done := make(chan error, 1)
+			go func() { done <- completeInstall(ctx, child, transfer, listener.Close) }()
+
+			if cancelChild {
+				cancel()
+			}
+
+			select {
+			case err := <-done:
+				if err == nil || child.ProcessState == nil {
+					t.Fatalf("incomplete install returned %v, process state %v", err, child.ProcessState)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("pending Accept was not unblocked after child termination")
+			}
+		})
+	}
 }

@@ -22,6 +22,8 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
+var layerDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
 // Install fills only the staged disk supplied by Store.Create.
 func Install(
 	ctx context.Context,
@@ -131,7 +133,7 @@ func sendLayers(conn io.ReadWriter, cache string, layers []proto.Layer) error {
 }
 
 func sendLayer(dst io.Writer, cache string, layer proto.Layer) error {
-	if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(layer.Digest) || layer.Size < 0 {
+	if !layerDigest.MatchString(layer.Digest) || layer.Size < 0 {
 		return errors.New("invalid cached layer descriptor")
 	}
 

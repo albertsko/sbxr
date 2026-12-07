@@ -262,12 +262,14 @@ func TestConfigValidateReturnsJoinedErrors(t *testing.T) {
 	}
 }
 
+const installSocketPath = "/tmp/i/install.sock"
+
 func TestInstallConfig(t *testing.T) {
 	t.Parallel()
 	cfg := validConfig(t)
 	cfg.Cmdline = "sbxr.mode=install"
 
-	cfg.VsockPorts = []VsockPort{{Port: 1026, Path: "/tmp/i/install.sock", Listen: false}}
+	cfg.VsockPorts = []VsockPort{{Port: 1026, Path: installSocketPath, Listen: false}}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -282,8 +284,22 @@ func TestInstallRejectsOtherServices(t *testing.T) {
 		cfg.VsockPorts[i].Path = "/tmp/i/" + filepath.Base(cfg.VsockPorts[i].Path)
 	}
 
-	cfg.VsockPorts = append(cfg.VsockPorts, VsockPort{Port: 1026, Path: "/tmp/i/install.sock", Listen: false})
+	cfg.VsockPorts = append(cfg.VsockPorts, VsockPort{Port: 1026, Path: installSocketPath, Listen: false})
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("install boot exposed normal services")
+	}
+}
+
+func TestNormalModeRejectsInstallBridge(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"", "sbxr.mode=normal"} {
+		cfg := validConfig(t)
+		cfg.Cmdline = mode
+
+		cfg.VsockPorts = []VsockPort{{Port: 1026, Path: installSocketPath, Listen: false}}
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("normal mode %q accepted install bridge", mode)
+		}
 	}
 }

@@ -38,13 +38,17 @@ func NewVM(t *testing.T) VM {
 
 	if runtime.GOOS == "darwin" {
 		output, err := exec.CommandContext(t.Context(), "sysctl", "-n", "kern.hv_support").Output()
-		if err != nil || strings.TrimSpace(string(output)) != "1" {
-			t.Skip("HVF unavailable")
+		if err != nil {
+			t.Fatalf("probe HVF: %v", err)
+		}
+
+		if strings.TrimSpace(string(output)) != "1" {
+			t.Fatal("HVF unavailable for required accelerated test")
 		}
 	} else {
 		kvm, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
 		if err != nil {
-			t.Skipf("KVM unavailable: %v", err)
+			t.Fatalf("KVM unavailable for required accelerated test: %v", err)
 		}
 
 		_ = kvm.Close()
