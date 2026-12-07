@@ -90,7 +90,7 @@ func metadata(root *os.Root, header *tar.Header) (result error) {
 	return nil
 }
 
-// setXattrAt uses the Linux 6.13 syscall, available in the pinned guest kernel.
+// setXattrAt uses the Linux 6.13 syscall, with a pinned-descriptor fallback for older hosts.
 // A confined parent descriptor and NOFOLLOW preserve confinement for special files without opening devices.
 func setXattrAt(fd int, name, key string, value []byte) error {
 	pathname, err := unix.BytePtrFromString(name)
@@ -128,8 +128,35 @@ func setXattrAt(fd int, name, key string, value []byte) error {
 
 	runtime.KeepAlive(value)
 
+	if errno == unix.ENOSYS {
+		return setXattrViaProc(fd, name, key, value)
+	}
+
 	if errno != 0 {
 		return fmt.Errorf("setxattrat: %w", errno)
+	}
+
+	return nil
+}
+
+func setXattrViaProc(parent int, name, key string, value []byte) (result error) {
+	fd, err := unix.Openat(parent, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("pin xattr inode: %w", err)
+	}
+	defer func() { result = errors.Join(result, unix.Close(fd)) }()
+
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return fmt.Errorf("stat xattr inode: %w", err)
+	}
+	// ext4 does not support symlink xattrs. Never let procfs dereference an image symlink.
+	if stat.Mode&unix.S_IFMT == unix.S_IFLNK {
+		return fmt.Errorf("symlink xattrs: %w", unix.EOPNOTSUPP)
+	}
+
+	if err := unix.Setxattr(fmt.Sprintf("/proc/self/fd/%d", fd), key, value, 0); err != nil {
+		return fmt.Errorf("set pinned inode xattr: %w", err)
 	}
 
 	return nil

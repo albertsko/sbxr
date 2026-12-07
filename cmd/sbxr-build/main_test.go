@@ -149,7 +149,7 @@ func TestInitramfsSuccess(t *testing.T) {
 	init := filepath.Join(t.TempDir(), "init")
 	out := filepath.Join(t.TempDir(), "archive")
 
-	data := make([]byte, 120)
+	data := make([]byte, 128)
 	copy(data, "\x7fELF\x02\x01\x01")
 	binary.LittleEndian.PutUint16(data[16:], 2)
 	binary.LittleEndian.PutUint16(data[18:], 183)
@@ -159,6 +159,12 @@ func TestInitramfsSuccess(t *testing.T) {
 	binary.LittleEndian.PutUint16(data[54:], 56)
 	binary.LittleEndian.PutUint16(data[56:], 1)
 	binary.LittleEndian.PutUint32(data[64:], 1)
+	binary.LittleEndian.PutUint64(data[24:], 4096)
+	binary.LittleEndian.PutUint32(data[68:], 5)
+	binary.LittleEndian.PutUint64(data[72:], 120)
+	binary.LittleEndian.PutUint64(data[80:], 4096)
+	binary.LittleEndian.PutUint64(data[96:], 8)
+	binary.LittleEndian.PutUint64(data[104:], 8)
 
 	if err := os.WriteFile(init, data, 0o755); err != nil {
 		t.Fatal(err)
@@ -173,9 +179,9 @@ func TestInitramfsSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(archive) != 836 || string(archive[:6]) != "070701" ||
-		string(archive[110:115]) != "init\x00" || !bytes.Equal(archive[116:236], data) ||
-		string(archive[822:833]) != "TRAILER!!!\x00" {
+	if len(archive) != 860 || string(archive[:6]) != "070701" ||
+		string(archive[110:115]) != "init\x00" || !bytes.Equal(archive[116:244], data) ||
+		string(archive[846:857]) != "TRAILER!!!\x00" {
 		t.Fatalf("unexpected archive: %x", archive)
 	}
 }

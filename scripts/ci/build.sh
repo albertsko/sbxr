@@ -5,6 +5,12 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 if [[ "$(go env GOOS)" == darwin ]]; then
 	export SBXR_SKIP_DARWIN_SIGNING=1
 fi
+export SBXR_GUEST_ARCH
+SBXR_GUEST_ARCH=$(go env GOARCH)
+if [[ "$(go env GOOS)" == linux ]]; then
+	scripts/ci/guest-tools-cache-test.sh
+	SBXR_GUEST_TOOLS_SKIP_TESTS=0 tasks/guest/tools --arch "$SBXR_GUEST_ARCH"
+fi
 tasks/build
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT

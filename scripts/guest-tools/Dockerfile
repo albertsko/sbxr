@@ -10,6 +10,8 @@ RUN curl -fLsS "https://github.com/containers/crun/releases/download/${GUEST_CRU
     && echo "${GUEST_CRUN_SHA256}  crun.tar.gz" | sha256sum -c - \
     && tar -xzf crun.tar.gz \
     && cd "crun-${GUEST_CRUN_VERSION}" \
+    && grep -Fq 'GIT_COMMIT_ID=$(git rev-parse --short HEAD)' configure \
+    && sed -i 's#GIT_COMMIT_ID=$(git rev-parse --short HEAD)#GIT_COMMIT_ID=$(git rev-parse --short HEAD 2>/dev/null || :)#' configure \
     && ./configure --enable-embedded-yajl --disable-systemd --disable-seccomp --disable-selinux \
         --disable-criu --disable-dl --disable-shared LDFLAGS=-static CRUN_LDFLAGS=-all-static \
     && make -j"$(nproc)" \

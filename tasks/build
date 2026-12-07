@@ -8,4 +8,4 @@ if [[ "$(go env GOOS)" == darwin && "${SBXR_SKIP_DARWIN_SIGNING:-}" != 1 ]]; the
 	codesign --force --sign - --entitlements packaging/entitlements.plist bin/sbxr
 	codesign --verify --strict bin/sbxr
 fi
-tasks/guest/build
+tasks/guest/build --arch "${SBXR_GUEST_ARCH:-all}"

@@ -79,7 +79,7 @@ func TestApplyRejectsEscape(t *testing.T) {
 			root, outside := t.TempDir(), t.TempDir()
 
 			sentinel := filepath.Join(outside, "outside")
-			if err := os.WriteFile(sentinel, []byte("safe"), 0o600); err != nil {
+			if err := os.WriteFile(sentinel, []byte(safeContent), 0o600); err != nil {
 				t.Fatal(err)
 			}
 
@@ -100,7 +100,7 @@ func TestApplyRejectsEscape(t *testing.T) {
 			}
 
 			got, err := os.ReadFile(sentinel)
-			if err != nil || string(got) != "safe" {
+			if err != nil || string(got) != safeContent {
 				t.Fatalf("outside changed: %q, %v", got, err)
 			}
 		})
@@ -117,7 +117,7 @@ func TestApplyRejectsDamagedLayer(t *testing.T) {
 			layer, data := layerFixture(
 				t,
 				"plain",
-				[]*tar.Header{{Name: "file", Mode: 0o644, Size: 3, Typeflag: tar.TypeReg}},
+				[]*tar.Header{{Name: fileName, Mode: 0o644, Size: 3, Typeflag: tar.TypeReg}},
 				newData,
 			)
 
@@ -192,6 +192,10 @@ func TestApplyMetadata(t *testing.T) {
 	t.Parallel()
 
 	if os.Geteuid() != 0 {
+		if os.Getenv("SBXR_REQUIRE_PRIVILEGED") == "1" {
+			t.Fatal("required privileged metadata test is not running as root")
+		}
+
 		t.Skip("numeric ownership and devices require privileged ext4 fixture")
 	}
 
@@ -221,10 +225,11 @@ func TestApplyMetadata(t *testing.T) {
 			},
 		},
 		{Name: "device", Mode: 0o600, Uid: 123, Gid: 456, Typeflag: tar.TypeChar, Devmajor: 1, Devminor: 3},
+		{Name: "block", Mode: 0o600, Uid: 123, Gid: 456, Typeflag: tar.TypeBlock, Devmajor: 7, Devminor: 9},
 	}, "abc")
 
 	var got unix.Stat_t
-	if err := unix.Stat(filepath.Join(root, "d", "file"), &got); err != nil {
+	if err := unix.Stat(filepath.Join(root, "d", fileName), &got); err != nil {
 		t.Fatal(err)
 	}
 
@@ -234,14 +239,14 @@ func TestApplyMetadata(t *testing.T) {
 
 	buf := make([]byte, 16)
 
-	n, err := unix.Getxattr(filepath.Join(root, "d", "file"), "user.bytes", buf)
+	n, err := unix.Getxattr(filepath.Join(root, "d", fileName), "user.bytes", buf)
 	if err != nil || !bytes.Equal(buf[:n], []byte{'a', 0, 'b'}) {
 		t.Fatalf("xattr bytes = %q, size = %d, error = %v", buf, n, err)
 	}
 
 	capability := make([]byte, 24)
 
-	n, err = unix.Getxattr(filepath.Join(root, "d", "file"), "security.capability", capability)
+	n, err = unix.Getxattr(filepath.Join(root, "d", fileName), "security.capability", capability)
 	if err != nil || n < 20 ||
 		!bytes.Equal(capability[:20], append([]byte{1, 0, 0, 2, 0, 4, 0, 0}, make([]byte, 12)...)) {
 		t.Fatalf("capability bytes = %x, size = %d, error = %v", capability, n, err)
@@ -261,6 +266,14 @@ func TestApplyMetadata(t *testing.T) {
 
 	if got.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(got.Rdev) != 1 || unix.Minor(got.Rdev) != 3 {
 		t.Fatalf("device metadata: %+v", got)
+	}
+
+	if err := unix.Stat(filepath.Join(root, "block"), &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if got.Mode&unix.S_IFMT != unix.S_IFBLK || unix.Major(got.Rdev) != 7 || unix.Minor(got.Rdev) != 9 {
+		t.Fatalf("block device metadata: %+v", got)
 	}
 }
 
@@ -366,7 +379,7 @@ func TestApplyRejectsWhiteoutTraversal(t *testing.T) {
 			t.Parallel()
 
 			root := t.TempDir()
-			if err := os.WriteFile(filepath.Join(root, "safe"), []byte("safe"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(root, safeContent), []byte(safeContent), 0o600); err != nil {
 				t.Fatal(err)
 			}
 
@@ -375,7 +388,7 @@ func TestApplyRejectsWhiteoutTraversal(t *testing.T) {
 				t.Fatal("invalid whiteout accepted")
 			}
 
-			if _, err := os.Stat(filepath.Join(root, "safe")); err != nil {
+			if _, err := os.Stat(filepath.Join(root, safeContent)); err != nil {
 				t.Fatal("whiteout removed sibling", err)
 			}
 		})

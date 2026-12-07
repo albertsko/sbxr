@@ -3,6 +3,7 @@ package install
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"errors"
@@ -139,8 +140,17 @@ func scan(scratch *os.File) ([]string, error) {
 
 	reader := tar.NewReader(scratch)
 	for {
+		beforeNext, err := scratch.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return nil, fmt.Errorf("locate tar record: %w", err)
+		}
+
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
+			if err := validateTarEnd(scratch, beforeNext); err != nil {
+				return nil, err
+			}
+
 			return whiteouts, nil
 		}
 
@@ -185,42 +195,102 @@ func scan(scratch *os.File) ([]string, error) {
 	}
 }
 
+func validateTarEnd(scratch *os.File, beforeNext int64) error {
+	end, err := scratch.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return fmt.Errorf("locate tar end: %w", err)
+	}
+
+	info, err := scratch.Stat()
+	if err != nil {
+		return fmt.Errorf("stat tar: %w", err)
+	}
+
+	if end < (beforeNext+511)/512*512+1024 || info.Size()%512 != 0 {
+		return errors.New("truncated tar padding or end blocks")
+	}
+
+	var block, zero [512]byte
+	for offset := end - 1024; offset < info.Size(); offset += 512 {
+		if _, err := scratch.ReadAt(block[:], offset); err != nil {
+			return fmt.Errorf("read tar end blocks: %w", err)
+		}
+
+		if !bytes.Equal(block[:], zero[:]) {
+			return errors.New("nonzero tar end block or trailing data")
+		}
+	}
+
+	return nil
+}
+
 func whiteout(root *os.Root, name string) (result error) {
 	dir, base := path.Dir(name), path.Base(name)
+
+	parent, err := root.Open(".")
+	if err != nil {
+		return fmt.Errorf("open whiteout root: %w", err)
+	}
+
+	defer func() { result = errors.Join(result, parent.Close()) }()
+	// Walk each lower component without following links, including intermediate parents.
+	for component := range strings.SplitSeq(dir, "/") {
+		if component == "." {
+			continue
+		}
+
+		next, err := unix.Openat(
+			int(parent.Fd()),
+			component,
+			unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC,
+			0,
+		)
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+			if err := unix.Unlinkat(int(parent.Fd()), component, 0); err != nil {
+				return fmt.Errorf("remove lower nondirectory: %w", err)
+			}
+
+			return nil
+		}
+
+		if err != nil {
+			return fmt.Errorf("open lower directory: %w", err)
+		}
+
+		previous := parent
+		parent = os.NewFile(uintptr(next), component)
+
+		if err := previous.Close(); err != nil {
+			return fmt.Errorf("close lower parent: %w", err)
+		}
+	}
+
+	confined, err := os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", parent.Fd()))
+	if err != nil {
+		return fmt.Errorf("open confined whiteout parent: %w", err)
+	}
+
+	defer func() { result = errors.Join(result, confined.Close()) }()
+
 	if base != ".wh..wh..opq" {
-		if err := root.RemoveAll(path.Join(dir, strings.TrimPrefix(base, ".wh."))); err != nil {
+		if err := confined.RemoveAll(strings.TrimPrefix(base, ".wh.")); err != nil {
 			return fmt.Errorf("remove whiteout target: %w", err)
 		}
 
 		return nil
 	}
 
-	file, err := root.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-
-	if errors.Is(err, unix.ENOTDIR) {
-		if err := root.RemoveAll(dir); err != nil {
-			return fmt.Errorf("replace opaque directory: %w", err)
-		}
-
-		return nil
-	}
-
-	if err != nil {
-		return fmt.Errorf("open opaque directory: %w", err)
-	}
-
-	defer func() { result = errors.Join(result, file.Close()) }()
-
-	children, err := file.ReadDir(-1)
+	children, err := parent.ReadDir(-1)
 	if err != nil {
 		return fmt.Errorf("read opaque directory: %w", err)
 	}
 
 	for _, child := range children {
-		if err := root.RemoveAll(path.Join(dir, child.Name())); err != nil {
+		if err := confined.RemoveAll(child.Name()); err != nil {
 			return fmt.Errorf("remove opaque child: %w", err)
 		}
 	}
@@ -229,8 +299,10 @@ func whiteout(root *os.Root, name string) (result error) {
 }
 
 func extract(root *os.Root, reader *tar.Reader) error {
-	directories := map[string]*tar.Header{}
-	pending := map[string]*tar.Header{}
+	deferred := deferredEntries{
+		directories: map[string]*tar.Header{}, pending: map[string]*tar.Header{},
+		waiting: map[string]map[string]*tar.Header{}, descendants: map[string]int{},
+	}
 
 	for {
 		header, err := reader.Next()
@@ -252,8 +324,14 @@ func extract(root *os.Root, reader *tar.Reader) error {
 		}
 
 		header.Name = name
-		delete(pending, name)
-		delete(directories, name)
+		if header.Typeflag == tar.TypeLink {
+			header.Linkname, err = cleanName(header.Linkname)
+			if err != nil {
+				return err
+			}
+		}
+
+		deferred.remove(name)
 
 		if err := root.MkdirAll(path.Dir(name), 0o700); err != nil {
 			return fmt.Errorf("create parent: %w", err)
@@ -264,7 +342,8 @@ func extract(root *os.Root, reader *tar.Reader) error {
 				return err
 			}
 
-			directories[name] = header
+			deferred.directories[name] = header
+			deferred.countParents(name, 1)
 
 			continue
 		}
@@ -273,25 +352,18 @@ func extract(root *os.Root, reader *tar.Reader) error {
 			return fmt.Errorf("replace entry: %w", err)
 		}
 
-		discardDescendants(directories, name)
-		discardDescendants(pending, name)
+		deferred.discardDescendants(name)
 
-		if header.Typeflag == tar.TypeLink {
-			pending[name] = header
-		} else if err := createEntry(root, header, reader); err != nil {
-			return err
-		}
-
-		if err := linkPending(root, pending); err != nil {
+		if err := deferred.extractEntry(root, header, reader); err != nil {
 			return err
 		}
 	}
 
-	if len(pending) != 0 {
+	if len(deferred.pending) != 0 {
 		return errors.New("unresolved or cyclic layer hard links")
 	}
 
-	return finalizeDirectories(root, directories)
+	return finalizeDirectories(root, deferred.directories)
 }
 
 func finalizeDirectories(root *os.Root, directories map[string]*tar.Header) error {
@@ -300,7 +372,7 @@ func finalizeDirectories(root *os.Root, directories map[string]*tar.Header) erro
 		names = append(names, name)
 	}
 
-	slices.SortFunc(names, func(a, b string) int { return strings.Count(b, "/") - strings.Count(a, "/") })
+	sortDirectoryNames(names)
 
 	for _, name := range names {
 		info, err := root.Lstat(name)
@@ -343,32 +415,6 @@ func makeDirectory(root *os.Root, name string) error {
 	return nil
 }
 
-func linkPending(root *os.Root, pending map[string]*tar.Header) error {
-	for {
-		progress := false
-
-		for name, header := range pending {
-			if _, err := root.Lstat(header.Linkname); errors.Is(err, os.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return fmt.Errorf("stat hard link: %w", err)
-			}
-
-			if err := root.Link(header.Linkname, name); err != nil {
-				return fmt.Errorf("create hard link: %w", err)
-			}
-
-			delete(pending, name)
-
-			progress = true
-		}
-
-		if !progress {
-			return nil
-		}
-	}
-}
-
 func createEntry(root *os.Root, header *tar.Header, src io.Reader) error {
 	switch header.Typeflag {
 	case tar.TypeReg:
@@ -396,10 +442,133 @@ func createEntry(root *os.Root, header *tar.Header, src io.Reader) error {
 	return metadata(root, header)
 }
 
-func discardDescendants(entries map[string]*tar.Header, name string) {
-	for key := range entries {
-		if strings.HasPrefix(key, name+"/") {
-			delete(entries, key)
+func sortDirectoryNames(names []string) {
+	slices.SortFunc(names, func(a, b string) int {
+		if a == b {
+			return 0
+		}
+
+		if a == "." {
+			return 1
+		}
+
+		if b == "." {
+			return -1
+		}
+
+		if depth := strings.Count(b, "/") - strings.Count(a, "/"); depth != 0 {
+			return depth
+		}
+
+		return strings.Compare(a, b)
+	})
+}
+
+// deferredEntries indexes forward links by target and counts tracked descendants by ancestor.
+// New regular files have no tracked descendants and never scan deferred entries.
+type deferredEntries struct {
+	directories map[string]*tar.Header
+	pending     map[string]*tar.Header
+	waiting     map[string]map[string]*tar.Header
+	descendants map[string]int
+}
+
+func (d *deferredEntries) countParents(name string, delta int) {
+	if name == "." {
+		return
+	}
+
+	for parent := path.Dir(name); ; parent = path.Dir(parent) {
+		d.descendants[parent] += delta
+		if d.descendants[parent] == 0 {
+			delete(d.descendants, parent)
+		}
+
+		if parent == "." {
+			return
 		}
 	}
+}
+
+func (d *deferredEntries) remove(name string) {
+	if _, ok := d.directories[name]; ok {
+		delete(d.directories, name)
+		d.countParents(name, -1)
+	}
+
+	if header, ok := d.pending[name]; ok {
+		delete(d.pending, name)
+		delete(d.waiting[header.Linkname], name)
+
+		if len(d.waiting[header.Linkname]) == 0 {
+			delete(d.waiting, header.Linkname)
+		}
+
+		d.countParents(name, -1)
+	}
+}
+
+func (d *deferredEntries) discardDescendants(name string) {
+	if d.descendants[name] == 0 {
+		return
+	}
+
+	for key := range d.directories {
+		if strings.HasPrefix(key, name+"/") {
+			d.remove(key)
+		}
+	}
+
+	for key := range d.pending {
+		if strings.HasPrefix(key, name+"/") {
+			d.remove(key)
+		}
+	}
+}
+
+func (d *deferredEntries) addLink(header *tar.Header) {
+	d.pending[header.Name] = header
+	if d.waiting[header.Linkname] == nil {
+		d.waiting[header.Linkname] = map[string]*tar.Header{}
+	}
+
+	d.waiting[header.Linkname][header.Name] = header
+	d.countParents(header.Name, 1)
+}
+
+func (d *deferredEntries) resolve(root *os.Root, ready string) error {
+	queue := []string{ready}
+	for len(queue) > 0 {
+		target := queue[0]
+		queue = queue[1:]
+
+		for name := range d.waiting[target] {
+			if err := root.Link(target, name); err != nil {
+				return fmt.Errorf("create hard link: %w", err)
+			}
+
+			d.remove(name)
+			queue = append(queue, name)
+		}
+	}
+
+	return nil
+}
+
+func (d *deferredEntries) extractEntry(root *os.Root, header *tar.Header, reader io.Reader) error {
+	ready := header.Name
+	if header.Typeflag == tar.TypeLink {
+		d.addLink(header)
+
+		ready = header.Linkname
+		if _, err := root.Lstat(ready); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return fmt.Errorf("stat hard link target: %w", err)
+		}
+	} else if err := createEntry(root, header, reader); err != nil {
+		return err
+	}
+
+	return d.resolve(root, ready)
 }

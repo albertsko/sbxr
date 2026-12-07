@@ -22,16 +22,16 @@ func Write(w io.Writer, init, crun, mke2fs string) error {
 			return fmt.Errorf("read %s: %w", member.name, err)
 		}
 
-		if !staticELF(data) {
+		toolMachine, valid := staticELF(data)
+		if !valid {
 			return fmt.Errorf("%s is not a static 64-bit ELF", member.path)
 		}
 
-		file, _ := elf.NewFile(bytes.NewReader(data))
-		if machine != elf.EM_NONE && file.Machine != machine {
+		if machine != elf.EM_NONE && toolMachine != machine {
 			return fmt.Errorf("%s architecture differs from init", member.name)
 		}
 
-		machine = file.Machine
+		machine = toolMachine
 
 		record(&buffer, i+1, member.name, 0o100755, data)
 	}
@@ -45,28 +45,35 @@ func Write(w io.Writer, init, crun, mke2fs string) error {
 	return nil
 }
 
-func staticELF(data []byte) bool {
+func staticELF(data []byte) (elf.Machine, bool) {
 	file, err := elf.NewFile(bytes.NewReader(data))
 	if err != nil {
-		return false
+		return elf.EM_NONE, false
 	}
 
 	if file.Class != elf.ELFCLASS64 || file.Data != elf.ELFDATA2LSB || file.Type != elf.ET_EXEC ||
 		(file.Machine != elf.EM_AARCH64 && file.Machine != elf.EM_X86_64) || len(file.Progs) == 0 {
-		return false
+		return elf.EM_NONE, false
 	}
+
+	executableEntry := false
 
 	for _, program := range file.Progs {
 		if program.Type == elf.PT_INTERP || program.Type == elf.PT_DYNAMIC {
-			return false
+			return elf.EM_NONE, false
 		}
 
 		if program.Off > uint64(len(data)) || program.Filesz > uint64(len(data))-program.Off {
-			return false
+			return elf.EM_NONE, false
+		}
+
+		if program.Type == elf.PT_LOAD && program.Flags&elf.PF_X != 0 && file.Entry >= program.Vaddr &&
+			file.Entry-program.Vaddr < program.Filesz && program.Filesz <= program.Memsz {
+			executableEntry = true
 		}
 	}
 
-	return true
+	return file.Machine, executableEntry
 }
 
 func record(buffer *bytes.Buffer, inode int, name string, mode int, data []byte) {

@@ -42,7 +42,7 @@ docker cp "$container:/out/mke2fs" "$stage/mke2fs"
 if [[ "${SBXR_GUEST_TOOLS_SKIP_TESTS:-0}" != 1 ]]; then
 	CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -o "$stage/install.test" ./internal/guest/install
 	fixture="$(cd "$stage" && pwd -P)"
-	docker run --rm --privileged --platform "linux/$arch" -v "$fixture:/test:ro" "$image" sh -ec '
+	docker run --rm --privileged -e SBXR_REQUIRE_PRIVILEGED=1 --platform "linux/$arch" -v "$fixture:/test:ro" "$image" sh -ec '
 		truncate -s 256M /tmp/fixture.ext4
 		/out/mke2fs -q -t ext4 -F /tmp/fixture.ext4
 		mkdir /fixture
@@ -50,7 +50,12 @@ if [[ "${SBXR_GUEST_TOOLS_SKIP_TESTS:-0}" != 1 ]]; then
 		trap "umount /fixture" EXIT
 		TMPDIR=/fixture /test/install.test -test.v
 	'
+	shasum -a 256 mise.toml go.mod go.sum scripts/guest-tools/Dockerfile tasks/guest/tools \
+		internal/guest/install/*.go >"$stage/inputs"
 fi
-shasum -a 256 mise.toml scripts/guest-tools/Dockerfile tasks/guest/tools >"$stage/inputs"
-mv "$stage/crun" "$stage/mke2fs" "$stage/inputs" "$out/"
+rm -f "$out/inputs"
+mv "$stage/crun" "$stage/mke2fs" "$out/"
+if [[ -f "$stage/inputs" ]]; then
+	mv "$stage/inputs" "$out/inputs"
+fi
 printf '%s\n' "$out"

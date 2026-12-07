@@ -95,17 +95,17 @@ func TestStaticELFProgramHeaders(t *testing.T) {
 	binary.LittleEndian.PutUint16(data[54:], 56)
 	binary.LittleEndian.PutUint16(data[56:], 1)
 
-	if !staticELF(data) {
+	if _, ok := staticELF(data); !ok {
 		t.Fatal("rejected static ELF")
 	}
 
 	binary.LittleEndian.PutUint32(data[64:], 3)
 
-	if staticELF(data) {
+	if _, ok := staticELF(data); ok {
 		t.Fatal("accepted PT_INTERP")
 	}
 
-	if staticELF(data[:65]) {
+	if _, ok := staticELF(data[:65]); ok {
 		t.Fatal("accepted truncated program header")
 	}
 }
@@ -133,7 +133,7 @@ func TestRejectInvalidELF(t *testing.T) {
 	t.Parallel()
 
 	for _, data := range [][]byte{nil, []byte("not ELF"), append([]byte("\x7fELF\x01"), make([]byte, 59)...)} {
-		if staticELF(data) {
+		if _, ok := staticELF(data); ok {
 			t.Fatal("accepted invalid static 64-bit ELF")
 		}
 
@@ -152,28 +152,36 @@ func TestRejectInvalidELF(t *testing.T) {
 func TestArchiveIncludesStaticTools(t *testing.T) {
 	t.Parallel()
 
-	data := elfFixture()
+	names := []string{"init", "crun", "mke2fs"}
+	paths := make([]string, 3)
+	contents := make([][]byte, 3)
+	directory := t.TempDir()
 
-	executable := filepath.Join(t.TempDir(), "executable")
-	if err := os.WriteFile(executable, data, 0o755); err != nil {
-		t.Fatal(err)
+	for i, name := range names {
+		contents[i] = elfFixture()
+		contents[i][120] = byte(i + 1)
+
+		paths[i] = filepath.Join(directory, name)
+		if err := os.WriteFile(paths[i], contents[i], 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	var out bytes.Buffer
-	if err := Write(&out, executable, executable, executable); err != nil {
+	if err := Write(&out, paths[0], paths[1], paths[2]); err != nil {
 		t.Fatal(err)
 	}
 
 	archive := out.Bytes()
-	for _, name := range []string{"init", "crun", "mke2fs"} {
-		archive = archive[assertRecord(t, archive, name, 0o100755, data):]
+	for i, name := range names {
+		archive = archive[assertRecord(t, archive, name, 0o100755, contents[i]):]
 	}
 
 	assertRecord(t, archive, "TRAILER!!!", 0, nil)
 }
 
 func elfFixture() []byte {
-	data := make([]byte, 120)
+	data := make([]byte, 128)
 	copy(data, "\x7fELF\x02\x01\x01")
 	binary.LittleEndian.PutUint16(data[16:], 2)
 	binary.LittleEndian.PutUint16(data[18:], 183)
@@ -183,6 +191,12 @@ func elfFixture() []byte {
 	binary.LittleEndian.PutUint16(data[54:], 56)
 	binary.LittleEndian.PutUint16(data[56:], 1)
 	binary.LittleEndian.PutUint32(data[64:], 1)
+	binary.LittleEndian.PutUint64(data[24:], 4096)
+	binary.LittleEndian.PutUint32(data[68:], 5)
+	binary.LittleEndian.PutUint64(data[72:], 120)
+	binary.LittleEndian.PutUint64(data[80:], 4096)
+	binary.LittleEndian.PutUint64(data[96:], 8)
+	binary.LittleEndian.PutUint64(data[104:], 8)
 
 	return data
 }
@@ -223,5 +237,39 @@ func TestArchiveRejectsInvalidTools(t *testing.T) {
 				t.Fatal("invalid tool accepted")
 			}
 		})
+	}
+}
+
+func TestArchiveRejectsMissingExecutableEntry(t *testing.T) {
+	t.Parallel()
+
+	data := elfFixture()
+	binary.LittleEndian.PutUint32(data[68:], 4)
+
+	filename := filepath.Join(t.TempDir(), "init")
+	if err := os.WriteFile(filename, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := Write(&out, filename, filename, filename); err == nil || out.Len() != 0 {
+		t.Fatal("ELF without executable entry accepted")
+	}
+}
+
+func TestArchiveRejectsEntryOutsideLoadMemory(t *testing.T) {
+	t.Parallel()
+
+	data := elfFixture()
+	binary.LittleEndian.PutUint64(data[104:], 0)
+
+	filename := filepath.Join(t.TempDir(), "init")
+	if err := os.WriteFile(filename, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := Write(&out, filename, filename, filename); err == nil || out.Len() != 0 {
+		t.Fatal("ELF entry outside load memory accepted")
 	}
 }
