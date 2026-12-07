@@ -169,7 +169,7 @@ func TestPublishInvalidSet(t *testing.T) {
 func publishRuntime(t *testing.T) *Runtime {
 	t.Helper()
 
-	r, err := New(t.Context(), vm.Egress{Mode: "none"}, vm.DNS{Mode: "cloudflare"})
+	r, err := New(t.Context(), vm.Egress{Mode: noneMode}, vm.DNS{Mode: routeCloudflare}, CredentialOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -54,7 +54,7 @@ func TestAllModeDeniesLoopback(t *testing.T) {
 func TestRuntimeCloseReleasesNetwork(t *testing.T) {
 	t.Parallel()
 
-	network, err := New(t.Context(), vm.Egress{Mode: "all"}, vm.DNS{Mode: dnsTestAuto})
+	network, err := New(t.Context(), vm.Egress{Mode: "all"}, vm.DNS{Mode: dnsTestAuto}, CredentialOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,6 +18,14 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "https" {
+		if err := probeHTTPS(); err != nil {
+			fmt.Println("HTTPS ERROR", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	if len(os.Args) > 1 && os.Args[1] == "egress-echo" {
 		if err := egressEcho(); err != nil {
 			fmt.Println("ECHO DENIED", err)

@@ -817,7 +817,7 @@ func TestGuestTrustBundleHostInitialization(t *testing.T) {
 	}
 }
 
-func TestHostRejectsCredentialsBeforeDiskAccess(t *testing.T) {
+func TestHostCredentialsReachDiskValidation(t *testing.T) {
 	t.Parallel()
 	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortRunDir(t)}
 	cfg := vm.DefaultConfig(
@@ -840,7 +840,7 @@ func TestHostRejectsCredentialsBeforeDiskAccess(t *testing.T) {
 	var ready bytes.Buffer
 
 	err := host(t.Context(), store, "alpha", &ready, &override)
-	if err == nil || !strings.Contains(err.Error(), "credentials are not supported until P3") {
+	if err == nil || !strings.Contains(err.Error(), "open VM disk") {
 		t.Fatalf("start guard: %v", err)
 	}
 

@@ -3,6 +3,7 @@ package network
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -16,18 +17,33 @@ import (
 
 // Runtime owns one VM's network and the descriptor passed to libkrun.
 type Runtime struct {
-	Guest   *os.File
-	stack   *Stack
-	link    *Endpoint
-	dns     *dnsService
-	portsMu sync.Mutex
-	ports   *publishedPorts
-	closed  bool
-	close   sync.Once
+	interceptor *interceptor
+	Guest       *os.File
+	stack       *Stack
+	link        *Endpoint
+	dns         *dnsService
+	portsMu     sync.Mutex
+	ports       *publishedPorts
+	closed      bool
+	close       sync.Once
 }
 
-// New creates the all-mode network before the VM starts.
-func New(ctx context.Context, egress vm.Egress, config vm.DNS) (*Runtime, error) {
+// CredentialOptions supplies host-only rules and request-time secret reads.
+type CredentialOptions struct {
+	Rules      []vm.Credential
+	ReadSecret func(context.Context, string) ([]byte, error)
+}
+
+// New creates the per-VM network before the VM starts.
+func New(ctx context.Context, egress vm.Egress, config vm.DNS, credentials CredentialOptions) (*Runtime, error) {
+	if ctx == nil {
+		return nil, errors.New("context is required")
+	}
+
+	if len(credentials.Rules) != 0 && credentials.ReadSecret == nil {
+		return nil, errors.New("credential secret reader is required")
+	}
+
 	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
 		return nil, fmt.Errorf("create network pair: %w", err)
@@ -54,6 +70,15 @@ func New(ctx context.Context, egress vm.Egress, config vm.DNS) (*Runtime, error)
 	}
 
 	g := newGate(egress.Mode)
+
+	var interception *interceptor
+	if len(credentials.Rules) != 0 {
+		interception, err = newInterceptor(credentials.Rules, g, credentials.ReadSecret, nil)
+		if err != nil {
+			return fail(err)
+		}
+	}
+
 	dns := new(dnsService)
 	dns.gate, dns.config, dns.public = g, config, newDoHClient()
 	dns.config.PrivateDomains = slices.Clone(config.PrivateDomains)
@@ -63,21 +88,27 @@ func New(ctx context.Context, egress vm.Egress, config vm.DNS) (*Runtime, error)
 	}, fallback: readHostDNS, retry: time.Second})
 
 	//nolint:exhaustruct_v5 // Stack supplies forwarding timeouts and limits.
-	network, err := newStack(ctx, stackOptions{Link: endpoint, Dialer: g, Resolver: dns})
+	network, err := newStack(ctx, stackOptions{Link: endpoint, Dialer: g, Resolver: dns, interceptor: interception})
 	if err != nil {
 		dns.close()
+
+		if interception != nil {
+			interception.close()
+		}
+
 		return fail(err)
 	}
 
 	return &Runtime{
-		Guest:   guest,
-		stack:   network,
-		link:    endpoint,
-		dns:     dns,
-		portsMu: sync.Mutex{},
-		ports:   nil,
-		closed:  false,
-		close:   sync.Once{},
+		interceptor: interception,
+		Guest:       guest,
+		stack:       network,
+		link:        endpoint,
+		dns:         dns,
+		portsMu:     sync.Mutex{},
+		ports:       nil,
+		closed:      false,
+		close:       sync.Once{},
 	}, nil
 }
 
@@ -90,7 +121,21 @@ func (r *Runtime) Close() {
 		r.portsMu.Unlock()
 		r.dns.close()
 		r.stack.Close()
+
+		if r.interceptor != nil {
+			r.interceptor.close()
+		}
+
 		r.link.Close()
 		_ = r.Guest.Close()
 	})
+}
+
+// CAPEM returns an independent copy of the public boot CA, or nil without rules.
+func (r *Runtime) CAPEM() []byte {
+	if r.interceptor == nil {
+		return nil
+	}
+
+	return r.interceptor.authority.publicPEM()
 }

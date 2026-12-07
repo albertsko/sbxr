@@ -63,6 +63,7 @@ type Resolver interface {
 
 // stackOptions configures a Stack.
 type stackOptions struct {
+	interceptor     *interceptor
 	Link            *Endpoint
 	Dialer          Dialer
 	Resolver        Resolver
@@ -84,10 +85,11 @@ type forwardingStats struct {
 
 // Stack owns a gVisor network stack and its forwarding goroutines.
 type Stack struct {
-	link     *Endpoint
-	netstack *gvstack.Stack
-	dialer   Dialer
-	resolver Resolver
+	interceptor *interceptor
+	link        *Endpoint
+	netstack    *gvstack.Stack
+	dialer      Dialer
+	resolver    Resolver
 
 	dialTimeout     time.Duration
 	resolverTimeout time.Duration
@@ -179,6 +181,7 @@ func newStack(ctx context.Context, opts stackOptions) (*Stack, error) {
 	stackCtx, cancel := context.WithCancel(ctx)
 
 	s := &Stack{
+		interceptor:     opts.interceptor,
 		link:            opts.Link,
 		netstack:        netstack,
 		dialer:          opts.Dialer,
@@ -376,12 +379,38 @@ func (s *Stack) handleTCP(request *tcp.ForwarderRequest) {
 	request.Complete(false)
 
 	s.stats.tcpFlows.Add(1)
-	s.stats.dialAttempts.Add(1)
 
 	guest := gonet.NewTCPConn(&queue, endpoint)
 	defer func() {
 		_ = guest.Close()
 	}()
+
+	var stream net.Conn = guest
+
+	if s.interceptor != nil && id.LocalPort == 443 {
+		stopped := make(chan struct{})
+
+		stop := context.AfterFunc(s.ctx, func() { _ = guest.Close(); close(stopped) })
+		defer func() {
+			if !stop() {
+				<-stopped
+			}
+		}()
+
+		replay, rule, err := s.interceptor.selectTLS(guest, destination(id))
+		if err != nil || s.ctx.Err() != nil {
+			return
+		}
+
+		if rule != nil {
+			_ = s.interceptor.serveHTTP(s.ctx, replay, destination(id), *rule)
+			return
+		}
+
+		stream = replay
+	}
+
+	s.stats.dialAttempts.Add(1)
 
 	host, err := s.dial(s.ctx, destination(id), tcp.ProtocolNumber)
 	if err != nil {
@@ -389,7 +418,7 @@ func (s *Stack) handleTCP(request *tcp.ForwarderRequest) {
 		return
 	}
 
-	s.proxyTCP(guest, host)
+	s.proxyTCP(stream, host)
 }
 
 func (s *Stack) handleTCPDNS(request *tcp.ForwarderRequest, id gvstack.TransportEndpointID) {

@@ -52,11 +52,7 @@ func newInterceptor(
 	if roots == nil {
 		var err error
 
-		roots, err = x509.SystemCertPool()
-		if err != nil {
-			roots, err = trustroots.Pool()
-		}
-
+		roots, err = credentialTrustRoots(x509.SystemCertPool())
 		if err != nil {
 			return nil, errors.New("load credential trust roots")
 		}
@@ -339,4 +335,17 @@ func credentialDial(g *gate, host string) func(context.Context, string, string) 
 
 		return g.DialContext(ctx, network, address)
 	}
+}
+
+func credentialTrustRoots(pool *x509.CertPool, loadErr error) (*x509.CertPool, error) {
+	if loadErr != nil || pool == nil || pool.Equal(x509.NewCertPool()) {
+		fallback, err := trustroots.Pool()
+		if err != nil {
+			return nil, errors.New("load credential trust roots")
+		}
+
+		return fallback, nil
+	}
+
+	return pool, nil
 }

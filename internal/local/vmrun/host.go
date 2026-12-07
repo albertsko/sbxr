@@ -17,6 +17,7 @@ import (
 
 	"github.com/albertsko/sbxr/internal/host/guestclient"
 	"github.com/albertsko/sbxr/internal/host/network"
+	"github.com/albertsko/sbxr/internal/host/secrets"
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
@@ -64,10 +65,6 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 	config, err := store.Read(name)
 	if err != nil {
 		return fmt.Errorf("VM host: %w", err)
-	}
-
-	if len(config.Credentials) != 0 {
-		return errors.New("credentials are not supported until P3")
 	}
 
 	var commit func() error
@@ -127,15 +124,11 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 		return fmt.Errorf("protect control socket: %w", err)
 	}
 
-	netRuntime, err := network.New(ctx, config.Egress, config.DNS)
+	netRuntime, closeNetwork, err := startNetwork(ctx, store.State, config)
 	if err != nil {
 		return fmt.Errorf("VM host: %w", err)
 	}
-	defer netRuntime.Close()
-
-	if err := netRuntime.Publish(ctx, config.Ports); err != nil {
-		return fmt.Errorf("VM host: %w", err)
-	}
+	defer closeNetwork()
 
 	executable, err := os.Executable()
 	if err != nil {
@@ -198,7 +191,14 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 	initialized := make(chan startup, 1)
 
 	go func() {
-		status, err := initializeGuest(bootCtx, guest, name, config, nil, filepath.Join(run, "agent.sock"))
+		status, err := initializeGuest(
+			bootCtx,
+			guest,
+			name,
+			config,
+			netRuntime.CAPEM(),
+			filepath.Join(run, "agent.sock"),
+		)
 
 		reply := startup{Status: status, Error: ""}
 		if err != nil {
@@ -212,7 +212,8 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 
 	cancelBoot()
 	closeDocker()
-	netRuntime.Close()
+	closeNetwork()
+
 	_ = listener.Close()
 	_ = os.Remove(filepath.Join(run, "agent.sock"))
 	_ = lock.Close()
@@ -229,6 +230,47 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 	}
 
 	return nil
+}
+
+// startNetwork keeps the secret backend alive until all forwarding workers have joined.
+func startNetwork(ctx context.Context, state string, config vm.Config) (*network.Runtime, func(), error) {
+	credentials := network.CredentialOptions{Rules: config.Credentials, ReadSecret: nil}
+
+	var (
+		secretStore *secrets.Store
+		err         error
+	)
+	if len(config.Credentials) != 0 {
+		secretStore, err = secrets.Open(ctx, state)
+		if err != nil {
+			return nil, nil, fmt.Errorf("start VM network: %w", err)
+		}
+
+		credentials.ReadSecret = secretStore.Read
+	}
+
+	netRuntime, err := network.New(ctx, config.Egress, config.DNS, credentials)
+	if err != nil {
+		if secretStore != nil {
+			_ = secretStore.Close()
+		}
+
+		return nil, nil, fmt.Errorf("start VM network: %w", err)
+	}
+
+	closeNetwork := sync.OnceFunc(func() {
+		netRuntime.Close()
+
+		if secretStore != nil {
+			_ = secretStore.Close()
+		}
+	})
+	if err := netRuntime.Publish(ctx, config.Ports); err != nil {
+		closeNetwork()
+		return nil, nil, fmt.Errorf("start VM network: %w", err)
+	}
+
+	return netRuntime, closeNetwork, nil
 }
 
 func normalBoot(executable string, store vmstore.Store, name string, config vm.Config) vmm.Config {
@@ -280,7 +322,10 @@ func initializeGuest(
 		return proto.Status{}, fmt.Errorf("protect guest socket: %w", err)
 	}
 
-	data, err := json.Marshal(config)
+	guestConfig := config
+	guestConfig.Credentials = nil
+
+	data, err := json.Marshal(guestConfig)
 	if err != nil {
 		return proto.Status{}, fmt.Errorf("encode boot config: %w", err)
 	}

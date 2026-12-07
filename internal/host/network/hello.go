@@ -48,6 +48,14 @@ func (r *helloReplay) Read(p []byte) (int, error) {
 	return r.Conn.Read(p) //nolint:wrapcheck // Preserve net.Conn read errors.
 }
 
+func (r *helloReplay) CloseWrite() error {
+	if conn, ok := r.Conn.(interface{ CloseWrite() error }); ok {
+		return conn.CloseWrite() //nolint:wrapcheck // Preserve the underlying stream's half-close result.
+	}
+
+	return nil
+}
+
 func peekClientHello(conn net.Conn) (net.Conn, clientHello, error) {
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		return conn, clientHello{}, fmt.Errorf("set ClientHello inspection deadline: %w", err)

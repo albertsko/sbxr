@@ -30,20 +30,22 @@ const (
 )
 
 type gate struct {
-	names      map[nameGrant]time.Time
-	dnsPending bool
-	mode       string
-	mu         sync.Mutex
-	grants     map[netip.Addr]time.Time
+	dialPhysical func(context.Context, string, string) (net.Conn, error)
+	names        map[nameGrant]time.Time
+	dnsPending   bool
+	mode         string
+	mu           sync.Mutex
+	grants       map[netip.Addr]time.Time
 }
 
 func newGate(mode string) *gate {
 	return &gate{
-		names:      make(map[nameGrant]time.Time),
-		dnsPending: false,
-		mode:       mode,
-		mu:         sync.Mutex{},
-		grants:     make(map[netip.Addr]time.Time),
+		dialPhysical: (&net.Dialer{}).DialContext,
+		names:        make(map[nameGrant]time.Time),
+		dnsPending:   false,
+		mode:         mode,
+		mu:           sync.Mutex{},
+		grants:       make(map[netip.Addr]time.Time),
 	}
 }
 
@@ -261,7 +263,7 @@ func (g *gate) DialContext(ctx context.Context, network, address string) (net.Co
 		return nil, fmt.Errorf("excluded egress destination %s", address)
 	}
 
-	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+	conn, err := g.dialPhysical(ctx, network, address)
 	if err != nil {
 		return nil, fmt.Errorf("dial egress: %w", err)
 	}
