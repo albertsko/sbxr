@@ -12,7 +12,7 @@ cd -- "$1"
 
 jq -e '
 	type == "object" and
-	(.version | type == "string" and test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")) and
+	(.version | type == "string" and test("^(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}$")) and
 	(.tag == "v" + .version) and
 	(.commit | type == "string" and test("^[0-9a-f]{40}$")) and
 	([.run, .attempt] | all(type == "string" and test("^[1-9][0-9]*$"))) and

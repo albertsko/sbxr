@@ -4,7 +4,7 @@ set -euo pipefail
 # shellcheck disable=SC1091
 source "$(dirname -- "${BASH_SOURCE[0]}")/../_lib.sh"
 [[ ${GITHUB_REPOSITORY:-} == albertsko/sbxr ]] || die 'release repository must be albertsko/sbxr'
-[[ ${GITHUB_REF:-} =~ ^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
+[[ ${GITHUB_REF:-} =~ ^refs/tags/v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$ ]] ||
 	die 'release tag must be stable vMAJOR.MINOR.PATCH'
 [[ ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]] || die 'invalid GITHUB_SHA'
 

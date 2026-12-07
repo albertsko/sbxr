@@ -38,7 +38,16 @@ clone)
 	hosts=${*: -1}
 	hosts=${hosts#UserKnownHostsFile=}
 	grep -Fxq 'github.com fixture-host-key' "$hosts" || { echo 'missing trusted host keys' >&2; exit 1; }
+	printf '%s\n' "$destination" >"$FIXTURE/tap-checkout"
 	exec "$REAL_GIT" clone --quiet "$FIXTURE/tap-origin" "$destination"
+	;;
+-C)
+	[[ $3 != push ]] || {
+		[[ $# == 5 && $4 == origin && $5 == HEAD ]]
+		[[ $2 == "$(cat "$FIXTURE/tap-checkout")" ]]
+		jq -e '.[0][0].draft==false' "$FIXTURE/releases.json" >/dev/null
+	}
+	exec "$REAL_GIT" "$@"
 	;;
 *) exec "$REAL_GIT" "$@" ;;
 esac
@@ -82,6 +91,7 @@ if [[ $1 == release && $2 == create ]]; then
 	exit
 fi
 if [[ $1 == release && $2 == edit ]]; then
+	if [[ ${FIXTURE_EDIT_FAIL:-0} == 1 ]]; then echo 'fixture release edit failed' >&2; exit 1; fi
 	while [[ $1 != --notes-file ]]; do shift; done
 	cp "$2" "$FIXTURE/release-body"
 	jq 'map(map(.draft=false))' "$FIXTURE/releases.json" >"$FIXTURE/releases.tmp"
@@ -152,6 +162,22 @@ for field in tag commit run attempt; do
 	reject 'candidate identity mismatch' bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0
 done
 cp "$temp/record.json" "$temp/candidate/record.json"
+max_version=999999999.999999999.999999999
+[[ $(env GITHUB_REF="refs/tags/v$max_version" bash scripts/ci/release-tag.sh) == "v$max_version" ]]
+bash scripts/ci/release-formula.sh "$max_version" "$sha" >"$temp/max-formula"
+for version in 1000000000.2.0 0.1000000000.0 0.2.1000000000; do
+	reject 'release tag must be stable' env GITHUB_REF="refs/tags/v$version" \
+		bash scripts/ci/release-publish.sh "$temp/candidate" "v$version"
+	if bash scripts/ci/release-formula.sh "$version" "$sha" >"$temp/formula-log" 2>&1; then
+		fail 'formula accepted an over-long version component'
+	fi
+	jq --arg version "$version" '.version=$version | .tag="v"+$version' "$temp/record.json" \
+		>"$temp/candidate/record.json"
+	if bash scripts/ci/release-check-candidate.sh "$temp/candidate" >"$temp/check-log" 2>&1; then
+		fail 'candidate checker accepted an over-long version component'
+	fi
+done
+cp "$temp/record.json" "$temp/candidate/record.json"
 cp "$temp/candidate/release-notes.md" "$temp/notes"
 printf 'Default image: ghcr.io/albertsko/sbxr-docker:latest@sha256:%064d\n' 0 >"$temp/candidate/release-notes.md"
 reject 'release notes image digest mismatch' bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0
@@ -210,38 +236,58 @@ printf corrupt >>"$temp/tap-seed/Formula/sbxr.rb"
 "$REAL_GIT" -C "$temp/tap-seed" -c user.name=Fixture -c user.email=fixture@example.com \
 	-c commit.gpgsign=false commit -qm drift
 "$REAL_GIT" -C "$temp/tap-seed" push -q origin HEAD
-reject 'tap formula drift' bash scripts/ci/release-publish-tap.sh "$temp/candidate"
+reject 'tap formula drift' bash scripts/ci/release-publish-tap.sh "$temp/candidate" "$temp/drift-stage"
 sed -i.bak 's/version "0.2.0"/version "0.3.0"/' "$temp/tap-seed/Formula/sbxr.rb"
 "$REAL_GIT" -C "$temp/tap-seed" add Formula/sbxr.rb
 "$REAL_GIT" -C "$temp/tap-seed" -c user.name=Fixture -c user.email=fixture@example.com \
 	-c commit.gpgsign=false commit -qm newer
 "$REAL_GIT" -C "$temp/tap-seed" push -q origin HEAD
-reject 'tap downgrade rejected' bash scripts/ci/release-publish-tap.sh "$temp/candidate"
+reject 'tap downgrade rejected' bash scripts/ci/release-publish-tap.sh "$temp/candidate" "$temp/downgrade-stage"
 printf '[]\n' >"$temp/releases.json"
 rm "$temp/assets/"*
 reject 'tap downgrade rejected' bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0
 jq -e '.[0][0].draft==true' "$temp/releases.json" >/dev/null || fail 'downgrade made release public'
+sed -i.bak 's/version "0.3.0"/version "9223372036854775808.0.0"/' "$temp/tap-seed/Formula/sbxr.rb"
+"$REAL_GIT" -C "$temp/tap-seed" add Formula/sbxr.rb
+"$REAL_GIT" -C "$temp/tap-seed" -c user.name=Fixture -c user.email=fixture@example.com \
+	-c commit.gpgsign=false commit -qm oversized
+"$REAL_GIT" -C "$temp/tap-seed" push -q origin HEAD
+reject 'tap version is invalid' bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0
 # Restore the tap and retry the failed publication in a later workflow attempt.
 cp "$temp/candidate/sbxr.rb" "$temp/tap-seed/Formula/sbxr.rb"
+sed -i.bak 's/version "0.2.0"/version "0.1.0"/' "$temp/tap-seed/Formula/sbxr.rb"
 "$REAL_GIT" -C "$temp/tap-seed" add Formula/sbxr.rb
 "$REAL_GIT" -C "$temp/tap-seed" -c user.name=Fixture -c user.email=fixture@example.com \
 	-c commit.gpgsign=false commit -qm restore
 "$REAL_GIT" -C "$temp/tap-seed" push -q origin HEAD
+head_before=$("$REAL_GIT" --git-dir="$temp/tap-origin" rev-parse HEAD)
+reject 'fixture release edit failed' env FIXTURE_EDIT_FAIL=1 GITHUB_RUN_ATTEMPT=2 \
+	bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0
+[[ $("$REAL_GIT" --git-dir="$temp/tap-origin" rev-parse HEAD) == "$head_before" ]] ||
+	fail 'failed release edit changed the tap head'
+jq -e '.[0][0].draft==true' "$temp/releases.json" >/dev/null
 env GITHUB_RUN_ATTEMPT=2 bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0 >"$temp/retry.log" 2>&1
 jq -e '.[0][0].draft==false' "$temp/releases.json" >/dev/null
+[[ $("$REAL_GIT" --git-dir="$temp/tap-origin" rev-parse HEAD) != "$head_before" ]]
+"$REAL_GIT" --git-dir="$temp/tap-origin" show HEAD:Formula/sbxr.rb >"$temp/retried-formula"
+cmp "$temp/retried-formula" "$temp/candidate/sbxr.rb"
 unset TAP_DEPLOY_KEY
 
 jq -n --arg sha "$GITHUB_SHA" '{id:42,path:".github/workflows/release.yml",event:"push",head_branch:"v0.2.0",
 	head_sha:$sha,run_attempt:1,repository:{full_name:"albertsko/sbxr"}}' >"$temp/run.json"
 jq -n '[{jobs:["tag","ci / lint","ci / test","ci / guest-tools-arm64","ci / Build (ubuntu-24.04)",
-	"ci / Build (ubuntu-24.04-arm)","ci / Build (macos-latest)","deps / libkrun (darwin-arm64)",
-	"deps / libkrun (linux-amd64)","deps / libkrun (linux-arm64)","deps / kernel (amd64)",
-	"deps / kernel (arm64)","deps / guest-tools (amd64)","deps / guest-tools (arm64)","image","assemble",
+	"ci / Build (ubuntu-24.04-arm)","ci / Build (macos-latest)","deps / libkrun (darwin-arm64, macos-15)",
+	"deps / libkrun (linux-amd64, ubuntu-24.04)","deps / libkrun (linux-arm64, ubuntu-24.04-arm)",
+	"deps / kernel (amd64, ubuntu-24.04)","deps / kernel (arm64, ubuntu-24.04-arm)",
+	"deps / guest-tools (amd64, ubuntu-24.04)","deps / guest-tools (arm64, ubuntu-24.04-arm)","image","assemble",
 	"verify-linux (amd64)","verify-linux (arm64)","verify-darwin"] |
 	map({name:.,status:"completed",conclusion:"success"})}]' >"$temp/jobs.json"
 reject 'run ID must be numeric' bash scripts/ci/verify-release-local.sh invalid
 cp "$temp/run.json" "$temp/good-run.json"
 jq '.path=".github/workflows/ci.yml"' "$temp/good-run.json" >"$temp/run.json"
+reject 'not a release workflow run' bash scripts/ci/verify-release-local.sh 42
+cp "$temp/good-run.json" "$temp/run.json"
+jq '.head_branch="v1000000000.2.0"' "$temp/good-run.json" >"$temp/run.json"
 reject 'not a release workflow run' bash scripts/ci/verify-release-local.sh 42
 cp "$temp/good-run.json" "$temp/run.json"
 reject 'release tag must be annotated' env FIXTURE_TAG_TYPE=commit bash scripts/ci/verify-release-local.sh 42
@@ -251,6 +297,18 @@ mv "$temp/jobs.tmp" "$temp/jobs.json"
 reject 'incomplete prerequisite job' bash scripts/ci/verify-release-local.sh 42
 jq '.[0].jobs |= map(select(.name != "assemble"))' "$temp/good-jobs.json" >"$temp/jobs.json"
 reject 'incomplete prerequisite job' bash scripts/ci/verify-release-local.sh 42
+cp "$temp/good-jobs.json" "$temp/jobs.json"
+for substitution in ci deps; do
+	old='ci / Build (ubuntu-24.04)'
+	new='ci / Build (ubuntu-24x04)'
+	if [[ $substitution == deps ]]; then
+		old='deps / libkrun (linux-amd64, ubuntu-24.04)'
+		new='deps / libkrun (linux-amd64, ubuntu-24.04-arm)'
+	fi
+	jq --arg old "$old" --arg new "$new" '.[0].jobs |= map(if .name==$old then .name=$new else . end)' \
+		"$temp/good-jobs.json" >"$temp/jobs.json"
+	reject 'incomplete prerequisite job' bash scripts/ci/verify-release-local.sh 42
+done
 cp "$temp/good-jobs.json" "$temp/jobs.json"
 jq '.[0].jobs |= map(if .name=="verify-linux (arm64)" then .name="verify-linux (amd64)" else . end)' \
 	"$temp/good-jobs.json" >"$temp/jobs.json"

@@ -3,11 +3,12 @@ set -euo pipefail
 # shellcheck disable=SC1091
 source "$(dirname -- "${BASH_SOURCE[0]}")/../_lib.sh"
 scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-[[ $# == 1 ]] || die 'usage: release-publish-tap.sh <candidate-dir>'
+[[ $# == 2 ]] || die 'usage: release-publish-tap.sh <candidate-dir> <stage-dir>'
 candidate=$(cd -- "$1" && pwd)
-temp=$(mktemp -d)
-trap 'rm -rf -- "$temp"' EXIT
 umask 077
+# The caller retains the prepared checkout until the release is public and the tap push finishes.
+mkdir -- "$2"
+temp=$(cd -- "$2" && pwd)
 if [[ -z ${TAP_DEPLOY_KEY_FILE:-} ]]; then
 	printf '%s\n' "${TAP_DEPLOY_KEY:?TAP_DEPLOY_KEY is required}" >"$temp/key"
 	export TAP_DEPLOY_KEY_FILE=$temp/key
@@ -22,12 +23,13 @@ gh api meta --jq '.ssh_keys[] | "github.com " + .' >"$temp/known_hosts"
 printf -v GIT_SSH_COMMAND 'ssh -i %q -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%q' \
 	"$TAP_DEPLOY_KEY_FILE" "$temp/known_hosts"
 export GIT_SSH_COMMAND
-git clone --depth 1 git@github.com:albertsko/homebrew-tap.git "$temp/tap"
-cd "$temp/tap"
+git clone --depth 1 git@github.com:albertsko/homebrew-tap.git "$temp/checkout"
+cd "$temp/checkout"
+git config core.sshCommand "$GIT_SSH_COMMAND"
 formula=Formula/sbxr.rb
 if [[ -f $formula ]]; then
 	current=$(sed -n 's/^  version "\([^"]*\)"$/\1/p' "$formula")
-	[[ $current =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || die 'tap version is invalid'
+	[[ $current =~ ^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$ ]] || die 'tap version is invalid'
 	IFS=. read -r old_major old_minor old_patch <<<"$current"
 	IFS=. read -r new_major new_minor new_patch <<<"$version"
 	for pair in "$old_major:$new_major" "$old_minor:$new_minor" "$old_patch:$new_patch"; do
@@ -46,6 +48,4 @@ mkdir -p Formula
 cp "$candidate/sbxr.rb" "$formula"
 git add -- "$formula"
 git -c user.name=sbxr-release -c user.email=release@sbxr.dev commit -m "chore: update sbxr to $version" -- "$formula"
-# A concurrent change rejects this push rather than replacing another publisher's work.
-git push origin HEAD
-echo 'release-publish-tap: PASS'
+echo 'release-publish-tap: prepared'

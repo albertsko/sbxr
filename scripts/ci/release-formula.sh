@@ -7,7 +7,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../_lib.sh"
 	echo 'usage: release-formula.sh <version> <darwin-arm64-sha256>' >&2
 	exit 2
 }
-[[ $1 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+[[ $1 =~ ^(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$ ]]
 [[ $2 =~ ^[0-9a-f]{64}$ ]] || die 'invalid archive SHA-256'
 [[ ${SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64:-} =~ ^[0-9a-f]{64}$ ]]
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)

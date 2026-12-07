@@ -14,7 +14,7 @@ gh api "repos/$repo/actions/runs/$run" >"$temp/run.json"
 jq -e --argjson run "$run" '.id==$run and .repository.full_name=="albertsko/sbxr" and
 	.path==".github/workflows/release.yml" and .event=="push" and
 	(.run_attempt | type=="number" and .>=1) and
-	(.head_branch | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")) and
+	(.head_branch | test("^v(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}$")) and
 	(.head_sha | test("^[0-9a-f]{40}$"))' "$temp/run.json" >/dev/null || die 'not a release workflow run'
 tag=$(jq -r .head_branch "$temp/run.json")
 commit=$(jq -r .head_sha "$temp/run.json")
@@ -24,14 +24,14 @@ env GITHUB_REPOSITORY="$repo" GITHUB_REF="refs/tags/$tag" GITHUB_SHA="$commit" "
 gh api --paginate --slurp "repos/$repo/actions/runs/$run/attempts/$attempt/jobs" >"$temp/jobs.json"
 jq -e '
 	[.[] .jobs[]] as $jobs |
-	["^tag$", "^ci / lint$", "^ci / test$", "^ci / guest-tools-arm64$",
-	 "^ci / Build \\(ubuntu-24.04\\)$", "^ci / Build \\(ubuntu-24.04-arm\\)$", "^ci / Build \\(macos-latest\\)$",
-	 "^deps / libkrun \\(darwin-arm64(, [^)]+)?\\)$", "^deps / libkrun \\(linux-amd64(, [^)]+)?\\)$",
-	 "^deps / libkrun \\(linux-arm64(, [^)]+)?\\)$", "^deps / kernel \\(amd64(, [^)]+)?\\)$",
-	 "^deps / kernel \\(arm64(, [^)]+)?\\)$", "^deps / guest-tools \\(amd64(, [^)]+)?\\)$",
-	 "^deps / guest-tools \\(arm64(, [^)]+)?\\)$", "^image$", "^assemble$",
-	 "^verify-linux \\(amd64\\)$", "^verify-linux \\(arm64\\)$", "^verify-darwin$"] |
-	all(.[]; . as $required | any($jobs[]; .name | test($required))) and
+	["tag", "ci / lint", "ci / test", "ci / guest-tools-arm64",
+	 "ci / Build (ubuntu-24.04)", "ci / Build (ubuntu-24.04-arm)", "ci / Build (macos-latest)",
+	 "deps / libkrun (darwin-arm64, macos-15)", "deps / libkrun (linux-amd64, ubuntu-24.04)",
+	 "deps / libkrun (linux-arm64, ubuntu-24.04-arm)", "deps / kernel (amd64, ubuntu-24.04)",
+	 "deps / kernel (arm64, ubuntu-24.04-arm)", "deps / guest-tools (amd64, ubuntu-24.04)",
+	 "deps / guest-tools (arm64, ubuntu-24.04-arm)", "image", "assemble",
+	 "verify-linux (amd64)", "verify-linux (arm64)", "verify-darwin"] |
+	all(.[]; . as $required | any($jobs[]; .name==$required)) and
 	all($jobs[] | select(.name != "publish"); .status=="completed" and .conclusion=="success")
 ' "$temp/jobs.json" >/dev/null || die 'incomplete prerequisite job'
 gh run download "$run" --repo "$repo" --name "candidate-$attempt" --dir "$temp/candidate"

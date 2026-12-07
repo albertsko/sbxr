@@ -70,6 +70,8 @@ while IFS= read -r name; do
 	expected=$(shasum -a 256 "$candidate/$name" | cut -d ' ' -f1)
 	[[ $actual == "$expected" ]] || die "release asset digest mismatch: $name"
 done <"$temp/names"
-"$scripts/release-publish-tap.sh" "$candidate"
+"$scripts/release-publish-tap.sh" "$candidate" "$temp/tap"
 gh release edit "$tag" --repo "$repo" --draft=false --notes-file release-notes.md
+# A concurrent tap change rejects this push rather than replacing another publisher's work.
+git -C "$temp/tap/checkout" push origin HEAD
 echo 'release-publish: PASS'

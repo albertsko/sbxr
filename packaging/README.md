@@ -8,11 +8,14 @@ helper. Each archive includes [LICENSES.md](../LICENSES.md) and third-party noti
 - [`deps.yml`](../.github/workflows/deps.yml) builds libkrun, guest kernels, and guest tools for the target architectures.
 - [`release.yml`](../.github/workflows/release.yml) accepts annotated semantic version tags, runs CI,
   assembles archives and corresponding source assets, and verifies the candidate on Linux and macOS.
+  Each version component must be `0` or a number of at most nine digits without leading zeros.
 - On a macOS arm64 host with HVF, run `scripts/ci/verify-release-local.sh RUN_ID` against the release
   workflow run. The [verifier](../scripts/ci/verify-release-local.sh) checks candidate identity and
   prerequisites, then boots the archived payload for the local smoke check.
 - Publication uses the protected `release-promotion` environment. The Homebrew tap update uses
-  `TAP_DEPLOY_KEY` and rejects a downgrade.
+  `TAP_DEPLOY_KEY` and rejects a downgrade. The publisher prepares and validates the tap commit while
+  the release is a draft, makes the release public, then pushes the prepared checkout without forcing.
+  A failed release publication leaves the public tap unchanged. A failed tap push can be retried.
 
 Host releases record the current `ghcr.io/albertsko/sbxr-docker:latest` digest in the release notes.
 The separate [`image.yml`](../.github/workflows/image.yml) workflow publishes the default image.
