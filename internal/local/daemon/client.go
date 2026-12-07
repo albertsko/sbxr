@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -25,7 +26,7 @@ type Client struct{ Run string }
 func (c Client) List(ctx context.Context) ([]Entry, string, error) {
 	var entries []Entry
 
-	version, err := c.request(ctx, http.MethodGet, "/v1/vms", nil, &entries)
+	version, err := c.request(ctx, http.MethodGet, "/v1/vms", nil, &entries, nil)
 	if err == nil && entries == nil {
 		return nil, version, errors.New("daemon list response must be an array")
 	}
@@ -41,7 +42,7 @@ func (c Client) Start(ctx context.Context, name string, ports *[]vm.Port) (proto
 
 	var result StartResult
 
-	_, err := c.request(ctx, http.MethodPost, "/v1/vms/"+name+"/start", StartRequest{Ports: ports}, &result)
+	_, err := c.request(ctx, http.MethodPost, "/v1/vms/"+name+"/start", StartRequest{Ports: ports}, &result, nil)
 	if err != nil {
 		return result.Status, err
 	}
@@ -63,14 +64,17 @@ func (c Client) Detach(ctx context.Context, expectedVersion string) error {
 		return errors.New("detach requires an expected version")
 	}
 
-	_, err := c.request(ctx, http.MethodPost, "/v1/detach", struct {
-		ExpectedVersion string `json:"expected_version"`
-	}{ExpectedVersion: expectedVersion}, nil)
+	_, err := c.request(ctx, http.MethodPost, "/v1/detach", nil, nil,
+		http.Header{"If-Match": {`"` + expectedVersion + `"`}})
 
 	return err
 }
 
-func (c Client) request(ctx context.Context, method, endpoint string, body, result any) (string, error) {
+var errVersionChanged = errors.New("daemon version changed or detach already requested")
+
+func (c Client) request(
+	ctx context.Context, method, endpoint string, body, result any, headers http.Header,
+) (string, error) {
 	socket := filepath.Join(c.Run, "daemon.sock")
 	if err := paths.CheckSocketPath(socket); err != nil {
 		return "", fmt.Errorf("daemon socket: %w", err)
@@ -106,6 +110,8 @@ func (c Client) request(ctx context.Context, method, endpoint string, body, resu
 		return "", fmt.Errorf("create daemon request: %w", err)
 	}
 
+	maps.Copy(request.Header, headers)
+
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -128,7 +134,16 @@ func (c Client) request(ctx context.Context, method, endpoint string, body, resu
 		return "", errors.New("daemon response missing version header X-Sbxr-Version")
 	}
 
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode == http.StatusPreconditionFailed {
+		return version, errVersionChanged
+	}
+
+	expectedStatus := http.StatusOK
+	if endpoint == "/v1/detach" {
+		expectedStatus = http.StatusAccepted
+	}
+
+	if response.StatusCode != expectedStatus {
 		data, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 
 		var failure struct {

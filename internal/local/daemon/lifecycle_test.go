@@ -330,7 +330,9 @@ func TestDaemonCompleteDetachAcknowledgment(t *testing.T) {
 
 	s := newServer(vmstore.Store{}, testVersion, slog.New(slog.DiscardHandler))
 	response := httptest.NewRecorder()
-	s.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/detach", nil))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/detach", nil)
+	request.Header.Set("If-Match", `"`+testVersion+`"`)
+	s.ServeHTTP(response, request)
 
 	if response.Header().Get("Content-Length") != "0" {
 		t.Fatalf("detach acknowledgment lacks complete framing: %v", response.Header())

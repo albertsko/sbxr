@@ -112,7 +112,7 @@ func TestSecretPackagedCLI(t *testing.T) {
 	}
 
 	state := filepath.Join(root, "state")
-	env := append(os.Environ(), "XDG_STATE_HOME="+state)
+	env := append(os.Environ(), "XDG_STATE_HOME="+state, "HOME="+root, "XDG_RUNTIME_DIR="+filepath.Join(root, "run"))
 	alpha := "a-" + strings.ToLower(rand.Text())
 	beta := "b-" + strings.ToLower(rand.Text())
 

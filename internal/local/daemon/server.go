@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -200,21 +201,27 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.logger.Error("VM start failed", slog.String(vmNameKey, name), logging.Err(err))
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-
+		code := http.StatusOK
 		if err != nil && status.State != "running" {
-			w.WriteHeader(http.StatusServiceUnavailable)
+			code = http.StatusServiceUnavailable
 		}
 
-		_ = json.MarshalWrite(w, result)
+		s.writeStartResult(w, result, code)
 
-		if err := controller.Flush(); err != nil {
-			s.logger.Error("flush start result", logging.Err(err))
-		}
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/detach":
-		s.closeAdmission()
+		s.mu.Lock()
+		if r.Header.Get("If-Match") != `"`+s.version+`"` || s.closed {
+			s.mu.Unlock()
+			http.Error(w, errVersionChanged.Error(), http.StatusPreconditionFailed)
+
+			return
+		}
+
+		s.closeAdmissionLocked()
+		s.mu.Unlock()
+
 		w.Header().Set("Content-Length", "0")
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusAccepted)
 
 		if err := http.NewResponseController(w).Flush(); err != nil {
 			s.logger.Error("flush detach acknowledgment", logging.Err(err))
@@ -229,6 +236,27 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+func (s *server) writeStartResult(w http.ResponseWriter, result StartResult, code int) {
+	contentType := "application/json"
+
+	data, encodeErr := json.Marshal(result)
+	if encodeErr != nil {
+		code = http.StatusInternalServerError
+		contentType = "text/plain; charset=utf-8"
+		data = []byte(encodeErr.Error() + "\n")
+	}
+
+	// Frame the whole response before marking it drained. net/http finishes chunks after handler return.
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(code)
+	_, _ = w.Write(data)
+
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		s.logger.Error("flush start result", logging.Err(err))
 	}
 }
 

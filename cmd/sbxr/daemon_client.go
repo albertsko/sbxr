@@ -11,6 +11,7 @@ import (
 	"github.com/albertsko/sbxr/internal/local/daemon"
 	"github.com/albertsko/sbxr/internal/local/unit"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
+	"github.com/spf13/cobra"
 )
 
 func daemonAbsent(err error) bool {
@@ -18,6 +19,19 @@ func daemonAbsent(err error) bool {
 }
 
 func ensureDaemon(ctx context.Context, store vmstore.Store, manager *unit.Manager) (daemon.Client, error) {
+	client, err := ensureDaemonRunning(ctx, store, manager)
+	if err != nil {
+		return client, err
+	}
+
+	if err := daemon.Upgrade(ctx, client, buildVersion()); err != nil {
+		return client, fmt.Errorf("upgrade daemon: %w", err)
+	}
+
+	return client, nil
+}
+
+func ensureDaemonRunning(ctx context.Context, store vmstore.Store, manager *unit.Manager) (daemon.Client, error) {
 	client := daemon.Client{Run: store.Run}
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -89,4 +103,38 @@ func listVMs(ctx context.Context, store vmstore.Store) ([]daemon.Entry, error) {
 	}
 
 	return entries, nil
+}
+
+// addUpgradePreflight wraps command execution so Cobra validates arguments and flags first.
+func addUpgradePreflight(parent *cobra.Command) {
+	for _, command := range parent.Commands() {
+		if command.Hidden || command.Name() == "help" || command.Name() == "completion" ||
+			(parent.Name() == "daemon" && command.Name() == "uninstall") {
+			continue
+		}
+
+		addUpgradePreflight(command)
+
+		run := command.RunE
+		if run == nil {
+			continue
+		}
+
+		command.RunE = func(command *cobra.Command, args []string) error {
+			store, err := commandStore()
+			if err == nil {
+				err = daemon.Upgrade(command.Context(), daemon.Client{Run: store.Run}, buildVersion())
+			}
+
+			if err != nil {
+				if command.Parent().Name() == "vm" && command.Name() == "start" {
+					return fmt.Errorf("daemon upgrade: %w", err)
+				}
+
+				_, _ = fmt.Fprintf(command.ErrOrStderr(), "sbxr: daemon upgrade: %v\n", err)
+			}
+
+			return run(command, args)
+		}
+	}
 }

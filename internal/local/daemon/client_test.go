@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -164,18 +163,11 @@ func TestDaemonWireContract(t *testing.T) {
 
 				_, _ = fmt.Fprint(w, `{"status":{"state":"running","workload":"failed"},"error":"missing executable"}`)
 			case "/v1/detach":
-				var request struct {
-					ExpectedVersion string `json:"expected_version"`
-				}
-				if err := json.UnmarshalRead(
-					r.Body,
-					&request,
-				); err != nil || request.ExpectedVersion != testVersion ||
-					r.Method != http.MethodPost {
-					t.Errorf("detach wire: %+v %v", request, err)
+				if r.Header.Get("If-Match") != `"`+testVersion+`"` || r.Method != http.MethodPost {
+					t.Errorf("detach wire: %s %v", r.Method, r.Header)
 				}
 
-				_, _ = fmt.Fprint(w, `{}`)
+				w.WriteHeader(http.StatusAccepted)
 			default:
 				t.Error("unexpected request", r.URL.Path)
 				http.NotFound(w, r)

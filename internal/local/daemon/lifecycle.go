@@ -67,16 +67,20 @@ func (s *server) closeAdmission() map[string]*startJob {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !s.closed {
-		s.closed = true
-		close(s.closing)
-		s.cancelAutostart()
-	}
+	s.closeAdmissionLocked()
 
 	jobs := make(map[string]*startJob, len(s.jobs))
 	maps.Copy(jobs, s.jobs)
 
 	return jobs
+}
+
+func (s *server) closeAdmissionLocked() {
+	if !s.closed {
+		s.closed = true
+		close(s.closing)
+		s.cancelAutostart()
+	}
 }
 
 func (s *server) start(ctx context.Context, name string, ports *[]vm.Port) (proto.Status, error) {
