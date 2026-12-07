@@ -2,6 +2,7 @@ package vmrun
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +45,7 @@ func TestStartWaitsForWorkloadResult(t *testing.T) {
 
 	go func() {
 		status, err := startupResult(reader)
-		if status.State != wantRunning || status.Workload != "failed" {
+		if status.State != wantRunning || status.Workload != wantFailed {
 			done <- &statusError{status}
 			return
 		}
@@ -59,7 +61,7 @@ func TestStartWaitsForWorkloadResult(t *testing.T) {
 
 	if err := guestapi.WriteFrame(
 		writer,
-		startup{Status: proto.Status{State: wantRunning, Workload: "failed", Reason: "missing executable"}},
+		startup{Status: proto.Status{State: wantRunning, Workload: wantFailed, Reason: "missing executable"}},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +96,14 @@ func TestHostRejectsDiskSize(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := host(t.Context(), store, "edited", io.Discard); err == nil || !strings.Contains(err.Error(), "disk_gib") {
+	if err := host(
+		t.Context(),
+		store,
+		"edited",
+		io.Discard,
+		nil,
+	); err == nil ||
+		!strings.Contains(err.Error(), "disk_gib") {
 		t.Fatalf("edited disk start error = %v", err)
 	}
 }
@@ -136,7 +145,7 @@ func TestBusyHostPreservesSocketAndDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := host(t.Context(), store, "held", io.Discard); !errors.Is(err, vmstore.ErrBusy) {
+	if err := host(t.Context(), store, "held", io.Discard, nil); !errors.Is(err, vmstore.ErrBusy) {
 		t.Fatalf("start during ownership: %v", err)
 	}
 
@@ -179,7 +188,7 @@ func TestForceStopReapsInheritedWriter(t *testing.T) {
 	state := &hostControl{stop: make(chan stopRequest, 1)}
 	state.stop <- stopRequest{force: true}
 
-	_, err = superviseHost(t.Context(), state, child.Process, exited, nil, nil, io.Discard)
+	_, err = superviseHost(t.Context(), state, child.Process, exited, nil, nil, io.Discard, nil)
 	if err == nil || !strings.Contains(err.Error(), "stopped before startup") {
 		t.Fatalf("forced startup error: %v", err)
 	}
@@ -393,6 +402,7 @@ func TestHostRejectsAliasedDisk(t *testing.T) {
 				store,
 				"alias",
 				io.Discard,
+				nil,
 			); err == nil ||
 				(!strings.Contains(err.Error(), "open VM disk") && !strings.Contains(err.Error(), "hard links")) {
 				t.Fatalf("aliased disk start error = %v", err)
@@ -400,3 +410,255 @@ func TestHostRejectsAliasedDisk(t *testing.T) {
 		})
 	}
 }
+
+func TestPortOverrideCommit(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{
+		"failed workload", overrideClear, overrideReuse, overrideBootFailure, overrideSaveFailure, overrideStopped,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			store, saved := portStore(t)
+			lock, err := store.Lock(portVMName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+
+			requested := saved
+
+			requested.Ports = []vm.Port{{HostAddr: "127.0.0.2", HostPort: 5353, GuestPort: 53, Proto: "udp"}}
+			if mode == overrideClear {
+				requested.Ports = []vm.Port{}
+			}
+
+			var commit func() error
+			if mode != overrideReuse {
+				commit = func() error { return store.SavePorts(portVMName, requested) }
+			}
+
+			if mode == overrideSaveFailure {
+				if err := os.Chmod(filepath.Join(store.State, "vms", portVMName), 0o500); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Chmod(filepath.Join(store.State, "vms", portVMName), 0o700)
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			child := exec.CommandContext(ctx, "/bin/sleep", "30")
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer child.Process.Kill()
+
+			exited := make(chan error, 1)
+			go func() { exited <- child.Wait() }()
+
+			state := &hostControl{status: proto.Status{State: wantStarting}, stop: make(chan stopRequest)}
+			initialized := make(chan startup)
+
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			defer writer.Close()
+
+			done := make(chan error, 1)
+
+			go func() {
+				_, err := superviseHost(ctx, state, child.Process, exited, nil, initialized, writer, commit)
+				done <- err
+			}()
+
+			if mode == overrideStopped {
+				state.stop <- stopRequest{force: true}
+			} else {
+				reply := startup{
+					Status: proto.Status{State: wantRunning, Workload: wantFailed, Reason: "missing executable"},
+				}
+				if mode == overrideBootFailure {
+					reply.Error = "boot rejected"
+				}
+
+				initialized <- reply
+			}
+
+			if mode == overrideBootFailure || mode == overrideSaveFailure || mode == overrideStopped {
+				select {
+				case err := <-done:
+					if err == nil {
+						t.Fatal("failed startup reported success")
+					}
+
+					if mode == overrideSaveFailure && !strings.Contains(err.Error(), "0700") {
+						t.Fatalf("lost persistence error: %v", err)
+					}
+				case <-time.After(3 * time.Second):
+					cancel()
+					<-done
+					t.Fatal("failed startup did not stop/reap child")
+				}
+
+				if child.ProcessState == nil {
+					t.Fatal("child not reaped")
+				}
+			} else {
+				status, err := startupResult(reader)
+				if err == nil || status.State != wantRunning || status.Workload != wantFailed {
+					t.Fatalf("startup = %+v, %v", status, err)
+				}
+
+				want := requested.Ports
+				if mode == overrideReuse {
+					want = saved.Ports
+				}
+
+				wantSavedPorts(t, store, want)
+				cancel()
+				<-done
+			}
+
+			if mode == overrideSaveFailure {
+				if err := os.Chmod(filepath.Join(store.State, "vms", portVMName), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			want := saved.Ports
+			if mode == "failed workload" || mode == overrideClear {
+				want = requested.Ports
+			}
+
+			wantSavedPorts(t, store, want)
+		})
+	}
+}
+
+func portStore(t *testing.T) (vmstore.Store, vm.Config) {
+	t.Helper()
+	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortRunDir(t)}
+	config := vm.DefaultConfig(vm.Image{Ref: portVMName, Digest: "sha256:" + strings.Repeat("a", 64)}, runtime.GOARCH)
+	config.DiskGiB = 1
+
+	config.Ports = []vm.Port{{HostAddr: "127.0.0.1", HostPort: 8080, GuestPort: 80, Proto: "tcp"}}
+	if err := store.Create(portVMName, config, func(string, *os.File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	return store, config
+}
+
+func wantSavedPorts(t *testing.T, store vmstore.Store, want []vm.Port) {
+	t.Helper()
+
+	config, err := store.Read(portVMName)
+	if err != nil || !slices.Equal(config.Ports, want) {
+		t.Fatalf("saved ports = %+v, %v; want %+v", config.Ports, err, want)
+	}
+}
+
+func TestPortOverrideFailures(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"bind", overrideBusy, "validation", "boot"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			store, saved := portStore(t)
+
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+
+			requested := []vm.Port{
+				{
+					HostAddr:  "127.0.0.1",
+					HostPort:  uint16(listener.Addr().(*net.TCPAddr).Port),
+					GuestPort: 80,
+					Proto:     "tcp",
+				},
+			}
+			wantError := "publish tcp"
+
+			if mode == overrideBusy {
+				lock, err := store.Lock(portVMName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+
+				wantError = "VM is busy"
+			}
+
+			if mode == "validation" {
+				requested[0].GuestPort = 0
+				wantError = "between 1 and 65535"
+			}
+
+			if mode == "boot" {
+				listener.Close()
+
+				wantError = "VM child exited"
+			}
+
+			var wire bytes.Buffer
+
+			err = host(t.Context(), store, portVMName, &wire, &requested)
+			if err == nil || !strings.Contains(err.Error(), wantError) {
+				t.Fatalf("%s: %v; want %q", mode, err, wantError)
+			}
+
+			wantSavedPorts(t, store, saved.Ports)
+
+			if _, err := startupResult(&wire); err == nil || !strings.Contains(err.Error(), wantError) {
+				t.Fatalf("startup lost error: %v", err)
+			}
+
+			lock, err := store.Lock(portVMName)
+			if mode != overrideBusy {
+				if err != nil {
+					t.Fatalf("failure leaked lock: %v", err)
+				}
+
+				lock.Close()
+			}
+		})
+	}
+}
+
+func TestPortOverrideHostArguments(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		ports *[]vm.Port
+		want  []string
+	}{
+		{nil, []string{testHostRole, portVMName}},
+		{&[]vm.Port{}, []string{testHostRole, portVMName, "--clear-ports"}},
+		{
+			&[]vm.Port{{HostAddr: "::1", HostPort: 8080, GuestPort: 80}, {HostPort: 5353, GuestPort: 53, Proto: "udp"}},
+			[]string{testHostRole, portVMName, "-p", "[::1]:8080:80/tcp", "-p", "127.0.0.1:5353:53/udp"},
+		},
+	} {
+		got, err := hostArguments(portVMName, test.ports)
+		if err != nil || !slices.Equal(got, test.want) {
+			t.Fatalf("host arguments = %v, %v; want %v", got, err, test.want)
+		}
+	}
+}
+
+const (
+	wantFailed          = "failed"
+	overrideClear       = "clear"
+	overrideReuse       = "reuse"
+	overrideBootFailure = "boot failure"
+	overrideSaveFailure = "save failure"
+	overrideStopped     = "stop before ready"
+	portVMName          = "ports"
+	overrideBusy        = "busy"
+)

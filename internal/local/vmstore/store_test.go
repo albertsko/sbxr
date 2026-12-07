@@ -786,3 +786,112 @@ func TestInterruptedRemoveStaysUnpublished(t *testing.T) {
 		})
 	}
 }
+
+func TestPortOverrideCommit(t *testing.T) {
+	t.Parallel()
+	store := newStore(t)
+	original := config()
+	original.Autostart = true
+
+	original.DNS.PrivateDomains = []string{"private.example"}
+	if err := store.Create("ports", original, noInstall); err != nil {
+		t.Fatal(err)
+	}
+
+	original, err := store.Read("ports")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := store.Lock("ports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	requested := original
+
+	requested.Ports = []vm.Port{{HostAddr: "127.0.0.2", HostPort: 5353, GuestPort: 53, Proto: "udp"}}
+	if err := store.SavePorts("ports", requested); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := store.Read("ports")
+	if err != nil || !reflect.DeepEqual(got, requested) {
+		t.Fatalf("saved config = %+v, %v; want %+v", got, err, requested)
+	}
+
+	info, err := os.Stat(filepath.Join(store.State, "vms", "ports", "vm.json"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("saved permissions: %v %v", info, err)
+	}
+
+	requested.Ports = []vm.Port{}
+	if err := store.SavePorts("ports", requested); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err = store.Read("ports")
+	if err != nil || !reflect.DeepEqual(got, original) {
+		t.Fatalf("cleared config = %+v, %v; want %+v", got, err, original)
+	}
+
+	requested.Ports = []vm.Port{{HostPort: 0, GuestPort: 80}}
+	if err := store.SavePorts("ports", requested); err == nil {
+		t.Fatal("invalid ports persisted")
+	}
+
+	got, err = store.Read("ports")
+	if err != nil || !reflect.DeepEqual(got, original) {
+		t.Fatalf("invalid override changed config: %+v %v", got, err)
+	}
+}
+
+func TestSavePortsAtomicFailure(t *testing.T) {
+	t.Parallel()
+
+	store := newStore(t)
+	if err := store.Create("ports", config(), noInstall); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := store.Lock("ports")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	path := filepath.Join(store.State, "vms", "ports", "vm.json")
+
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Rename(path, path+".original"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	requested := config()
+	requested.Ports = []vm.Port{{HostAddr: "127.0.0.1", HostPort: 8080, GuestPort: 80, Proto: "tcp"}}
+
+	err = store.SavePorts("ports", requested)
+	if err == nil || !strings.Contains(err.Error(), "replace state file") ||
+		strings.Contains(err.Error(), "durability uncertain") {
+		t.Fatalf("atomic replacement failure = %v", err)
+	}
+
+	after, err := os.ReadFile(path + ".original")
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("original config changed: %v", err)
+	}
+
+	entries, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".vm.json.tmp-*"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("temporary state leaked: %v %v", entries, err)
+	}
+}

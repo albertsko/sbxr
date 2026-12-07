@@ -14,6 +14,7 @@ import (
 
 	"github.com/albertsko/sbxr/internal/proto"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
+	"github.com/albertsko/sbxr/internal/vm"
 )
 
 type startup struct {
@@ -39,9 +40,14 @@ func startupResult(reader io.Reader) (proto.Status, error) {
 }
 
 // Start waits for guest readiness and its workload launch disposition.
-func Start(ctx context.Context, store vmstore.Store, name string) (proto.Status, error) {
+func Start(ctx context.Context, store vmstore.Store, name string, ports *[]vm.Port) (proto.Status, error) {
 	if err := paths.ValidateVMName(name); err != nil {
 		return proto.Status{}, fmt.Errorf("start VM: %w", err)
+	}
+
+	args, err := hostArguments(name, ports)
+	if err != nil {
+		return proto.Status{}, err
 	}
 
 	reader, writer, err := os.Pipe()
@@ -57,7 +63,7 @@ func Start(ctx context.Context, store vmstore.Store, name string) (proto.Status,
 		return proto.Status{}, fmt.Errorf("locate executable: %w", err)
 	}
 
-	child := exec.CommandContext(context.Background(), executable, "__vm-host", name)
+	child := exec.CommandContext(context.Background(), executable, args...)
 
 	child.Env = append(
 		os.Environ(),
@@ -96,4 +102,26 @@ func awaitStartup(reader io.Reader, stop func() bool) (proto.Status, error) {
 	stop()
 
 	return status, err
+}
+
+func hostArguments(name string, ports *[]vm.Port) ([]string, error) {
+	args := []string{"__vm-host", name}
+	if ports == nil {
+		return args, nil
+	}
+
+	if len(*ports) == 0 {
+		return append(args, "--clear-ports"), nil
+	}
+
+	for _, port := range *ports {
+		normalized, err := port.Normalized()
+		if err != nil {
+			return nil, fmt.Errorf("start VM ports: %w", err)
+		}
+
+		args = append(args, "-p", normalized.String())
+	}
+
+	return args, nil
 }

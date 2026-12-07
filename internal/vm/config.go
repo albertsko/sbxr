@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -188,7 +190,7 @@ func (p Port) Normalized() (Port, error) {
 	}
 
 	if p.Proto == "" {
-		p.Proto = "tcp"
+		p.Proto = portTCP
 	}
 
 	address, err := netip.ParseAddr(p.HostAddr)
@@ -197,7 +199,7 @@ func (p Port) Normalized() (Port, error) {
 	}
 
 	p.HostAddr = address.Unmap().String()
-	if p.Proto != "tcp" && p.Proto != "udp" {
+	if p.Proto != portTCP && p.Proto != "udp" {
 		return Port{}, errors.New("published protocol must be tcp or udp")
 	}
 
@@ -207,3 +209,66 @@ func (p Port) Normalized() (Port, error) {
 
 	return p, nil
 }
+
+// ParsePort parses [host-address:]host-port:guest-port[/tcp|udp].
+func ParsePort(spec string) (Port, error) {
+	addressPorts, protocol, found := strings.Cut(spec, "/")
+	if !found {
+		protocol = portTCP
+	}
+
+	host, guest, found := strings.Cut(addressPorts, ":")
+	if !found {
+		return Port{}, errors.New("published port requires host and guest ports")
+	}
+
+	address := "127.0.0.1"
+
+	if strings.Contains(guest, ":") {
+		split := strings.LastIndexByte(addressPorts, ':')
+
+		var err error
+
+		address, host, err = net.SplitHostPort(addressPorts[:split])
+		if err != nil {
+			return Port{}, fmt.Errorf("parse published address: %w", err)
+		}
+
+		guest = addressPorts[split+1:]
+
+		if address == "" {
+			return Port{}, errors.New("published host address must be numeric")
+		}
+	}
+
+	hostPort, err := strconv.ParseUint(host, 10, 16)
+	if err != nil {
+		return Port{}, fmt.Errorf("parse published host port: %w", err)
+	}
+
+	guestPort, err := strconv.ParseUint(guest, 10, 16)
+	if err != nil {
+		return Port{}, fmt.Errorf("parse published guest port: %w", err)
+	}
+
+	if protocol == "" {
+		return Port{}, errors.New("published protocol must be tcp or udp")
+	}
+
+	return (Port{
+		HostAddr: address, HostPort: uint16(hostPort), GuestPort: uint16(guestPort), Proto: protocol,
+	}).Normalized()
+}
+
+// String returns the canonical published port specification for a valid port.
+func (p Port) String() string {
+	normalized, err := p.Normalized()
+	if err != nil {
+		return ""
+	}
+
+	return net.JoinHostPort(normalized.HostAddr, strconv.Itoa(int(normalized.HostPort))) + ":" +
+		strconv.Itoa(int(normalized.GuestPort)) + "/" + normalized.Proto
+}
+
+const portTCP = "tcp"

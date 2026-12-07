@@ -50,8 +50,19 @@ func TestStopDuringInitialization(t *testing.T) {
 	initialized := make(chan startup)
 	done := make(chan bool, 1)
 
+	store, saved := portStore(t)
+	lock, err := store.Lock(portVMName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	cleared := saved
+	cleared.Ports = nil
+
 	go func() {
-		reported, _ := superviseHost(ctx, state, child.Process, exited, nil, initialized, io.Discard)
+		reported, _ := superviseHost(ctx, state, child.Process, exited, nil, initialized, io.Discard,
+			func() error { return store.SavePorts(portVMName, cleared) })
 		done <- reported
 	}()
 
@@ -71,6 +82,7 @@ func TestStopDuringInitialization(t *testing.T) {
 	}
 
 	waitHostState(t, state, wantStopping)
+	wantSavedPorts(t, store, saved.Ports)
 }
 
 func waitHostState(t *testing.T, state *hostControl, want string) {
@@ -167,7 +179,7 @@ func TestStopFailureAllowsRetry(t *testing.T) {
 	done := make(chan struct{})
 
 	go func() {
-		_, _ = superviseHost(ctx, state, child.Process, exited, nil, initialized, io.Discard)
+		_, _ = superviseHost(ctx, state, child.Process, exited, nil, initialized, io.Discard, nil)
 
 		close(done)
 	}()
@@ -228,7 +240,7 @@ func TestForceDuringBootSuppressesLateStartup(t *testing.T) {
 	done := make(chan bool, 1)
 
 	go func() {
-		reported, _ := superviseHost(t.Context(), state, child.Process, exited, nil, initialized, ready)
+		reported, _ := superviseHost(t.Context(), state, child.Process, exited, nil, initialized, ready, nil)
 		done <- reported
 	}()
 
@@ -296,7 +308,7 @@ func TestStartupReturnsWhileAcknowledgedStopTimesOut(t *testing.T) {
 	done := make(chan struct{})
 
 	go func() {
-		_, _ = superviseHost(ctx, state, child.Process, exited, nil, initialized, writer)
+		_, _ = superviseHost(ctx, state, child.Process, exited, nil, initialized, writer, nil)
 
 		close(done)
 	}()

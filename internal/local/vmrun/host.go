@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -31,16 +32,16 @@ const (
 )
 
 // Host supervises a VM and reports its launch result through inherited fd 3.
-func Host(ctx context.Context, store vmstore.Store, name string) error {
+func Host(ctx context.Context, store vmstore.Store, name string, ports *[]vm.Port) error {
 	syscall.Umask(0o077) // This dedicated process and its child bind private sockets from creation.
 
 	ready := os.NewFile(3, "startup result")
 	defer func() { _ = ready.Close() }()
 
-	return host(ctx, store, name, ready)
+	return host(ctx, store, name, ready, ports)
 }
 
-func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer) (result error) {
+func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer, ports *[]vm.Port) (result error) {
 	reported := false
 	defer func() {
 		if !reported {
@@ -63,6 +64,17 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 	config, err := store.Read(name)
 	if err != nil {
 		return fmt.Errorf("VM host: %w", err)
+	}
+
+	var commit func() error
+
+	if ports != nil {
+		config.Ports = append([]vm.Port{}, (*ports)...)
+		if err := config.Validate(runtime.GOARCH); err != nil {
+			return fmt.Errorf("validate VM override: %w", err)
+		}
+
+		commit = func() error { return store.SavePorts(name, config) }
 	}
 
 	diskPath := filepath.Join(store.State, "vms", name, "disk.raw")
@@ -192,7 +204,7 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 		initialized <- reply
 	}()
 
-	reported, result = superviseHost(ctx, state, child.Process, exited, serving, initialized, ready)
+	reported, result = superviseHost(ctx, state, child.Process, exited, serving, initialized, ready, commit)
 
 	cancelBoot()
 	closeDocker()
@@ -421,7 +433,7 @@ func reportStartup(ready io.Writer, reply startup) error {
 
 func superviseHost(
 	ctx context.Context, state *hostControl, child *os.Process, exited <-chan error,
-	serving <-chan error, initialized <-chan startup, ready io.Writer,
+	serving <-chan error, initialized <-chan startup, ready io.Writer, commit func() error,
 ) (bool, error) {
 	reported, bootReady := false, false
 	stop := hostStop{
@@ -447,9 +459,9 @@ func superviseHost(
 				continue
 			}
 
-			if reply.Error != "" {
+			if err := commitReady(ctx, reply, stop.stopping, commit); err != nil {
 				_ = child.Kill()
-				result = errors.New(reply.Error)
+				result = err
 
 				continue
 			}
@@ -508,6 +520,23 @@ func superviseHost(
 			}
 		}
 	}
+}
+
+// commitReady publishes the override before any running status is observable.
+func commitReady(ctx context.Context, reply startup, stopping bool, commit func() error) error {
+	if reply.Error != "" {
+		return errors.New(reply.Error)
+	}
+
+	if stopping || reply.Status.State != vmRunning || commit == nil {
+		return nil
+	}
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("VM host cancelled before readiness: %w", err)
+	}
+
+	return commit()
 }
 
 func prepareSockets(run string) error {

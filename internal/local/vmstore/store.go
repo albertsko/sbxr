@@ -2,6 +2,7 @@
 package vmstore
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -402,4 +403,43 @@ func missingDirs(path string) ([]string, error) {
 			return missing, nil
 		}
 	}
+}
+
+// SavePorts persists the validated config. The caller must hold the VM lock.
+func (s Store) SavePorts(name string, config vm.Config) error {
+	if err := paths.ValidateVMName(name); err != nil {
+		return fmt.Errorf("save VM ports: %w", err)
+	}
+
+	if err := config.Validate(runtime.GOARCH); err != nil {
+		return fmt.Errorf("validate VM ports: %w", err)
+	}
+
+	if err := s.checkRoot(); err != nil {
+		return err
+	}
+
+	dir := filepath.Join(s.State, "vms", name)
+	if err := checkDirectory(dir); err != nil {
+		return err
+	}
+
+	data, err := json.Marshal(config)
+	if err != nil {
+		return fmt.Errorf("encode VM ports: %w", err)
+	}
+
+	data = append(data, '\n')
+
+	path := filepath.Join(dir, "vm.json")
+	if err := state.AtomicWrite(path, data); err != nil {
+		visible, readErr := os.ReadFile(path)
+		if readErr == nil && bytes.Equal(visible, data) {
+			return fmt.Errorf("save VM ports (requested config is visible, durability uncertain): %w", err)
+		}
+
+		return fmt.Errorf("save VM ports: %w", err)
+	}
+
+	return nil
 }

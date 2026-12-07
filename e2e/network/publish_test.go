@@ -3,12 +3,14 @@ package network_test
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/json/v2"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,7 +26,7 @@ func TestPublishSavedPorts(t *testing.T) {
 	t.Parallel()
 	host := fixture.NewVM(t)
 
-	ref, shutdown := fixture.ArchiveImage(t, echoArchive(t), v1.Config{Entrypoint: []string{"/echo"}})
+	ref, shutdown := fixture.ArchiveImage(t, echoArchive(t), v1.Config{Entrypoint: []string{echoExecutable}})
 	defer shutdown()
 
 	host.MustRun(t, "vm", "create", "publish", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
@@ -37,7 +39,10 @@ func TestPublishSavedPorts(t *testing.T) {
 	editVMConfig(t, host, "publish", func(config *vm.Config) { config.Ports = []vm.Port{tcp, udp} })
 	host.StopOnCleanup(t, "publish")
 	host.MustRun(t, "vm", "start", "publish")
-	waitEcho(t, func() (string, error) { return host.Command(t, "vm", "exec", "publish", "--", "/echo", "ready") })
+	waitEcho(
+		t,
+		func() (string, error) { return host.Command(t, "vm", "exec", "publish", "--", echoExecutable, "ready") },
+	)
 	assertPublishedTCP(t, tcp, "half-close request")
 
 	var workers sync.WaitGroup
@@ -193,7 +198,9 @@ func TestPublishNestedDocker(t *testing.T) {
 		strconv.Itoa(int(unpublished.GuestPort))+":19100", "publish-echo")
 	waitEcho(
 		t,
-		func() (string, error) { return fixture.DockerCommand(t, socket, nil, "exec", "echo", "/echo", "ready") },
+		func() (string, error) {
+			return fixture.DockerCommand(t, socket, nil, "exec", "echo", echoExecutable, "ready")
+		},
 	)
 	assertPublishedTCP(t, published, "nested Docker bridge")
 
@@ -349,3 +356,211 @@ func main(){
  select{}
 }
 `
+
+func TestPublishCLI(t *testing.T) {
+	t.Parallel()
+	host := fixture.NewVM(t)
+
+	ref, shutdown := fixture.ArchiveImage(t, echoArchive(t), v1.Config{Entrypoint: []string{echoExecutable}})
+	defer shutdown()
+
+	host.MustRun(t, "vm", "create", "ports", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
+	host.StopOnCleanup(t, "ports")
+	first, releaseFirst := reserveHostPort(t)
+	second, releaseSecond := reserveHostPort(t)
+
+	releaseFirst()
+	releaseSecond()
+
+	udp := first
+	udp.Proto = "udp"
+	host.MustRun(t, "vm", "start", "ports", "-p", first.String(), "-p", udp.String())
+	wantCLIPorts(t, host, []vm.Port{first, udp}, "running")
+	waitEcho(t, func() (string, error) { return host.Command(t, "vm", "exec", "ports", "--", echoExecutable, "ready") })
+	assertPublishedTCP(t, first, "repeat")
+	host.MustRun(t, "vm", "stop", "ports")
+	wantCLIPorts(t, host, []vm.Port{first, udp}, "stopped")
+	host.MustRun(t, "vm", "start", "ports", "-p", second.String())
+	wantCLIPorts(t, host, []vm.Port{second}, "running")
+	waitEcho(t, func() (string, error) { return host.Command(t, "vm", "exec", "ports", "--", echoExecutable, "ready") })
+	assertPublishedTCP(t, second, "replace")
+	wantClosedPort(t, first)
+	host.MustRun(t, "vm", "stop", "ports")
+	configPath := filepath.Join(host.State, "vms", "ports", "vm.json")
+
+	beforeReuse, err := os.Stat(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host.MustRun(t, "vm", "start", "ports")
+
+	afterReuse, err := os.Stat(configPath)
+	if err != nil || !os.SameFile(beforeReuse, afterReuse) || beforeReuse.ModTime() != afterReuse.ModTime() {
+		t.Fatalf("reuse rewrote config: %v", err)
+	}
+
+	wantCLIPorts(t, host, []vm.Port{second}, "running")
+	waitEcho(t, func() (string, error) { return host.Command(t, "vm", "exec", "ports", "--", echoExecutable, "ready") })
+	assertPublishedTCP(t, second, "reuse")
+	host.MustRun(t, "vm", "stop", "ports")
+
+	output, err := host.Command(t, "vm", "start", "ports", "--clear-ports", "-p", first.String())
+	if err == nil || !strings.Contains(output, "cannot combine") {
+		t.Fatalf("conflicting flags: %v %s", err, output)
+	}
+
+	wantCLIPorts(t, host, []vm.Port{second}, "stopped")
+	wantClosedPort(t, first)
+	occupied, releaseOccupied := reserveHostPort(t)
+
+	output, err = host.Command(t, "vm", "start", "ports", "-p", first.String(), "-p", occupied.String())
+	if err == nil || !strings.Contains(output, "publish tcp") {
+		t.Fatalf("bind failure: %v %s", err, output)
+	}
+
+	releaseOccupied()
+	wantCLIPorts(t, host, []vm.Port{second}, "stopped")
+	wantClosedPort(t, first)
+
+	broken := host
+
+	broken.Binary = filepath.Join(t.TempDir(), "sbxr")
+	if err := os.Link(host.Binary, broken.Binary); err != nil {
+		t.Fatal(err)
+	}
+
+	if output, err := broken.Command(t, "vm", "start", "ports", "-p", first.String()); err == nil {
+		t.Fatalf("missing boot payload accepted: %s", output)
+	}
+
+	wantCLIPorts(t, host, []vm.Port{second}, "stopped")
+	wantClosedPort(t, first)
+
+	editVMConfig(t, host, "ports", func(config *vm.Config) { config.Image.Config.Entrypoint = []string{"/missing"} })
+
+	output, err = host.Command(t, "vm", "start", "ports", "-p", first.String())
+	if err == nil || !strings.Contains(output, "workload failed") {
+		t.Fatalf("failed entrypoint: %v %s", err, output)
+	}
+
+	wantCLIPorts(t, host, []vm.Port{first}, "running")
+	host.MustRun(t, "vm", "stop", "ports")
+	editVMConfig(
+		t,
+		host,
+		"ports",
+		func(config *vm.Config) { config.Image.Config.Entrypoint = []string{echoExecutable} },
+	)
+	host.MustRun(t, "vm", "start", "ports")
+	waitEcho(t, func() (string, error) { return host.Command(t, "vm", "exec", "ports", "--", echoExecutable, "ready") })
+	assertPublishedTCP(t, first, "repaired workload")
+	host.MustRun(t, "vm", "stop", "ports")
+	host.MustRun(t, "vm", "start", "ports", "--clear-ports")
+	wantCLIPorts(t, host, []vm.Port{}, "running")
+	wantClosedPort(t, first)
+	host.MustRun(t, "vm", "stop", "ports")
+	wantCLIPorts(t, host, []vm.Port{}, "stopped")
+
+	results := make(chan struct {
+		port vm.Port
+		err  error
+	}, 2)
+	for _, port := range []vm.Port{first, second} {
+		go func() {
+			_, err := host.Command(t, "vm", "start", "ports", "-p", port.String())
+			results <- struct {
+				port vm.Port
+				err  error
+			}{port, err}
+		}()
+	}
+
+	one, two := <-results, <-results
+	if (one.err == nil) == (two.err == nil) {
+		t.Fatalf("concurrent starts: %v, %v", one.err, two.err)
+	}
+
+	winner, loser := one.port, two.port
+	if one.err != nil {
+		winner, loser = two.port, one.port
+	}
+
+	wantCLIPorts(t, host, []vm.Port{winner}, "running")
+	waitEcho(t, func() (string, error) { return host.Command(t, "vm", "exec", "ports", "--", echoExecutable, "ready") })
+	assertPublishedTCP(t, winner, "lock owner")
+	wantClosedPort(t, loser)
+	host.MustRun(t, "vm", "stop", "ports")
+}
+
+func wantCLIPorts(t *testing.T, host fixture.VM, want []vm.Port, state string) {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join(host.State, "vms", "ports", "vm.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var config vm.Config
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(config.Ports, want) {
+		t.Fatalf("saved ports = %v; want %v", config.Ports, want)
+	}
+
+	var entries []struct {
+		Name  string   `json:"name"`
+		State string   `json:"state"`
+		Ports []string `json:"ports"`
+	}
+
+	output := host.MustRun(t, "vm", "ls", "--json")
+	if err := json.Unmarshal([]byte(output), &entries); err != nil {
+		t.Fatal(err)
+	}
+
+	specs := make([]string, 0, len(want))
+	for _, port := range want {
+		specs = append(specs, port.String())
+	}
+
+	if len(entries) != 1 || entries[0].Name != "ports" || entries[0].State != state ||
+		!slices.Equal(entries[0].Ports, specs) {
+		t.Fatalf("list JSON: %s; want state=%s ports=%v", output, state, specs)
+	}
+
+	output = host.MustRun(t, "vm", "ls")
+
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "PORTS") {
+		t.Fatalf("list table: %s", output)
+	}
+
+	fields := strings.Fields(lines[1])
+	if len(fields) < 5 || fields[1] != state {
+		t.Fatalf("table state: %s", output)
+	}
+
+	if len(want) == 0 {
+		if len(fields) != 5 {
+			t.Fatalf("nonempty PORTS column: %s", output)
+		}
+	} else if len(fields) != 6 || fields[5] != strings.Join(specs, ",") {
+		t.Fatalf("table ports: %s", output)
+	}
+}
+
+func wantClosedPort(t *testing.T, port vm.Port) {
+	t.Helper()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", publishedAddress(port))
+	if err != nil {
+		t.Fatalf("port still bound: %v", err)
+	}
+
+	listener.Close()
+}
+
+const echoExecutable = "/echo"

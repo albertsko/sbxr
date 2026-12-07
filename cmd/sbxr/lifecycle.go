@@ -4,25 +4,33 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"os"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/vmrun"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/proto"
+	"github.com/albertsko/sbxr/internal/vm"
 	"github.com/spf13/cobra"
 )
 
 func lifecycleCommands() []*cobra.Command {
 	//nolint:exhaustruct_v5 // Cobra commands set only supported behavior.
 	start := &cobra.Command{Use: "start NAME", Short: "Start a VM", Args: cobra.ExactArgs(1)}
+	portFlags(start)
 	start.RunE = func(command *cobra.Command, args []string) error {
+		ports, err := requestedPorts(command)
+		if err != nil {
+			return err
+		}
+
 		store, err := commandStore()
 		if err != nil {
 			return fmt.Errorf("VM lifecycle: %w", err)
 		}
 
-		_, err = vmrun.Start(command.Context(), store, args[0])
+		_, err = vmrun.Start(command.Context(), store, args[0], ports)
 		if err != nil {
 			return fmt.Errorf("start VM: %w", err)
 		}
@@ -68,11 +76,16 @@ func commandStore() (vmstore.Store, error) {
 
 func hostCommand() *cobra.Command {
 	//nolint:exhaustruct_v5 // Cobra commands set only supported behavior.
-	return &cobra.Command{
+	command := &cobra.Command{
 		Use:    "__vm-host NAME",
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
+			ports, err := requestedPorts(command)
+			if err != nil {
+				return err
+			}
+
 			vmrun.Version = buildVersion()
 			store := vmstore.Store{
 				State: os.Getenv("SBXR_PRIVATE_STATE"),
@@ -80,9 +93,43 @@ func hostCommand() *cobra.Command {
 				Cache: os.Getenv("SBXR_PRIVATE_CACHE"),
 			}
 
-			return vmrun.Host(command.Context(), store, args[0])
+			return vmrun.Host(command.Context(), store, args[0], ports)
 		},
 	}
+	portFlags(command)
+
+	return command
+}
+
+func portFlags(command *cobra.Command) {
+	command.Flags().StringArrayP("publish", "p", nil, "Publish [address:]host-port:guest-port[/tcp|udp]")
+	command.Flags().Bool("clear-ports", false, "Clear saved published ports")
+}
+
+//nolint:nilnil // A nil override explicitly means reuse the saved ports.
+func requestedPorts(command *cobra.Command) (*[]vm.Port, error) {
+	clearPorts, _ := command.Flags().GetBool("clear-ports")
+
+	specs, _ := command.Flags().GetStringArray("publish")
+	if clearPorts && command.Flags().Changed("publish") {
+		return nil, fmt.Errorf("cannot combine --clear-ports with -p")
+	}
+
+	if !clearPorts && !command.Flags().Changed("publish") {
+		return nil, nil
+	}
+
+	ports := make([]vm.Port, 0, len(specs))
+	for _, spec := range specs {
+		port, err := vm.ParsePort(spec)
+		if err != nil {
+			return nil, fmt.Errorf("parse -p %q: %w", spec, err)
+		}
+
+		ports = append(ports, port)
+	}
+
+	return &ports, nil
 }
 
 type listEntry struct {
@@ -122,6 +169,11 @@ func listCommand() *cobra.Command {
 				return fmt.Errorf("VM lifecycle: %w", err)
 			}
 
+			ports := make([]string, 0, len(config.Ports))
+			for _, port := range config.Ports {
+				ports = append(ports, port.String())
+			}
+
 			entries = append(
 				entries,
 				listEntry{
@@ -129,7 +181,7 @@ func listCommand() *cobra.Command {
 					Status:    status,
 					Autostart: config.Autostart,
 					Image:     config.Image.Ref,
-					Ports:     []string{},
+					Ports:     ports,
 				},
 			)
 		}
@@ -153,12 +205,13 @@ func listCommand() *cobra.Command {
 		for _, entry := range entries {
 			_, _ = fmt.Fprintf(
 				writer,
-				"%s\t%s\t%s\t%t\t%s\t\n",
+				"%s\t%s\t%s\t%t\t%s\t%s\n",
 				entry.Name,
 				entry.State,
 				entry.Workload,
 				entry.Autostart,
 				entry.Image,
+				strings.Join(entry.Ports, ","),
 			)
 		}
 

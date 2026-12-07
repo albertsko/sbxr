@@ -15,7 +15,7 @@ func TestStartPreservesStoppingHost(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "host.pid")
 	t.Setenv("SBXR_TEST_STOPPING_HOST", marker)
 
-	status, err := Start(t.Context(), vmstore.Store{}, "test")
+	status, err := Start(t.Context(), vmstore.Store{}, "test", nil)
 	if err == nil || !strings.Contains(err.Error(), "interrupted") || status.State != wantStopping {
 		t.Fatalf("start returned status=%+v error=%v", status, err)
 	}
