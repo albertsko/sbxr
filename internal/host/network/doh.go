@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"mime"
@@ -16,16 +17,20 @@ import (
 )
 
 func newDoHClient() *http.Client {
+	dialer := &net.Dialer{}
+	dialer.Timeout = time.Second
+
+	return newDoHClientWithDialer(dialer.DialContext)
+}
+
+func newDoHClientWithDialer(dial func(context.Context, string, string) (net.Conn, error)) *http.Client {
 	transport := &http.Transport{}
 	transport.TLSClientConfig = &tls.Config{}
 	transport.TLSClientConfig.MinVersion = tls.VersionTLS12
 	transport.ForceAttemptHTTP2 = true
 	transport.IdleConnTimeout = 90 * time.Second
 	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		dialer := &net.Dialer{}
-		dialer.Timeout = time.Second
-
-		return dialDoH(ctx, network, dialer.DialContext)
+		return dialDoH(ctx, network, dial)
 	}
 	client := &http.Client{}
 	client.Transport = transport
@@ -35,6 +40,10 @@ func newDoHClient() *http.Client {
 }
 
 func exchangeDoH(ctx context.Context, client *http.Client, q *dns.Msg) (*dns.Msg, error) {
+	if q == nil {
+		return nil, fmt.Errorf("missing DNS query")
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -79,6 +88,10 @@ func exchangeDoH(ctx context.Context, client *http.Client, q *dns.Msg) (*dns.Msg
 
 	if len(body) > 65535 {
 		return nil, fmt.Errorf("DoH response exceeds 65535 bytes")
+	}
+
+	if err := validateDNSWire(body); err != nil {
+		return nil, err
 	}
 
 	answer := new(dns.Msg)
@@ -139,4 +152,43 @@ func dialDoH(
 	}
 
 	return nil, fmt.Errorf("dial DoH bootstrap: %w", lastErr)
+}
+
+// validateDNSWire checks the final offset that dns.Msg.Unpack does not enforce.
+func validateDNSWire(wire []byte) error {
+	if len(wire) < 12 {
+		return fmt.Errorf("short DNS header")
+	}
+
+	offset := 12
+	for range int(binary.BigEndian.Uint16(wire[4:6])) {
+		_, next, err := dns.UnpackDomainName(wire, offset)
+		if err != nil {
+			return fmt.Errorf("unpack DNS question name: %w", err)
+		}
+
+		offset = next + 4
+		if offset > len(wire) {
+			return fmt.Errorf("short DNS question")
+		}
+	}
+
+	answers := int(binary.BigEndian.Uint16(wire[6:8]))
+	authorities := int(binary.BigEndian.Uint16(wire[8:10]))
+	additionals := int(binary.BigEndian.Uint16(wire[10:12]))
+
+	for range answers + authorities + additionals {
+		_, next, err := dns.UnpackRR(wire, offset)
+		if err != nil {
+			return fmt.Errorf("unpack DNS record: %w", err)
+		}
+
+		offset = next
+	}
+
+	if offset != len(wire) {
+		return fmt.Errorf("trailing DNS reply data")
+	}
+
+	return nil
 }

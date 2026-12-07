@@ -23,6 +23,8 @@ import (
 )
 
 const (
+	dohTestName       = "example.test."
+	dohTrailingReply  = "trailing"
 	dohCaseReply      = "case insensitive"
 	dohNegativeReply  = "NXDOMAIN"
 	dohTruncatedReply = "TC bit"
@@ -65,13 +67,11 @@ func dohFixture(t *testing.T, handler http.HandlerFunc) (*http.Client, *httptest
 	server.StartTLS()
 	t.Cleanup(server.Close)
 
-	client := newDoHClient()
-	transport := client.Transport.(*http.Transport)
-	transport.TLSClientConfig.RootCAs = roots
-	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+	client := newDoHClientWithDialer(func(ctx context.Context, network, _ string) (net.Conn, error) {
 		var dialer net.Dialer
 		return dialer.DialContext(ctx, network, server.Listener.Addr().String())
-	}
+	})
+	client.Transport.(*http.Transport).TLSClientConfig.RootCAs = roots
 
 	t.Cleanup(client.CloseIdleConnections)
 
@@ -85,7 +85,7 @@ func TestDoHExchange(t *testing.T) {
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
 
-		q := new(dns.Msg).SetQuestion("example.test.", dns.TypeA)
+		q := new(dns.Msg).SetQuestion(dohTestName, dns.TypeA)
 		client, _ := dohFixture(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost || r.Host != dohTestHostname || r.URL.Path != "/dns-query" {
 				t.Errorf("request = %s %s%s", r.Method, r.Host, r.URL.Path)
@@ -113,7 +113,32 @@ func TestDoHExchange(t *testing.T) {
 				t.Errorf("request = %v", request)
 			}
 
-			reply, _ := new(dns.Msg).SetReply(request).Pack()
+			answer := new(dns.Msg).SetReply(request)
+			answer.Compress = true
+			answer.Answer = []dns.RR{
+				&dns.A{
+					Hdr: dns.RR_Header{Name: dohTestName, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+					A:   net.IPv4(192, 0, 2, 1),
+				},
+			}
+			answer.Ns = []dns.RR{
+				&dns.NS{
+					Hdr: dns.RR_Header{Name: dohTestName, Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: 60},
+					Ns:  "ns.example.test.",
+				},
+			}
+			answer.Extra = []dns.RR{
+				&dns.A{
+					Hdr: dns.RR_Header{Name: "ns.example.test.", Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+					A:   net.IPv4(192, 0, 2, 2),
+				},
+			}
+
+			reply, err := answer.Pack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
 
 			w.Header().Set("Content-Type", "application/dns-message")
 			w.Write(reply)
@@ -135,13 +160,14 @@ func testDoHReplies(t *testing.T) {
 	t.Parallel()
 
 	for _, name := range []string{
-		"status", "mime", "oversized", "malformed", "id", "qr", "wrong opcode", "name", "type", "class", "count",
+		"status", "mime", "oversized", "malformed", dohTrailingReply, "id", "qr", "wrong opcode", "name",
+		"type", "class", "count", "extra question",
 		dohCaseReply, dohNegativeReply, dohTruncatedReply,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			q := new(dns.Msg).SetQuestion("example.test.", dns.TypeA)
+			q := new(dns.Msg).SetQuestion(dohTestName, dns.TypeA)
 			client, _ := dohFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 				reply := new(dns.Msg).SetReply(q)
 
@@ -158,6 +184,11 @@ func testDoHReplies(t *testing.T) {
 					reply.Question[0].Qtype = dns.TypeAAAA
 				case "class":
 					reply.Question[0].Qclass = dns.ClassCHAOS
+				case "extra question":
+					reply.Question = append(
+						reply.Question,
+						dns.Question{Name: "other.test.", Qtype: dns.TypeA, Qclass: dns.ClassINET},
+					)
 				case "count":
 					reply.Question = nil
 				case dohCaseReply:
@@ -166,6 +197,15 @@ func testDoHReplies(t *testing.T) {
 					reply.Rcode = dns.RcodeNameError
 				case dohTruncatedReply:
 					reply.Truncated = true
+				}
+
+				if name == dohTrailingReply {
+					reply.Answer = []dns.RR{
+						&dns.A{
+							Hdr: dns.RR_Header{Name: dohTestName, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
+							A:   net.IPv4(192, 0, 2, 1),
+						},
+					}
 				}
 
 				body, _ := reply.Pack()
@@ -179,6 +219,8 @@ func testDoHReplies(t *testing.T) {
 					w.Header().Set("Content-Type", "text/plain")
 				case "oversized":
 					body = append(body, make([]byte, 65536-len(body))...)
+				case dohTrailingReply:
+					body = append(body, 0xff)
 				case "malformed":
 					body = []byte{0}
 				}
@@ -219,7 +261,7 @@ func testDoHTransport(t *testing.T) {
 					w.Header().Set("Content-Type", "application/dns-message")
 					w.Write(reply)
 				})
-				transport := client.Transport.(*http.Transport)
+				roots := client.Transport.(*http.Transport).TLSClientConfig.RootCAs
 
 				var listenConfig net.ListenConfig
 
@@ -234,26 +276,26 @@ func testDoHTransport(t *testing.T) {
 				}
 
 				attempts := 0
-				transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-					return dialDoH(ctx, network, func(ctx context.Context, network, address string) (net.Conn, error) {
-						if attempts >= len(endpoints) || address != endpoints[attempts] {
-							t.Errorf("bootstrap attempt %d = %s", attempts, address)
-						}
+				client = newDoHClientWithDialer(func(ctx context.Context, network, address string) (net.Conn, error) {
+					if attempts >= len(endpoints) || address != endpoints[attempts] {
+						t.Errorf("bootstrap attempt %d = %s", attempts, address)
+					}
 
-						attempts++
+					attempts++
 
-						target := server.Listener.Addr().String()
-						if address != endpoint {
-							target = unavailable
-						}
+					target := server.Listener.Addr().String()
+					if address != endpoint {
+						target = unavailable
+					}
 
-						var dialer net.Dialer
+					var dialer net.Dialer
 
-						return dialer.DialContext(ctx, network, target)
-					})
-				}
+					return dialer.DialContext(ctx, network, target)
+				})
+				client.Transport.(*http.Transport).TLSClientConfig.RootCAs = roots
+				t.Cleanup(client.CloseIdleConnections)
 
-				q := new(dns.Msg).SetQuestion("example.test.", dns.TypeA)
+				q := new(dns.Msg).SetQuestion(dohTestName, dns.TypeA)
 				for range 2 {
 					if _, err := exchangeDoH(t.Context(), client, q); err != nil {
 						t.Fatal(err)
@@ -293,7 +335,7 @@ func testDoHTransport(t *testing.T) {
 			return originalDial(ctx, network, address)
 		}
 
-		_, err := exchangeDoH(t.Context(), client, new(dns.Msg).SetQuestion("example.test.", dns.TypeA))
+		_, err := exchangeDoH(t.Context(), client, new(dns.Msg).SetQuestion(dohTestName, dns.TypeA))
 		if err == nil || hits.Load() != 0 {
 			t.Fatalf("redirect error = %v, destination requests = %d", err, hits.Load())
 		}
@@ -306,7 +348,7 @@ func testDoHTransport(t *testing.T) {
 		client, _ := dohFixture(t, func(http.ResponseWriter, *http.Request) { hits.Add(1) })
 		client.Transport.(*http.Transport).TLSClientConfig.RootCAs = x509.NewCertPool()
 
-		_, err := exchangeDoH(t.Context(), client, new(dns.Msg).SetQuestion("example.test.", dns.TypeA))
+		_, err := exchangeDoH(t.Context(), client, new(dns.Msg).SetQuestion(dohTestName, dns.TypeA))
 		if err == nil || hits.Load() != 0 {
 			t.Fatalf("TLS error = %v, requests = %d", err, hits.Load())
 		}
@@ -324,7 +366,7 @@ func testDoHTransport(t *testing.T) {
 
 		started := time.Now()
 
-		_, err := exchangeDoH(ctx, client, new(dns.Msg).SetQuestion("example.test.", dns.TypeA))
+		_, err := exchangeDoH(ctx, client, new(dns.Msg).SetQuestion(dohTestName, dns.TypeA))
 		if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 6*time.Second {
 			t.Fatalf("timeout after %s: %v", time.Since(started), err)
 		}
@@ -337,4 +379,13 @@ func testDoHTransport(t *testing.T) {
 			t.Fatal("environment proxies are enabled")
 		}
 	})
+}
+
+func TestDoHNilQuery(t *testing.T) {
+	t.Parallel()
+
+	answer, err := exchangeDoH(t.Context(), newDoHClient(), nil)
+	if err == nil || answer != nil {
+		t.Fatalf("nil query returned answer %v, error %v", answer, err)
+	}
 }
