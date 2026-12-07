@@ -75,3 +75,38 @@ func TestAdoptedOrphanIsReaped(t *testing.T) {
 
 	t.Fatalf("orphan %d remained alive or zombie", pid)
 }
+
+func TestSignalFallsBackToTrackedChild(t *testing.T) {
+	t.Parallel()
+
+	children := NewChildren(t.Context(), false)
+	supervisor := New(t.TempDir(), children)
+
+	pid, done, err := children.Start("/bin/sleep", []string{"sleep", "30"}, []*os.File{os.Stdin, os.Stdout, os.Stderr})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	supervisor.mu.Lock()
+	supervisor.childPID = pid
+	supervisor.mu.Unlock()
+
+	crunErr := errors.New("crun: container `workload` does not exist")
+	if err := supervisor.signalTracked(crunErr, "SIGKILL"); err != nil {
+		t.Fatalf("fallback signal: %v", err)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("tracked child survived the fallback signal")
+	}
+
+	supervisor.mu.Lock()
+	supervisor.childPID = 0
+	supervisor.mu.Unlock()
+
+	if err := supervisor.signalTracked(crunErr, "SIGKILL"); !errors.Is(err, crunErr) {
+		t.Fatalf("no tracked child must keep the crun error, got %v", err)
+	}
+}

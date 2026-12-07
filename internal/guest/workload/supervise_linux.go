@@ -69,6 +69,9 @@ func (s *Supervisor) launch(ctx context.Context, bundle []byte) (launchErr error
 		return errors.New("invalid container PID")
 	}
 
+	s.mu.Lock()
+	s.childPID = pid
+	s.mu.Unlock()
 	s.track(s.children.Watch(pid))
 
 	if err := s.command(ctx, "start", "workload"); err != nil {
@@ -138,7 +141,7 @@ func (s *Supervisor) stop(ctx context.Context) error {
 			args = []string{"kill", "--all", "workload", signal}
 		}
 
-		err := s.command(ctx, args...)
+		err := s.signalTracked(s.command(ctx, args...), signal)
 		// Failed create may leave crun state before publishing a PID to watch.
 		s.mu.Lock()
 		tracked := s.childTracked
@@ -151,4 +154,26 @@ func (s *Supervisor) stop(ctx context.Context) error {
 
 		return err
 	})
+}
+
+// signalTracked signals the registered child directly when crun cannot.
+// Forced cleanup can delete crun state while the child is still alive. PID 1 reaps it, so its PID stays valid.
+func (s *Supervisor) signalTracked(crunErr error, signal string) error {
+	if crunErr == nil {
+		return nil
+	}
+
+	s.mu.Lock()
+	pid := s.childPID
+	s.mu.Unlock()
+
+	if pid == 0 {
+		return crunErr
+	}
+
+	if err := s.children.Kill(pid, unix.SignalNum(signal)); err != nil {
+		return errors.Join(crunErr, err)
+	}
+
+	return nil
 }

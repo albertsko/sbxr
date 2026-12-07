@@ -27,13 +27,14 @@ type Supervisor struct {
 	exitOnce          sync.Once
 	containerPossible bool
 	childTracked      bool
+	childPID          int
 }
 
 // New returns an uninitialized workload supervisor.
 func New(root string, children *Children) *Supervisor {
 	return &Supervisor{
 		operation: sync.Mutex{}, mu: sync.Mutex{}, initialized: false, stopSignal: "",
-		exitOnce: sync.Once{}, containerPossible: false, childTracked: false,
+		exitOnce: sync.Once{}, containerPossible: false, childTracked: false, childPID: 0,
 		root:     root,
 		children: children,
 		exited:   make(chan struct{}),
