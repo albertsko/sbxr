@@ -13,59 +13,114 @@ import (
 	"golang.org/x/mod/semver"
 )
 
+const (
+	upgradeBudget       = 90 * time.Second
+	upgradePollInterval = 50 * time.Millisecond
+)
+
 // OlderVersion reports whether running is strictly older than current.
-// Invalid and development versions cannot be ordered and never trigger detach.
+// Invalid, shorthand and development versions cannot be ordered and never trigger detach.
 func OlderVersion(running, current string) bool {
-	running, current = semanticVersion(running), semanticVersion(current)
-	return semver.IsValid(running) && semver.IsValid(current) && semver.Compare(running, current) < 0
+	order, ok := compareVersions(running, current)
+	return ok && order < 0
 }
 
-func semanticVersion(version string) string {
-	if !strings.HasPrefix(version, "v") {
-		return "v" + version
+// compareVersions orders two full MAJOR.MINOR.PATCH versions with an optional v prefix.
+func compareVersions(running, current string) (int, bool) {
+	running, runningOK := fullVersion(running)
+	current, currentOK := fullVersion(current)
+
+	if !runningOK || !currentOK {
+		return 0, false
 	}
 
-	return version
+	return semver.Compare(running, current), true
+}
+
+// fullVersion adds a missing v prefix and rejects the MAJOR and MAJOR.MINOR shorthand semver accepts.
+func fullVersion(version string) (string, bool) {
+	if !strings.HasPrefix(version, "v") {
+		version = "v" + version
+	}
+
+	core := strings.TrimSuffix(strings.TrimSuffix(version, semver.Build(version)), semver.Prerelease(version))
+
+	return version, semver.IsValid(version) && strings.Count(core, ".") == 2
 }
 
 // Upgrade replaces an older reachable daemon without stopping VM hosts.
 // One invocation detaches at most once, even if the native unit respawns the old binary.
 func Upgrade(ctx context.Context, client Client, current string) error {
-	if !semver.IsValid(semanticVersion(current)) {
+	if _, ok := fullVersion(current); !ok {
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, upgradeBudget)
 	defer cancel()
 
-	observed, err := client.Probe(ctx)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
-		return nil
+	observed, err := discoverVersion(ctx, client)
+	if err != nil || observed == "" {
+		return err
 	}
 
-	if err != nil {
-		return fmt.Errorf("probe daemon upgrade: %w", err)
-	}
+	return upgradeFrom(ctx, client, observed, current)
+}
 
+// UpgradeObserved replaces the daemon that reported observed, and waits for its replacement if it disappears.
+func UpgradeObserved(ctx context.Context, client Client, observed, current string) error {
+	ctx, cancel := context.WithTimeout(ctx, upgradeBudget)
+	defer cancel()
+
+	return upgradeFrom(ctx, client, observed, current)
+}
+
+// discoverVersion returns the running daemon version, or "" when no daemon runs.
+// An interrupted probe means another CLI is detaching the daemon, so discovery waits for its replacement.
+func discoverVersion(ctx context.Context, client Client) (string, error) {
+	ticker := time.NewTicker(upgradePollInterval)
+	defer ticker.Stop()
+
+	detaching := false
+
+	for {
+		// Older daemons answer unknown routes, including /v1/status, with an error that carries their version.
+		version, err := client.Probe(ctx)
+
+		switch {
+		case version != "":
+			return version, nil
+		case interrupted(err):
+			detaching = true
+		case absent(err) && !detaching:
+			return "", nil
+		case !absent(err):
+			return "", fmt.Errorf("probe daemon upgrade: %w", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("wait for detaching daemon: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func upgradeFrom(ctx context.Context, client Client, observed, current string) error {
 	if !OlderVersion(observed, current) {
 		return nil
 	}
 
-	err = client.Detach(ctx, observed)
-
-	replaced := errors.Is(err, errVersionChanged) || errors.Is(err, io.EOF) ||
-		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)
-	if err != nil && !replaced {
+	err := client.Detach(ctx, observed)
+	if err != nil && !errors.Is(err, errVersionChanged) && !interrupted(err) && !absent(err) {
 		return fmt.Errorf("detach daemon %s: %w", observed, err)
 	}
 
-	ticker := time.NewTicker(50 * time.Millisecond)
+	ticker := time.NewTicker(upgradePollInterval)
 	defer ticker.Stop()
 
 	for {
-		running, err := client.Probe(ctx)
-		if err == nil && semver.IsValid(semanticVersion(running)) &&
-			semver.Compare(semanticVersion(running), semanticVersion(current)) >= 0 {
+		running, _ := client.Probe(ctx)
+		if order, ok := compareVersions(running, current); ok && order >= 0 {
 			return nil
 		}
 
@@ -75,4 +130,14 @@ func Upgrade(ctx context.Context, client Client, current string) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// interrupted reports a request cut off by a daemon that is closing its connections.
+func interrupted(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+func absent(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 }

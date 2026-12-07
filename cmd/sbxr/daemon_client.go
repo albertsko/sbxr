@@ -19,28 +19,31 @@ func daemonAbsent(err error) bool {
 }
 
 func ensureDaemon(ctx context.Context, store vmstore.Store, manager *unit.Manager) (daemon.Client, error) {
-	client, err := ensureDaemonRunning(ctx, store, manager)
+	client, running, err := ensureDaemonRunning(ctx, store, manager)
 	if err != nil {
 		return client, err
 	}
 
-	if err := daemon.Upgrade(ctx, client, buildVersion()); err != nil {
+	if err := daemon.UpgradeObserved(ctx, client, running, buildVersion()); err != nil {
 		return client, fmt.Errorf("upgrade daemon: %w", err)
 	}
 
 	return client, nil
 }
 
-func ensureDaemonRunning(ctx context.Context, store vmstore.Store, manager *unit.Manager) (daemon.Client, error) {
+// ensureDaemonRunning returns a client and the version of the daemon that answered readiness.
+func ensureDaemonRunning(
+	ctx context.Context, store vmstore.Store, manager *unit.Manager,
+) (daemon.Client, string, error) {
 	client := daemon.Client{Run: store.Run}
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	if _, err := client.Probe(ctx); err == nil {
-		return client, nil
+	if running, err := client.Probe(ctx); err == nil {
+		return client, running, nil
 	} else if !daemonAbsent(err) {
-		return client, fmt.Errorf("probe daemon: %w", err)
+		return client, "", fmt.Errorf("probe daemon: %w", err)
 	}
 
 	if manager == nil {
@@ -48,42 +51,42 @@ func ensureDaemonRunning(ctx context.Context, store vmstore.Store, manager *unit
 
 		manager, _, err = daemonUnit()
 		if err != nil {
-			return client, err
+			return client, "", err
 		}
 	}
 
 	if _, err := os.Stat(manager.Path()); errors.Is(err, os.ErrNotExist) {
-		return client, errors.New("daemon is not installed. Run sbxr daemon install")
+		return client, "", errors.New("daemon is not installed. Run sbxr daemon install")
 	} else if err != nil {
-		return client, fmt.Errorf("inspect daemon unit file: %w", err)
+		return client, "", fmt.Errorf("inspect daemon unit file: %w", err)
 	}
 
 	status, err := manager.Status(ctx)
 	if err != nil {
-		return client, fmt.Errorf("inspect daemon unit: %w", err)
+		return client, "", fmt.Errorf("inspect daemon unit: %w", err)
 	}
 
 	if !status.Installed {
-		return client, errors.New("daemon is not installed. Run sbxr daemon install")
+		return client, "", errors.New("daemon is not installed. Run sbxr daemon install")
 	}
 
 	if err := manager.Start(ctx); err != nil {
-		return client, fmt.Errorf("start daemon unit: %w", err)
+		return client, "", fmt.Errorf("start daemon unit: %w", err)
 	}
 
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
-		if _, err := client.Probe(ctx); err == nil {
-			return client, nil
+		if running, err := client.Probe(ctx); err == nil {
+			return client, running, nil
 		} else if !daemonAbsent(err) {
-			return client, fmt.Errorf("wait for daemon: %w", err)
+			return client, "", fmt.Errorf("wait for daemon: %w", err)
 		}
 
 		select {
 		case <-ctx.Done():
-			return client, fmt.Errorf("wait for daemon: %w", ctx.Err())
+			return client, "", fmt.Errorf("wait for daemon: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}

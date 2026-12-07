@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/local/vmstore"
+	"github.com/spf13/cobra"
 )
 
 func upgradeCLI(t *testing.T) vmstore.Store {
@@ -186,6 +189,98 @@ func TestUpgradeEnsureDaemon(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "old native binary") {
 		t.Fatalf("ensureDaemon accepted older binary: %v", err)
 	}
+}
+
+func TestUpgradeEnsureDaemonObservedDisappears(t *testing.T) {
+	store := upgradeCLI(t)
+	socket := filepath.Join(store.Run, "daemon.sock")
+
+	var (
+		readiness   atomic.Bool
+		replacement atomic.Int32
+		replaced    = make(chan struct{})
+	)
+
+	defer func() { <-replaced }()
+
+	daemonTestServer(t, store, func(w http.ResponseWriter, r *http.Request) {
+		if readiness.Swap(true) {
+			t.Errorf("observed daemon request after it disappeared: %s %s", r.Method, r.URL.Path)
+			return
+		}
+
+		// The observed daemon disappears after it answers readiness and before the version check.
+		if err := os.Remove(socket); err != nil {
+			t.Error(err)
+		}
+
+		go func() {
+			defer close(replaced)
+
+			time.Sleep(100 * time.Millisecond) // The CLI must wait for the replacement.
+			serveNewerDaemon(t, socket, &replacement)
+		}()
+
+		w.Header().Set("X-Sbxr-Version", "0.2.0")
+		io.WriteString(w, "{}")
+	})
+
+	if _, err := ensureDaemon(t.Context(), store, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if replacement.Load() == 0 {
+		t.Fatal("ensureDaemon returned before the replacement answered")
+	}
+}
+
+func TestUpgradePreflightSkipsUninstallAndHiddenCommands(t *testing.T) {
+	root := &cobra.Command{Use: "sbxr"}
+	root.AddCommand(vmCommand(), vmChildCommand(), hostCommand(), daemonCommand(), daemonControlCommand())
+
+	paths := [][]string{{"daemon", "uninstall"}, {daemonProcessCommand}, {"__vm"}, {"__vm-host"}, {"vm", "stop"}}
+	before := make([]uintptr, len(paths))
+
+	for i, path := range paths {
+		command, _, err := root.Find(path)
+		if err != nil || command.RunE == nil {
+			t.Fatalf("find %v: %v", path, err)
+		}
+
+		before[i] = reflect.ValueOf(command.RunE).Pointer()
+	}
+
+	addUpgradePreflight(root)
+
+	for i, path := range paths {
+		command, _, _ := root.Find(path)
+		wrapped := reflect.ValueOf(command.RunE).Pointer() != before[i]
+
+		if want := path[0] == "vm"; wrapped != want {
+			t.Errorf("%v preflight wrapped = %t, want %t", path, wrapped, want)
+		}
+	}
+}
+
+// serveNewerDaemon serves the CLI version at socket until the test ends and counts its requests.
+func serveNewerDaemon(t *testing.T, socket string, requests *atomic.Int32) {
+	t.Helper()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("X-Sbxr-Version", "0.2.1")
+		io.WriteString(w, "{}")
+	})}
+
+	t.Cleanup(func() { _ = server.Close() })
+
+	go func() { _ = server.Serve(listener) }()
 }
 
 const (

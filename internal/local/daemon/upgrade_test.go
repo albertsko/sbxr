@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -39,6 +42,12 @@ func TestUpgradeVersionOrder(t *testing.T) {
 		{"bad", testUpgradeVersion, false},
 		{testVersion, testDevVersion, false},
 		{"01.2.0", testUpgradeVersion, false},
+		{"0.2", testUpgradeVersion, false},
+		{"0", testUpgradeVersion, false},
+		{"v0.1", testUpgradeVersion, false},
+		{testVersion, "0.3", false},
+		{testVersion, "1", false},
+		{"0.1-rc.1", testUpgradeVersion, false},
 	} {
 		t.Run(test.running+"/"+test.current, func(t *testing.T) {
 			t.Parallel()
@@ -106,7 +115,8 @@ func TestUpgradeWait(t *testing.T) {
 	t.Parallel()
 
 	for _, mode := range []string{
-		"accepted", "precondition", "eof", "newer", testOldRespawn, testInvalidRespawn, testTimeout, testRejected,
+		"accepted", "precondition", "eof", "newer", testOldRespawn, testInvalidRespawn, testShorthandRespawn,
+		testTimeout, testRejected,
 	} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
@@ -155,6 +165,10 @@ func TestUpgradeWait(t *testing.T) {
 						if mode == testInvalidRespawn {
 							w.Header().Set("X-Sbxr-Version", testDevVersion)
 						}
+
+						if mode == testShorthandRespawn {
+							w.Header().Set("X-Sbxr-Version", "1")
+						}
 					}
 
 					fmt.Fprint(w, "[]")
@@ -167,7 +181,7 @@ func TestUpgradeWait(t *testing.T) {
 			err := Upgrade(ctx, Client{Run: run}, testUpgradeVersion)
 
 			switch mode {
-			case testOldRespawn, testInvalidRespawn, testTimeout:
+			case testOldRespawn, testInvalidRespawn, testShorthandRespawn, testTimeout:
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("upgrade must time out: %v", err)
 				}
@@ -195,7 +209,7 @@ func TestUpgradeWait(t *testing.T) {
 func TestUpgradeUnorderedOrAbsent(t *testing.T) {
 	t.Parallel()
 
-	for _, running := range []string{testUpgradeVersion, "0.3.0", testDevVersion, "", "0.2.1+build"} {
+	for _, running := range []string{testUpgradeVersion, "0.3.0", testDevVersion, "", "0.2.1+build", "0.2", "0"} {
 		t.Run(running, func(t *testing.T) {
 			t.Parallel()
 			run := shortDirectory(t)
@@ -246,11 +260,12 @@ func TestUpgradeProbeTimeout(t *testing.T) {
 }
 
 const (
-	testUpgradeVersion = "0.2.1"
-	testDevVersion     = "dev"
-	testOldRespawn     = "old-respawn"
-	testInvalidRespawn = "invalid-respawn"
-	testRejected       = "rejected"
+	testUpgradeVersion   = "0.2.1"
+	testDevVersion       = "dev"
+	testOldRespawn       = "old-respawn"
+	testInvalidRespawn   = "invalid-respawn"
+	testShorthandRespawn = "shorthand-respawn"
+	testRejected         = "rejected"
 )
 
 func TestUpgradeStaleSocket(t *testing.T) {
@@ -281,7 +296,7 @@ func TestUpgradeUnorderedCLIDoesNotProbe(t *testing.T) {
 		http.Error(w, "unrelated protocol", http.StatusInternalServerError)
 	}))
 
-	for _, current := range []string{testDevVersion, "", "bad-version"} {
+	for _, current := range []string{testDevVersion, "", "bad-version", "0.3", "1"} {
 		if err := Upgrade(t.Context(), Client{Run: run}, current); err != nil {
 			t.Errorf("unorderable CLI: %v", err)
 		}
@@ -290,4 +305,139 @@ func TestUpgradeUnorderedCLIDoesNotProbe(t *testing.T) {
 	if requests.Load() != 0 {
 		t.Fatalf("unorderable CLI made %d probes", requests.Load())
 	}
+}
+
+func TestUpgradeOlderDaemonWithoutStatus(t *testing.T) {
+	t.Parallel()
+	run := shortDirectory(t)
+
+	var detached atomic.Bool
+
+	serveUnix(t, filepath.Join(run, "daemon.sock"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if detached.Load() {
+			w.Header().Set("X-Sbxr-Version", testUpgradeVersion)
+			fmt.Fprint(w, "{}")
+
+			return
+		}
+
+		w.Header().Set("X-Sbxr-Version", testVersion)
+
+		if r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+
+		detached.Store(true)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+
+	if err := Upgrade(t.Context(), Client{Run: run}, testUpgradeVersion); err != nil || !detached.Load() {
+		t.Fatalf("older daemon without status route: detached=%t error=%v", detached.Load(), err)
+	}
+}
+
+func TestUpgradeInterruptedProbe(t *testing.T) {
+	t.Parallel()
+	run := shortDirectory(t)
+	socket := filepath.Join(run, "daemon.sock")
+
+	var (
+		dropped     atomic.Bool
+		replacement atomic.Int32
+		replaced    = make(chan struct{})
+	)
+
+	serveUnix(t, socket, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || dropped.Swap(true) {
+			t.Errorf("old daemon request after detach: %s %s", r.Method, r.URL.Path)
+			return
+		}
+
+		if err := os.Remove(socket); err != nil {
+			t.Error(err)
+		}
+
+		go func() {
+			defer close(replaced)
+
+			time.Sleep(100 * time.Millisecond) // The CLI must keep waiting through the missing socket.
+			serveReplacement(t, socket, &replacement)
+		}()
+
+		panic(http.ErrAbortHandler)
+	}))
+
+	defer func() { <-replaced }()
+
+	if err := Upgrade(t.Context(), Client{Run: run}, testUpgradeVersion); err != nil {
+		t.Fatalf("interrupted initial probe: %v", err)
+	}
+
+	if replacement.Load() == 0 {
+		t.Fatal("upgrade returned before the replacement answered")
+	}
+}
+
+func TestUpgradeObservedDaemonDisappears(t *testing.T) {
+	t.Parallel()
+	run := shortDirectory(t)
+	socket := filepath.Join(run, "daemon.sock")
+
+	var replacement atomic.Int32
+
+	replaced := make(chan struct{})
+
+	go func() {
+		defer close(replaced)
+
+		time.Sleep(100 * time.Millisecond) // The CLI must wait for the replacement of the observed daemon.
+		serveReplacement(t, socket, &replacement)
+	}()
+
+	defer func() { <-replaced }()
+
+	if err := UpgradeObserved(t.Context(), Client{Run: run}, testVersion, testUpgradeVersion); err != nil {
+		t.Fatalf("observed daemon disappeared: %v", err)
+	}
+
+	if replacement.Load() == 0 {
+		t.Fatal("upgrade returned before the replacement answered")
+	}
+}
+
+func TestUpgradeInterruptionErrors(t *testing.T) {
+	t.Parallel()
+
+	for _, err := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE} {
+		if !interrupted(fmt.Errorf("daemon request: %w", err)) {
+			t.Errorf("%v is not a detach interruption", err)
+		}
+	}
+
+	if interrupted(syscall.EACCES) {
+		t.Error("permission failure treated as a detach interruption")
+	}
+}
+
+// serveReplacement serves a newer daemon at socket until the test ends and counts its requests.
+func serveReplacement(t *testing.T, socket string, requests *atomic.Int32) {
+	t.Helper()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("X-Sbxr-Version", testUpgradeVersion)
+		fmt.Fprint(w, "{}")
+	})
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: time.Second}
+
+	t.Cleanup(func() { _ = server.Close() })
+
+	go func() { _ = server.Serve(listener) }()
 }
