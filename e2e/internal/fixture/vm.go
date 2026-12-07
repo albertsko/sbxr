@@ -4,6 +4,7 @@ package fixture
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"io"
 	"log"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
@@ -167,4 +169,45 @@ func Image(t *testing.T, invalid bool) string {
 	}
 
 	return ref.Name()
+}
+
+// Command runs the public CLI with a bounded lifetime and isolated roots.
+func (vm VM) Command(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	// #nosec G204 -- VM.Binary is the normal build artifact, arguments come from tests.
+	command := exec.CommandContext(ctx, vm.Binary, args...)
+	command.Env = vm.Env
+	output, err := command.CombinedOutput()
+
+	return string(output), err
+}
+
+// MustRun requires a successful public command.
+func (vm VM) MustRun(t *testing.T, args ...string) string {
+	t.Helper()
+
+	output, err := vm.Command(t, args...)
+	if err != nil {
+		t.Fatalf("%v: %v\n%s", args, err, output)
+	}
+
+	return output
+}
+
+// StopOnCleanup reaps this test's VM even after an assertion fails.
+func (vm VM) StopOnCleanup(t *testing.T, name string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+
+		// #nosec G204 -- VM.Binary is the normal build artifact, arguments come from tests.
+		command := exec.CommandContext(ctx, vm.Binary, "vm", "stop", name, "--force")
+		command.Env = vm.Env
+		_ = command.Run()
+	})
 }

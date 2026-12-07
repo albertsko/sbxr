@@ -54,7 +54,13 @@ func Child() error {
 	return nil
 }
 
-func launchChild(ctx context.Context, executable string, lock *os.File, cfg vmm.Config) (*exec.Cmd, func(), error) {
+func launchChild(
+	ctx context.Context,
+	executable string,
+	lock *os.File,
+	cfg vmm.Config,
+	network ...*os.File,
+) (*exec.Cmd, func(), error) {
 	if lock == nil {
 		return nil, nil, errors.New("install requires the held disk lock")
 	}
@@ -75,12 +81,18 @@ func launchChild(ctx context.Context, executable string, lock *os.File, cfg vmm.
 	defer func() { _ = lifetime.Close() }()
 
 	child := exec.CommandContext(ctx, executable, "__vm", "install")
-	child.ExtraFiles = []*os.File{params, lifetime, lock}
+
+	child.ExtraFiles = append([]*os.File{params, lifetime, lock}, network...)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 
 	child.SysProcAttr = childAttributes()
-	if err := child.Start(); err != nil {
+
+	releaseThread, err := startChild(child)
+	if err != nil {
+		releaseThread()
+
 		_ = parent.Close()
+
 		return nil, nil, fmt.Errorf("start VM child: %w", err)
 	}
 
@@ -89,8 +101,10 @@ func launchChild(ctx context.Context, executable string, lock *os.File, cfg vmm.
 		_ = child.Process.Kill()
 		_ = child.Wait()
 
+		releaseThread()
+
 		return nil, nil, fmt.Errorf("send boot parameters: %w", err)
 	}
 
-	return child, func() { _ = parent.Close() }, nil
+	return child, func() { _ = parent.Close(); releaseThread() }, nil
 }

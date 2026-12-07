@@ -1,0 +1,92 @@
+package vmrun
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"syscall"
+
+	"github.com/albertsko/sbxr/internal/local/paths"
+	"github.com/albertsko/sbxr/internal/local/vmstore"
+
+	"github.com/albertsko/sbxr/internal/proto"
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
+)
+
+type startup struct {
+	Status proto.Status `json:"status"`
+	Error  string       `json:"error,omitzero"`
+}
+
+func startupResult(reader io.Reader) (proto.Status, error) {
+	var result startup
+	if err := guestapi.ReadFrame(reader, &result); err != nil {
+		return proto.Status{}, fmt.Errorf("read VM startup: %w", err)
+	}
+
+	if result.Error != "" {
+		return result.Status, errors.New(result.Error)
+	}
+
+	if result.Status.Workload == "failed" {
+		return result.Status, fmt.Errorf("workload failed: %s", result.Status.Reason)
+	}
+
+	return result.Status, nil
+}
+
+// Start waits for guest readiness and its workload launch disposition.
+func Start(ctx context.Context, store vmstore.Store, name string) (proto.Status, error) {
+	if err := paths.ValidateVMName(name); err != nil {
+		return proto.Status{}, fmt.Errorf("start VM: %w", err)
+	}
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return proto.Status{}, fmt.Errorf("create startup pipe: %w", err)
+	}
+
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = writer.Close() }()
+
+	executable, err := os.Executable()
+	if err != nil {
+		return proto.Status{}, fmt.Errorf("locate executable: %w", err)
+	}
+
+	child := exec.CommandContext(context.Background(), executable, "__vm-host", name)
+
+	child.Env = append(
+		os.Environ(),
+		"SBXR_PRIVATE_STATE="+store.State,
+		"SBXR_PRIVATE_RUN="+store.Run,
+		"SBXR_PRIVATE_CACHE="+store.Cache,
+	)
+	child.ExtraFiles = []*os.File{writer}
+
+	//nolint:exhaustruct_v5 // A detached session uses other process defaults.
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := child.Start(); err != nil {
+		return proto.Status{}, fmt.Errorf("start VM host: %w", err)
+	}
+
+	_ = writer.Close()
+	waited := make(chan struct{})
+
+	go func() { _ = child.Wait(); close(waited) }()
+
+	stop := context.AfterFunc(ctx, func() { _ = child.Process.Kill(); _ = reader.Close() })
+	defer stop()
+
+	status, err := startupResult(reader)
+	if err != nil && status.State != "running" {
+		_ = child.Process.Kill()
+
+		<-waited
+	}
+
+	return status, err
+}

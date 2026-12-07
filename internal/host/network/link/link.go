@@ -692,6 +692,8 @@ func (*rawEndpoint) ParseHeader(*gvstack.PacketBuffer) bool {
 }
 
 func (e *rawEndpoint) Close() {
+	var action func()
+
 	e.closeOnce.Do(func() {
 		e.transition.Lock()
 		defer e.transition.Unlock()
@@ -701,7 +703,7 @@ func (e *rawEndpoint) Close() {
 		e.state = StateClosed
 		a := e.attachment
 		e.attachment = nil
-		action := e.onClose
+		action = e.onClose
 
 		if a != nil {
 			close(a.stop)
@@ -712,11 +714,11 @@ func (e *rawEndpoint) Close() {
 		if a != nil {
 			a.wg.Wait()
 		}
-
-		if action != nil {
-			action()
-		}
 	})
+	// Removing a NIC may call Close again. Invoke the callback outside closeOnce.
+	if action != nil {
+		action()
+	}
 }
 
 func (e *rawEndpoint) SetOnCloseAction(action func()) {
