@@ -1,4 +1,4 @@
-// Command sbxr-build provides internal artifact checks for build scripts.
+// Command sbxr-build provides internal build helpers.
 package main
 
 import (
@@ -16,7 +16,7 @@ import (
 	"github.com/albertsko/sbxr/internal/host/roots"
 )
 
-var errUsage = errors.New("usage: sbxr-build <kernel-config|kernel-format|initramfs> <arguments>")
+var errUsage = errors.New("usage: sbxr-build <kernel-config|kernel-format|initramfs|flock> <arguments>")
 
 func main() {
 	if len(os.Args) < 2 {
@@ -31,6 +31,8 @@ func main() {
 		err = checkConfig(os.Args[2:])
 	case "kernel-format":
 		err = checkFormat(os.Args[2:])
+	case "flock":
+		err = flockCommand(os.Args[2:])
 	case "initramfs":
 		err = writeInitramfs(os.Args[2:])
 	default:

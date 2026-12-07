@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 stage_dir=""
-lock_dir=""
 lock_held=false
+libkrun_lock_helper=""
 
 libkrun_cache_root() {
 	printf '%s/sbxr/deps/libkrun\n' "${XDG_CACHE_HOME:-$HOME/.cache}"
@@ -56,62 +56,29 @@ select_libkrun() {
 	fi
 }
 
-acquire_libkrun_guard() {
-	local guard="$1" limit="$2" attempts=0
-
-	# Never reclaim the mutation guard: an interrupted mutation must fail closed.
-	while ! mkdir "$guard" 2>/dev/null; do
-		((attempts += 1))
-		((attempts <= limit)) || die "timed out waiting for libkrun lock guard: $guard"
-		sleep 1
-	done
-}
-
 acquire_libkrun_lock() {
-	local cache_root="$1" version="$2" target="$3" attempts=0 owner guard pid limit="${4:-120}"
+	local cache_root="$1" version="$2" target="$3" file limit="${4:-120}"
 
+	if [[ -z "$libkrun_lock_helper" ]]; then
+		mkdir -p bin
+		go build -o bin/sbxr-build ./cmd/sbxr-build
+		libkrun_lock_helper="$PWD/bin/sbxr-build"
+	fi
+
+	file="$cache_root/.$version-$target.lock"
 	lock_held=false
-	lock_dir="$cache_root/.$version-$target.lock"
-	pid=${BASHPID:-}
-	[[ -n "$pid" ]] || pid=$(exec sh -c 'printf "%s\n" "$PPID"')
-	guard="$lock_dir.guard"
-	while :; do
-		acquire_libkrun_guard "$guard" "$limit"
-		owner=""
-		{ read -r owner <"$lock_dir/pid"; } 2>/dev/null || owner=""
-		if [[ "$owner" =~ ^[0-9]+$ ]] && ! kill -0 "$owner" 2>/dev/null; then
-			rm -rf -- "$lock_dir"
-		fi
-
-		if mkdir "$lock_dir" 2>/dev/null; then
-			printf '%s\n' "$pid" >"$guard/pid"
-			mv "$guard/pid" "$lock_dir/pid"
-			lock_held=true
-		fi
-		rmdir "$guard"
-		[[ "$lock_held" == false ]] || return 0
-
-		((attempts += 1))
-		((attempts <= limit)) || die "timed out waiting for libkrun cache lock: $lock_dir"
-		sleep 1
-	done
+	exec 9>"$file"
+	if ! "$libkrun_lock_helper" flock --fd 9 --timeout "$limit"; then
+		exec 9>&-
+		die "failed to acquire libkrun cache lock: $file"
+	fi
+	lock_held=true
 }
 
 release_libkrun_lock() {
-	local owner guard pid
-
-	if [[ "${lock_held:-false}" == true ]]; then
-		pid=${BASHPID:-}
-		[[ -n "$pid" ]] || pid=$(exec sh -c 'printf "%s\n" "$PPID"')
-		guard="$lock_dir.guard"
-		acquire_libkrun_guard "$guard" 120
-		owner=""
-		{ read -r owner <"$lock_dir/pid"; } 2>/dev/null || owner=""
-		[[ "$owner" != "$pid" ]] || rm -rf -- "$lock_dir"
-		rmdir "$guard"
-	fi
+	# Closing this descriptor leaves inherited copies locked until their owners close them.
+	[[ "${lock_held:-false}" == false ]] || exec 9>&-
 	lock_held=false
-	lock_dir=""
 }
 
 cleanup_libkrun_cache() {

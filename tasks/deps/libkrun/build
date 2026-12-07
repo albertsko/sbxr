@@ -38,8 +38,6 @@ fi
 	# Separate cache roots still share checkout-local producer output.
 	# shellcheck disable=SC2034 # Used by the sourced lock cleanup.
 	lock_held=false
-	# shellcheck disable=SC2034 # Used by the sourced lock cleanup.
-	lock_dir=""
 	stage_dir=""
 	trap cleanup_libkrun_cache EXIT
 	mkdir -p dist
