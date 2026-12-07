@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 
@@ -101,12 +103,12 @@ func TestLinuxDNSRouteBurst(t *testing.T) {
 
 	buffer := make([]byte, 8192)
 
-	changed, err := pollLinuxDNSRoutes(pair[0], buffer)
+	changed, err := pollLinuxDNSRoutes(t.Context(), pair[0], buffer, unix.Read)
 	if err != nil || !changed {
 		t.Fatalf("first drain = %v, %v", changed, err)
 	}
 
-	changed, err = pollLinuxDNSRoutes(pair[0], buffer)
+	changed, err = pollLinuxDNSRoutes(t.Context(), pair[0], buffer, unix.Read)
 	if err != nil || changed {
 		t.Fatalf("burst left stale notifications: %v, %v", changed, err)
 	}
@@ -129,8 +131,16 @@ func linuxDNSQuietSocket(t *testing.T) [2]int {
 func TestLinuxDNSRuleMutation(t *testing.T) {
 	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
 		t.Run(fmt.Sprint(family), func(t *testing.T) {
+			linuxDNSPrivateNamespace(t)
+
+			routeFD, err := openLinuxDNSRoutes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(routeFD)
+
 			source, _ := resolvedFixture(t)
-			source.routeSocket = openLinuxDNSRoutes
+			source.routeSocket = func() (int, error) { return unix.Dup(routeFD) }
 			changed, done, cancel := startLinuxDNSWatch(t, source)
 			awaitLinuxDNSChange(t, changed, done)
 
@@ -168,6 +178,8 @@ func linuxDNSTestRule(family int) *netlink.Rule {
 
 //nolint:paralleltest // Keep rule bursts separate from the rule-mutation notification test.
 func TestLinuxDNSRouteOverflow(t *testing.T) {
+	linuxDNSPrivateNamespace(t)
+
 	fd, err := openLinuxDNSRoutes()
 	if err != nil {
 		t.Fatal(err)
@@ -179,8 +191,6 @@ func TestLinuxDNSRouteOverflow(t *testing.T) {
 	}
 
 	rule := linuxDNSTestRule(unix.AF_INET)
-
-	t.Cleanup(func() { _ = netlink.RuleDel(rule) })
 
 	for range 256 {
 		if err := netlink.RuleAdd(rule); errors.Is(err, unix.EPERM) {
@@ -196,12 +206,12 @@ func TestLinuxDNSRouteOverflow(t *testing.T) {
 
 	buffer := make([]byte, 8192)
 
-	changed, err := pollLinuxDNSRoutes(fd, buffer)
+	changed, err := pollLinuxDNSRoutes(t.Context(), fd, buffer, unix.Read)
 	if err != nil || !changed {
 		t.Fatalf("overflow must resync without stopping: %v, %v", changed, err)
 	}
 
-	changed, err = pollLinuxDNSRoutes(fd, buffer)
+	changed, err = pollLinuxDNSRoutes(t.Context(), fd, buffer, unix.Read)
 	if err != nil || changed {
 		t.Fatalf("overflow left stale notifications: %v, %v", changed, err)
 	}
@@ -256,6 +266,8 @@ func TestLinuxDNSRenamedKernelLinks(t *testing.T) {
 		{&netlink.Tuntap{Name: "corp0", Mode: netlink.TUNTAP_MODE_TUN}, true},
 	} {
 		t.Run(tc.link.Attrs().Name, func(t *testing.T) {
+			linuxDNSPrivateNamespace(t)
+
 			if err := netlink.LinkAdd(tc.link); errors.Is(err, unix.EPERM) {
 				t.Skip("requires CAP_NET_ADMIN for kernel interface fixtures")
 			} else if err != nil {
@@ -292,5 +304,135 @@ func TestLinuxDNSRenamedKernelLinks(t *testing.T) {
 				t.Fatalf("kernel link %s: VPNDefault = %v, want %v", tc.link.Attrs().Name, state.VPNDefault, tc.vpn)
 			}
 		})
+	}
+}
+
+func linuxDNSPrivateNamespace(t *testing.T) {
+	t.Helper()
+	runtime.LockOSThread()
+
+	original, err := unix.Open("/proc/thread-self/ns/net", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		runtime.UnlockOSThread()
+		t.Fatal(err)
+	}
+
+	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
+		_ = unix.Close(original)
+
+		runtime.UnlockOSThread()
+
+		if errors.Is(err, unix.EPERM) {
+			t.Skip("requires CAP_SYS_ADMIN to isolate kernel mutations in a private network namespace")
+		}
+
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		defer unix.Close(original)
+
+		if err := unix.Setns(original, unix.CLONE_NEWNET); err != nil {
+			t.Errorf("restore network namespace: %v", err)
+			return // Keep the thread locked so Go discards it instead of scheduling work in the test namespace.
+		}
+
+		runtime.UnlockOSThread()
+	})
+}
+
+func TestLinuxDNSPrivateNamespace(t *testing.T) {
+	t.Parallel()
+
+	before, err := os.Readlink("/proc/thread-self/ns/net")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	linuxDNSPrivateNamespace(t)
+
+	after, err := os.Readlink("/proc/thread-self/ns/net")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if before == after {
+		t.Fatal("kernel mutation fixture still uses the caller's network namespace")
+	}
+}
+
+func TestLinuxDNSContinuousRouteDrain(t *testing.T) {
+	t.Parallel()
+
+	pair := linuxDNSQuietSocket(t)
+	if _, err := unix.Write(pair[1], []byte{1}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	changed, err := pollLinuxDNSRoutes(ctx, pair[0], make([]byte, 8192), linuxDNSContinuousRead(ctx))
+	if err != nil || !changed {
+		t.Fatalf("continuous route stream postponed refresh: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestLinuxDNSContinuousRouteWatch(t *testing.T) {
+	t.Parallel()
+	source, _ := resolvedFixture(t)
+	pair := linuxDNSQuietSocket(t)
+	source.routeSocket = func() (int, error) { return unix.Dup(pair[0]) }
+
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+
+	source.readRoute = linuxDNSContinuousRead(ctx)
+	callbacks := 0
+
+	err := source.watch(ctx, func() {
+		callbacks++
+		if callbacks == 1 {
+			if _, err := unix.Write(pair[1], []byte{1}); err != nil {
+				t.Error(err)
+			}
+		}
+
+		if callbacks == 2 {
+			cancel()
+		}
+	})
+	if err != nil || callbacks != 2 || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf(
+			"continuous traffic blocked refresh/cancellation: callbacks=%d context=%v error=%v",
+			callbacks,
+			ctx.Err(),
+			err,
+		)
+	}
+}
+
+func TestLinuxDNSCanceledRouteDrain(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := pollLinuxDNSRoutes(ctx, -1, make([]byte, 8192), unix.Read); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled drain: %v", err)
+	}
+}
+
+func linuxDNSContinuousRead(ctx context.Context) func(int, []byte) (int, error) {
+	return func(fd int, buffer []byte) (int, error) {
+		if err := ctx.Err(); err != nil {
+			return 0, fmt.Errorf("continuous fixture deadline: %w", err)
+		}
+
+		count, _, err := unix.Recvfrom(fd, buffer, unix.MSG_PEEK|unix.MSG_DONTWAIT)
+		if err != nil {
+			return count, fmt.Errorf("peek route fixture: %w", err)
+		}
+
+		return count, nil
 	}
 }

@@ -27,6 +27,7 @@ const (
 
 type linuxDNSSource struct {
 	routeSocket func() (int, error)
+	readRoute   func(int, []byte) (int, error)
 	connect     func(context.Context) (*dbus.Conn, error)
 	path        string
 	lookup      func(netip.Addr) (netlink.Link, error)
@@ -256,7 +257,7 @@ func systemLinuxDNS() linuxDNSSource {
 
 			return connection, nil
 		},
-		path: "/etc/resolv.conf", lookup: resolverInterface, routeSocket: openLinuxDNSRoutes,
+		path: "/etc/resolv.conf", lookup: resolverInterface, routeSocket: openLinuxDNSRoutes, readRoute: unix.Read,
 	}
 }
 
@@ -371,7 +372,11 @@ func (source linuxDNSSource) watch(ctx context.Context, changed func()) error {
 		case <-ticker.C:
 			current := linuxDNSFileState(source.path)
 
-			updated, err := pollLinuxDNSRoutes(routeFD, routeBuffer)
+			updated, err := pollLinuxDNSRoutes(ctx, routeFD, routeBuffer, source.readRoute)
+			if ctx.Err() != nil {
+				return nil
+			}
+
 			if err != nil {
 				return err
 			}
@@ -382,9 +387,7 @@ func (source linuxDNSSource) watch(ctx context.Context, changed func()) error {
 
 			previous = current
 
-			if ctx.Err() == nil {
-				changed()
-			}
+			changed()
 		}
 	}
 }
@@ -424,11 +427,16 @@ func openLinuxDNSRoutes() (int, error) {
 	return fd, nil
 }
 
-func pollLinuxDNSRoutes(fd int, buffer []byte) (bool, error) {
+func pollLinuxDNSRoutes(ctx context.Context, fd int, buffer []byte, read func(int, []byte) (int, error)) (bool, error) {
 	updated := false
 
-	for {
-		_, _, err := unix.Recvfrom(fd, buffer, unix.MSG_DONTWAIT)
+	// Yield so refresh and cancellation progress even when the route socket stays readable.
+	for range 64 {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("poll DNS route changes: %w", err)
+		}
+
+		_, err := read(fd, buffer)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
@@ -448,6 +456,8 @@ func pollLinuxDNSRoutes(fd int, buffer []byte) (bool, error) {
 
 		updated = true
 	}
+
+	return updated, nil
 }
 
 func bindDNSInterface(dialer *net.Dialer, index int) {

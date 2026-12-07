@@ -141,6 +141,7 @@ func resolvedFixture(t *testing.T, options ...dbus.ConnOption) (linuxDNSSource, 
 
 	return linuxDNSSource{
 		routeSocket: func() (int, error) { return unix.Dup(pair[0]) },
+		readRoute:   unix.Read,
 		connect: func(ctx context.Context) (*dbus.Conn, error) {
 			return dbus.Connect(address, append([]dbus.ConnOption{dbus.WithContext(ctx)}, options...)...)
 		},
