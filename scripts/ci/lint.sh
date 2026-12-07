@@ -26,3 +26,4 @@ scripts/ci/image-workflow-test.sh
 mise exec -- goreleaser check
 scripts/ci/collect-notices-test.sh
 scripts/ci/release-assemble-test.sh
+scripts/ci/release-scripts-test.sh

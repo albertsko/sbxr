@@ -1,0 +1,121 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: scripts/ci/release-tag.sh
+  ci:
+    needs: tag
+    uses: ./.github/workflows/ci.yml
+  deps:
+    needs: tag
+    uses: ./.github/workflows/deps.yml
+  image:
+    needs: tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - *checkout
+      - &mise
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          minimum_release_age: 7d
+          cache: false
+      - id: image
+        run: digest=$(scripts/ci/release-image-digest.sh) && echo "digest=$digest" >>"$GITHUB_OUTPUT"
+  assemble:
+    needs: [ci, deps, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *mise
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: library-*
+          path: payloads
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: kernel-*
+          path: payloads
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: guest-tools-*
+          path: payloads
+      - run: scripts/ci/release-assemble.sh payloads candidate "$IMAGE_DIGEST"
+        env:
+          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: candidate
+          if-no-files-found: error
+  verify-linux:
+    needs: assemble
+    name: verify-linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *mise
+      - &candidate
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: candidate
+      - run: scripts/ci/enable-kvm.sh
+        if: matrix.arch == 'amd64'
+      - run: scripts/ci/start-user-systemd.sh
+        if: matrix.arch == 'amd64'
+      - run: scripts/ci/release-verify-linux.sh candidate "$ARCH"
+        env:
+          ARCH: ${{ matrix.arch }}
+  verify-darwin:
+    needs: assemble
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *mise
+      - *candidate
+      - run: scripts/ci/release-verify-darwin.sh candidate
+  publish:
+    needs: [tag, ci, deps, image, assemble, verify-linux, verify-darwin]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-promotion
+    permissions:
+      contents: write
+    steps:
+      - *checkout
+      - *mise
+      - *candidate
+      - run: scripts/ci/release-publish.sh candidate "$RELEASE_TAG"
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
