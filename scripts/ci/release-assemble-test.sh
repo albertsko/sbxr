@@ -201,7 +201,7 @@ mkdir -p "$sandbox/scripts/guest-tools" "$sandbox/internal/guest/install"
 cp "$repo/mise.toml" "$sandbox/"
 cp "$repo"/scripts/guest-tools/{Dockerfile,inputs.sh} "$sandbox/scripts/guest-tools/"
 cp "$repo/tasks/guest/tools" "$sandbox/tasks/guest/"
-cp "$repo"/internal/guest/install/*.go "$sandbox/internal/guest/install/"
+cp -R "$repo/internal" "$sandbox/"
 cat >"$sandbox/tasks/guest/build" <<'BUILD'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -251,8 +251,7 @@ for arch in amd64 arm64; do
 	mkdir -p "$payloads/kernel-$arch" "$payloads/guest-tools-$arch/sources"
 	for file in kernel kernel.config linux.tar.xz; do printf fixture >"$payloads/kernel-$arch/$file"; done
 	for file in crun mke2fs; do printf 'downloaded %s\n' "$file" >"$payloads/guest-tools-$arch/$file"; done
-	(cd "$sandbox" && shasum -a 256 mise.toml go.mod go.sum scripts/guest-tools/Dockerfile tasks/guest/tools \
-		scripts/guest-tools/inputs.sh patches/crun/*.patch internal/guest/install/*.go) \
+	(cd "$sandbox" && scripts/guest-tools/inputs.sh) \
 		>"$payloads/guest-tools-$arch/inputs"
 	chmod 0644 "$payloads/guest-tools-$arch/"{crun,mke2fs,inputs}
 	for file in "${sources[@]}"; do

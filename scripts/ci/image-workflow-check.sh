@@ -7,6 +7,8 @@ e2e=${2:-.github/workflows/e2e.yml}
 scripts/ci/workflow-permissions.sh "$image" "$e2e"
 
 yq -e '
+	(.on | has("workflow_call")) and
+	.on.schedule[0].cron == "23 4 * * 1" and
 	.jobs.push.if == "github.event_name != '\''pull_request'\''" and
 	.jobs.promote.if == "github.event_name != '\''pull_request'\''" and
 	.jobs.verify.if == "github.event_name != '\''pull_request'\''" and

@@ -11,8 +11,10 @@ export IMAGE_TEST_LOG="$tmp/log"
 export IMAGE_TEST_DIGEST=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export IMAGE_TEST_INDEX_DIGEST=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 export IMAGE_TEST_ROOT="$tmp/root"
-mkdir -p "$IMAGE_TEST_ROOT/share/sbxr" "$IMAGE_TEST_ROOT/share/doc/pkg"
-printf data >"$IMAGE_TEST_ROOT/share/sbxr/packages.tsv"
+mkdir -p "$IMAGE_TEST_ROOT/share/sbxr" "$IMAGE_TEST_ROOT/share/doc/pkg" "$IMAGE_TEST_ROOT/share/doc/other"
+printf 'pkg:arm64\t1\tpkg\nother\t2\tother\nshared\t1\tother\n' >"$IMAGE_TEST_ROOT/share/sbxr/packages.tsv"
+ln -s other "$IMAGE_TEST_ROOT/share/doc/shared"
+printf data >"$IMAGE_TEST_ROOT/share/doc/other/copyright"
 printf data >"$IMAGE_TEST_ROOT/share/sbxr/LICENSES.md"
 printf data >"$IMAGE_TEST_ROOT/share/doc/pkg/copyright"
 export IMAGE_TEST_ARM64_DIGEST=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -199,7 +201,7 @@ END
 ARGS
 	diff -u "$tmp/want" "$IMAGE_TEST_LOG"
 done
-for notice in share/sbxr/packages.tsv share/sbxr/LICENSES.md share/doc/pkg/copyright; do
+for notice in share/sbxr/packages.tsv share/sbxr/LICENSES.md share/doc/pkg/copyright share/doc/other/copyright; do
 	mv "$IMAGE_TEST_ROOT/$notice" "$tmp/notice"
 	for state in missing empty; do
 		[[ $state != empty ]] || touch "$IMAGE_TEST_ROOT/$notice"

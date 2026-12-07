@@ -4,8 +4,9 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 status=0
-for fixture in exact quoted missing extra expression other-job internal-space unrelated-job; do
+for fixture in exact quoted block missing extra expression other-job internal-space unrelated-job; do
 	case "$fixture" in
+	block) shards='\n          - vm\n          - network\n          - docker\n          - daemon' ;;
 	exact) shards='[vm, network, docker, daemon]' ;;
 	quoted) shards="['vm', \"network\", docker, daemon]" ;;
 	other-job | unrelated-job) shards='[vm, network, docker, daemon]' ;;
@@ -17,7 +18,7 @@ for fixture in exact quoted missing extra expression other-job internal-space un
 		shards='${{ fromJSON(inputs.shards) }}'
 		;;
 	esac
-	printf 'jobs:\n  e2e:\n    strategy:\n      matrix:\n        shard: %s\n' "$shards" >"$temp/workflow.yml"
+	printf 'jobs:\n  e2e:\n    strategy:\n      matrix:\n        shard: %b\n' "$shards" >"$temp/workflow.yml"
 	if [[ "$fixture" == other-job ]]; then
 		sed 's/  e2e:/  other:/' "$temp/workflow.yml" >"$temp/other.yml"
 		mv "$temp/other.yml" "$temp/workflow.yml"
@@ -28,7 +29,7 @@ for fixture in exact quoted missing extra expression other-job internal-space un
 	result=0
 	bash scripts/ci/check-e2e-shards.sh "$temp/workflow.yml" >"$temp/output" 2>&1 || result=$?
 	expected=1
-	[[ "$fixture" != exact && "$fixture" != unrelated-job && "$fixture" != quoted ]] || expected=0
+	[[ "$fixture" != exact && "$fixture" != unrelated-job && "$fixture" != quoted && "$fixture" != block ]] || expected=0
 	if [[ "$result" != "$expected" ]]; then
 		printf 'check-e2e-shards-test: %s: expected %s, got %s\n' "$fixture" "$expected" "$result" >&2
 		cat "$temp/output" >&2

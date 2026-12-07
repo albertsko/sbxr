@@ -2,6 +2,8 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 root=$PWD
+export REAL_GO
+REAL_GO=$(command -v go)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/tasks/guest" "$tmp/scripts/guest-tools" "$tmp/internal/guest/install" "$tmp/patches/crun" "$tmp/shim"
@@ -10,7 +12,7 @@ cp scripts/_lib.sh "$tmp/scripts/"
 cp mise.toml go.mod go.sum "$tmp/"
 cp scripts/guest-tools/{Dockerfile,inputs.sh} "$tmp/scripts/guest-tools/"
 cp patches/crun/*.patch "$tmp/patches/crun/"
-cp internal/guest/install/*.go "$tmp/internal/guest/install/"
+cp -R internal "$tmp/"
 printf '#!/bin/sh\nexit 0\n' >"$tmp/tool"
 chmod +x "$tmp/tool"
 cat >"$tmp/shim/docker" <<'STUB'
@@ -27,6 +29,9 @@ STUB
 cat >"$tmp/shim/go" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ $1 == list ]]; then
+	exec "$REAL_GO" "$@"
+fi
 if [[ $1 == test ]]; then
 	[[ $2 == -c && $3 == -o ]]
 	: >"$4"
@@ -53,7 +58,7 @@ chmod +x "$tmp/shim/"*
 export FIXTURE="$tmp"
 export PATH="$tmp/shim:$PATH"
 cd "$tmp"
-SBXR_GUEST_TOOLS_SKIP_TESTS=0 tasks/guest/tools --arch arm64 >/dev/null
+LC_ALL=C SBXR_GUEST_TOOLS_SKIP_TESTS=0 tasks/guest/tools --arch arm64 >/dev/null
 shasum -a 256 --check --status bin/guest-tools/linux-arm64/inputs
 printf '\n' >>patches/crun/0001-exec-terminal-readiness.patch
 if shasum -a 256 --check --status bin/guest-tools/linux-arm64/inputs; then
@@ -64,11 +69,22 @@ printf '%s\n' 'PASS: patch-only change invalidates the verified cache'
 cp "$root/patches/crun/0001-exec-terminal-readiness.patch" patches/crun/
 shasum -a 256 --check --status bin/guest-tools/linux-arm64/inputs
 
-tasks/guest/build --arch arm64 --out bin/guest >"$tmp/build.log"
+LC_ALL=en_US.UTF-8 tasks/guest/build --arch arm64 --out bin/guest >"$tmp/build.log"
 [[ $(wc -l <"$tmp/builds" | tr -d ' ') == 1 ]] || {
 	echo 'FAIL: complete manifest rebuilt verified tools' >&2
 	exit 1
 }
+LC_ALL=C scripts/guest-tools/inputs.sh >"$tmp/c-inputs"
+LC_ALL=en_US.UTF-8 scripts/guest-tools/inputs.sh >"$tmp/utf8-inputs"
+cmp "$tmp/c-inputs" "$tmp/utf8-inputs"
+printf '\n' >>internal/proto/guestapi/frame.go
+scripts/guest-tools/inputs.sh >"$tmp/changed-inputs"
+if cmp -s "$tmp/c-inputs" "$tmp/changed-inputs"; then
+	echo 'FAIL: transitive Go input did not change receipt' >&2
+	exit 1
+fi
+cp "$root/internal/proto/guestapi/frame.go" internal/proto/guestapi/frame.go
+echo 'PASS: receipts are locale-stable and cover transitive Go inputs'
 sed '$d' bin/guest-tools/linux-arm64/inputs >"$tmp/truncated"
 mv "$tmp/truncated" bin/guest-tools/linux-arm64/inputs
 shasum -a 256 --check --status bin/guest-tools/linux-arm64/inputs

@@ -62,6 +62,7 @@ if [[ $1 == api ]]; then
 	case ${*: -1} in
 	repos/albertsko/sbxr/actions/runs/42) cat "$FIXTURE/run.json" ;;
 	repos/albertsko/sbxr/actions/runs/42/attempts/1/jobs) cat "$FIXTURE/jobs.json" ;;
+	repos/albertsko/sbxr/actions/runs/42/attempts/2/jobs) cat "$FIXTURE/retry-jobs.json" ;;
 	repos/albertsko/sbxr/releases)
 		assets=$(find "$FIXTURE/assets" -type f | jq -Rn '[inputs | split("/") | {name:.[-1]}]')
 		jq --argjson assets "$assets" 'map(map(.assets=$assets))' "$FIXTURE/releases.json"
@@ -71,6 +72,8 @@ if [[ $1 == api ]]; then
 	exit
 fi
 if [[ $1 == run && $2 == download ]]; then
+	while [[ $1 != --name ]]; do shift; done
+	[[ $2 == candidate-1 ]]
 	while [[ $1 != --dir ]]; do shift; done
 	mkdir -p "$2"
 	cp "$FIXTURE/candidate/"* "$2/"
@@ -165,16 +168,16 @@ cp "$temp/record.json" "$temp/candidate/record.json"
 max_version=999999999.999999999.999999999
 [[ $(env GITHUB_REF="refs/tags/v$max_version" bash scripts/ci/release-tag.sh) == "v$max_version" ]]
 bash scripts/ci/release-formula.sh "$max_version" "$sha" >"$temp/max-formula"
-for version in 1000000000.2.0 0.1000000000.0 0.2.1000000000; do
+for version in 1000000000.2.0 0.1000000000.0 0.2.1000000000 $'0.2.0\n'; do
 	reject 'release tag must be stable' env GITHUB_REF="refs/tags/v$version" \
 		bash scripts/ci/release-publish.sh "$temp/candidate" "v$version"
 	if bash scripts/ci/release-formula.sh "$version" "$sha" >"$temp/formula-log" 2>&1; then
-		fail 'formula accepted an over-long version component'
+		fail 'formula accepted an invalid version'
 	fi
 	jq --arg version "$version" '.version=$version | .tag="v"+$version' "$temp/record.json" \
 		>"$temp/candidate/record.json"
 	if bash scripts/ci/release-check-candidate.sh "$temp/candidate" >"$temp/check-log" 2>&1; then
-		fail 'candidate checker accepted an over-long version component'
+		fail 'candidate checker accepted an invalid version'
 	fi
 done
 cp "$temp/record.json" "$temp/candidate/record.json"
@@ -281,13 +284,15 @@ jq -n '[{jobs:["tag","ci / lint","ci / test","ci / guest-tools-arm64","ci / Buil
 	"deps / kernel (amd64, ubuntu-24.04)","deps / kernel (arm64, ubuntu-24.04-arm)",
 	"deps / guest-tools (amd64, ubuntu-24.04)","deps / guest-tools (arm64, ubuntu-24.04-arm)","image","assemble",
 	"verify-linux (amd64)","verify-linux (arm64)","verify-darwin"] |
-	map({name:.,status:"completed",conclusion:"success"})}]' >"$temp/jobs.json"
+	map({name:.,run_attempt:1,status:"completed",conclusion:"success"})}]' >"$temp/jobs.json"
 reject 'run ID must be numeric' bash scripts/ci/verify-release-local.sh invalid
 cp "$temp/run.json" "$temp/good-run.json"
 jq '.path=".github/workflows/ci.yml"' "$temp/good-run.json" >"$temp/run.json"
 reject 'not a release workflow run' bash scripts/ci/verify-release-local.sh 42
 cp "$temp/good-run.json" "$temp/run.json"
 jq '.head_branch="v1000000000.2.0"' "$temp/good-run.json" >"$temp/run.json"
+reject 'not a release workflow run' bash scripts/ci/verify-release-local.sh 42
+jq '.head_branch="v0.2.0\n"' "$temp/good-run.json" >"$temp/run.json"
 reject 'not a release workflow run' bash scripts/ci/verify-release-local.sh 42
 cp "$temp/good-run.json" "$temp/run.json"
 reject 'release tag must be annotated' env FIXTURE_TAG_TYPE=commit bash scripts/ci/verify-release-local.sh 42
@@ -320,6 +325,18 @@ echo 0
 SH
 chmod +x "$temp/shim/sysctl"
 (cd "$temp" && reject 'HVF unavailable' bash "$repo/scripts/ci/verify-release-local.sh" 42)
+jq '.run_attempt=2' "$temp/good-run.json" >"$temp/run.json"
+jq '.[0].jobs |= map(select(.name=="verify-linux (arm64)") | .run_attempt=2)' \
+	"$temp/good-jobs.json" >"$temp/retry-jobs.json"
+jq '.[0].jobs |= map(if .name=="verify-linux (arm64)" then .conclusion="failure" else . end)' \
+	"$temp/good-jobs.json" >"$temp/jobs.json"
+(cd "$temp" && reject 'HVF unavailable' bash "$repo/scripts/ci/verify-release-local.sh" 42)
+echo 'PASS: local verifier follows candidate-1 after a partial attempt-2 retry'
+jq '.[0].jobs[0].conclusion="failure"' "$temp/retry-jobs.json" >"$temp/retry-jobs.tmp"
+mv "$temp/retry-jobs.tmp" "$temp/retry-jobs.json"
+reject 'incomplete prerequisite job' bash scripts/ci/verify-release-local.sh 42
+cp "$temp/good-run.json" "$temp/run.json"
+cp "$temp/good-jobs.json" "$temp/jobs.json"
 reject 'sbxr-keychain-helper: FAILED' env SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64="$(printf '%064d' 0)" \
 	bash scripts/ci/release-verify-darwin.sh "$temp/candidate"
 cat >"$temp/shim/codesign" <<'SH'
