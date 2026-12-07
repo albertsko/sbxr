@@ -18,20 +18,27 @@ reject() {
 	}
 }
 mkdir -p "$temp/shim" "$temp/assets" "$temp/stage/bin" "$temp/stage/libexec/sbxr" "$temp/candidate"
-export FIXTURE=$temp REAL_GIT
+export FIXTURE=$temp FIXTURE_REPO=$repo REAL_GIT
 REAL_GIT=$(command -v git)
 cat >"$temp/shim/git" <<'GIT'
 #!/usr/bin/env bash
 set -euo pipefail
 case $1 in
-cat-file) echo "${FIXTURE_TAG_TYPE:-tag}" ;;
+cat-file)
+	[[ $PWD == "$FIXTURE_REPO" ]] || { echo 'tag check outside repository' >&2; exit 1; }
+	echo "${FIXTURE_TAG_TYPE:-tag}"
+	;;
 rev-parse) printf '%040d\n' 1 ;;
 fetch) exit 0 ;;
 clone)
 	[[ ${TAP_DEPLOY_KEY+x} != x ]] || { echo 'deploy key still exported' >&2; exit 1; }
-	hosts=${GIT_SSH_COMMAND##*UserKnownHostsFile=}
+	destination=${*: -1}
+	eval "set -- $GIT_SSH_COMMAND"
+	[[ $(find "$3" -perm 0600) == "$3" ]] || { echo 'deploy key permissions are not private' >&2; exit 1; }
+	hosts=${*: -1}
+	hosts=${hosts#UserKnownHostsFile=}
 	grep -Fxq 'github.com fixture-host-key' "$hosts" || { echo 'missing trusted host keys' >&2; exit 1; }
-	exec "$REAL_GIT" clone --quiet "$FIXTURE/tap-origin" "${*: -1}"
+	exec "$REAL_GIT" clone --quiet "$FIXTURE/tap-origin" "$destination"
 	;;
 *) exec "$REAL_GIT" "$@" ;;
 esac
@@ -39,6 +46,8 @@ GIT
 cat >"$temp/shim/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
+[[ ${TAP_DEPLOY_KEY+x} != x ]] || { echo 'deploy key reached GitHub command' >&2; exit 1; }
+echo "$1 ${2:-}" >>"$FIXTURE/gh-calls"
 if [[ $1 == api ]]; then
 	if [[ $2 == meta ]]; then echo 'github.com fixture-host-key'; exit; fi
 	case ${*: -1} in
@@ -67,10 +76,18 @@ if [[ $1 == release && $2 == upload ]]; then
 	exit
 fi
 if [[ $1 == release && $2 == create ]]; then
+	while [[ $1 != --notes-file ]]; do shift; done
+	cp "$2" "$FIXTURE/release-body"
 	echo '[[{"id":7,"tag_name":"v0.2.0","draft":true}]]' >"$FIXTURE/releases.json"
 	exit
 fi
-if [[ $1 == release && $2 == edit ]]; then exit; fi
+if [[ $1 == release && $2 == edit ]]; then
+	while [[ $1 != --notes-file ]]; do shift; done
+	cp "$2" "$FIXTURE/release-body"
+	jq 'map(map(.draft=false))' "$FIXTURE/releases.json" >"$FIXTURE/releases.tmp"
+	mv "$FIXTURE/releases.tmp" "$FIXTURE/releases.json"
+	exit
+fi
 if [[ $1 == release && $2 == download ]]; then
 	while [[ $1 != --dir ]]; do shift; done
 	cp "$FIXTURE/assets/"* "$2/"
@@ -87,6 +104,7 @@ chmod +x "$temp/shim/"*
 export PATH="$temp/shim:$PATH"
 export GITHUB_REPOSITORY=albertsko/sbxr GITHUB_REF=refs/tags/v0.2.0
 export GITHUB_SHA=0000000000000000000000000000000000000001 GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=1
+export SBXR_RELEASE_ATTEMPT=1
 printf '#!/usr/bin/env bash\necho "sbxr version 0.2.0"\n' >"$temp/stage/bin/sbxr"
 chmod +x "$temp/stage/bin/sbxr"
 for file in libexec/sbxr/kernel libexec/sbxr/initramfs.cpio LICENSE.md LICENSES.md; do
@@ -121,7 +139,8 @@ jq -n --argjson archives "$archives" --argjson sources "$sources" \
 	--arg formula "$(shasum -a 256 sbxr.rb | cut -d ' ' -f1)" --arg commit "$GITHUB_SHA" \
 	'{tag:"v0.2.0",version:"0.2.0",commit:$commit,run:"42",attempt:"1",signer:"rcodesign",
 	default_image_digest:("sha256:"+("a"*64)),archives:$archives,sources:$sources,formula_sha256:$formula}' >record.json
-printf 'Default image: ghcr.io/albertsko/sbxr-docker:latest@sha256:%064d\n' 0 >release-notes.md
+printf 'Default image: ghcr.io/albertsko/sbxr-docker:latest@%s\n' "$(jq -r .default_image_digest record.json)" \
+	>release-notes.md
 cp record.json "$temp/record.json"
 printf '[]\n' >"$temp/releases.json"
 cd "$repo"
@@ -133,6 +152,11 @@ for field in tag commit run attempt; do
 	reject 'candidate identity mismatch' bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0
 done
 cp "$temp/record.json" "$temp/candidate/record.json"
+cp "$temp/candidate/release-notes.md" "$temp/notes"
+printf 'Default image: ghcr.io/albertsko/sbxr-docker:latest@sha256:%064d\n' 0 >"$temp/candidate/release-notes.md"
+reject 'release notes image digest mismatch' bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0
+[[ ! -e $temp/gh-calls ]] || fail 'release notes mismatch reached GitHub'
+cp "$temp/notes" "$temp/candidate/release-notes.md"
 printf '[[{"id":7,"tag_name":"v0.2.0","draft":false,"assets":[{"name":"unexpected.txt"}]}]]\n' >"$temp/releases.json"
 printf unexpected >"$temp/assets/unexpected.txt"
 reject 'unexpected release asset' bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0
@@ -146,15 +170,31 @@ rm "$temp/assets/unexpected.txt"
 "$REAL_GIT" -C "$temp/tap-seed" push -q origin HEAD
 export TAP_DEPLOY_KEY=fixture
 printf '[]\n' >"$temp/releases.json"
+# Candidate validation invokes go. Assert that the tap key never reaches it.
+export REAL_GO
+REAL_GO=$(command -v go)
+cat >"$temp/shim/go" <<'GO'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ${TAP_DEPLOY_KEY+x} != x ]] || { echo 'deploy key reached candidate checker' >&2; exit 1; }
+exec "$REAL_GO" "$@"
+GO
+chmod +x "$temp/shim/go"
 bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0 >"$temp/publish.log" 2>&1 || {
 	cat "$temp/publish.log" >&2
 	fail 'initial publication failed'
 }
 grep -Fq 'release-publish: PASS' "$temp/publish.log"
+cmp "$temp/release-body" "$temp/candidate/release-notes.md"
 "$REAL_GIT" --git-dir="$temp/tap-origin" show HEAD:Formula/sbxr.rb >"$temp/tap.rb"
 cmp "$temp/tap.rb" "$temp/candidate/sbxr.rb"
 head_before=$("$REAL_GIT" --git-dir="$temp/tap-origin" rev-parse HEAD)
-bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0 >"$temp/retry.log" 2>&1
+: >"$temp/gh-calls"
+mkdir "$temp/path with spaces"
+(cd "$temp" && env GITHUB_RUN_ATTEMPT=2 TMPDIR="$temp/path with spaces" \
+	bash "$repo/scripts/ci/release-publish.sh" "$temp/candidate" v0.2.0) >"$temp/retry.log" 2>&1
+[[ $(grep -c '^release download$' "$temp/gh-calls") == 1 ]] || fail 'retry downloaded twice'
+[[ $(grep -c '^api --paginate$' "$temp/gh-calls") == 1 ]] || fail 'retry listed twice'
 [[ $("$REAL_GIT" --git-dir="$temp/tap-origin" rev-parse HEAD) == "$head_before" ]]
 grep -Fq 'already current' "$temp/retry.log"
 printf corrupt >>"$temp/assets/record.json"
@@ -177,6 +217,19 @@ sed -i.bak 's/version "0.2.0"/version "0.3.0"/' "$temp/tap-seed/Formula/sbxr.rb"
 	-c commit.gpgsign=false commit -qm newer
 "$REAL_GIT" -C "$temp/tap-seed" push -q origin HEAD
 reject 'tap downgrade rejected' bash scripts/ci/release-publish-tap.sh "$temp/candidate"
+printf '[]\n' >"$temp/releases.json"
+rm "$temp/assets/"*
+reject 'tap downgrade rejected' bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0
+jq -e '.[0][0].draft==true' "$temp/releases.json" >/dev/null || fail 'downgrade made release public'
+# Restore the tap and retry the failed publication in a later workflow attempt.
+cp "$temp/candidate/sbxr.rb" "$temp/tap-seed/Formula/sbxr.rb"
+"$REAL_GIT" -C "$temp/tap-seed" add Formula/sbxr.rb
+"$REAL_GIT" -C "$temp/tap-seed" -c user.name=Fixture -c user.email=fixture@example.com \
+	-c commit.gpgsign=false commit -qm restore
+"$REAL_GIT" -C "$temp/tap-seed" push -q origin HEAD
+env GITHUB_RUN_ATTEMPT=2 bash scripts/ci/release-publish.sh "$temp/candidate" v0.2.0 >"$temp/retry.log" 2>&1
+jq -e '.[0][0].draft==false' "$temp/releases.json" >/dev/null
+unset TAP_DEPLOY_KEY
 
 jq -n --arg sha "$GITHUB_SHA" '{id:42,path:".github/workflows/release.yml",event:"push",head_branch:"v0.2.0",
 	head_sha:$sha,run_attempt:1,repository:{full_name:"albertsko/sbxr"}}' >"$temp/run.json"
@@ -199,12 +252,23 @@ reject 'incomplete prerequisite job' bash scripts/ci/verify-release-local.sh 42
 jq '.[0].jobs |= map(select(.name != "assemble"))' "$temp/good-jobs.json" >"$temp/jobs.json"
 reject 'incomplete prerequisite job' bash scripts/ci/verify-release-local.sh 42
 cp "$temp/good-jobs.json" "$temp/jobs.json"
+jq '.[0].jobs |= map(if .name=="verify-linux (arm64)" then .name="verify-linux (amd64)" else . end)' \
+	"$temp/good-jobs.json" >"$temp/jobs.json"
+reject 'incomplete prerequisite job' bash scripts/ci/verify-release-local.sh 42
+cp "$temp/good-jobs.json" "$temp/jobs.json"
 cat >"$temp/shim/sysctl" <<'SH'
 #!/usr/bin/env bash
 echo 0
 SH
 chmod +x "$temp/shim/sysctl"
-reject 'HVF unavailable' bash scripts/ci/verify-release-local.sh 42
+(cd "$temp" && reject 'HVF unavailable' bash "$repo/scripts/ci/verify-release-local.sh" 42)
 reject 'sbxr-keychain-helper: FAILED' env SBXR_KEYCHAIN_HELPER_SHA256_DARWIN_ARM64="$(printf '%064d' 0)" \
 	bash scripts/ci/release-verify-darwin.sh "$temp/candidate"
+cat >"$temp/shim/codesign" <<'SH'
+#!/usr/bin/env bash
+echo 'fixture invalid Darwin signature' >&2
+exit 1
+SH
+chmod +x "$temp/shim/codesign"
+reject 'fixture invalid Darwin signature' bash scripts/ci/release-verify-darwin.sh "$temp/candidate"
 echo 'release-scripts-test: PASS'
