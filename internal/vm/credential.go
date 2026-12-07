@@ -14,9 +14,11 @@ import (
 
 const secretMarker = "{secret}"
 
+var secretNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+
 // ValidateSecretName checks a stored secret name.
 func ValidateSecretName(name string) error {
-	if !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`).MatchString(name) {
+	if !secretNamePattern.MatchString(name) {
 		return errors.New(
 			"secret name must be 1-63 lowercase letters, digits, underscores or hyphens, " +
 				"starting with a letter or digit",

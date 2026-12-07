@@ -17,12 +17,6 @@ func (s Store) AddCredential(name string, rule vm.Credential) error {
 	}
 
 	return s.editCredentials(name, func(config *vm.Config) error {
-		for _, existing := range config.Credentials {
-			if existing.Host == normalized.Host {
-				return errors.New("duplicate credential host")
-			}
-		}
-
 		config.Credentials = append(config.Credentials, normalized)
 
 		return nil

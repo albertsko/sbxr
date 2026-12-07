@@ -30,7 +30,7 @@ const (
 func TestCredentialCommandsPreserveConfig(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
-	t.Setenv("XDG_RUNTIME_DIR", "/tmp/sbxr-cred-test")
+	t.Setenv("XDG_RUNTIME_DIR", credentialRuntimeDir(t))
 
 	store, err := commandStore()
 	if err != nil {
@@ -187,4 +187,91 @@ func TestCredentialCommandsPreserveConfig(t *testing.T) {
 		}) {
 		t.Fatalf("custom rule: %+v", after.Credentials)
 	}
+}
+
+//nolint:paralleltest // Check the saved bytes after both list commands complete.
+func TestCredentialListDefaults(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "state"))
+	t.Setenv("XDG_RUNTIME_DIR", credentialRuntimeDir(t))
+
+	store, err := commandStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config := vm.DefaultConfig(
+		vm.Image{Ref: "credential-list", Digest: "sha256:" + strings.Repeat("a", 64)},
+		runtime.GOARCH,
+	)
+
+	config.Credentials = []vm.Credential{{Host: credentialHostA, Secret: credentialMissingSecret}}
+	if err := store.Create(credentialVM, config, func(string, *os.File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(store.State, "vms", credentialVM, "vm.json")
+
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			args := []string{"vm", credentialSubcommand, "ls", credentialVM}
+			if format == "json" {
+				args = append(args, "--json")
+			}
+
+			var output bytes.Buffer
+			if err := run(args, &output, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+
+			if format == "text" {
+				want := "HOST HEADER TEMPLATE SECRET a.example Authorization Bearer {secret} missing-secret"
+				if strings.Join(strings.Fields(output.String()), " ") != want {
+					t.Errorf("table = %q", output.String())
+				}
+
+				return
+			}
+
+			var got []vm.Credential
+			if err := json.Unmarshal(output.Bytes(), &got, json.RejectUnknownMembers(true)); err != nil {
+				t.Fatal(err)
+			}
+
+			want := []vm.Credential{
+				{
+					Host:     credentialHostA,
+					Header:   "Authorization",
+					Template: "Bearer {secret}",
+					Secret:   credentialMissingSecret,
+				},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("JSON = %s", output.String())
+			}
+		})
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("listing changed saved definition: %v", err)
+	}
+}
+
+func credentialRuntimeDir(t *testing.T) string {
+	t.Helper()
+	//nolint:usetesting // macOS Unix socket validation requires a short isolated runtime path.
+	root, err := os.MkdirTemp("/tmp", "sx-cred-")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+
+	return root
 }

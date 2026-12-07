@@ -42,6 +42,7 @@ func TestCredentialRules(t *testing.T) {
 		"a-.test",
 		"a_b.test",
 		"xn--.test",
+		"xn--a.test",
 		strings.Repeat("a",
 			64) + ".test",
 		strings.Repeat("a.",
@@ -158,5 +159,14 @@ func TestCredentialRules(t *testing.T) {
 	config.Credentials[0].Host = "*.example.com"
 	if err := config.Validate("arm64"); err == nil {
 		t.Error("accepted invalid config rule")
+	}
+}
+
+func TestCredentialRejectsInvalidALabel(t *testing.T) {
+	t.Parallel()
+
+	rule := vm.Credential{Host: "xn--a.test", Secret: "token"}
+	if _, err := rule.Normalized(); err == nil || !strings.Contains(err.Error(), "invalid IDNA A-label") {
+		t.Fatalf("invalid A-label did not reach IDNA validation: %v", err)
 	}
 }

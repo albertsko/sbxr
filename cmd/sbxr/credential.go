@@ -70,7 +70,16 @@ func credentialListCommand() *cobra.Command {
 			return fmt.Errorf("read credential rules: %w", err)
 		}
 
-		rules := append([]vm.Credential{}, config.Credentials...)
+		rules := make([]vm.Credential, 0, len(config.Credentials))
+		for _, rule := range config.Credentials {
+			normalized, err := rule.Normalized()
+			if err != nil {
+				return fmt.Errorf("normalize credential rule: %w", err)
+			}
+
+			rules = append(rules, normalized)
+		}
+
 		slices.SortFunc(rules, func(a, b vm.Credential) int { return strings.Compare(a.Host, b.Host) })
 
 		if asJSON {
