@@ -248,5 +248,10 @@ func (s *Server) initializeWorkload(ctx context.Context, request guestapi.Reques
 		return errorResponse(request.ID, errorInvalidRequest, err.Error())
 	}
 
-	return resultResponse(request.ID, s.config.Workload.Start(ctx, params.Name, config.Image.Config))
+	status, err := s.config.Workload.Start(ctx, params.Name, config.Image.Config, params.CAPEM)
+	if err != nil {
+		return errorResponse(request.ID, errorInvalidRequest, err.Error())
+	}
+
+	return resultResponse(request.ID, status)
 }

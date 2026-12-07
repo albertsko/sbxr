@@ -13,6 +13,7 @@ import (
 
 	"github.com/albertsko/sbxr/internal/build/initramfs"
 	"github.com/albertsko/sbxr/internal/build/kernel"
+	"github.com/albertsko/sbxr/internal/host/roots"
 )
 
 var errUsage = errors.New(
@@ -79,7 +80,7 @@ func writeInitramfs(args []string) error {
 	}
 
 	var archive bytes.Buffer
-	if err := initramfs.Write(&archive, *init, *crun, *mke2fs); err != nil {
+	if err := initramfs.Write(&archive, *init, *crun, *mke2fs, roots.PEM()); err != nil {
 		return fmt.Errorf("initramfs: %w", err)
 	}
 

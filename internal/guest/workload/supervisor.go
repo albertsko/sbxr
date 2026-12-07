@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -12,13 +13,19 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
-const stateRunning = "running"
+const (
+	stateRunning = "running"
+	stateFailed  = "failed"
+)
 
 // Supervisor keeps one workload disposition for the lifetime of a VM boot.
 type Supervisor struct {
 	operation         sync.Mutex
 	mu                sync.Mutex
 	root              string
+	trustRun          string
+	rootsFile         string
+	initializationErr error
 	name              string
 	image             vm.ImageConfig
 	execs             map[*Execution]struct{}
@@ -47,6 +54,9 @@ func New(root string, children *Children) *Supervisor {
 		childPID:          0,
 		childRegistration: nil,
 		root:              root,
+		trustRun:          trustDirectory,
+		rootsFile:         "/mozilla.pem",
+		initializationErr: nil,
 		name:              "",
 		image:             vm.ImageConfig{},
 		execs:             make(map[*Execution]struct{}),
@@ -64,16 +74,38 @@ func New(root string, children *Children) *Supervisor {
 }
 
 // Start initializes this boot exactly once, including empty and failed workloads.
-func (s *Supervisor) Start(ctx context.Context, name string, image vm.ImageConfig) proto.Status {
+func (s *Supervisor) Start(ctx context.Context, name string, image vm.ImageConfig, caPEM []byte) (proto.Status, error) {
 	s.operation.Lock()
 	defer s.operation.Unlock()
 
 	if s.initialized || s.Status().State == "stopping" {
-		return s.Status()
+		return s.Status(), s.initializationErr
 	}
 
 	s.initialized = true
+
 	s.name = name
+	if caPEM != nil {
+		fallback, err := os.ReadFile(s.rootsFile)
+		if err == nil {
+			err = prepareTrust(s.root, s.trustRun, caPEM, fallback)
+		}
+
+		if err != nil {
+			s.initializationErr = fmt.Errorf("prepare guest trust: %w", err)
+			s.mu.Lock()
+			s.status.State = stateFailed
+			s.status.Workload = stateFailed
+			s.status.Reason = s.initializationErr.Error()
+			s.exitOnce.Do(func() { close(s.exited) })
+			s.mu.Unlock()
+
+			return s.Status(), s.initializationErr
+		}
+
+		image.Env = trustEnv(image.Env)
+	}
+
 	s.image = image
 
 	s.stopSignal = image.StopSignal
@@ -82,7 +114,7 @@ func (s *Supervisor) Start(ctx context.Context, name string, image vm.ImageConfi
 	}
 
 	if err := Prepare(s.root, name); err != nil {
-		return s.failed(err)
+		return s.failed(err), nil
 	}
 
 	args := append(append([]string{}, image.Entrypoint...), image.Cmd...)
@@ -99,19 +131,19 @@ func (s *Supervisor) Start(ctx context.Context, name string, image vm.ImageConfi
 		s.exitOnce.Do(func() { close(s.exited) })
 		s.mu.Unlock()
 
-		return s.Status()
+		return s.Status(), nil
 	}
 
 	bundle, err := Bundle(s.root, name, image, args)
 	if err != nil {
-		return s.failed(err)
+		return s.failed(err), nil
 	}
 
 	if err := s.launch(ctx, bundle); err != nil {
-		return s.failed(err)
+		return s.failed(err), nil
 	}
 
-	return s.Status()
+	return s.Status(), nil
 }
 
 // Status returns a snapshot that callers may retain.
@@ -133,7 +165,7 @@ func (s *Supervisor) failed(err error) proto.Status {
 
 	s.status = proto.Status{
 		State:       stateRunning,
-		Workload:    "failed",
+		Workload:    stateFailed,
 		Reason:      err.Error(),
 		ExitCode:    nil,
 		Signal:      "",
@@ -179,7 +211,7 @@ func (s *Supervisor) recordExit(done <-chan ChildExit) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.status.Workload != "failed" {
+	if s.status.Workload != stateFailed {
 		s.status.Workload = "exited"
 
 		s.status.Signal = result.Signal

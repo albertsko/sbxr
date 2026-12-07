@@ -12,12 +12,20 @@ func TestEmptyWorkloadStaysAvailable(t *testing.T) {
 	t.Parallel()
 	supervisor := workload.New(t.TempDir(), nil)
 
-	got := supervisor.Start(t.Context(), "demo", vm.ImageConfig{})
+	got, err := supervisor.Start(t.Context(), "demo", vm.ImageConfig{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if got.State != "running" || got.Workload != "none" {
 		t.Fatalf("status = %#v", got)
 	}
 
-	again := supervisor.Start(t.Context(), "demo", vm.ImageConfig{Entrypoint: []string{"/missing"}})
+	again, err := supervisor.Start(t.Context(), "demo", vm.ImageConfig{Entrypoint: []string{"/missing"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if again.Workload != "none" {
 		t.Fatalf("retried initialized workload: %#v", again)
 	}
@@ -27,7 +35,16 @@ func TestInvalidWorkloadStaysAvailable(t *testing.T) {
 	t.Parallel()
 	supervisor := workload.New(t.TempDir(), nil)
 
-	got := supervisor.Start(t.Context(), "demo", vm.ImageConfig{Entrypoint: []string{probeCommand}, User: "missing"})
+	got, err := supervisor.Start(
+		t.Context(),
+		"demo",
+		vm.ImageConfig{Entrypoint: []string{probeCommand}, User: "missing"},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if got.State != "running" || got.Workload != "failed" || got.Reason == "" || got.ExitCode != nil {
 		t.Fatalf("status = %#v", got)
 	}
@@ -42,7 +59,11 @@ func TestStopBeforeInitializeIsTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := supervisor.Start(t.Context(), "demo", vm.ImageConfig{})
+	got, err := supervisor.Start(t.Context(), "demo", vm.ImageConfig{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if got.State != "stopping" {
 		t.Fatalf("initialization reversed stop: %#v", got)
 	}

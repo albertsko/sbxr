@@ -10,7 +10,7 @@ import (
 )
 
 // Write builds a reproducible archive containing static guest executables and early boot devices.
-func Write(w io.Writer, init, crun, mke2fs string) error {
+func Write(w io.Writer, init, crun, mke2fs string, rootsPEM []byte) error {
 	var (
 		buffer  bytes.Buffer
 		machine elf.Machine
@@ -39,6 +39,7 @@ func Write(w io.Writer, init, crun, mke2fs string) error {
 	record(&buffer, 4, "dev", 0o040755, 0, 0, nil)
 	record(&buffer, 5, "dev/console", 0o020600, 5, 1, nil)
 	record(&buffer, 6, "dev/null", 0o020666, 1, 3, nil)
+	record(&buffer, 7, "mozilla.pem", 0o100444, 0, 0, rootsPEM)
 	record(&buffer, 0, "TRAILER!!!", 0, 0, 0, nil)
 
 	if _, err := w.Write(buffer.Bytes()); err != nil {

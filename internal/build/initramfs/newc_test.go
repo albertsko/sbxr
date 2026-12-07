@@ -29,7 +29,7 @@ func TestArchiveReproducible(t *testing.T) {
 
 	var first, second bytes.Buffer
 	for _, out := range []*bytes.Buffer{&first, &second} {
-		if err := Write(out, init, init, init); err != nil {
+		if err := Write(out, init, init, init, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -46,6 +46,8 @@ func TestArchiveReproducible(t *testing.T) {
 	}
 
 	offset += assertEarlyDevices(t, archive[offset:])
+
+	offset += assertRecord(t, archive[offset:], "mozilla.pem", 0o100444, nil)
 
 	offset += assertRecord(t, archive[offset:], "TRAILER!!!", 0, nil)
 	if offset != len(archive) {
@@ -138,7 +140,7 @@ func TestArchiveWriteError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := Write(failingWriter{}, init, init, init); !errors.Is(err, io.ErrClosedPipe) {
+	if err := Write(failingWriter{}, init, init, init, nil); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatal("did not propagate writer failure", err)
 	}
 }
@@ -163,7 +165,7 @@ func TestRejectInvalidELF(t *testing.T) {
 		}
 
 		var out bytes.Buffer
-		if err := Write(&out, init, init, init); err == nil || out.Len() != 0 {
+		if err := Write(&out, init, init, init, nil); err == nil || out.Len() != 0 {
 			t.Fatal("invalid input wrote archive bytes", err)
 		}
 	}
@@ -188,7 +190,7 @@ func TestArchiveIncludesStaticTools(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := Write(&out, paths[0], paths[1], paths[2]); err != nil {
+	if err := Write(&out, paths[0], paths[1], paths[2], nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -198,6 +200,7 @@ func TestArchiveIncludesStaticTools(t *testing.T) {
 	}
 
 	archive = archive[assertEarlyDevices(t, archive):]
+	archive = archive[assertRecord(t, archive, "mozilla.pem", 0o100444, nil):]
 	assertRecord(t, archive, "TRAILER!!!", 0, nil)
 }
 
@@ -254,7 +257,7 @@ func TestArchiveRejectsInvalidTools(t *testing.T) {
 			}
 
 			var out bytes.Buffer
-			if err := Write(&out, init, crun, init); err == nil || out.Len() != 0 {
+			if err := Write(&out, init, crun, init, nil); err == nil || out.Len() != 0 {
 				t.Fatal("invalid tool accepted")
 			}
 		})
@@ -273,7 +276,7 @@ func TestArchiveRejectsMissingExecutableEntry(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := Write(&out, filename, filename, filename); err == nil || out.Len() != 0 {
+	if err := Write(&out, filename, filename, filename, nil); err == nil || out.Len() != 0 {
 		t.Fatal("ELF without executable entry accepted")
 	}
 }
@@ -290,7 +293,7 @@ func TestArchiveRejectsEntryOutsideLoadMemory(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := Write(&out, filename, filename, filename); err == nil || out.Len() != 0 {
+	if err := Write(&out, filename, filename, filename, nil); err == nil || out.Len() != 0 {
 		t.Fatal("ELF entry outside load memory accepted")
 	}
 }
@@ -306,7 +309,7 @@ func TestArchiveEarlyDeviceNodes(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := Write(&out, executable, executable, executable); err != nil {
+	if err := Write(&out, executable, executable, executable, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -316,6 +319,7 @@ func TestArchiveEarlyDeviceNodes(t *testing.T) {
 	}
 
 	archive = archive[assertEarlyDevices(t, archive):]
+	archive = archive[assertRecord(t, archive, "mozilla.pem", 0o100444, nil):]
 	assertRecord(t, archive, "TRAILER!!!", 0, nil)
 }
 
@@ -326,4 +330,33 @@ func assertEarlyDevices(t *testing.T, archive []byte) int {
 	offset += assertRecordMetadata(t, archive[offset:], "dev/null", 0o020666, nil, 1, 3, 1)
 
 	return offset
+}
+
+func TestArchiveContainsRoots(t *testing.T) {
+	t.Parallel()
+
+	roots, err := os.ReadFile("../../host/roots/mozilla.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	executable := filepath.Join(t.TempDir(), "init")
+
+	data := elfFixture()
+	if err := os.WriteFile(executable, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if err := Write(&out, executable, executable, executable, roots); err != nil {
+		t.Fatal(err)
+	}
+
+	archive := out.Bytes()
+	for _, name := range []string{initName, crunName, mke2fsName} {
+		archive = archive[assertRecord(t, archive, name, 0o100755, data):]
+	}
+
+	archive = archive[assertEarlyDevices(t, archive):]
+	assertRecord(t, archive, "mozilla.pem", 0o100444, roots)
 }

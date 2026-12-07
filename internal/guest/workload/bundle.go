@@ -119,7 +119,7 @@ func workloadMounts() []mount {
 		{"/dev/pts", "devpts", "devpts", []string{noSUID, noExec, "newinstance", "ptmxmode=0666", "mode=0620"}},
 		{"/sys/fs/cgroup", cgroupType, cgroupType, []string{"rw", noSUID, noDevice, noExec}},
 		{"/run", bindType, "/run/workload", []string{recursiveBind, noSUID, noDevice}},
-		{"/run/sbxr", bindType, "/run/sbxr", []string{recursiveBind, "ro", noSUID, noDevice, noExec}},
+		{trustDirectory, bindType, trustDirectory, []string{recursiveBind, "ro", noSUID, noDevice, noExec}},
 		{"/tmp", "tmpfs", "tmpfs", []string{noSUID, noDevice, "mode=1777"}},
 	}
 }

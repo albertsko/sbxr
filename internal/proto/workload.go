@@ -10,6 +10,7 @@ const (
 
 // Initialize carries the persisted VM config over the normal control channel.
 type Initialize struct {
+	CAPEM  []byte         `json:"ca_pem,omitzero"`
 	Name   string         `json:"name"`
 	Config jsontext.Value `json:"config"`
 }

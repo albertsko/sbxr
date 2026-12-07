@@ -194,7 +194,7 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 	initialized := make(chan startup, 1)
 
 	go func() {
-		status, err := initializeGuest(bootCtx, guest, name, config, filepath.Join(run, "agent.sock"))
+		status, err := initializeGuest(bootCtx, guest, name, config, nil, filepath.Join(run, "agent.sock"))
 
 		reply := startup{Status: status, Error: ""}
 		if err != nil {
@@ -254,6 +254,7 @@ func initializeGuest(
 	guest *guestclient.Client,
 	name string,
 	config vm.Config,
+	caPEM []byte,
 	socket string,
 ) (proto.Status, error) {
 	ticker := time.NewTicker(20 * time.Millisecond)
@@ -280,7 +281,11 @@ func initializeGuest(
 		return proto.Status{}, fmt.Errorf("encode boot config: %w", err)
 	}
 
-	status, err := guest.Workload(ctx, proto.WorkloadInitialize, proto.Initialize{Name: name, Config: data})
+	status, err := guest.Workload(
+		ctx,
+		proto.WorkloadInitialize,
+		proto.Initialize{Name: name, Config: data, CAPEM: caPEM},
+	)
 	if err != nil {
 		return proto.Status{}, fmt.Errorf("initialize guest: %w", err)
 	}

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/albertsko/sbxr/internal/host/roots"
 )
 
 const (
@@ -179,9 +181,10 @@ func TestInitramfsSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(archive) != 1220 || string(archive[:6]) != "070701" ||
+	if string(archive[:6]) != "070701" ||
 		string(archive[110:115]) != "init\x00" || !bytes.Equal(archive[116:244], data) ||
-		string(archive[1206:1217]) != "TRAILER!!!\x00" {
-		t.Fatalf("unexpected archive: %x", archive)
+		!bytes.Contains(archive, []byte("mozilla.pem\x00")) || !bytes.Contains(archive, roots.PEM()) ||
+		!bytes.HasSuffix(archive, []byte("TRAILER!!!\x00\x00\x00\x00")) {
+		t.Fatal("archive lacks executable, Mozilla roots, or trailer")
 	}
 }

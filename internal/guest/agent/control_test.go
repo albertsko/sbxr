@@ -112,8 +112,11 @@ func TestNormalControlInitializesEmptyWorkload(t *testing.T) {
 
 func TestNormalStopAcknowledgesBeforePowerOff(t *testing.T) {
 	t.Parallel()
+
 	supervisor := workload.New(t.TempDir(), nil)
-	supervisor.Start(t.Context(), "demo", vm.ImageConfig{})
+	if _, err := supervisor.Start(t.Context(), "demo", vm.ImageConfig{}, nil); err != nil {
+		t.Fatal(err)
+	}
 
 	poweredOff := make(chan struct{})
 	server := New(Config{Workload: supervisor, PowerOff: func() { close(poweredOff) }})
@@ -173,5 +176,31 @@ func TestNormalHelpersUseSharedChildOwner(t *testing.T) {
 	output, err := server.commandOutput(t.Context(), "/bin/sh", "-c", "printf shared; exit 7")
 	if string(output) != "shared" || err == nil || !strings.Contains(err.Error(), "exit 7") {
 		t.Fatalf("shared helper: %q %v", output, err)
+	}
+}
+
+func TestGuestTrustBundleControlFailure(t *testing.T) {
+	t.Parallel()
+	server := New(Config{Workload: workload.New(t.TempDir(), nil)})
+	config := vm.DefaultConfig(vm.Image{Ref: "fixture", Digest: "sha256:" + strings.Repeat("a", 64)}, runtime.GOARCH)
+
+	encoded, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ca := range [][]byte{[]byte("invalid CA"), nil} {
+		params, err := json.Marshal(proto.Initialize{Name: "demo", Config: encoded, CAPEM: ca})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		response := server.dispatch(
+			t.Context(),
+			guestapi.Request{ID: 1, Method: proto.WorkloadInitialize, Params: params},
+		)
+		if response.Error == nil {
+			t.Fatal("trust failure acknowledged as ready")
+		}
 	}
 }

@@ -2,7 +2,6 @@ package workload
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net"
@@ -15,8 +14,6 @@ import (
 	"github.com/albertsko/sbxr/internal/proto"
 	"golang.org/x/sys/unix"
 )
-
-const containerID = "workload"
 
 // Exec starts an independent command without changing the primary workload disposition.
 func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files []*os.File) (*Execution, error) {
@@ -273,69 +270,6 @@ func receiveConsole(listener *net.UnixListener) (*os.File, error) {
 	}
 
 	return os.NewFile(uintptr(descriptors[0]), "exec console"), nil
-}
-
-func (s *Supervisor) execArgs(dir string, request proto.ExecRequest) ([]string, func(), error) {
-	cleanup := func() { _ = os.RemoveAll(dir) }
-
-	bundle, err := Bundle(s.root, s.name, s.image, request.Argv)
-	if err != nil {
-		cleanup()
-		return nil, cleanup, err
-	}
-
-	var config map[string]any
-	if err := json.Unmarshal(bundle, &config); err != nil {
-		cleanup()
-		return nil, cleanup, fmt.Errorf("decode exec bundle: %w", err)
-	}
-
-	process, ok := config["process"].(map[string]any)
-	if !ok {
-		return nil, cleanup, errors.New("bundle has no process")
-	}
-
-	process["terminal"] = request.TTY
-	process["consoleSize"] = map[string]uint16{"height": request.Rows, "width": request.Cols}
-
-	encoded, err := json.Marshal(process)
-	if err != nil {
-		cleanup()
-		return nil, cleanup, fmt.Errorf("encode exec process: %w", err)
-	}
-
-	processPath := filepath.Join(dir, "process.json")
-	if err := os.WriteFile(processPath, encoded, 0o600); err != nil {
-		cleanup()
-		return nil, cleanup, fmt.Errorf("write exec process: %w", err)
-	}
-
-	args := []string{"exec", "--detach", "--pid-file", filepath.Join(dir, "pid"), "--process", processPath, containerID}
-	if s.Status().Workload != stateRunning {
-		id := filepath.Base(dir)
-
-		linux, ok := config["linux"].(map[string]any)
-		if !ok {
-			return nil, cleanup, errors.New("bundle has no Linux settings")
-		}
-
-		linux["cgroupsPath"] = "/sbxr/" + id
-
-		encoded, err := json.Marshal(config)
-		if err != nil {
-			cleanup()
-			return nil, cleanup, fmt.Errorf("encode repair bundle: %w", err)
-		}
-
-		if err := os.WriteFile(filepath.Join(dir, "config.json"), encoded, 0o600); err != nil {
-			cleanup()
-			return nil, cleanup, fmt.Errorf("write repair bundle: %w", err)
-		}
-
-		args = []string{"run", "--detach", "--no-pivot", "--pid-file", filepath.Join(dir, "pid"), "--bundle", dir, id}
-	}
-
-	return args, cleanup, nil
 }
 
 // sweepExecResources owns bundles retained while descendants are still running.

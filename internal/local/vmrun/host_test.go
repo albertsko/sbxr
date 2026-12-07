@@ -17,6 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/guest/agent"
+	"github.com/albertsko/sbxr/internal/guest/workload"
+	"github.com/albertsko/sbxr/internal/host/guestclient"
+
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/vm"
@@ -741,5 +745,62 @@ func TestSaveFailureSurvivesCancellation(t *testing.T) {
 
 	if _, err := startupResult(reader); err == nil || !strings.Contains(err.Error(), persistenceError.Error()) {
 		t.Fatalf("startup lost persistence error: %v", err)
+	}
+}
+
+func TestGuestTrustBundleHostInitialization(t *testing.T) {
+	t.Parallel()
+
+	for _, invalid := range []bool{false, true} {
+		t.Run(map[bool]string{false: "nil-ca", true: "invalid-ca"}[invalid], func(t *testing.T) {
+			t.Parallel()
+			//nolint:usetesting // Keep the Unix socket below the macOS sockaddr_un limit.
+			dir, err := os.MkdirTemp("/tmp", "sx-trust-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+
+			socket := filepath.Join(dir, "agent.sock")
+
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			server := agent.New(agent.Config{Workload: workload.New(t.TempDir(), nil)})
+
+			done := make(chan error, 1)
+			go func() { done <- server.Serve(ctx, listener) }()
+
+			defer func() { cancel(); <-done }()
+
+			config := vm.DefaultConfig(
+				vm.Image{Ref: "trust-fixture", Digest: "sha256:" + strings.Repeat("a", 64)},
+				runtime.GOARCH,
+			)
+
+			var ca []byte
+			if invalid {
+				ca = []byte("invalid CA")
+			}
+
+			status, err := initializeGuest(ctx, guestclient.New(socket), "demo", config, ca, socket)
+			if invalid {
+				if err == nil || !strings.Contains(err.Error(), "prepare guest trust") {
+					t.Fatalf("invalid trust boot = %#v %v", status, err)
+				}
+
+				return
+			}
+
+			if err != nil || status.State != "running" || status.Workload != "none" {
+				t.Fatalf("nil trust boot = %#v %v", status, err)
+			}
+		})
 	}
 }
