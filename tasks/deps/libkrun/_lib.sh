@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 
 stage_dir=""
-lock_held=false
 libkrun_lock_helper=""
 
 libkrun_cache_root() {
@@ -57,7 +56,7 @@ select_libkrun() {
 }
 
 acquire_libkrun_lock() {
-	local cache_root="$1" version="$2" target="$3" file limit="${4:-120}"
+	local cache_root="$1" version="$2" target="$3" file fd limit="${4:-120}" role="${5:-archive}"
 
 	if [[ -z "$libkrun_lock_helper" ]]; then
 		mkdir -p bin
@@ -65,25 +64,44 @@ acquire_libkrun_lock() {
 		libkrun_lock_helper="$PWD/bin/sbxr-build"
 	fi
 
-	file="$cache_root/.$version-$target.lock"
-	lock_held=false
-	exec 9>"$file"
-	if ! "$libkrun_lock_helper" flock --fd 9 --timeout "$limit"; then
-		exec 9>&-
+	file="$cache_root/.$version-$target.flock"
+	# Keep each enclosing lock open when a nested operation acquires its own lock.
+	case "$role" in
+	producer)
+		fd=7
+		exec 7>"$file"
+		;;
+	checkout)
+		fd=8
+		exec 8>"$file"
+		;;
+	archive)
+		fd=9
+		exec 9>"$file"
+		;;
+	*) die "unknown libkrun lock role: $role" ;;
+	esac
+	if ! "$libkrun_lock_helper" flock --fd "$fd" --timeout "$limit"; then
+		release_libkrun_lock "$role"
 		die "failed to acquire libkrun cache lock: $file"
 	fi
-	lock_held=true
 }
 
 release_libkrun_lock() {
 	# Closing this descriptor leaves inherited copies locked until their owners close them.
-	[[ "${lock_held:-false}" == false ]] || exec 9>&-
-	lock_held=false
+	case "${1:-archive}" in
+	producer) exec 7>&- ;;
+	checkout) exec 8>&- ;;
+	archive) exec 9>&- ;;
+	*) die "unknown libkrun lock role: $1" ;;
+	esac
 }
 
 cleanup_libkrun_cache() {
 	[[ -z "${stage_dir:-}" ]] || rm -rf -- "$stage_dir"
 	release_libkrun_lock
+	release_libkrun_lock checkout
+	release_libkrun_lock producer
 }
 
 install_libkrun_archive() {

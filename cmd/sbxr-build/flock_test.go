@@ -84,6 +84,38 @@ func TestFlockCommand(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects acquisition after deadline", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "lock")
+		holder := openFlockTestFile(t, path)
+		contender := openFlockTestFile(t, path)
+
+		if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+
+		started := time.Now()
+		deadline := started.Add(time.Second)
+		paused := false
+		now := func() time.Time {
+			if paused {
+				return deadline.Add(time.Nanosecond)
+			}
+
+			// Return the pre-pause snapshot, then resume after the deadline with the holder released.
+			paused = true
+
+			if err := holder.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			return started
+		}
+
+		if err := flockUntil(int(contender.Fd()), deadline, now); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("acquisition after deadline = %v, want DeadlineExceeded", err)
+		}
+	})
+
 	t.Run("one total deadline", func(t *testing.T) {
 		t.Parallel()
 

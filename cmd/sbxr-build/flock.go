@@ -26,14 +26,19 @@ func flockCommand(args []string) error {
 		return errUsage
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	defer cancel()
+	return flockUntil(*fd, time.Now().Add(wait), time.Now)
+}
 
-	retry := time.NewTicker(10 * time.Millisecond)
-	defer retry.Stop()
-
+func flockUntil(fd int, deadline time.Time, now func() time.Time) error {
+	first := true
 	for {
-		err := syscall.Flock(*fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		if !first && !now().Before(deadline) {
+			return fmt.Errorf("flock: %w", context.DeadlineExceeded)
+		}
+
+		first = false
+
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			return nil
 		}
@@ -42,10 +47,11 @@ func flockCommand(args []string) error {
 			return fmt.Errorf("flock: %w", err)
 		}
 
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("flock: %w", ctx.Err())
-		case <-retry.C:
+		remaining := deadline.Sub(now())
+		if remaining <= 0 {
+			return fmt.Errorf("flock: %w", context.DeadlineExceeded)
 		}
+
+		time.Sleep(min(10*time.Millisecond, remaining))
 	}
 }

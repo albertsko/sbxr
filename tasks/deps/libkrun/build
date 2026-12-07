@@ -16,7 +16,7 @@ cache_root=$(libkrun_cache_root)
 mkdir -p "$cache_root"
 trap cleanup_libkrun_cache EXIT
 # Serialize all source revisions: the producer's workspace is shared by target.
-acquire_libkrun_lock "$cache_root" native "$target" 1800
+acquire_libkrun_lock "$cache_root" native "$target" 1800 producer
 stage_dir=$(mktemp -d "$cache_root/.inputs.XXXXXX")
 {
 	pwd -P
@@ -36,12 +36,10 @@ if [[ -f "$dest/.producer-key" && $(cat "$dest/.producer-key") == "$key" && -f "
 fi
 (
 	# Separate cache roots still share checkout-local producer output.
-	# shellcheck disable=SC2034 # Used by the sourced lock cleanup.
-	lock_held=false
 	stage_dir=""
 	trap cleanup_libkrun_cache EXIT
 	mkdir -p dist
-	acquire_libkrun_lock "$PWD/dist" native "$target" 1800
+	acquire_libkrun_lock "$PWD/dist" native "$target" 1800 checkout
 	mise run libkrun:build
 	archive="dist/libkrun/$target/libkrun-v$version-$target.tar.gz"
 	want=$(sha256_of "$archive")
