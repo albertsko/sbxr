@@ -32,6 +32,7 @@ archives:
       - LICENSE.md
       - LICENSES.md
       - THIRD-PARTY-NOTICES/**/*
+      - THIRD-PARTY-NOTICES/inventory.sha256
       - src: "{{ .Env.SBXR_RELEASE_STAGE }}/{{ .Os }}-{{ .Arch }}/libexec/sbxr/*"
         dst: libexec/sbxr
         strip_parent: true
