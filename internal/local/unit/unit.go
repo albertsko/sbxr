@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -34,10 +35,10 @@ type Options struct {
 
 // Status describes the installed user unit.
 type Status struct {
-	Installed bool
-	Loaded    bool
-	Running   bool
-	PID       int
+	Installed bool `json:"installed"`
+	Loaded    bool `json:"loaded"`
+	Running   bool `json:"running"`
+	PID       int  `json:"pid"`
 }
 
 // Manager installs and controls the native user unit.
@@ -58,7 +59,7 @@ func New(opts Options) (*Manager, error) {
 		return nil, fmt.Errorf("unit executable must be absolute: %q", opts.Executable)
 	}
 
-	executable, err := filepath.EvalSymlinks(opts.Executable)
+	executable, err := ExecutablePath(opts.Executable)
 	if err != nil {
 		return nil, fmt.Errorf("resolve unit executable: %w", err)
 	}
@@ -161,7 +162,7 @@ func (manager *Manager) logPath() string {
 }
 
 func (manager *Manager) systemdName() string {
-	if manager.label == defaultLabel {
+	if manager.label == "dev.sbxr.daemon" {
 		return defaultSystemdName
 	}
 
@@ -247,4 +248,69 @@ func parsePID(value string) (int, error) {
 	}
 
 	return pid, nil
+}
+
+// ExecutablePath returns the absolute invocation path without resolving symlinks.
+func ExecutablePath(argv0 string) (string, error) {
+	if argv0 == "" {
+		return "", errors.New("executable invocation path is empty")
+	}
+
+	path := argv0
+	if !strings.ContainsRune(path, filepath.Separator) {
+		var err error
+
+		path, err = exec.LookPath(path)
+		if err != nil {
+			return "", fmt.Errorf("find executable: %w", err)
+		}
+	}
+
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("absolute executable path: %w", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("inspect executable: %w", err)
+	}
+
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("path is not an executable file: %q", path)
+	}
+
+	return path, nil
+}
+
+func (manager *Manager) prepareLog() error {
+	if err := os.MkdirAll(filepath.Dir(manager.logPath()), 0o700); err != nil {
+		return fmt.Errorf("create daemon log directory: %w", err)
+	}
+
+	file, err := os.OpenFile(manager.logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("open daemon log: %w", err)
+	}
+
+	defer func() { _ = file.Close() }()
+
+	if err := file.Chmod(0o600); err != nil {
+		return fmt.Errorf("set daemon log permissions: %w", err)
+	}
+
+	return nil
+}
+
+func validateSystemdExecutable(path string) error {
+	for _, character := range path {
+		if character < ' ' || character == 0x7f || strings.ContainsRune("'\"\\", character) {
+			return fmt.Errorf(
+				"systemd cannot execute %q. Install sbxr at a plain path",
+				path,
+			)
+		}
+	}
+
+	return nil
 }

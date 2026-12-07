@@ -11,7 +11,7 @@ func TestLegacyCommandsAbsent(t *testing.T) {
 	t.Setenv("FORCE_COLOR", "1")
 	t.Setenv("TERM", "xterm-256color")
 
-	for _, args := range [][]string{{"init"}, {"config"}, {"daemon", "install"}} {
+	for _, args := range [][]string{{"init"}, {"config"}} {
 		var stdout, stderr bytes.Buffer
 
 		err := run(args, &stdout, &stderr)

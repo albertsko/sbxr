@@ -219,3 +219,97 @@ func waitLaunchdGone(ctx context.Context, manager *Manager) error {
 		}
 	}
 }
+
+func TestUnitStartDoesNotRestart(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	label := "dev.sbxr.test." + strings.ToLower(rand.Text())
+	//nolint:gocritic // Quotes and expansion characters are intentional Unix filename bytes.
+	executable := filepath.Join(root, "sbxr space'\"%$tools")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nwhile :; do sleep 1; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	manager, err := New(Options{Executable: executable, Home: root, Label: label})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Second)
+		defer cancel()
+
+		if err := manager.Uninstall(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+
+	if err := manager.Install(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	pid := waitLaunchdPID(t, manager)
+	if err := manager.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if next := waitLaunchdPID(t, manager); next != pid {
+		t.Errorf("start changed native PID from %d to %d", pid, next)
+	}
+
+	pid = waitLaunchdPID(t, manager)
+	if err := manager.Install(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if next := waitLaunchdPID(t, manager); next != pid {
+		t.Errorf("install changed native PID from %d to %d", pid, next)
+	}
+
+	info, err := os.Stat(manager.logPath())
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("daemon log mode: %v, %v", info, err)
+	}
+
+	if err := manager.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = waitLaunchdPID(t, manager)
+}
+
+func TestLaunchdManagerUnavailable(t *testing.T) {
+	t.Parallel()
+	manager := newLaunchdTestManager(t, t.TempDir(), "dev.sbxr.test."+strings.ToLower(rand.Text()))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := manager.Status(ctx); err == nil {
+		t.Fatal("canceled native status succeeded")
+	}
+}
+
+func TestLaunchdStatusFailureClassification(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		code   int
+		output string
+		absent bool
+	}{
+		{113, `Bad request.
+Could not find service "dev.sbxr.test" in domain for user gui: 501`, true},
+		{112, "Could not find domain for user gui: 999999999", false},
+		{1, "Operation not permitted", false},
+		{113, "Unexpected manager failure", false},
+	} {
+		err := exec.CommandContext(t.Context(), "/bin/sh", "-c", "exit "+strconv.Itoa(test.code)).Run()
+		if got := launchdServiceAbsent([]byte(test.output), err); got != test.absent {
+			t.Errorf("classify exit %d %q = %t, want %t", test.code, test.output, got, test.absent)
+		}
+	}
+}

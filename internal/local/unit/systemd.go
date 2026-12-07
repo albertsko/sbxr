@@ -16,8 +16,12 @@ import (
 )
 
 func (manager *Manager) install(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Dir(manager.logPath()), 0o700); err != nil {
-		return fmt.Errorf("create daemon log directory: %w", err)
+	if err := validateSystemdExecutable(manager.executable); err != nil {
+		return err
+	}
+
+	if err := manager.prepareLog(); err != nil {
+		return err
 	}
 
 	if err := writeUnit(manager.Path(), manager.systemdUnit()); err != nil {
@@ -78,16 +82,13 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 		manager.systemdName(),
 	).CombinedOutput()
 	if err != nil {
-		if _, ok := errors.AsType[*exec.ExitError](err); ok {
-			return Status{
-				Installed: installed,
-				Loaded:    false,
-				Running:   false,
-				PID:       0,
-			}, nil
-		}
-
-		return Status{}, fmt.Errorf("inspect systemd user unit: %w", err)
+		return Status{
+			Installed: installed, Loaded: false, Running: false, PID: 0,
+		}, fmt.Errorf(
+			"inspect systemd user unit: %w: %s",
+			err,
+			strings.TrimSpace(string(output)),
+		)
 	}
 
 	values := make(map[string]string, 3)
@@ -131,6 +132,10 @@ func (manager *Manager) systemctl(ctx context.Context, args ...string) error {
 func (manager *Manager) systemdUnit() []byte {
 	logPath := filepath.ToSlash(manager.logPath())
 	executable := systemdQuote(manager.executable)
+	// The executable path is not environment-expanded, but argv[0] is unless ':' disables it.
+	if strings.ContainsRune(manager.executable, '$') {
+		executable = ":" + executable
+	}
 
 	var content strings.Builder
 
@@ -178,6 +183,9 @@ func systemdQuote(value string) string {
 		`\`, `\\`,
 		`"`, `\"`,
 		`%`, `%%`,
+		"\n", `\n`,
+		"\r", `\r`,
+		"\t", `\t`,
 	).Replace(value)
 
 	return `"` + escaped + `"`

@@ -11,7 +11,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,30 +20,15 @@ import (
 const launchdBootoutTimeout = 60 * time.Second
 
 func (manager *Manager) install(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Dir(manager.logPath()), 0o700); err != nil {
-		return fmt.Errorf("create daemon log directory: %w", err)
+	if err := manager.prepareLog(); err != nil {
+		return err
 	}
 
 	if err := writeUnit(manager.Path(), manager.launchdPlist()); err != nil {
 		return err
 	}
 
-	status, err := manager.status(ctx)
-	if err != nil {
-		return err
-	}
-
-	if status.Loaded {
-		if err := manager.bootout(ctx); err != nil {
-			return err
-		}
-	}
-
-	if err := manager.command(ctx, "bootstrap", manager.domain(), manager.Path()); err != nil {
-		return err
-	}
-
-	return nil
+	return manager.start(ctx)
 }
 
 func (manager *Manager) uninstall(ctx context.Context) error {
@@ -80,7 +64,7 @@ func (manager *Manager) start(ctx context.Context) error {
 		return manager.command(ctx, "bootstrap", manager.domain(), manager.Path())
 	}
 
-	return manager.command(ctx, "kickstart", "-k", manager.service())
+	return manager.command(ctx, "kickstart", manager.service())
 }
 
 func (manager *Manager) stop(ctx context.Context) error {
@@ -108,7 +92,7 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 	output, err := exec.CommandContext(ctx, "/bin/launchctl", "print", manager.service()).
 		CombinedOutput()
 	if err != nil {
-		if _, ok := errors.AsType[*exec.ExitError](err); ok {
+		if launchdServiceAbsent(output, err) {
 			return Status{
 				Installed: installed,
 				Loaded:    false,
@@ -117,7 +101,13 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 			}, nil
 		}
 
-		return Status{}, fmt.Errorf("inspect launchd user agent: %w", err)
+		return Status{
+			Installed: installed, Loaded: false, Running: false, PID: 0,
+		}, fmt.Errorf(
+			"inspect launchd user agent: %w: %s",
+			err,
+			strings.TrimSpace(string(output)),
+		)
 	}
 
 	status := Status{
@@ -235,4 +225,9 @@ func writePlistValue(output *bytes.Buffer, value string) {
 	output.WriteString("<string>")
 	_ = xml.EscapeText(output, []byte(value))
 	output.WriteString("</string>\n")
+}
+
+func launchdServiceAbsent(output []byte, err error) bool {
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && exit.ExitCode() == 113 && strings.Contains(string(output), "Could not find service")
 }
