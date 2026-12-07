@@ -22,14 +22,15 @@ import (
 )
 
 const (
-	absentBundle  = "absent"
-	emptyTrust    = "empty"
-	badFallback   = "bad-fallback"
-	oldTrustEnv   = "SSL_CERT_FILE=/old"
-	keepTrustEnv  = "KEEP=1"
-	launchFailure = "launch-failure"
-	invalidTrust  = "invalid"
-	nilTrust      = "nil"
+	unreadableBundle = "unreadable"
+	absentBundle     = "absent"
+	emptyTrust       = "empty"
+	badFallback      = "bad-fallback"
+	oldTrustEnv      = "SSL_CERT_FILE=/old"
+	keepTrustEnv     = "KEEP=1"
+	launchFailure    = "launch-failure"
+	invalidTrust     = "invalid"
+	nilTrust         = "nil"
 )
 
 func trustCertificate(t *testing.T, serial int64, ca bool) []byte {
@@ -141,7 +142,7 @@ func TestGuestTrustBundleRejectsInvalidInput(t *testing.T) {
 
 	ca := trustCertificate(t, 1, true)
 	for _, kind := range []string{
-		emptyTrust, "malformed", "oversized", "directory", "unreadable", "escaping-symlink",
+		emptyTrust, "malformed", "oversized", "directory", unreadableBundle, "escaping-symlink",
 		"invalid-ca", "empty-ca", "leaf-ca", "private-key", "trailing-block", "trailing-text", badFallback,
 	} {
 		t.Run(kind, func(t *testing.T) {
@@ -186,7 +187,7 @@ func TestGuestTrustBundleRejectsInvalidInput(t *testing.T) {
 				if err := os.Mkdir(source, 0o755); err != nil {
 					t.Fatal(err)
 				}
-			case "unreadable":
+			case unreadableBundle:
 				if err := os.Chmod(source, 0); err != nil {
 					t.Fatal(err)
 				}
@@ -203,8 +204,13 @@ func TestGuestTrustBundleRejectsInvalidInput(t *testing.T) {
 				}
 			}
 
-			if err := prepareTrust(root, run, supplied, fallback); err == nil {
+			err := prepareTrust(root, run, supplied, fallback)
+			if err == nil {
 				t.Fatal("accepted invalid trust input")
+			}
+
+			if kind == unreadableBundle && !strings.Contains(err.Error(), "no read permission") {
+				t.Fatalf("no-read-bit bundle did not fail explicit mode validation: %v", err)
 			}
 
 			if _, err := os.Stat(filepath.Join(run, "ca.pem")); !os.IsNotExist(err) {
@@ -509,5 +515,42 @@ func TestGuestTrustBundlePriorityAndMozillaFallback(t *testing.T) {
 	data, err = os.ReadFile(filepath.Join(run, "ca-bundle.pem"))
 	if err != nil || !bytes.Equal(data, append(append(bytes.Clone(first), '\n'), ca...)) {
 		t.Fatal("bundle priority changed", err)
+	}
+}
+
+func TestGuestTrustRejectsInlinePEMDelimiter(t *testing.T) {
+	t.Parallel()
+
+	ca := trustCertificate(t, 1, true)
+	for _, prefix := range []string{"text", " ", "\t", "comment\ntext"} {
+		t.Run(prefix, func(t *testing.T) {
+			t.Parallel()
+			root, run := t.TempDir(), filepath.Join(t.TempDir(), "sbxr")
+			putTrustFile(t, filepath.Join(root, "etc", "ssl", "cert.pem"), append([]byte(prefix), ca...))
+
+			if err := prepareTrust(root, run, ca, ca); err == nil {
+				t.Fatal("accepted PEM delimiter inside a line")
+			}
+		})
+	}
+}
+
+func TestGuestTrustImageDoesNotRequireFallback(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ca, custom := trustCertificate(t, 1, true), trustCertificate(t, 2, true)
+	putTrustFile(t, filepath.Join(root, "etc", "ssl", "cert.pem"), custom)
+	supervisor := New(root, nil)
+	supervisor.trustRun = filepath.Join(t.TempDir(), "sbxr")
+	supervisor.rootsFile = filepath.Join(t.TempDir(), "missing.pem")
+
+	status, err := supervisor.Start(t.Context(), "demo", vm.ImageConfig{}, ca)
+	if err != nil || status.Workload != "none" {
+		t.Fatalf("image trust required fallback: %#v %v", status, err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(supervisor.trustRun, "ca-bundle.pem"))
+	if err != nil || !bytes.Equal(data, append(append(bytes.Clone(custom), '\n'), ca...)) {
+		t.Fatal("image trust not installed", err)
 	}
 }

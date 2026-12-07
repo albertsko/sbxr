@@ -20,6 +20,7 @@ import (
 	"github.com/albertsko/sbxr/internal/guest/agent"
 	"github.com/albertsko/sbxr/internal/guest/workload"
 	"github.com/albertsko/sbxr/internal/host/guestclient"
+	"github.com/albertsko/sbxr/internal/host/roots"
 
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
@@ -772,7 +773,18 @@ func TestGuestTrustBundleHostInitialization(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 
-			server := agent.New(agent.Config{Workload: workload.New(t.TempDir(), nil)})
+			root := t.TempDir()
+
+			certs := filepath.Join(root, "etc", "ssl")
+			if err := os.MkdirAll(certs, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(filepath.Join(certs, "cert.pem"), roots.PEM(), 0o444); err != nil {
+				t.Fatal(err)
+			}
+
+			server := agent.New(agent.Config{Workload: workload.New(root, nil)})
 
 			done := make(chan error, 1)
 			go func() { done <- server.Serve(ctx, listener) }()
@@ -791,7 +803,7 @@ func TestGuestTrustBundleHostInitialization(t *testing.T) {
 
 			status, err := initializeGuest(ctx, guestclient.New(socket), "demo", config, ca, socket)
 			if invalid {
-				if err == nil || !strings.Contains(err.Error(), "prepare guest trust") {
+				if err == nil || !strings.Contains(err.Error(), "VM CA must contain exactly one public certificate") {
 					t.Fatalf("invalid trust boot = %#v %v", status, err)
 				}
 

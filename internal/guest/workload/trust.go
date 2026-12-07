@@ -20,6 +20,10 @@ const (
 )
 
 func prepareTrust(root, run string, caPEM, fallbackPEM []byte) error {
+	return prepareTrustFrom(root, run, caPEM, func() ([]byte, error) { return fallbackPEM, nil })
+}
+
+func prepareTrustFrom(root, run string, caPEM []byte, fallback func() ([]byte, error)) error {
 	if caPEM == nil {
 		return nil
 	}
@@ -34,7 +38,10 @@ func prepareTrust(root, run string, caPEM, fallbackPEM []byte) error {
 	}
 
 	if bundle == nil {
-		bundle = fallbackPEM
+		bundle, err = fallback()
+		if err != nil {
+			return fmt.Errorf("read fallback trust bundle: %w", err)
+		}
 	}
 
 	if !validTrustBundle(bundle) {
@@ -136,6 +143,10 @@ func readTrustBundle(view *os.Root, name string) ([]byte, error) {
 		return nil, errors.New("image trust bundle must be a regular file of at most 4 MiB")
 	}
 
+	if info.Mode().Perm()&0o444 == 0 {
+		return nil, errors.New("image trust bundle has no read permission")
+	}
+
 	file, err := view.Open(name)
 	if err != nil {
 		return nil, fmt.Errorf("open image trust bundle: %w", err)
@@ -146,10 +157,6 @@ func readTrustBundle(view *os.Root, name string) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(file, maxTrustBundle+1))
 	if err != nil {
 		return nil, fmt.Errorf("read image trust bundle: %w", err)
-	}
-
-	if !validTrustBundle(data) {
-		return nil, errors.New("invalid image trust bundle")
 	}
 
 	return data, nil
@@ -166,6 +173,10 @@ func validTrustBundle(data []byte) bool {
 		start := bytes.Index(data, []byte("-----BEGIN"))
 		if start < 0 {
 			return count > 0
+		}
+
+		if start > 0 && data[start-1] != '\n' {
+			return false
 		}
 
 		block, rest := pem.Decode(data[start:])

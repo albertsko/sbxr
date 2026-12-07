@@ -86,11 +86,14 @@ func (s *Supervisor) Start(ctx context.Context, name string, image vm.ImageConfi
 
 	s.name = name
 	if caPEM != nil {
-		fallback, err := os.ReadFile(s.rootsFile)
-		if err == nil {
-			err = prepareTrust(s.root, s.trustRun, caPEM, fallback)
-		}
+		err := prepareTrustFrom(s.root, s.trustRun, caPEM, func() ([]byte, error) {
+			data, err := os.ReadFile(s.rootsFile)
+			if err != nil {
+				return nil, fmt.Errorf("read Mozilla roots: %w", err)
+			}
 
+			return data, nil
+		})
 		if err != nil {
 			s.initializationErr = fmt.Errorf("prepare guest trust: %w", err)
 			s.mu.Lock()
