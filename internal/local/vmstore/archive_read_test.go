@@ -286,7 +286,7 @@ func TestImportCancelsEmptyFrames(t *testing.T) {
 
 				payload := bytes.Clone(prefix)
 
-				payload = append(payload, bytes.Repeat(frame, (32<<20)/len(frame))...)
+				payload = append(payload, bytes.Repeat(frame, (2<<20)/len(frame))...)
 				if err := os.WriteFile(filename, payload, 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -306,36 +306,34 @@ func TestImportCancelsEmptyFrames(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 
-				done := make(chan error, 1)
+				input := &cancelAfterReader{source: source, remaining: len(prefix) + (1 << 20), cancel: cancel}
 
-				go func() { _, err := readImportArchive(ctx, source, disk); done <- err }()
-
-				for {
-					offset, err := source.Seek(0, io.SeekCurrent)
-					if err != nil {
-						t.Fatal(err)
-					}
-
-					if offset > int64(len(prefix))+(1<<20) {
-						break
-					}
-
-					select {
-					case err := <-done:
-						t.Fatalf("decoder finished before cancellation: %v", err)
-					case <-t.Context().Done():
-						t.Fatal("compressed reads did not advance")
-					default:
-						runtime.Gosched()
-					}
+				_, err = readImportArchive(ctx, input, disk)
+				if input.remaining > 0 {
+					t.Fatal("decoder did not reach cancellation byte count")
 				}
 
-				cancel()
-
-				if err := <-done; !errors.Is(err, context.Canceled) {
+				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("compressed-frame cancellation: %v", err)
 				}
 			})
 		}
 	}
+}
+
+type cancelAfterReader struct {
+	source    *os.File
+	remaining int
+	cancel    context.CancelFunc
+}
+
+func (r *cancelAfterReader) Read(data []byte) (int, error) {
+	n, err := r.source.Read(data)
+
+	r.remaining -= n
+	if r.remaining <= 0 {
+		r.cancel()
+	}
+
+	return n, err //nolint:wrapcheck // Preserve the real compressed file's read results.
 }
