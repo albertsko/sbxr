@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+	"github.com/godbus/dbus/v5/prop"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -434,5 +435,76 @@ func linuxDNSContinuousRead(ctx context.Context) func(int, []byte) (int, error) 
 		}
 
 		return count, nil
+	}
+}
+
+func TestLinuxDNSReconcileAfterSignal(t *testing.T) {
+	t.Parallel()
+	source, server := resolvedFixture(t)
+	publish := func(domain string) {
+		t.Helper()
+
+		_, err := prop.Export(server, resolvedPath, prop.Map{resolvedManager: {
+			resolvedDomainsProperty: {Value: []resolvedDomain{{7, domain, true}}},
+			resolvedDNSProperty:     {Value: []resolvedDNS{}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish("a.example.com")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	states := make(chan dnsSnapshot, 8)
+	done := make(chan error, 1)
+
+	go func() {
+		phase := 0
+
+		done <- source.watch(ctx, func() {
+			state, err := source.read(ctx)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+
+			// Run the consumer and mutations inside the callback, between timer samples.
+			switch phase {
+			case 0:
+				publish("b.example.com")
+
+				if err := server.Emit(resolvedPath, "org.freedesktop.DBus.Properties.PropertiesChanged",
+					resolvedManager, map[string]dbus.Variant{}, []string{resolvedDomainsProperty}); err != nil {
+					t.Error(err)
+				}
+			case 1:
+				publish("a.example.com")
+			}
+
+			phase++
+
+			states <- state
+		})
+	}()
+
+	for _, domain := range []string{"a.example.com", "b.example.com", "a.example.com"} {
+		select {
+		case state := <-states:
+			if chooseRoute(vm.DNS{Mode: linuxTestAuto}, state, "answer."+domain).Public {
+				t.Fatalf("consumer did not publish %s: %+v", domain, state)
+			}
+		case err := <-done:
+			t.Fatalf("watch stopped: %v", err)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("consumer did not return to %s", domain)
+		}
+	}
+
+	cancel()
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

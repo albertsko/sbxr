@@ -404,6 +404,8 @@ func (source linuxDNSSource) watchChanges(
 	defer reconcile.Stop()
 
 	lastSnapshot, lastFailure := source.watchSnapshot(ctx, connection)
+	sampleValid := true
+
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -427,13 +429,18 @@ func (source linuxDNSSource) watchChanges(
 				continue
 			}
 
+			// The consumer may publish a state newer than the last timer sample.
+			lastSnapshot, lastFailure = dnsSnapshot{}, ""
+			sampleValid = false
+
 		case <-reconcile.C:
 			snapshot, failure := source.watchSnapshot(ctx, connection)
-			if reflect.DeepEqual(snapshot, lastSnapshot) && failure == lastFailure {
+			if sampleValid && reflect.DeepEqual(snapshot, lastSnapshot) && failure == lastFailure {
 				continue
 			}
 
 			lastSnapshot, lastFailure = snapshot, failure
+			sampleValid = true
 
 		case <-ticker.C:
 			current := linuxDNSFileState(source.path)
