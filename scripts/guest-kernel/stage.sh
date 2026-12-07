@@ -7,9 +7,8 @@ umask 022
 }
 target=$1
 scripts=$(cd "$(dirname "$0")" && pwd)
-# shellcheck source=scripts/guest-kernel/source-pin.sh
-# shellcheck disable=SC1091
-source "$scripts/source-pin.sh"
+: "${GUEST_LINUX_VERSION:?Run through mise}"
+: "${GUEST_LINUX_SHA256:?Run through mise}"
 readonly signer=647F28654894E3BD457199BE38DBBDC86092693E
 [[ $GUEST_LINUX_VERSION =~ ^6[.]18[.][0-9]+$ ]] || {
 	echo 'only Linux 6.18.y is supported' >&2

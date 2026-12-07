@@ -6,7 +6,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/scripts/ci" "$tmp/scripts/libkrun" "$tmp/internal/host/vmm"
 cp scripts/ci/libkrun-verify-linux.sh "$tmp/scripts/ci/"
 cp scripts/_lib.sh "$tmp/scripts/"
-cp scripts/libkrun/{_lib,check,inputs}.sh "$tmp/scripts/libkrun/"
+cp scripts/libkrun/{_lib,check}.sh "$tmp/scripts/libkrun/"
 cp internal/host/vmm/symbols.go "$tmp/internal/host/vmm/"
 export FIXTURE="$tmp"
 export LIBKRUN_MACOS_MIN=14.0 LIBKRUN_GLIBC_FLOOR=2.39
@@ -51,7 +51,7 @@ set -euo pipefail
 arch=arm64
 [[ ${FIXTURE_ARCH:-aarch64} != x86_64 ]] || arch=amd64
 [[ $* == *"--platform linux/$arch "* ]]
-[[ $* == *' ubuntu:24.04 '* ]]
+[[ $* == *" $LIBKRUN_FLOOR_IMAGE "* ]]
 touch "$FIXTURE/runtime"
 STUB
 printf '#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n' >"$tmp/scripts/libkrun/check-context.sh"

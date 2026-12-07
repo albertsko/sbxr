@@ -2,7 +2,7 @@
 set -euo pipefail
 # Check the maintained choices with Ubuntu 26.04's LLVM 21.
 if [[ ${1:-} != --inside ]]; then
-	exec docker run --rm -v "$PWD:/repo:ro" -w /repo ubuntu:26.04 \
+	exec docker run --rm -v "$PWD:/repo:ro" -w /repo -e GUEST_LINUX_VERSION -e GUEST_LINUX_SHA256 "${LIBKRUN_BUILD_IMAGE:?Run through mise}" \
 		bash scripts/ci/guest-kernel-parity.sh --inside
 fi
 [[ $(uname -m) == x86_64 ]]
@@ -13,9 +13,8 @@ apt-get install -y --no-install-recommends build-essential clang lld llvm bc bis
 /usr/bin/ld.lld --version | grep -F '21.1.8'
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-# shellcheck source=scripts/guest-kernel/source-pin.sh
-# shellcheck disable=SC1091
-source scripts/guest-kernel/source-pin.sh
+: "${GUEST_LINUX_VERSION:?Run through mise}"
+: "${GUEST_LINUX_SHA256:?Run through mise}"
 printf '%s  %s\n' "$GUEST_LINUX_SHA256" candidate/linux.tar.xz | sha256sum -c -
 mkdir "$work/src" "$work/obj"
 tar -xJf candidate/linux.tar.xz -C "$work/src" --strip-components=1

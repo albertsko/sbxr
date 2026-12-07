@@ -104,10 +104,6 @@ linters:
           files: ["**/internal/proto/**"]
           list-mode: strict
           allow: [$gostd]
-        local-jsonrpc:
-          files: ["**/internal/local/jsonrpc/**"]
-          list-mode: strict
-          allow: [$gostd, github.com/albertsko/sbxr/internal/local/jsonrpc$, github.com/albertsko/sbxr/internal/proto/api$]
         # A trailing $ is an exact match. External test packages import their own package.
         assert:
           files: ["**/internal/assert/**"]
@@ -122,8 +118,6 @@ linters:
           deny:
             - pkg: github.com/albertsko/sbxr/internal/local
               desc: reusable code takes plain option structs and never imports local application code
-            - pkg: github.com/albertsko/sbxr/internal/guest/dockerproxy
-              desc: reusable code never imports the Docker API proxy
         guest:
           files: ["**/internal/guest/**"]
           deny:
@@ -132,23 +126,23 @@ linters:
             - pkg: github.com/albertsko/sbxr/internal/local
               desc: guest code never imports physical-host code
         charm:
-          files: ["$all", "!**/cmd/**", "!**/internal/local/cli/**"]
+          files: ["$all", "!**/cmd/**"]
           deny:
             - pkg: charm.land
-              desc: charm modules are allowed only in cmd/ and internal/local/cli
+              desc: charm modules are allowed only in cmd/
             - pkg: github.com/charmbracelet
-              desc: charm modules are allowed only in cmd/ and internal/local/cli
+              desc: charm modules are allowed only in cmd/
         config:
           files: ["$all"]
           deny:
             - pkg: github.com/knadh/koanf
-              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+              desc: use encoding/json/v2 for vm.json; no YAML or external config libraries
             - pkg: sigs.k8s.io/yaml
-              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+              desc: use encoding/json/v2 for vm.json; no YAML or external config libraries
             - pkg: github.com/ghodss/yaml
-              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+              desc: use encoding/json/v2 for vm.json; no YAML or external config libraries
             - pkg: github.com/spf13/viper
-              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+              desc: use encoding/json/v2 for vm.json; no YAML or external config libraries
         mocks:
           files: ["$all"]
           deny:

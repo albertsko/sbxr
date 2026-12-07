@@ -29,6 +29,11 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && (os.Args[1] == "__vm-host" || os.Args[1] == daemonProcessCommand) {
+		main()
+		os.Exit(0)
+	}
+
 	name := os.Getenv(envCase)
 	if name == "" {
 		os.Exit(m.Run())
@@ -48,7 +53,7 @@ func TestMain(m *testing.M) {
 	case casePanic:
 		panic(panicMessage)
 	case caseAssert:
-		assert.That(false, "crash file test", "host", testHostName)
+		assert.That(false, "crash file test", "host", "dev")
 	}
 
 	os.Exit(exitReturned)

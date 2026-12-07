@@ -1,116 +1,71 @@
-name: E2E
+name: End-to-end
 on:
   pull_request:
-  workflow_dispatch:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_ref:
+        description: Default image reference
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      image_ref:
+        description: Default image reference
+        required: false
+        type: string
+      shards:
+        description: Shard selection (all or candidate for vm and docker)
+        required: false
+        type: string
+        default: all
 permissions:
   contents: read
 concurrency:
-  group: e2e-${{ github.ref }}
+  group: >-
+    e2e-${{ github.ref }}-${{ github.event_name == 'push' &&
+    startsWith(github.workflow_ref, format('{0}/.github/workflows/e2e.yml@', github.repository)) &&
+    'push' || github.run_id }}
   cancel-in-progress: true
 jobs:
-  image:
-    name: Prepare image and verify shard coverage
-    runs-on: ubuntu-latest
-    timeout-minutes: 45 # Cold guest-image builds are exempt from the ten-minute target.
-    env:
-      BUILDKIT_PROGRESS: plain
-    outputs:
-      key: ${{ steps.image.outputs.key }}
-      hit: ${{ steps.image-cache.outputs.cache-hit }}
-      shards: ${{ steps.coverage.outputs.shards }}
-    steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - &mise
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          minimum_release_age: 7d
-          cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - id: coverage
-        run: scripts/ci/e2e.sh coverage
-      - id: image
-        run: scripts/ci/image.sh key
-      - run: scripts/ci/guest-kernel-install.sh
-      - id: image-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/sbxr/deps/image
-            ~/.cache/sbxr/deps/guest-kernel
-          key: ${{ steps.image.outputs.key }}
-      - if: steps.image-cache.outputs.cache-hit != 'true'
-        run: scripts/ci/image.sh build
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.image-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/sbxr/deps/image
-            ~/.cache/sbxr/deps/guest-kernel
-          key: ${{ steps.image.outputs.key }}
-      - if: steps.image-cache.outputs.cache-hit != 'true'
-        run: scripts/ci/image.sh pack
-      - if: steps.image-cache.outputs.cache-hit != 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: guest-image
-          path: ${{ runner.temp }}/guest-image.tar
-          if-no-files-found: error
-          retention-days: 1
   e2e:
-    name: linux-amd64 KVM (${{ matrix.shard }})
-    needs: image
+    name: Accelerated ${{ matrix.shard }} (Linux amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.image.outputs.shards) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+        shard: [vm, network, docker, daemon]
+        exclude: ${{ fromJSON(inputs.shards == 'candidate' && '[{"shard":"network"},{"shard":"daemon"}]' || '[]') }}
     env:
-      BUILDKIT_PROGRESS: plain
-      SBXR_E2E_SHARD: ${{ matrix.shard }}
-      SBXR_VM_PREPARED: "1"
+      SBXR_E2E: "1"
+      SBXR_E2E_DEFAULT_IMAGE: ${{ inputs.image_ref }}
+      SHARD: ${{ matrix.shard }}
     steps:
-      - *checkout
-      - run: scripts/ci/enable-kvm.sh
-      - run: scripts/ci/start-user-systemd.sh
-      - *mise
-      - if: needs.image.outputs.hit == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: |
-            ~/.cache/sbxr/deps/image
-            ~/.cache/sbxr/deps/guest-kernel
-          key: ${{ needs.image.outputs.key }}
-          fail-on-cache-miss: true
-      - if: needs.image.outputs.hit != 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
-          name: guest-image
-          path: ${{ runner.temp }}
-      - if: needs.image.outputs.hit != 'true'
-        run: scripts/ci/image.sh unpack
-      - id: registry-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          minimum_release_age: 7d
+          cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - id: libkrun-key
+        run: hash=$(scripts/ci/deps-cache-key.sh libkrun linux-amd64) && echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/sbxr/e2e/images
-          key: >-
-            e2e-registry-linux-amd64-${{
-            hashFiles('e2e/images.lock', 'e2e/**/*.go', 'e2e/go.*', 'tasks/test-e2e-images') }}
+          path: dist/libkrun/linux-amd64
+          key: deps-libkrun-${{ runner.os }}-${{ runner.arch }}-linux-amd64-${{ steps.libkrun-key.outputs.hash }}
+      - id: kernel-key
+        run: hash=$(scripts/ci/deps-cache-key.sh kernel amd64) && echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: candidate
+          key: deps-kernel-${{ runner.os }}-${{ runner.arch }}-amd64-${{ steps.kernel-key.outputs.hash }}
+      - id: guest-tools-key
+        run: hash=$(scripts/ci/deps-cache-key.sh guest-tools amd64) && echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin/guest-tools/linux-amd64
+          key: deps-guest-tools-${{ runner.os }}-${{ runner.arch }}-amd64-${{ steps.guest-tools-key.outputs.hash }}
       - run: scripts/ci/e2e.sh
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-cache.outputs.cache-hit != 'true' && matrix.shard == 'helpers'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/sbxr/e2e/images
-          key: >-
-            e2e-registry-linux-amd64-${{
-            hashFiles('e2e/images.lock', 'e2e/**/*.go', 'e2e/go.*', 'tasks/test-e2e-images') }}
-      - if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-linux-amd64-${{ matrix.shard }}-${{ github.sha }}
-          path: artifacts/e2e/
-          if-no-files-found: error

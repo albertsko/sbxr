@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ ${GITHUB_REPOSITORY:-} == albertsko/sbxr ]]
-[[ ${GITHUB_REF_TYPE:-} == tag ]]
-number='(0|[1-9][0-9]*)'
-semver="^v$number\\.$number\\.$number$"
-[[ ${GITHUB_REF_NAME:-} =~ $semver ]]
-[[ $(git cat-file -t "refs/tags/$GITHUB_REF_NAME") == tag ]] || {
-	echo 'Release requires an annotated stable vMAJOR.MINOR.PATCH tag.' >&2
-	exit 1
-}
-[[ $(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}") == "$GITHUB_SHA" ]]
-[[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+
+# shellcheck disable=SC1091
+source "$(dirname -- "${BASH_SOURCE[0]}")/../_lib.sh"
+[[ ${GITHUB_REPOSITORY:-} == albertsko/sbxr ]] || die 'release repository must be albertsko/sbxr'
+[[ ${GITHUB_REF:-} =~ ^refs/tags/v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$ ]] ||
+	die 'release tag must be stable vMAJOR.MINOR.PATCH'
+[[ ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]] || die 'invalid GITHUB_SHA'
+
+tag=${GITHUB_REF#refs/tags/}
+[[ $(git cat-file -t "refs/tags/$tag") == tag ]] || die 'release tag must be annotated'
+[[ $(git rev-parse "refs/tags/$tag^{commit}") == "$GITHUB_SHA" ]] || die 'release tag does not match GITHUB_SHA'
+printf '%s\n' "$tag"

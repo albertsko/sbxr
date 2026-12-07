@@ -13,33 +13,32 @@ from the live distro archives. LLVM comes from `/usr/bin`, not a runner tool cac
 The output directory must be new. It becomes visible only after validation succeeds and contains:
 
 - `kernel`: raw arm64 `Image` or stripped amd64 ELF, checked by `kernel-format`.
-- `kernel.config`: the resolved config, checked by `kernel-config` and the guest feature checker.
+- `kernel.config`: the resolved config, checked by `kernel-config`.
 - `kernel.release`: one literal line from `make kernelrelease`.
 - `linux.tar.xz`: the authenticated complete upstream source for later release-source assembly.
 
-The [workflow](../../.github/workflows/native.yml) builds both architectures on native Ubuntu runners
-for every PR, `main` push and manual dispatch. The amd64 job checks stripping, checks defconfig completeness
-with Ubuntu 26.04 LLVM 21, and boots its exact candidate with KVM.
-The hosted arm64 job checks build and format only. A physical Apple Silicon Mac boots the arm64 candidate
-built inside Lima `sbxr-linux` on a shared path:
+Boot a candidate through the current VM shard on a host with KVM (Linux) or HVF (macOS arm64).
+Copy the native Linux build output to that host, then assemble the normal host and guest payload with the candidate:
 
 ```bash
-SBXR_VM_KERNEL_DIR=/absolute/new-candidate SBXR_VM_TEST_RUN='^TestKernelAcceptance$' \
-  SBXR_VM_PACKAGES=./internal/host/guestproxytest mise run test:vm
+SBXR_KERNEL_DIR=/absolute/new-candidate timeout 45m mise run build
+SBXR_E2E=1 timeout 25m mise exec -- go test -count=1 -timeout 20m -v ./e2e/vm
 ```
 
-This creates a private test fixture, logs the copied kernel's SHA-256, requires a non-skipped acceptance pass
-and rechecks the bytes after boot. It never rewrites the cached image or its attribution.
-There is no separate kernel publication task. The release train consumes the same-run native candidate.
+The build checks the candidate format and copies its kernel into `bin/libexec/sbxr/kernel`.
+The shard uses that adjacent payload with isolated VM state and requires accelerated execution.
+A skipped test is not boot evidence. Keep the candidate checksum and build/test output with the review evidence.
+Linux verification runs in GitHub CI. Local verification uses macOS arm64.
+There is no separate kernel publication task. The builder writes a native candidate directory.
 Historical published assets remain available, but their consumer pins are retired.
-Producer pins live only in [`source-pin.sh`](source-pin.sh).
+Producer pins live in [`mise.toml`](../../mise.toml).
 See the [one-PR bump procedure](../../docs/guest-kernel.md#update-a-618y-security-release).
 
 ## Maintained configuration
 
 [`config/amd64.defconfig`](config/amd64.defconfig) and [`config/arm64.defconfig`](config/arm64.defconfig)
 are the only build seeds. The builder copies the target defconfig to `.config`, runs `olddefconfig`,
-then checks the resolved result against the shared interface assertions and the guest feature checker.
+then checks the resolved result against the shared interface assertions.
 The assertion files are postconditions, not extra seed inputs. No distro or third-party config is used by the build.
 
 The defconfigs start from `savedefconfig` of the captured baseline resolved with distro LLVM 21.
@@ -58,8 +57,7 @@ initramfs decoders, Docker networking, LSM selection and loader layout remain ch
 At each kernel bump, resolve the old full baseline and the new defconfig with the same tools.
 Review `scripts/diffconfig` by consumer, not line count. Run `savedefconfig` and preserve every nondefault
 choice in the maintained seed. The native amd64 CI check rejects missing assignments from that output.
-Build and boot both final candidates. For the full VM suite, omit the focused test/package selectors
-from the command above.
+Build and boot both final candidates. The command above runs the full VM shard.
 
 ## Historical shipped configuration baseline
 
@@ -83,7 +81,7 @@ Do not filter compiler capability symbols or treat import identity alone as Kcon
 ## Corresponding source
 
 Current releases put kernel sources, resolved configs and build inputs in the
-[digest-bound source image](../../docs/guest-delivery.md#sources-and-package-alerts), published before the guest.
+digest-bound source image (retired), published before the guest.
 The following instructions apply to historical producer releases. Keep these assets available.
 
 `sbxr-kernel-v<version>-<revision>-source.tar.gz` accompanies both binary archives at [the matching sbxr release](https://github.com/albertsko/sbxr/releases).

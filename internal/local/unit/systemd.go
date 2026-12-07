@@ -16,8 +16,12 @@ import (
 )
 
 func (manager *Manager) install(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Dir(manager.logPath()), 0o700); err != nil {
-		return fmt.Errorf("create daemon log directory: %w", err)
+	if err := validateSystemdExecutable(manager.executable); err != nil {
+		return err
+	}
+
+	if err := manager.prepareLog(); err != nil {
+		return err
 	}
 
 	if err := writeUnit(manager.Path(), manager.systemdUnit()); err != nil {
@@ -32,15 +36,23 @@ func (manager *Manager) install(ctx context.Context) error {
 }
 
 func (manager *Manager) uninstall(ctx context.Context) error {
-	status, err := manager.status(ctx)
+	status, loadState, err := manager.inspect(ctx)
 	if err != nil {
 		return err
 	}
 
+	if !status.Installed && loadState == "not-found" {
+		return nil
+	}
+
 	if status.Loaded {
-		if err := manager.systemctl(ctx, "disable", "--now", manager.systemdName()); err != nil {
+		if err := manager.systemctl(ctx, "stop", manager.systemdName()); err != nil {
 			return err
 		}
+	}
+	// Disabling removes linked units from the search path, so stop before removing their links.
+	if err := manager.systemctl(ctx, "disable", manager.systemdName()); err != nil {
+		return err
 	}
 
 	if err := os.Remove(manager.Path()); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -59,11 +71,16 @@ func (manager *Manager) stop(ctx context.Context) error {
 }
 
 func (manager *Manager) status(ctx context.Context) (Status, error) {
-	_, statErr := os.Stat(manager.Path())
+	status, _, err := manager.inspect(ctx)
+	return status, err
+}
+
+func (manager *Manager) inspect(ctx context.Context) (Status, string, error) {
+	_, statErr := os.Lstat(manager.Path())
 
 	installed := statErr == nil
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return Status{}, fmt.Errorf("inspect systemd user unit: %w", statErr)
+		return Status{}, "", fmt.Errorf("inspect systemd user unit: %w", statErr)
 	}
 
 	//nolint:gosec // The systemctl command is fixed and systemdName validates the configured unit label.
@@ -78,16 +95,13 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 		manager.systemdName(),
 	).CombinedOutput()
 	if err != nil {
-		if _, ok := errors.AsType[*exec.ExitError](err); ok {
-			return Status{
-				Installed: installed,
-				Loaded:    false,
-				Running:   false,
-				PID:       0,
-			}, nil
-		}
-
-		return Status{}, fmt.Errorf("inspect systemd user unit: %w", err)
+		return Status{
+			Installed: installed, Loaded: false, Running: false, PID: 0,
+		}, "", fmt.Errorf(
+			"inspect systemd user unit: %w: %s",
+			err,
+			strings.TrimSpace(string(output)),
+		)
 	}
 
 	values := make(map[string]string, 3)
@@ -101,7 +115,7 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 
 	pid, err := parsePID(values["MainPID"])
 	if err != nil {
-		return Status{}, err
+		return Status{}, "", err
 	}
 
 	return Status{
@@ -109,7 +123,7 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 		Loaded:    values["LoadState"] == "loaded",
 		Running:   values["ActiveState"] == "active",
 		PID:       pid,
-	}, nil
+	}, values["LoadState"], nil
 }
 
 func (manager *Manager) systemctl(ctx context.Context, args ...string) error {
@@ -131,6 +145,10 @@ func (manager *Manager) systemctl(ctx context.Context, args ...string) error {
 func (manager *Manager) systemdUnit() []byte {
 	logPath := filepath.ToSlash(manager.logPath())
 	executable := systemdQuote(manager.executable)
+	// The executable path is not environment-expanded, but argv[0] is unless ':' disables it.
+	if strings.ContainsRune(manager.executable, '$') {
+		executable = ":" + executable
+	}
 
 	var content strings.Builder
 
@@ -178,6 +196,9 @@ func systemdQuote(value string) string {
 		`\`, `\\`,
 		`"`, `\"`,
 		`%`, `%%`,
+		"\n", `\n`,
+		"\r", `\r`,
+		"\t", `\t`,
 	).Replace(value)
 
 	return `"` + escaped + `"`

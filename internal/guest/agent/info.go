@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -92,8 +91,7 @@ func (s *Server) systemdState(ctx context.Context) (string, []string, error) {
 	defer cancel()
 
 	// #nosec G204 -- Systemctl is trusted startup configuration, never protocol input.
-	command := exec.CommandContext(ctx, s.config.Systemctl, "is-system-running")
-	output, err := command.Output()
+	output, err := s.commandOutput(ctx, s.config.Systemctl, "is-system-running")
 
 	state := strings.TrimSpace(string(output))
 	if state == "" {
@@ -109,9 +107,7 @@ func (s *Server) systemdState(ctx context.Context) (string, []string, error) {
 	}
 
 	// #nosec G204 -- Systemctl is trusted startup configuration, never protocol input.
-	command = exec.CommandContext(ctx, s.config.Systemctl, "--failed", "--no-legend", "--plain", "--no-pager")
-
-	output, err = command.Output()
+	output, err = s.commandOutput(ctx, s.config.Systemctl, "--failed", "--no-legend", "--plain", "--no-pager")
 	if err != nil {
 		return "", nil, fmt.Errorf("list failed systemd units: %w", err)
 	}

@@ -7,16 +7,24 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/albertsko/sbxr/internal/local/paths"
+	"golang.org/x/sys/unix"
 )
 
 const (
 	defaultSystemdName = "sbxr.service"
 	defaultStopSeconds = 30
 )
+
+// ErrReloadRequired means a running unit kept its loaded configuration after installation.
+var ErrReloadRequired = errors.New("running daemon configuration requires reload")
 
 // The Darwin e2e task links a private job label into its disposable binary.
 var defaultLabel = "dev.sbxr.daemon"
@@ -34,10 +42,10 @@ type Options struct {
 
 // Status describes the installed user unit.
 type Status struct {
-	Installed bool
-	Loaded    bool
-	Running   bool
-	PID       int
+	Installed bool `json:"installed"`
+	Loaded    bool `json:"loaded"`
+	Running   bool `json:"running"`
+	PID       int  `json:"pid"`
 }
 
 // Manager installs and controls the native user unit.
@@ -58,7 +66,7 @@ func New(opts Options) (*Manager, error) {
 		return nil, fmt.Errorf("unit executable must be absolute: %q", opts.Executable)
 	}
 
-	executable, err := filepath.EvalSymlinks(opts.Executable)
+	executable, err := ExecutablePath(opts.Executable)
 	if err != nil {
 		return nil, fmt.Errorf("resolve unit executable: %w", err)
 	}
@@ -120,17 +128,36 @@ func New(opts Options) (*Manager, error) {
 }
 
 // Install writes and starts the native user unit.
+// ErrReloadRequired means the file was written but the running job needs an explicit reload.
 func (manager *Manager) Install(ctx context.Context) error {
+	lock, err := manager.lockMutation(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
 	return manager.install(ctx)
 }
 
 // Uninstall intentionally stops the daemon, removes the unit, and reloads the native manager.
 func (manager *Manager) Uninstall(ctx context.Context) error {
+	lock, err := manager.lockMutation(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
 	return manager.uninstall(ctx)
 }
 
 // Start starts the installed user unit.
 func (manager *Manager) Start(ctx context.Context) error {
+	lock, err := manager.lockMutation(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
 	return manager.start(ctx)
 }
 
@@ -161,7 +188,7 @@ func (manager *Manager) logPath() string {
 }
 
 func (manager *Manager) systemdName() string {
-	if manager.label == defaultLabel {
+	if manager.label == "dev.sbxr.daemon" {
 		return defaultSystemdName
 	}
 
@@ -247,4 +274,133 @@ func parsePID(value string) (int, error) {
 	}
 
 	return pid, nil
+}
+
+// ExecutablePath returns the absolute invocation path without resolving symlinks.
+func ExecutablePath(argv0 string) (string, error) {
+	if argv0 == "" {
+		return "", errors.New("executable invocation path is empty")
+	}
+
+	path := argv0
+	if !strings.ContainsRune(path, filepath.Separator) {
+		var err error
+
+		path, err = exec.LookPath(path)
+		if err != nil {
+			return "", fmt.Errorf("find executable: %w", err)
+		}
+	}
+
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("absolute executable path: %w", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("inspect executable: %w", err)
+	}
+
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("path is not an executable file: %q", path)
+	}
+
+	if err := unix.Access(path, unix.X_OK); err != nil {
+		return "", fmt.Errorf("executable access %q: %w", path, err)
+	}
+
+	return path, nil
+}
+
+func (manager *Manager) prepareLog() error {
+	if err := os.MkdirAll(filepath.Dir(manager.logPath()), 0o700); err != nil {
+		return fmt.Errorf("create daemon log directory: %w", err)
+	}
+
+	file, err := os.OpenFile(manager.logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("open daemon log: %w", err)
+	}
+
+	defer func() { _ = file.Close() }()
+
+	if err := file.Chmod(0o600); err != nil {
+		return fmt.Errorf("set daemon log permissions: %w", err)
+	}
+
+	return nil
+}
+
+func validateSystemdExecutable(path string) error {
+	for _, character := range path {
+		if character < ' ' || character == 0x7f || strings.ContainsRune("'\"\\", character) {
+			return fmt.Errorf(
+				"systemd cannot execute %q. Install sbxr at a plain path",
+				path,
+			)
+		}
+	}
+
+	return nil
+}
+
+func (manager *Manager) lockMutation(ctx context.Context) (*os.File, error) {
+	root := filepath.Join(manager.home, ".config", "systemd", "user", ".sbxr-locks")
+
+	identity := manager.systemdName()
+	if manager.goos == "darwin" {
+		root = filepath.Join(manager.home, "Library", "LaunchAgents", ".sbxr-locks")
+		identity = manager.label
+	}
+
+	if err := paths.EnsureRuntime(root); err != nil {
+		return nil, fmt.Errorf("unit lock directory: %w", err)
+	}
+
+	file, err := os.OpenFile(
+		filepath.Join(root, identity+".lock"),
+		os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK,
+		0o600,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("open unit mutation lock: %w", err)
+	}
+
+	var stat unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &stat); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("inspect unit mutation lock: %w", err)
+	}
+
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o777 != 0o600 || stat.Nlink != 1 ||
+		int64(stat.Uid) != int64(os.Getuid()) {
+		_ = file.Close()
+		return nil, errors.New("unit mutation lock must be a private, user-owned regular file without hard links")
+	}
+
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = file.Close()
+			return nil, fmt.Errorf("wait for unit mutation lock: %w", err)
+		}
+
+		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return file, nil
+		}
+
+		if !errors.Is(err, unix.EWOULDBLOCK) {
+			_ = file.Close()
+			return nil, fmt.Errorf("lock unit mutation: %w", err)
+		}
+
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
 }

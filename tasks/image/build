@@ -1,151 +1,57 @@
 #!/usr/bin/env bash
-#MISE description="Build a native kernel, initramfs and journal-free root image"
-#USAGE flag "--arch <arch>" default="native" help="arm64 or amd64"
-#USAGE flag "--kernel-dir <dir>" help="Absolute native kernel candidate directory"
-#USAGE flag "--release" help="Cold single-solve release build into a new output directory"
-#USAGE flag "--no-cache" help="Ignore BuildKit layers"
-#USAGE flag "--out <dir>" help="Write to a new <dir>/linux-<arch>"
-#USAGE flag "--print-dir" help="Print the development output path without building"
+#MISE description="Build the default Ubuntu Docker image"
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+
+usage='usage: tasks/image/build [--arch <amd64|arm64>] [--tag <ref>] [--out <oci-tar>] [--sbom] [--provenance]'
+usage+=' [--provenance=max]'
 # shellcheck disable=SC1091
 source scripts/_lib.sh
-# shellcheck disable=SC1091
-source images/packages.env
-case "$(uname -m)" in
-arm64 | aarch64) native=arm64 ;;
-x86_64) native=amd64 ;;
-*) die "unsupported native architecture" ;;
+
+arch=$(uname -m)
+case "$arch" in
+aarch64) arch=arm64 ;;
+x86_64) arch=amd64 ;;
 esac
-arch=$native
-kernel_dir=""
-out=""
-release=false
-no_cache=false
-print_dir=false
+tag=sbxr-docker:local
+out=
+sbom=0
+provenance=0
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-	--arch)
-		arch="${2:?--arch needs a value}"
+	--arch | --tag | --out)
+		[[ -n "${2:-}" && "$2" != --* ]] || die "$1 requires a value; $usage"
+		case "$1" in
+		--arch) arch=$2 ;;
+		--tag) tag=$2 ;;
+		--out) out=$2 ;;
+		esac
 		shift
 		;;
-	--arch=*) arch="${1#*=}" ;;
-	--kernel-dir)
-		kernel_dir="${2:?--kernel-dir needs a value}"
-		shift
-		;;
-	--kernel-dir=*) kernel_dir="${1#*=}" ;;
-	--out)
-		out="${2:?--out needs a value}"
-		shift
-		;;
-	--out=*) out="${1#*=}" ;;
-	--release) release=true ;;
-	--no-cache) no_cache=true ;;
-	--print-dir) print_dir=true ;;
-	*) die "unknown argument: $1" ;;
+	--arch=*) arch=${1#*=} ;;
+	--tag=*) tag=${1#*=} ;;
+	--out=) die "--out requires a value; $usage" ;;
+	--out=*) out=${1#*=} ;;
+	--sbom) sbom=1 ;;
+	--provenance) provenance=1 ;;
+	--provenance=max) provenance=max ;;
+	*) die "unknown argument: $1; $usage" ;;
 	esac
 	shift
 done
-[[ "$no_cache" != true || -z "${BUILDX_BUILDER:-}" ]] || die "--no-cache cannot be combined with BUILDX_BUILDER"
-if [[ "$release" == true ]]; then
-	[[ -n "$kernel_dir" ]] || die "release requires --kernel-dir"
-	[[ -n "$out" ]] || die "release requires --out"
-	[[ ! -v SBXR_GUEST_ROOT && ! -v SBXR_GUEST_UNITS ]] || die "release rejects guest overlays"
+[[ "$arch" == amd64 || "$arch" == arm64 ]] || die "--arch must be amd64 or arm64; $usage"
+[[ -n "$tag" ]] || die "--tag requires a value; $usage"
+
+: "${UBUNTU_IMAGE:?run with mise exec to set UBUNTU_IMAGE}"
+: "${DOCKERFILE_SYNTAX:?run with mise exec to set DOCKERFILE_SYNTAX}"
+args=(buildx build --file images/Dockerfile --platform "linux/$arch"
+	--build-arg "UBUNTU_IMAGE=$UBUNTU_IMAGE" --build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX" --tag "$tag")
+if [[ -n "$out" ]]; then
+	args+=(--output "type=oci,dest=$out")
+else
+	args+=(--load)
 fi
-[[ -z "$out" || (! -e "$out" && ! -L "$out") ]] || die "output already exists: $out"
-[[ "$arch" == "$native" ]] || die "native architecture only: $native"
-[[ -z "$kernel_dir" || "$kernel_dir" == /* ]] || die "--kernel-dir must be absolute"
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps"
-dest=$(bash scripts/image-dir.sh "$arch")
-[[ -z "$out" ]] || dest="$out/linux-$arch"
-if [[ "$print_dir" == true ]]; then
-	printf '%s\n' "$dest"
-	exit 0
-fi
-work=$(mktemp -d)
-linux_work=""
-cleanup() {
-	rm -rf "$work"
-	[[ -z "$linux_work" ]] || limactl shell sbxr-linux rm -rf "$linux_work"
-}
-trap cleanup EXIT
-go build -o "$work/sbxr-build" ./cmd/sbxr-build
-if [[ -z "$kernel_dir" ]]; then
-	key=$(find scripts/guest-kernel -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
-	kernel_dir="$cache/guest-kernel/$key/linux-$arch"
-	if [[ ! -d "$kernel_dir" ]]; then
-		mkdir -p "$(dirname "$kernel_dir")"
-		if [[ "$(uname -s)" == Darwin ]]; then
-			linux_work=$(limactl shell sbxr-linux mktemp -d /var/tmp/sbxr-kernel.XXXXXX)
-			COPYFILE_DISABLE=1 tar --no-xattrs -cf - \
-				scripts/guest-kernel e2e/testdata/kernel cmd/sbxr-build internal/build go.mod go.sum |
-				limactl shell sbxr-linux tar -xf - -C "$linux_work"
-			# shellcheck disable=SC2016 # Expanded by the Linux shell, not the host.
-			limactl shell sbxr-linux bash -c \
-				'export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
-				export MISE_GO_VERSION="${3#go}"
-				cd "$1"; bash scripts/guest-kernel/build.sh "$2" "$1/candidate"' \
-				bash "$linux_work" "$arch" "$(go env GOVERSION)" >&2
-			mkdir "$kernel_dir"
-			limactl shell sbxr-linux tar -cf - -C "$linux_work/candidate" . | tar -xf - -C "$kernel_dir"
-			limactl shell sbxr-linux rm -rf "$linux_work"
-			linux_work=""
-		else
-			mise run guest-kernel:build "$arch" "$kernel_dir" >&2
-		fi
-	fi
-fi
-"$work/sbxr-build" kernel-config "$arch" "$kernel_dir/kernel.config"
-"$work/sbxr-build" kernel-format "$arch" "$kernel_dir/kernel"
-# shellcheck disable=SC1091
-source scripts/guest-kernel/source-pin.sh
-printf '%s  %s\n' "$GUEST_LINUX_SHA256" "$kernel_dir/linux.tar.xz" >"$work/kernel.sha256"
-sha256sum -c "$work/kernel.sha256" >&2
-kernel_release=$(cat "$kernel_dir/kernel.release")
-[[ "$kernel_release" =~ ^[[:alnum:]._+-]+$ ]] || die "invalid kernel.release"
-tasks/guest/build --arch "$arch" --out "$work/boot" >/dev/null
-mkdir "$work/guest"
-[[ -z "${SBXR_GUEST_ROOT:-}" ]] || cp -a "$SBXR_GUEST_ROOT/." "$work/guest/"
-[[ "$arch" != amd64 ]] || cp -a images/guest-amd64/. "$work/guest/"
-builder="${BUILDX_BUILDER:-sbxr-image-gc1}"
-if ! docker buildx inspect "$builder" >/dev/null 2>&1; then
-	docker buildx create --name "$builder" --driver docker-container \
-		--driver-opt "image=${BUILDKIT_IMAGE:?}" >/dev/null
-fi
-build=(docker buildx build --platform "linux/$arch" --file images/Dockerfile --target image
-	--builder "$builder"
-	--progress "${BUILDKIT_PROGRESS:-quiet}" --provenance false
-	--build-context "guest=$work/guest" --build-context "guest-kernel=$kernel_dir"
-	--build-context "guest-boot=$work/boot/linux-$arch"
-	--build-arg "GUEST_UNITS=${SBXR_GUEST_UNITS:-}")
-[[ "$release" != true ]] || build+=(--pull --no-cache)
-[[ "$release" != true ]] || build+=(--build-arg COLLECT_SOURCES=1)
-[[ "$no_cache" != true || "$release" == true ]] || build+=(--no-cache)
-for pin in UBUNTU_IMAGE DOCKER_CE_VERSION DOCKER_CE_CLI_VERSION CONTAINERD_IO_VERSION DOCKER_BUILDX_PLUGIN_VERSION; do
-	build+=(--build-arg "$pin=${!pin}")
-done
-[[ -z "${DOCKERFILE_SYNTAX:-}" ]] || build+=(--build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX")
-"${build[@]}" --output "type=local,dest=$work/out" images >&2
-cp packaging/kernel-NOTICE.txt "$work/out/"
-cp packaging/THIRD-PARTY.md "$work/out/"
-if [[ "$release" == true ]]; then
-	[[ -s "$work/out/sources/packages.sha256" && -s "$work/out/sources/SHA256SUMS" &&
-		-s "$work/out/sources/origins.tsv" ]] ||
-		die "release source collection is incomplete"
-fi
-cat >"$work/out/manifest.json" <<EOF
-{
-  "arch": "$arch",
-  "kernel_release": "$kernel_release",
-  "kernel_payload_sha256": "$(sha256sum "$work/out/kernel" | cut -d ' ' -f1)",
-  "kernel_config_sha256": "$(sha256sum "$kernel_dir/kernel.config" | cut -d ' ' -f1)",
-  "kernel_source_sha256": "$GUEST_LINUX_SHA256",
-  "ubuntu_image": "$UBUNTU_IMAGE"
-}
-EOF
-(cd "$work/out" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS)
-mkdir -p "$(dirname "$dest")"
-rm -rf "$dest"
-mv "$work/out" "$dest"
-printf '%s\n' "$dest"
+[[ $sbom == 0 ]] || args+=(--sbom=true)
+[[ $provenance != 1 ]] || args+=(--provenance=true)
+[[ $provenance != max ]] || args+=(--provenance=mode=max)
+exec docker "${args[@]}" .

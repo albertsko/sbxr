@@ -31,7 +31,12 @@ func Resolve() (Dirs, error) {
 		return Dirs{}, fmt.Errorf("resolve home directory: %w", err)
 	}
 
-	return resolve(home, runtime.GOOS, os.LookupEnv)
+	return ResolveEnvironment(home, os.LookupEnv)
+}
+
+// ResolveEnvironment resolves directories for an explicit home and environment on this platform.
+func ResolveEnvironment(home string, lookup func(string) (string, bool)) (Dirs, error) {
+	return resolve(home, runtime.GOOS, lookup)
 }
 
 // StateDir resolves the state directory alone, ignoring a relative XDG value for crash reporting.
@@ -188,6 +193,27 @@ func checkSocketPath(goos, path string) error {
 			goos,
 			limit,
 		)
+	}
+
+	return nil
+}
+
+// ValidateVMName requires a single DNS label suitable for a VM name and hostname.
+func ValidateVMName(name string) error {
+	if len(name) < 1 || len(name) > 63 {
+		return errors.New("VM name must contain 1-63 lowercase letters, digits or internal hyphens")
+	}
+
+	for i, c := range []byte(name) {
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			continue
+		}
+
+		if c == '-' && i > 0 && i < len(name)-1 {
+			continue
+		}
+
+		return errors.New("VM name must contain 1-63 lowercase letters, digits or internal hyphens")
 	}
 
 	return nil

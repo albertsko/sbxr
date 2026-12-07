@@ -5,8 +5,8 @@ Older hosts are unsupported and may fail to load the bundled libkrun.
 
 Run `mise run libkrun:build` on a native Linux or Apple Silicon macOS host.
 Linux builds run inside `ubuntu:26.04` using Docker, mise-managed Rust, and locked, offline Cargo.
-This build image is intentionally unpinned. The guest Ubuntu base is separately digest-pinned in
-[`images/packages.env`](../../images/packages.env). Neither promises byte-repeatable builds.
+The build image tag is selected in `mise.toml`. The image is intentionally not digest-pinned.
+The producer does not promise byte-repeatable builds.
 macOS requires 14.0 or newer. Runtime support is Apple Silicon macOS and Linux amd64 KVM.
 Each Linux CI job builds its own architecture, checks the packaged ELF and checksum, then runs the CLI version
 and library context create/free checks in `ubuntu:24.04` before uploading the archive.

@@ -1,10 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
-archive=$(basename candidate/*_darwin_arm64.tar.gz)
-sha=$(jq -er --arg name "$archive" '.archives[$name]' candidate/record.json)
-sbxr-build release-check-candidate candidate
-jq -e --arg run "$GITHUB_RUN_ID" --arg commit "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" \
-	'.run == $run and .commit == $commit and .tag == $tag' candidate/record.json >/dev/null
-mise run release:inspect-darwin "candidate/$archive" "$sha"
-version=$(jq -er .version candidate/record.json)
-mise run release:check-upgrade "$version" "candidate/$archive" "$sha"
+# shellcheck disable=SC1091
+source "$(dirname -- "${BASH_SOURCE[0]}")/../_lib.sh"
+scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+[[ $# == 1 ]] || die 'usage: release-verify-darwin.sh <candidate-dir>'
+candidate=$(cd -- "$1" && pwd)
+"$scripts/release-check-candidate.sh" "$candidate"
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || die 'requires Darwin arm64'
+version=$(jq -r .version "$candidate/record.json")
+temp=$(mktemp -d)
+trap 'rm -rf -- "$temp"' EXIT
+tar -xzf "$candidate/sbxr_${version}_darwin_arm64.tar.gz" -C "$temp"
+codesign --verify --strict "$temp/bin/sbxr"
+codesign --display --entitlements :- "$temp/bin/sbxr" >"$temp/entitlements.plist"
+[[ $(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.hypervisor' "$temp/entitlements.plist") == true ]] ||
+	die 'missing HVF entitlement'
+cc -x c - -o "$temp/load" <<'C'
+#include <dlfcn.h>
+int main(int argc, char **argv) {
+    if (argc != 2) return 1;
+    void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return 1;
+    return dlclose(lib) != 0;
+}
+C
+"$temp/load" "$temp/libexec/sbxr/libkrun.1.dylib"
+[[ $("$temp/bin/sbxr" --version) == "sbxr version $version" ]] || die 'release version mismatch'
+echo 'release-verify-darwin: PASS'

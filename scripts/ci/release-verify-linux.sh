@@ -1,21 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || {
-	echo 'Release boot verification requires accessible /dev/kvm.' >&2
-	exit 1
-}
-sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
-sbxr-build release-check-candidate candidate
-jq -e --arg run "$GITHUB_RUN_ID" --arg commit "$GITHUB_SHA" --arg tag "$GITHUB_REF_NAME" \
-	'.run == $run and .commit == $commit and .tag == $tag' candidate/record.json >/dev/null
-sbxr-guest-artifact verify-release --record candidate/record.json \
-	--guest-layout guest-layout --source-layout source-layout
-QUICKSTART_GUEST_LAYOUT="$(realpath guest-layout)"
-QUICKSTART_GUEST_DIGEST="$(jq -er .guest_digest candidate/record.json)"
-QUICKSTART_GUEST_TOOL="$(command -v sbxr-guest-artifact)"
-export QUICKSTART_GUEST_LAYOUT QUICKSTART_GUEST_DIGEST QUICKSTART_GUEST_TOOL
-go -C e2e test ./internal/quickstart
-mise run test:quickstart prepare
-archive=$(basename candidate/*_linux_amd64.tar.gz)
-sha=$(jq -er --arg name "$archive" '.archives[$name]' candidate/record.json)
-mise run test:quickstart "candidate/$archive" "$sha"
+# shellcheck disable=SC1091
+source "$(dirname -- "${BASH_SOURCE[0]}")/../_lib.sh"
+scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+[[ $# == 2 && ($2 == amd64 || $2 == arm64) ]] ||
+	die 'usage: release-verify-linux.sh <candidate-dir> <amd64|arm64>'
+candidate=$(cd -- "$1" && pwd)
+arch=$2
+[[ $(uname -s) == Linux ]] || die 'requires Linux'
+case "$arch:$(uname -m)" in amd64:x86_64 | arm64:aarch64) ;; *) die 'host architecture mismatch' ;; esac
+"$scripts/release-check-candidate.sh" "$candidate"
+version=$(jq -r .version "$candidate/record.json")
+temp=$(mktemp -d /tmp/sxr.XXXXXX)
+trap 'rm -rf -- "$temp"' EXIT
+tar -xzf "$candidate/sbxr_${version}_linux_${arch}.tar.gz" -C "$temp"
+[[ $(getconf GNU_LIBC_VERSION) == "glibc $LIBKRUN_GLIBC_FLOOR" ]] || die 'runner glibc differs from floor'
+"$scripts/../libkrun/check.sh" "linux-$arch" "$temp/libexec/sbxr/libkrun.so.1"
+"$scripts/../libkrun/check-context.sh" "$temp/libexec/sbxr/libkrun.so.1"
+cli=(env XDG_CONFIG_HOME="$temp/config" XDG_STATE_HOME="$temp/state" XDG_CACHE_HOME="$temp/cache"
+	XDG_RUNTIME_DIR="$temp/run" "$temp/bin/sbxr")
+[[ $("${cli[@]}" --version) == "sbxr version $version" ]] || die 'release version mismatch'
+if [[ $arch == arm64 ]]; then
+	echo 'release-verify-linux: PASS (arm64 load check)'
+	exit
+fi
+[[ -r /dev/kvm && -w /dev/kvm ]] || die 'KVM is required'
+"$scripts/release-smoke-vm.sh" "$temp"
+echo 'release-verify-linux: PASS'

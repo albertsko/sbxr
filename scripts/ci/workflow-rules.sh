@@ -10,6 +10,9 @@ if [[ $# == 0 ]]; then
 	done <<<"$files"
 fi
 
+permission_status=0
+"$(dirname -- "${BASH_SOURCE[0]}")/workflow-permissions.sh" "$@" || permission_status=$?
+awk_status=0
 awk '
 BEGIN { status = 0 }
 function fail(rule, line) {
@@ -120,7 +123,11 @@ FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventInde
 }
 END {
 	finish()
-	print "workflow-rules: " (status ? "FAIL" : "PASS")
 	exit status
 }
-' "$@" # Line-based guard backing jactionlint, not a YAML parser.
+' "$@" || awk_status=$? # Other line-based guards back jactionlint.
+if [[ $permission_status != 0 || $awk_status != 0 ]]; then
+	echo 'workflow-rules: FAIL'
+	exit 1
+fi
+echo 'workflow-rules: PASS'

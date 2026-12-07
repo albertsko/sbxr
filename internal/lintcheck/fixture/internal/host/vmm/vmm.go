@@ -2,10 +2,9 @@
 package vmm
 
 import (
-	"github.com/albertsko/sbxr/internal/guest/dockerproxy" // want: depguard:reusable
-	"github.com/albertsko/sbxr/internal/local/config"      // want: depguard:reusable
-	"github.com/albertsko/sbxr/internal/proto/api"
+	"github.com/albertsko/sbxr/internal/local/paths" // want: depguard:reusable
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
 // X is a fixture symbol.
-const X = dockerproxy.X + config.X + api.X
+const X = paths.X + guestapi.X

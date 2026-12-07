@@ -3,136 +3,18 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
-	localcli "github.com/albertsko/sbxr/internal/local/cli"
-	"github.com/albertsko/sbxr/internal/local/jsonrpc"
-	"github.com/albertsko/sbxr/internal/proto/api"
+	"github.com/albertsko/sbxr/internal/local/daemon"
 )
-
-func TestRun(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		args       []string
-		wantStdout string
-		wantStderr string
-		wantErr    error
-	}{
-		{name: "root help", args: nil, wantStdout: "Run Docker in isolated host VMs", wantStderr: "", wantErr: nil},
-		{name: "version", args: []string{"--version"}, wantStdout: version, wantStderr: "", wantErr: nil},
-		{
-			name:       "help",
-			args:       []string{"--help"},
-			wantStdout: "Run Docker in isolated host VMs",
-			wantStderr: "",
-			wantErr:    nil,
-		},
-		{name: "unknown flag", args: []string{"--nope"}, wantStdout: "", wantStderr: "unknown flag", wantErr: errUsage},
-		{
-			name:       "extra argument",
-			args:       []string{"extra"},
-			wantStdout: "",
-			wantStderr: "unexpected argument",
-			wantErr:    errUsage,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			var stdout, stderr bytes.Buffer
-
-			err := run(tt.args, &stdout, &stderr)
-			if !errors.Is(err, tt.wantErr) {
-				t.Fatalf("run(%q) error = %v, want %v", tt.args, err, tt.wantErr)
-			}
-
-			if got := stdout.String(); !strings.Contains(got, tt.wantStdout) {
-				t.Errorf("run(%q) stdout = %q, want it to contain %q", tt.args, got, tt.wantStdout)
-			}
-
-			gotStderr := stderr.String()
-			if tt.wantStderr == "" && gotStderr != "" {
-				t.Errorf("run(%q) stderr = %q, want it empty", tt.args, gotStderr)
-			}
-
-			if !strings.Contains(gotStderr, tt.wantStderr) {
-				t.Errorf("run(%q) stderr = %q, want it to contain %q", tt.args, gotStderr, tt.wantStderr)
-			}
-		})
-	}
-}
-
-func TestExitCode(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		err        error
-		want       int
-		wantStderr string
-	}{
-		{name: "success", err: nil, want: 0, wantStderr: ""},
-		{name: "usage", err: errUsage, want: 64, wantStderr: ""},
-		{name: "wrapped usage", err: errors.Join(errUsage, errors.New("bad flag")), want: 64, wantStderr: ""},
-		{
-			name:       "config invalid",
-			err:        localcli.NewError(api.ErrorCodeConfigInvalid, "bad config"),
-			want:       65,
-			wantStderr: "sbxr: bad config\n",
-		},
-		{
-			name: "JSON-RPC not found",
-			err: &jsonrpc.Error{
-				Code:    jsonrpc.ErrorInternal,
-				Message: "missing",
-				Data:    jsonrpc.ErrorData{Code: api.ErrorCodeNotFound},
-			},
-			want:       66,
-			wantStderr: "sbxr: missing\n",
-		},
-		{
-			name:       "daemon unreachable",
-			err:        localcli.NewError(api.ErrorCodeDaemonUnreachable, "offline"),
-			want:       69,
-			wantStderr: "sbxr: offline\n",
-		},
-		{name: "failure", err: errors.New("boom"), want: 70, wantStderr: "sbxr: boom\n"},
-		{
-			name:       "conflict",
-			err:        localcli.NewError(api.ErrorCodeConflict, "exists"),
-			want:       73,
-			wantStderr: "sbxr: exists\n",
-		},
-		{
-			name:       "policy denied",
-			err:        localcli.NewError(api.ErrorCodePolicyDenied, "denied"),
-			want:       77,
-			wantStderr: "sbxr: denied\n",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			var stderr bytes.Buffer
-
-			if got := exitCode(tt.err, &stderr); got != tt.want {
-				t.Errorf("exitCode(%v) = %d, want %d", tt.err, got, tt.want)
-			}
-
-			if got := stderr.String(); got != tt.wantStderr {
-				t.Errorf("exitCode(%v) stderr = %q, want %q", tt.err, got, tt.wantStderr)
-			}
-		})
-	}
-}
 
 func TestResolveVersion(t *testing.T) {
 	t.Parallel()
@@ -176,4 +58,138 @@ func TestResolveVersion(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRun(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{nil, {"--help"}, {"--version"}} {
+		var stdout, stderr bytes.Buffer
+		if err := run(args, &stdout, &stderr); err != nil {
+			t.Fatal(err)
+		}
+
+		want := "Run isolated VMs"
+		if len(args) != 0 && args[0] == "--version" {
+			want = "sbxr version " + version
+		}
+
+		if !strings.Contains(stdout.String(), want) || stderr.Len() != 0 {
+			t.Fatalf("run(%v): stdout = %q, stderr = %q", args, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestDaemonProcessExit(t *testing.T) {
+	const terminateMode = "terminate"
+
+	t.Parallel()
+
+	for _, mode := range []string{terminateMode, "detach"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			//nolint:usetesting // macOS Unix sockets require a short home path.
+			home, err := os.MkdirTemp("/tmp", "sx-d-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(home)
+
+			runDir := filepath.Join(home, ".sbxr", "run")
+			if runtime.GOOS == "linux" {
+				runDir = filepath.Join(home, "sbxr")
+			}
+
+			child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDaemonCommandHelper$")
+
+			child.Env = append(
+				os.Environ(),
+				"SBXR_TEST_DAEMON_COMMAND=1",
+				"HOME="+home,
+				"XDG_STATE_HOME="+filepath.Join(home, "state"),
+				"XDG_RUNTIME_DIR="+home,
+			)
+
+			var output bytes.Buffer
+
+			child.Stdout = &output
+
+			child.Stderr = &output
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer child.Process.Kill()
+
+			done := make(chan error, 1)
+			go func() { done <- child.Wait() }()
+
+			client := daemon.Client{Run: runDir}
+			deadline := time.Now().Add(5 * time.Second)
+
+			for {
+				select {
+				case err := <-done:
+					t.Fatalf("daemon exited before ready: %v: %s", err, output.String())
+				default:
+				}
+
+				if _, _, err := client.List(t.Context()); err == nil {
+					break
+				}
+
+				if time.Now().After(deadline) {
+					t.Fatal("daemon did not bind")
+				}
+
+				time.Sleep(5 * time.Millisecond)
+			}
+
+			info, err := os.Stat(filepath.Join(runDir, "daemon.sock"))
+			if err != nil || info.Mode().Perm() != 0o600 {
+				t.Fatalf("socket permissions: %v %v", info, err)
+			}
+
+			if mode == terminateMode {
+				if err := child.Process.Signal(syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := client.Detach(t.Context(), "dev"); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			select {
+			case err := <-done:
+				if mode == terminateMode && err != nil {
+					t.Fatalf("SIGTERM exit: %v %s", err, output.String())
+				}
+
+				if mode == "detach" {
+					exit, ok := errors.AsType[*exec.ExitError](err)
+					if !ok || exit.ExitCode() != 1 {
+						t.Fatalf("detach exit: %v %s", err, output.String())
+					}
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("daemon failed to exit")
+			}
+
+			if _, err := os.Lstat(filepath.Join(runDir, "daemon.sock")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("socket remains: %v", err)
+			}
+		})
+	}
+}
+
+func TestDaemonCommandHelper(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv("SBXR_TEST_DAEMON_COMMAND") != "1" {
+		return
+	}
+
+	os.Args = []string{"sbxr", "__daemon"}
+
+	main()
 }

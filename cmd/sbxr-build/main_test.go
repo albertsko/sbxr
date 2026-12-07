@@ -8,11 +8,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/albertsko/sbxr/internal/host/roots"
 )
 
 const (
-	initFlag = "--init"
-	outFlag  = "--out"
+	crunFlag   = "--crun"
+	mke2fsFlag = "--mke2fs"
+	initFlag   = "--init"
+	outFlag    = "--out"
 )
 
 func TestCommand(t *testing.T) {
@@ -68,16 +72,11 @@ func TestCommand(t *testing.T) {
 		{"unknown", []string{"unknown"}, 2},
 		{"initramfs missing flags", []string{"initramfs"}, 2},
 		{"initramfs invalid ELF", []string{
-			"initramfs", initFlag, config, outFlag, filepath.Join(t.TempDir(), "archive"),
+			"initramfs", crunFlag, config, mke2fsFlag, config,
+			initFlag, config, outFlag, filepath.Join(t.TempDir(), "archive"),
 		}, 1},
-		{"stage missing args", []string{"kernel-stage"}, 2},
-		{"rootfs missing args", []string{"rootfs-verify"}, 2},
-		{"prune missing args", []string{"image-prune"}, 2},
-		{"prune removed", []string{"image-prune", t.TempDir()}, 2},
-		{"archives missing args", []string{"release-check-archives"}, 2},
-		{"candidate missing args", []string{"release-check-candidate"}, 2},
-		{"archives invalid version", []string{"release-check-archives", t.TempDir(), "v1"}, 1},
-		{"candidate missing record", []string{"release-check-candidate", t.TempDir()}, 1},
+		{"retired manifest", []string{"kernel-manifest", arm64, config}, 2},
+		{"retired stage", []string{"kernel-stage", config, imagePath, t.TempDir()}, 2},
 		{"missing argument", []string{configCommand, arm64}, 2},
 		{"wrong arch", []string{configCommand, "mips", config}, 2},
 		{"unknown flag", []string{formatCommand, arm64, config, "--nope"}, 2},
@@ -131,12 +130,12 @@ func TestInitramfsFailurePreservesOutput(t *testing.T) {
 	}
 
 	if err := writeInitramfs([]string{
-		initFlag, out + ".missing", outFlag, out,
+		crunFlag, out, mke2fsFlag, out, initFlag, out + ".missing", outFlag, out,
 	}); err == nil || !strings.Contains(err.Error(), "read init") {
 		t.Fatal("expected missing init error", err)
 	}
 
-	if err := writeInitramfs([]string{initFlag, out, outFlag, out}); err == nil ||
+	if err := writeInitramfs([]string{crunFlag, out, mke2fsFlag, out, initFlag, out, outFlag, out}); err == nil ||
 		!strings.Contains(err.Error(), "not a static 64-bit ELF") {
 		t.Fatal("expected invalid ELF error", err)
 	}
@@ -153,12 +152,28 @@ func TestInitramfsSuccess(t *testing.T) {
 	init := filepath.Join(t.TempDir(), "init")
 	out := filepath.Join(t.TempDir(), "archive")
 
-	data := append([]byte("\x7fELF\x02"), make([]byte, 59)...)
+	data := make([]byte, 128)
+	copy(data, "\x7fELF\x02\x01\x01")
+	binary.LittleEndian.PutUint16(data[16:], 2)
+	binary.LittleEndian.PutUint16(data[18:], 183)
+	binary.LittleEndian.PutUint32(data[20:], 1)
+	binary.LittleEndian.PutUint64(data[32:], 64)
+	binary.LittleEndian.PutUint16(data[52:], 64)
+	binary.LittleEndian.PutUint16(data[54:], 56)
+	binary.LittleEndian.PutUint16(data[56:], 1)
+	binary.LittleEndian.PutUint32(data[64:], 1)
+	binary.LittleEndian.PutUint64(data[24:], 4096)
+	binary.LittleEndian.PutUint32(data[68:], 5)
+	binary.LittleEndian.PutUint64(data[72:], 120)
+	binary.LittleEndian.PutUint64(data[80:], 4096)
+	binary.LittleEndian.PutUint64(data[96:], 8)
+	binary.LittleEndian.PutUint64(data[104:], 8)
+
 	if err := os.WriteFile(init, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := writeInitramfs([]string{initFlag, init, outFlag, out}); err != nil {
+	if err := writeInitramfs([]string{crunFlag, init, mke2fsFlag, init, initFlag, init, outFlag, out}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -167,9 +182,10 @@ func TestInitramfsSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(archive) != 304 || string(archive[:6]) != "070701" ||
-		string(archive[110:115]) != "init\x00" || !bytes.Equal(archive[116:180], data) ||
-		string(archive[290:301]) != "TRAILER!!!\x00" {
-		t.Fatalf("unexpected archive: %x", archive)
+	if string(archive[:6]) != "070701" ||
+		string(archive[110:115]) != "init\x00" || !bytes.Equal(archive[116:244], data) ||
+		!bytes.Contains(archive, []byte("mozilla.pem\x00")) || !bytes.Contains(archive, roots.PEM()) ||
+		!bytes.HasSuffix(archive, []byte("TRAILER!!!\x00\x00\x00\x00")) {
+		t.Fatal("archive lacks executable, Mozilla roots, or trailer")
 	}
 }

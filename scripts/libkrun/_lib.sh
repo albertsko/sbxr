@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # Helpers shared by the libkrun build scripts. Source scripts/_lib.sh first.
-# shellcheck disable=SC1091
-source scripts/libkrun/inputs.sh
 
 require_env() {
 	local name

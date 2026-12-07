@@ -11,7 +11,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,30 +20,36 @@ import (
 const launchdBootoutTimeout = 60 * time.Second
 
 func (manager *Manager) install(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Dir(manager.logPath()), 0o700); err != nil {
-		return fmt.Errorf("create daemon log directory: %w", err)
+	if err := manager.prepareLog(); err != nil {
+		return err
 	}
 
 	if err := writeUnit(manager.Path(), manager.launchdPlist()); err != nil {
 		return err
 	}
 
-	status, err := manager.status(ctx)
+	status, loaded, err := manager.inspect(ctx)
 	if err != nil {
 		return err
 	}
 
-	if status.Loaded {
-		if err := manager.bootout(ctx); err != nil {
-			return err
-		}
+	if !status.Loaded {
+		return manager.command(ctx, "bootstrap", manager.domain(), manager.Path())
 	}
 
-	if err := manager.command(ctx, "bootstrap", manager.domain(), manager.Path()); err != nil {
+	if manager.matchesLoaded(loaded) {
+		return manager.command(ctx, "kickstart", manager.service())
+	}
+
+	if status.Running {
+		return ErrReloadRequired
+	}
+
+	if err := manager.bootout(ctx); err != nil {
 		return err
 	}
 
-	return nil
+	return manager.command(ctx, "bootstrap", manager.domain(), manager.Path())
 }
 
 func (manager *Manager) uninstall(ctx context.Context) error {
@@ -80,7 +85,7 @@ func (manager *Manager) start(ctx context.Context) error {
 		return manager.command(ctx, "bootstrap", manager.domain(), manager.Path())
 	}
 
-	return manager.command(ctx, "kickstart", "-k", manager.service())
+	return manager.command(ctx, "kickstart", manager.service())
 }
 
 func (manager *Manager) stop(ctx context.Context) error {
@@ -97,27 +102,38 @@ func (manager *Manager) stop(ctx context.Context) error {
 }
 
 func (manager *Manager) status(ctx context.Context) (Status, error) {
+	status, _, err := manager.inspect(ctx)
+	return status, err
+}
+
+func (manager *Manager) inspect(ctx context.Context) (Status, []byte, error) {
 	_, statErr := os.Stat(manager.Path())
 
 	installed := statErr == nil
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		return Status{}, fmt.Errorf("inspect launchd user agent: %w", statErr)
+		return Status{}, nil, fmt.Errorf("inspect launchd user agent: %w", statErr)
 	}
 
 	//nolint:gosec // The path is fixed and service validates the UID and label.
 	output, err := exec.CommandContext(ctx, "/bin/launchctl", "print", manager.service()).
 		CombinedOutput()
 	if err != nil {
-		if _, ok := errors.AsType[*exec.ExitError](err); ok {
+		if launchdServiceAbsent(output, err) {
 			return Status{
 				Installed: installed,
 				Loaded:    false,
 				Running:   false,
 				PID:       0,
-			}, nil
+			}, nil, nil
 		}
 
-		return Status{}, fmt.Errorf("inspect launchd user agent: %w", err)
+		return Status{
+			Installed: installed, Loaded: false, Running: false, PID: 0,
+		}, nil, fmt.Errorf(
+			"inspect launchd user agent: %w: %s",
+			err,
+			strings.TrimSpace(string(output)),
+		)
 	}
 
 	status := Status{
@@ -137,14 +153,14 @@ func (manager *Manager) status(ctx context.Context) (Status, error) {
 
 		pid, err := parsePID(value)
 		if err != nil {
-			return Status{}, err
+			return Status{}, nil, err
 		}
 
 		status.PID = pid
 		status.Running = pid > 0
 	}
 
-	return status, nil
+	return status, output, nil
 }
 
 func (manager *Manager) bootout(ctx context.Context) error {
@@ -235,4 +251,82 @@ func writePlistValue(output *bytes.Buffer, value string) {
 	output.WriteString("<string>")
 	_ = xml.EscapeText(output, []byte(value))
 	output.WriteString("</string>\n")
+}
+
+func launchdServiceAbsent(output []byte, err error) bool {
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && exit.ExitCode() == 113 && strings.Contains(string(output), "Could not find service")
+}
+
+func (manager *Manager) matchesLoaded(output []byte) bool {
+	text := string(output)
+
+	arguments := "\t\t" + manager.executable + "\n\t\t__daemon\n"
+	if launchdBlock(text, "arguments") != arguments {
+		return false
+	}
+
+	if !strings.Contains(text, "\tprogram = "+manager.executable+"\n") {
+		return false
+	}
+
+	if launchdBlock(text, "semaphores") != "\t\tsuccessful exit => 0\n" {
+		return false
+	}
+
+	for _, setting := range []string{"\texit timeout = 30\n", "\tumask = 77\n"} {
+		if !strings.Contains(text, setting) {
+			return false
+		}
+	}
+
+	properties := ""
+
+	for line := range strings.Lines(text) {
+		if value, ok := strings.CutPrefix(line, "\tproperties = "); ok {
+			properties = strings.TrimSuffix(value, "\n")
+		}
+	}
+
+	for _, flag := range []string{"runatload", "abandon process group"} {
+		if !slices.Contains(strings.Split(properties, " | "), flag) {
+			return false
+		}
+	}
+
+	for _, key := range []string{"stdout path", "stderr path"} {
+		if !strings.Contains(text, "\t"+key+" = "+manager.logPath()+"\n") {
+			return false
+		}
+	}
+
+	environment := make(map[string]string)
+
+	for line := range strings.Lines(launchdBlock(text, "environment")) {
+		key, value, ok := strings.Cut(strings.TrimPrefix(strings.TrimSuffix(line, "\n"), "\t\t"), " => ")
+		if !ok {
+			return false
+		}
+
+		environment[key] = value
+	}
+	// Launchd adds these entries independently of the plist's configured environment.
+	for _, key := range []string{"OSLogRateLimit", "XPC_SERVICE_NAME"} {
+		if _, configured := manager.environment[key]; !configured {
+			delete(environment, key)
+		}
+	}
+
+	return maps.Equal(environment, manager.environment)
+}
+
+func launchdBlock(text, name string) string {
+	_, rest, found := strings.Cut(text, "\n\t"+name+" = {\n")
+	if !found {
+		return ""
+	}
+
+	block, _, _ := strings.Cut(rest, "\t}\n")
+
+	return block
 }

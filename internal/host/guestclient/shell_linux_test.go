@@ -16,7 +16,6 @@ func TestShellAndResize(t *testing.T) {
 
 	config := agent.DefaultConfig()
 	config.Shell = "/bin/sh"
-	config.UnscopedShell = true // This PTY test runs outside the systemd guest.
 	client := startAgent(t, config)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

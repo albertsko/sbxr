@@ -21,7 +21,6 @@ func TestRuntimePayload(t *testing.T) {
 	files := map[string]string{
 		"systemd/system/sbxr-guest.service": `[Unit]
 Description=sbxr guest agent
-Before=sbxr-docker-proxy.service
 
 [Service]
 Type=exec
@@ -32,34 +31,6 @@ TimeoutStopSec=10s
 
 [Install]
 WantedBy=multi-user.target
-`,
-		"systemd/system/sbxr-docker-proxy.service": `[Unit]
-Description=sbxr guest Docker API proxy
-Requires=docker.service sbxr-guest.service
-After=docker.service sbxr-guest.service
-
-[Service]
-Type=exec
-ExecStart=/run/sbxr/sbxr-guest proxy
-Restart=always
-RestartSec=1s
-TimeoutStopSec=10s
-UMask=0007
-
-[Install]
-WantedBy=multi-user.target
-`,
-		"systemd/system/docker.service.d/sbxr.conf": `[Service]
-ExecStart=
-ExecStart=/run/sbxr/sbxr-guest dockerd
-`,
-		"systemd/system/docker.socket.d/sbxr.conf": `[Socket]
-ListenStream=
-ListenStream=/run/sbxr/dockerd.sock
-SocketMode=0600
-SocketUser=root
-SocketGroup=root
-RemoveOnStop=yes
 `,
 		"systemd/system/var.mount.d/sbxr.conf": `[Unit]
 # The /var overlay uses upper and work directories on /sbxr/data.
@@ -89,8 +60,7 @@ DNS=fd00:5b58::1
 `,
 	}
 	links := map[string]string{
-		"systemd/system/multi-user.target.wants/sbxr-guest.service":        "../sbxr-guest.service",
-		"systemd/system/multi-user.target.wants/sbxr-docker-proxy.service": "../sbxr-docker-proxy.service",
+		"systemd/system/multi-user.target.wants/sbxr-guest.service": "../sbxr-guest.service",
 		"systemd/system/multi-user.target.wants/systemd-networkd.service": "/usr/lib/systemd/system/" +
 			"systemd-networkd.service",
 		"systemd/system/getty.target":          null,

@@ -8,10 +8,11 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"runtime"
 
+	"github.com/albertsko/sbxr/internal/proto"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
+	"github.com/albertsko/sbxr/internal/vm"
 )
 
 const (
@@ -42,8 +43,6 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 			response = s.clockSample(conn, request)
 		case guestapi.MethodClockAdjust:
 			response = s.clockAdjust(conn, request)
-		case guestapi.MethodPrepareIdleStop, guestapi.MethodCommitIdleStop, guestapi.MethodAbortIdleStop:
-			response = s.idleStop(ctx, conn, request)
 		default:
 			response = s.dispatch(ctx, request)
 		}
@@ -52,7 +51,8 @@ func (s *Server) serveControl(ctx context.Context, conn net.Conn) error {
 			return fmt.Errorf("write guestapi response: %w", err)
 		}
 
-		if request.Method == guestapi.MethodShutdown && response.Error == nil {
+		if (request.Method == guestapi.MethodShutdown || request.Method == proto.WorkloadStop) &&
+			response.Error == nil {
 			return s.shutdown(ctx) // Start shutdown only after its acknowledgement is on the transport.
 		}
 	}
@@ -84,33 +84,50 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 		return errorResponse(request.ID, errorInvalidRequest, "request ID must be nonzero")
 	}
 
+	if s.config.Workload != nil {
+		switch string(request.Method) {
+		case proto.WorkloadInitialize:
+			return s.initializeWorkload(ctx, request)
+		case proto.WorkloadStatus:
+			return resultResponse(request.ID, s.config.Workload.Status())
+		case proto.WorkloadStop:
+			var params struct{}
+			if err := decodeParams(request.Params, &params); err != nil {
+				return errorResponse(request.ID, errorInvalidRequest, err.Error())
+			}
+
+			return resultResponse(request.ID, guestapi.ShutdownResponse{Accepted: true})
+		}
+	}
+
 	switch request.Method {
-	case guestapi.MethodActivity:
-		return s.activity(ctx, request)
-	case guestapi.MethodEnginePeers:
-		return s.enginePeers(ctx, request)
-	case guestapi.MethodUnitActivity:
-		if err := decodeParams(request.Params, &struct{}{}); err != nil {
+	case guestapi.MethodDockerCancel:
+		var params guestapi.DockerSessionRequest
+		if err := decodeParams(request.Params, &params); err != nil {
 			return errorResponse(request.ID, errorInvalidRequest, err.Error())
 		}
 
-		units, ok := s.units.observation()
-		if !ok {
-			return errorResponse(request.ID, errorInternal, "guest unit observation unavailable")
-		}
-
-		return resultResponse(request.ID, units)
-	case guestapi.MethodShellScopes:
-		if err := decodeParams(request.Params, &struct{}{}); err != nil {
+		if err := validateSessionID(params.SessionID); err != nil {
 			return errorResponse(request.ID, errorInvalidRequest, err.Error())
 		}
 
-		count, err := shellScopeCount()
-		if err != nil || s.config.UnscopedShell {
-			return errorResponse(request.ID, errorInternal, "shell scope inventory is unavailable")
+		s.cancelDockerSession(params.SessionID)
+
+		return resultResponse(request.ID, struct{}{})
+	case guestapi.MethodExecCancel:
+		var params guestapi.ExecCancelRequest
+		if err := decodeParams(request.Params, &params); err != nil {
+			return errorResponse(request.ID, errorInvalidRequest, err.Error())
 		}
 
-		return resultResponse(request.ID, guestapi.ShellScopesResponse{Populated: count})
+		if err := validateSessionID(params.SessionID); err != nil {
+			return errorResponse(request.ID, errorInvalidRequest, err.Error())
+		}
+
+		s.cancelExecSession(params.SessionID)
+
+		return resultResponse(request.ID, struct{}{})
+
 	case guestapi.MethodPing:
 		var params guestapi.PingRequest
 		if err := decodeParams(request.Params, &params); err != nil {
@@ -137,14 +154,7 @@ func (s *Server) dispatch(ctx context.Context, request guestapi.Request) guestap
 		}
 
 		return resultResponse(request.ID, guestapi.ShutdownResponse{Accepted: true})
-	case guestapi.MethodTrustUpdate, guestapi.MethodTrustReport:
-		response, err := s.forwardTrust(ctx, request)
-		if err != nil {
-			return errorResponse(request.ID, errorInternal, "guest trust manager is unavailable")
-		}
-
-		return response
-	case guestapi.MethodTrustSnapshot:
+	case guestapi.MethodTrustSnapshot, guestapi.MethodTrustUpdate, guestapi.MethodTrustReport:
 		return errorResponse(request.ID, errorUnknownMethod, fmt.Sprintf("unknown method %q", request.Method))
 	default:
 		return errorResponse(request.ID, errorUnknownMethod, fmt.Sprintf("unknown method %q", request.Method))
@@ -184,14 +194,31 @@ func errorResponse(id uint64, code, message string) guestapi.Response {
 }
 
 func (s *Server) shutdown(ctx context.Context) error {
+	if s.config.Workload != nil {
+		// The host may close its connection after receiving the stop acknowledgement.
+		err := s.config.Workload.Stop(context.Background())
+		if err != nil {
+			s.logger.Error("stop workload", logKeyError, err)
+		}
+
+		if s.config.PowerOff != nil {
+			s.config.PowerOff()
+		}
+
+		if err != nil {
+			return fmt.Errorf("shutdown guest: %w", err)
+		}
+
+		return nil
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, s.config.InformationWait)
 	defer cancel()
 
 	action := systemdShutdownAction(runtime.GOARCH)
 
 	// #nosec G204 -- Systemctl is trusted startup configuration, never protocol input.
-	command := exec.CommandContext(ctx, s.config.Systemctl, "--no-block", action)
-	if output, err := command.CombinedOutput(); err != nil {
+	if output, err := s.commandCombinedOutput(ctx, s.config.Systemctl, "--no-block", action); err != nil {
 		return fmt.Errorf("request systemd %s: %w: %s", action, err, output)
 	}
 
@@ -204,4 +231,27 @@ func systemdShutdownAction(goarch string) string {
 	}
 
 	return "poweroff"
+}
+
+func (s *Server) initializeWorkload(ctx context.Context, request guestapi.Request) guestapi.Response {
+	var params proto.Initialize
+	if err := decodeParams(request.Params, &params); err != nil {
+		return errorResponse(request.ID, errorInvalidRequest, err.Error())
+	}
+
+	var config vm.Config
+	if err := decodeParams(params.Config, &config); err != nil {
+		return errorResponse(request.ID, errorInvalidRequest, err.Error())
+	}
+
+	if err := config.Validate(runtime.GOARCH); err != nil {
+		return errorResponse(request.ID, errorInvalidRequest, err.Error())
+	}
+
+	status, err := s.config.Workload.Start(ctx, params.Name, config.Image.Config, params.CAPEM)
+	if err != nil {
+		return errorResponse(request.ID, errorInvalidRequest, err.Error())
+	}
+
+	return resultResponse(request.ID, status)
 }

@@ -1,9 +1,8 @@
-// Command sbxr-build provides internal artifact checks for build scripts.
+// Command sbxr-build provides internal build helpers.
 package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,13 +13,10 @@ import (
 
 	"github.com/albertsko/sbxr/internal/build/initramfs"
 	"github.com/albertsko/sbxr/internal/build/kernel"
-	"github.com/albertsko/sbxr/internal/build/release"
+	"github.com/albertsko/sbxr/internal/host/roots"
 )
 
-var errUsage = errors.New(
-	"usage: sbxr-build <kernel-config|kernel-format|kernel-manifest|" +
-		"initramfs|kernel-stage|release-check-archives|release-check-candidate> <arguments>",
-)
+var errUsage = errors.New("usage: sbxr-build <kernel-config|kernel-format|initramfs|flock> <arguments>")
 
 func main() {
 	if len(os.Args) < 2 {
@@ -35,14 +31,10 @@ func main() {
 		err = checkConfig(os.Args[2:])
 	case "kernel-format":
 		err = checkFormat(os.Args[2:])
-	case "kernel-manifest":
-		err = writeManifest(os.Args[2:])
+	case "flock":
+		err = flockCommand(os.Args[2:])
 	case "initramfs":
 		err = writeInitramfs(os.Args[2:])
-	case "kernel-stage":
-		err = imageCommand(os.Args[1], os.Args[2:])
-	case "release-check-archives", "release-check-candidate":
-		err = releaseCommand(os.Args[1], os.Args[2:])
 	default:
 		err = errUsage
 	}
@@ -50,65 +42,25 @@ func main() {
 	finish(err)
 }
 
-func releaseCommand(command string, args []string) error {
-	if command == "release-check-candidate" && len(args) == 1 {
-		if err := release.CheckCandidate(args[0]); err != nil {
-			return fmt.Errorf("release candidate: %w", err)
-		}
-
-		return nil
-	}
-
-	if command != "release-check-archives" || len(args) != 2 {
-		return errUsage
-	}
-
-	digests, err := release.CheckArchiveDigests(args[0], args[1])
-	if err != nil {
-		return fmt.Errorf("release archives: %w", err)
-	}
-
-	encoder := json.NewEncoder(os.Stdout)
-	encoder.SetIndent("", "  ")
-
-	if err := encoder.Encode(digests); err != nil {
-		return fmt.Errorf("write archive digests: %w", err)
-	}
-
-	return nil
-}
-
-func imageCommand(command string, args []string) error {
-	switch {
-	case command == "kernel-stage" && len(args) == 3:
-		if err := kernel.Stage(args[0], args[1], args[2]); err != nil {
-			return fmt.Errorf("kernel stage: %w", err)
-		}
-
-		fmt.Println(os.Getenv("KERNEL_VERSION") + "-" + os.Getenv("KERNEL_REVISION"))
-
-		return nil
-	default:
-		return errUsage
-	}
-}
-
 func writeInitramfs(args []string) error {
 	flags := flag.NewFlagSet("initramfs", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	init := flags.String("init", "", "static 64-bit init ELF")
+
+	crun := flags.String("crun", "", "static crun ELF")
+	mke2fs := flags.String("mke2fs", "", "static mke2fs ELF")
 
 	out := flags.String("out", "", "output archive")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 
-	if flags.NArg() != 0 || *init == "" || *out == "" {
+	if flags.NArg() != 0 || *init == "" || *crun == "" || *mke2fs == "" || *out == "" {
 		return errUsage
 	}
 
 	var archive bytes.Buffer
-	if err := initramfs.Write(&archive, *init); err != nil {
+	if err := initramfs.Write(&archive, *init, *crun, *mke2fs, roots.PEM()); err != nil {
 		return fmt.Errorf("initramfs: %w", err)
 	}
 
@@ -224,19 +176,6 @@ func checkFormat(args []string) error {
 
 	if err := kernel.CheckFormat(args[0], data, ram, initrd); err != nil {
 		return fmt.Errorf("%s: %w", args[1], err)
-	}
-
-	return nil
-}
-
-func writeManifest(args []string) error {
-	args, err := parseFlags(flag.NewFlagSet("kernel-manifest", flag.ContinueOnError), args, 2)
-	if err != nil {
-		return err
-	}
-
-	if err := kernel.WriteManifest(os.Stdout, args[0], args[1], os.DirFS(".")); err != nil {
-		return fmt.Errorf("manifest: %w", err)
 	}
 
 	return nil

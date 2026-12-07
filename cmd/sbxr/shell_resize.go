@@ -3,21 +3,23 @@ package main
 import (
 	"context"
 	"io"
-	"net"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/charmbracelet/x/term"
 
-	"github.com/albertsko/sbxr/internal/local/jsonrpc"
-	"github.com/albertsko/sbxr/internal/proto/api"
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 )
 
-func watchShellSize(ctx context.Context, input io.Reader, addr net.Addr, last api.HostShellResizeRequest) func() {
+func watchShellSize(
+	ctx context.Context,
+	input io.Reader,
+	last guestapi.ShellResize,
+	send func(context.Context, guestapi.ShellResize) bool,
+) func() {
 	file, ok := input.(interface{ Fd() uintptr })
-	if last.Capability == "" || !ok || !term.IsTerminal(file.Fd()) {
+	if !ok || !term.IsTerminal(file.Fd()) {
 		return func() {}
 	}
 
@@ -35,7 +37,7 @@ func watchShellSize(ctx context.Context, input io.Reader, addr net.Addr, last ap
 			next := last
 
 			next.Rows, next.Columns = terminalSize(input)
-			if next.Rows != 0 && next.Columns != 0 && next != last && sendShellSize(ctx, addr, next) {
+			if next.Rows != 0 && next.Columns != 0 && next != last && send(ctx, next) {
 				last = next
 			}
 
@@ -54,26 +56,16 @@ func watchShellSize(ctx context.Context, input io.Reader, addr net.Addr, last ap
 	}
 }
 
-// Resize is best effort and must never start a daemon or block raw stream teardown.
-func sendShellSize(ctx context.Context, addr net.Addr, size api.HostShellResizeRequest) bool {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	var dialer net.Dialer
-
-	conn, err := dialer.DialContext(ctx, addr.Network(), addr.String())
-	if err != nil {
-		return false
-	}
-	defer func() { _ = conn.Close() }()
-
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-
-	const id jsonrpc.ID = 1
-	if err := jsonrpc.NewWriter(conn).WriteRequest(id, api.MethodHostShellResize, size); err != nil {
-		return false
+func terminalSize(input io.Reader) (uint16, uint16) {
+	file, ok := input.(interface{ Fd() uintptr })
+	if !ok || !term.IsTerminal(file.Fd()) {
+		return 0, 0
 	}
 
-	return jsonrpc.NewReader(conn).ReadResponse(id, &struct{}{}) == nil
+	width, height, err := term.GetSize(file.Fd())
+	if err != nil || width < 0 || height < 0 {
+		return 0, 0
+	}
+
+	return uint16(min(height, int(^uint16(0)))), uint16(min(width, int(^uint16(0))))
 }

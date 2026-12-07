@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-bash scripts/ci/guest-security-test.sh
 
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
@@ -93,6 +92,48 @@ sed 's/on: pull_request/on: {pull_request_target: {}}/' "$temp/pass.yml" >"$temp
 sed 's/on: pull_request/on:\
   workflow_run:/' "$temp/pass.yml" >"$temp/unsafe-trigger-block.yml"
 
+sed '/contents: read/a\
+  packages: write
+' "$temp/pass.yml" >"$temp/packages-write.yml"
+sed 's/permissions:/permissions: {packages: write}/; /contents: read/d' \
+	"$temp/pass.yml" >"$temp/packages-write-inline.yml"
+sed 's/packages: write/packages: "write"/' "$temp/packages-write.yml" >"$temp/packages-write-double.yml"
+sed "s/packages: write/packages: 'write'/" "$temp/packages-write-inline.yml" >"$temp/packages-write-single.yml"
+sed 's/contents: read/contents: read # packages: write/' "$temp/pass.yml" >"$temp/pass-permission-comment.yml"
+sed '/contents: read/a\
+  # packages: write
+' "$temp/pass.yml" >"$temp/pass-permission-comment-line.yml"
+cp "$temp/packages-write.yml" "$temp/image.yml"
+if bash scripts/ci/workflow-rules.sh "$temp/image.yml" >"$temp/output" 2>&1; then
+	cat "$temp/output" >&2
+	exit 1
+fi
+rm "$temp/image.yml"
+sed 's/permissions:/permissions: {"packages":"write"}/; /contents: read/d' \
+	"$temp/pass.yml" >"$temp/packages-write-json.yml"
+cp "$temp/pass.yml" "$temp/packages-write-job.yml"
+cat >>"$temp/packages-write-job.yml" <<'YAML'
+  writer: {permissions: {packages: write}, runs-on: ubuntu-latest, steps: []}
+YAML
+sed 's/permissions:/permissions: write-all/; /contents: read/d' \
+	"$temp/pass.yml" >"$temp/packages-write-all.yml"
+cp "$temp/pass.yml" "$temp/packages-write-job-block.yml"
+cat >>"$temp/packages-write-job-block.yml" <<'YAML'
+  writer:
+    permissions:
+      "packages": "write"
+    runs-on: ubuntu-latest
+    steps: []
+YAML
+sed 's/run: echo ok/name: "packages: write"\
+        run: echo ok/' \
+	"$temp/pass.yml" >"$temp/pass-permission-text.yml"
+sed 's/name: "packages: write"/name: permission-text/' \
+	"$temp/pass-permission-text.yml" >"$temp/pass-permission-env.yml"
+cat >>"$temp/pass-permission-env.yml" <<'YAML'
+        env: {packages: write}
+YAML
+
 status=0
 sed 's|actions/cache/save@|actions/cache/restore@|; s|path: cache|path: release-root|' \
 	"$temp/pass.yml" >"$temp/release-root-cache.yml"
@@ -116,6 +157,8 @@ for fixture in "$temp/"*.yml; do
 	[[ "$name" != pass* ]] || continue
 	rule=$name
 	case "$name" in
+	packages-write-inline | packages-write-double | packages-write-single | packages-write-json | \
+		packages-write-job | packages-write-job-block | packages-write-all) rule=packages-write ;;
 	release-root-cache-block) rule=release-root-cache ;;
 	mise-cache-policy-env | mise-cache-policy-env-cache | mise-cache-policy-nested) rule=mise-cache-policy ;;
 	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated | cache-save-next-step | \

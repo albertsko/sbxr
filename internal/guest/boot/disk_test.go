@@ -188,3 +188,26 @@ func TestCheckStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestBootMode(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		line, want string
+		bad        bool
+	}{
+		{"", "normal", false},
+		{"sbxr.mode=install", "install", false},
+		{"sbxr.mode=normal", "normal", false},
+		{"sbxr.mode=", "", true},
+		{"sbxr.mode=unknown", "", true},
+		{"sbxr.mode=install sbxr.mode=install", "", true},
+		{"sbxr.mode=normal sbxr.mode=install", "", true},
+		{"sbxr.mode", "", true},
+	} {
+		got, err := bootMode(tc.line)
+		if got != tc.want || (err != nil) != tc.bad {
+			t.Fatalf("mode(%q) = %q, %v", tc.line, got, err)
+		}
+	}
+}

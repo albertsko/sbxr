@@ -1,72 +1,77 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# == 2 ]] || {
-	echo 'usage: release-publish.sh <candidate-dir> <tag>' >&2
-	exit 2
-}
-candidate=$(realpath "$1")
+# shellcheck disable=SC1091
+source "$(dirname -- "${BASH_SOURCE[0]}")/../_lib.sh"
+scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+[[ $# == 2 ]] || die 'usage: release-publish.sh <candidate-dir> <tag>'
+candidate=$(cd -- "$1" && pwd)
 tag=$2
-sbxr-build release-check-candidate "$candidate"
+temp=$(mktemp -d)
+trap 'rm -rf -- "$temp"' EXIT
+umask 077
+if [[ -n ${TAP_DEPLOY_KEY:-} ]]; then
+	printf '%s\n' "$TAP_DEPLOY_KEY" >"$temp/key"
+	export TAP_DEPLOY_KEY_FILE=$temp/key
+fi
+unset TAP_DEPLOY_KEY
+cd -- "$scripts/../.."
+[[ $("$scripts/release-tag.sh") == "$tag" ]] || die 'candidate identity mismatch'
+[[ ${SBXR_RELEASE_ATTEMPT:-} =~ ^[1-9][0-9]*$ ]] || die 'invalid assembly attempt'
 jq -e --arg tag "$tag" --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
-	'.tag == $tag and ("v" + .version) == $tag and .commit == $commit and .run == $run
-	and .signer == "linux-rcodesign"' "$candidate/record.json" >/dev/null
-tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
-check_asset() {
-	local name=$1 directory=$2 digest
-	gh release download "$tag" --pattern "$name" --dir "$directory"
-	digest=$(shasum -a 256 "$candidate/$name" | cut -d ' ' -f 1)
-	printf '%s  %s\n' "$digest" "$directory/$name" | shasum -a 256 --check --quiet -
-}
+	--arg attempt "$SBXR_RELEASE_ATTEMPT" \
+	'.tag==$tag and .commit==$commit and .run==$run and .attempt==$attempt' \
+	"$candidate/record.json" >/dev/null || die 'candidate identity mismatch'
+"$scripts/release-check-candidate.sh" "$candidate"
+digest=$(jq -r .default_image_digest "$candidate/record.json")
+printf 'Default image: ghcr.io/albertsko/sbxr-docker:latest@%s\n' "$digest" >"$temp/notes"
+cmp -s "$temp/notes" "$candidate/release-notes.md" || die 'release notes image digest mismatch'
+repo=albertsko/sbxr
+cd "$candidate"
+jq -r '.archives + .sources | keys[]' record.json >"$temp/names"
+printf '%s\n' checksums.txt record.json sbxr.rb >>"$temp/names"
+LC_ALL=C sort -o "$temp/names" "$temp/names"
+assets=()
+while IFS= read -r name; do assets+=("$candidate/$name"); done <"$temp/names"
 
-names=$(jq -er '.archives | keys[]' "$candidate/record.json")
-names=$(printf '%s\nchecksums.txt\nguest-checksums.txt\nrecord.json\nsbxr.rb\n' "$names" | LC_ALL=C sort)
-result=0
-gh release view "$tag" --json assets,isDraft >"$tmp/release.json" 2>"$tmp/lookup-error" || result=$?
-if [[ $result != 0 ]]; then
-	lookup_error=$(cat "$tmp/lookup-error")
-	[[ $result == 1 && $lookup_error == 'release not found' ]] || {
-		cat "$tmp/lookup-error" >&2
-		exit "$result"
-	}
-	printf '%s\n' '{"assets":[],"isDraft":false}' >"$tmp/release.json"
+gh api --paginate --slurp "repos/$repo/releases" >"$temp/releases.json"
+jq --arg tag "$tag" '[.[][] | select(.tag_name==$tag)]' "$temp/releases.json" >"$temp/release.json"
+[[ $(jq length "$temp/release.json") -le 1 ]] || die 'duplicate release tag'
+if [[ $(jq length "$temp/release.json") == 0 ]]; then
+	gh release create "$tag" --repo "$repo" --verify-tag --target "$GITHUB_SHA" --draft \
+		--title "$tag" --notes-file release-notes.md
 fi
-jq -e '.isDraft == false' "$tmp/release.json" >/dev/null
-existing=$(jq -er '.assets | map(.name) | sort | .[]?' "$tmp/release.json") || {
-	[[ $(jq '.assets | length' "$tmp/release.json") == 0 ]]
-	existing=""
-}
-while IFS= read -r name; do
-	[[ -n "$name" ]] || continue
-	grep -Fxq -- "$name" <<<"$names" || {
-		echo "unexpected release asset: $name" >&2
-		exit 1
-	}
-done <<<"$existing"
-mkdir "$tmp/before" "$tmp/after"
-while IFS= read -r name; do
-	[[ -n "$name" ]] || continue
-	check_asset "$name" "$tmp/before"
-done <<<"$existing"
-sbxr-guest-artifact publish-release --record "$candidate/record.json" \
-	--guest-layout guest-layout --source-layout source-layout
-if [[ $result != 0 ]]; then
-	git for-each-ref --format='%(contents)' "refs/tags/$tag" >"$tmp/notes"
-	gh release create "$tag" --verify-tag --latest --notes-file "$tmp/notes" >/dev/null
+mkdir "$temp/uploaded"
+if jq -e 'any(.[]; (.assets | length)>0)' "$temp/release.json" >/dev/null; then
+	gh release download "$tag" --repo "$repo" --dir "$temp/uploaded"
 fi
-while IFS= read -r name; do
-	grep -Fxq -- "$name" <<<"$existing" && continue
-	gh release upload "$tag" "$candidate/$name" >/dev/null
-done <<<"$names"
-gh release view "$tag" --json assets,isDraft >"$tmp/release.json"
-jq -e '.isDraft == false' "$tmp/release.json" >/dev/null
-published=$(jq -r '.assets | map(.name) | sort | .[]' "$tmp/release.json")
-[[ $published == "$names" ]]
-while IFS= read -r name; do
-	check_asset "$name" "$tmp/after"
-done <<<"$names"
-if ! "$BASH" "$(dirname -- "${BASH_SOURCE[0]}")/release-publish-tap.sh" "$candidate" >"$tmp/tap.log" 2>&1; then
-	cat "$tmp/tap.log" >&2
-	exit 1
+for file in "$temp/uploaded/"*; do
+	[[ -f $file ]] || continue
+	name=${file##*/}
+	grep -Fxq "$name" "$temp/names" || die "unexpected release asset: $name"
+	cmp "$file" "$candidate/$name" || die "release asset drift: $name"
+done
+uploaded=false
+for file in "${assets[@]}"; do
+	[[ ! -f $temp/uploaded/${file##*/} ]] || continue
+	gh release upload "$tag" --repo "$repo" "$file"
+	uploaded=true
+done
+if [[ $uploaded == true ]]; then
+	rm -rf "$temp/uploaded"
+	mkdir "$temp/uploaded"
+	gh release download "$tag" --repo "$repo" --dir "$temp/uploaded"
 fi
-printf 'release publication passed for %s\n' "$tag"
+for file in "$temp/uploaded/"*; do
+	name=${file##*/}
+	grep -Fxq "$name" "$temp/names" || die "unexpected release asset: $name"
+done
+while IFS= read -r name; do
+	actual=$(shasum -a 256 "$temp/uploaded/$name" | cut -d ' ' -f1)
+	expected=$(shasum -a 256 "$candidate/$name" | cut -d ' ' -f1)
+	[[ $actual == "$expected" ]] || die "release asset digest mismatch: $name"
+done <"$temp/names"
+"$scripts/release-publish-tap.sh" "$candidate" "$temp/tap"
+gh release edit "$tag" --repo "$repo" --draft=false --notes-file release-notes.md
+# A concurrent tap change rejects this push rather than replacing another publisher's work.
+git -C "$temp/tap/checkout" push origin HEAD
+echo 'release-publish: PASS'
