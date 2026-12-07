@@ -582,7 +582,8 @@ func (d *deferredEntries) resolveAvailable(root *os.Root) error {
 	for len(d.pending) > 0 {
 		before := len(d.pending)
 		for target := range d.waiting {
-			if _, err := root.Lstat(target); errors.Is(err, os.ErrNotExist) {
+			// A missing entry, a non-directory parent or a symlink loop can still change later.
+			if _, err := root.Lstat(target); notReachableYet(err) {
 				continue
 			} else if err != nil {
 				return fmt.Errorf("stat remaining hardlink target: %w", err)
@@ -599,4 +600,8 @@ func (d *deferredEntries) resolveAvailable(root *os.Root) error {
 	}
 
 	return nil
+}
+
+func notReachableYet(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
 }

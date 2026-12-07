@@ -477,3 +477,29 @@ func TestForwardHardlinkBindsBeforeParentSymlinkReplacement(t *testing.T) {
 		})
 	}
 }
+
+func TestForwardHardlinkWaitsThroughTemporaryFileParent(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+
+	applyEntries(t, root, "plain", []*tar.Header{
+		{Name: "bound", Typeflag: tar.TypeLink, Linkname: "parent/" + fileName},
+		{Name: "parent", Typeflag: tar.TypeReg, Mode: 0o600, Size: 3},
+		{Name: "parent", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "parent/" + fileName, Typeflag: tar.TypeReg, Mode: 0o600, Size: 3},
+	}, "tmp", "new")
+
+	target, err := os.Stat(filepath.Join(root, "parent", fileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	linked, err := os.Stat(filepath.Join(root, "bound"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !os.SameFile(target, linked) {
+		t.Fatal("forward hardlink does not share the final target inode")
+	}
+}
