@@ -180,6 +180,9 @@ func startArchiveChild(t *testing.T, s Store, operation, name, filename string, 
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	t.Cleanup(func() { _ = resultReader.Close() })
+
 	defer resultWriter.Close()
 
 	child.command.ExtraFiles = []*os.File{writer, resultWriter}

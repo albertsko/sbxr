@@ -31,10 +31,8 @@ func (s Store) Create(name string, config vm.Config, install func(stage string, 
 		return fmt.Errorf("validate VM config: %w", err)
 	}
 
-	for _, socket := range []string{"ctl.sock", "docker.sock"} {
-		if err := paths.CheckSocketPath(filepath.Join(s.Run, "vms", name, socket)); err != nil {
-			return fmt.Errorf("VM runtime path: %w", err)
-		}
+	if err := s.validateTarget(name); err != nil {
+		return err
 	}
 
 	lock, err := s.Lock(name)
@@ -482,4 +480,18 @@ func (s Store) prepareUnusedTarget(name string) (string, error) {
 	}
 
 	return filepath.Join(root, name), nil
+}
+
+func (s Store) validateTarget(name string) error {
+	if err := paths.ValidateVMName(name); err != nil {
+		return fmt.Errorf("validate VM name: %w", err)
+	}
+
+	for _, socket := range []string{"ctl.sock", "docker.sock"} {
+		if err := paths.CheckSocketPath(filepath.Join(s.Run, "vms", name, socket)); err != nil {
+			return fmt.Errorf("VM runtime path: %w", err)
+		}
+	}
+
+	return nil
 }

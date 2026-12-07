@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -628,13 +629,12 @@ func TestExportCleanupFailure(t *testing.T) {
 type exportCopyContext struct {
 	context.Context
 	reached, release chan struct{}
-	checks           int
+	checks           atomic.Int64
 }
 
 //nolint:wrapcheck // Context.Err must preserve the parent context error.
 func (c *exportCopyContext) Err() error {
-	c.checks++
-	if c.checks == 2 { // The first check admits Export. The second begins disk copying.
+	if c.checks.Add(1) == 2 { // The first check admits Export. The second begins disk copying.
 		close(c.reached)
 		<-c.release
 	}

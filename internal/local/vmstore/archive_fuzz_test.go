@@ -127,6 +127,15 @@ func FuzzArchiveStream(f *testing.F) {
 			t.Fatalf("accepted incomplete contents: %+v", contents)
 		}
 
+		info, err := disk.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if info.Size() != contents.diskSize {
+			t.Fatalf("restored disk size: got %d, want %d", info.Size(), contents.diskSize)
+		}
+
 		restored, err := os.ReadFile(disk.Name())
 		if err != nil || int64(len(restored)) != contents.diskSize ||
 			contents.diskDigest != fmt.Sprintf("sha256:%x", sha256.Sum256(restored)) {

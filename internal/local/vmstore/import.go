@@ -12,7 +12,6 @@ import (
 	"slices"
 	"syscall"
 
-	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/vm"
 )
@@ -33,14 +32,8 @@ func (s Store) Import(ctx context.Context, filename, name string) (result Import
 		}
 	}()
 
-	if err := paths.ValidateVMName(name); err != nil {
+	if err := s.validateTarget(name); err != nil {
 		return ImportResult{}, err
-	}
-
-	for _, socket := range []string{"ctl.sock", "docker.sock"} {
-		if err := paths.CheckSocketPath(filepath.Join(s.Run, "vms", name, socket)); err != nil {
-			return ImportResult{}, fmt.Errorf("VM runtime path: %w", err)
-		}
 	}
 
 	lock, err := s.Lock(name)
@@ -128,7 +121,15 @@ func (s Store) Import(ctx context.Context, filename, name string) (result Import
 		return ImportResult{}, fmt.Errorf("encode import config: %w", err)
 	}
 
-	if err := state.AtomicWrite(filepath.Join(stage, archiveConfigName), append(data, '\n')); err != nil {
+	if len(data) > archiveConfigLimit {
+		return ImportResult{}, errors.New("archive config exceeds 1 MiB")
+	}
+
+	if len(data) < archiveConfigLimit {
+		data = append(data, '\n')
+	}
+
+	if err := state.AtomicWrite(filepath.Join(stage, archiveConfigName), data); err != nil {
 		return ImportResult{}, fmt.Errorf("write sanitized import config: %w", err)
 	}
 

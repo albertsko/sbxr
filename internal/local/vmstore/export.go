@@ -30,6 +30,15 @@ func (s Store) Export(ctx context.Context, name, filename string) (resultErr err
 		}
 	}()
 
+	parentPath, basename := filepath.Split(filename)
+	if basename == "" {
+		return errors.New("export destination must have a filename")
+	}
+
+	if parentPath == "" {
+		parentPath = "./"
+	}
+
 	lock, err := s.Lock(name)
 	if err != nil {
 		return err
@@ -78,11 +87,6 @@ func (s Store) Export(ctx context.Context, name, filename string) (resultErr err
 
 	if info.Size() != config.DiskGiB<<30 {
 		return errors.New("export disk size does not match VM config")
-	}
-
-	parentPath, basename := filepath.Split(filename)
-	if parentPath == "" {
-		parentPath = "./"
 	}
 
 	parent, err := os.OpenFile(parentPath, os.O_RDONLY|unix.O_DIRECTORY, 0)

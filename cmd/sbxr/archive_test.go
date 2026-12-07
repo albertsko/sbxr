@@ -463,8 +463,6 @@ func TestImportLocalWriteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	defer func() { _ = disk.Close() }()
-
 	if _, err := disk.WriteAt([]byte{1}, 2<<20); err != nil {
 		t.Fatal(err)
 	}
