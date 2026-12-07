@@ -3,7 +3,6 @@ package daemon_test
 import (
 	"context"
 	"errors"
-	"net"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -14,13 +13,14 @@ import (
 
 	"github.com/albertsko/sbxr/e2e/internal/fixture"
 	"github.com/albertsko/sbxr/internal/local/daemon"
-	"github.com/albertsko/sbxr/internal/local/unixpeer"
+	"github.com/albertsko/sbxr/internal/local/vmrun"
+	"github.com/albertsko/sbxr/internal/local/vmstore"
 )
 
 //nolint:paralleltest // Replace a private native job while an old VM host owns its disk.
 func TestDaemonUpgradeSurvival(t *testing.T) {
-	for _, pending := range []bool{false, true} {
-		t.Run(strconv.FormatBool(pending), func(t *testing.T) {
+	for _, name := range []string{"steady", "pending_start"} {
+		t.Run(name, func(t *testing.T) {
 			host := fixture.NewNativeUnit(t)
 
 			ref, shutdown := fixture.WorkloadImage(t)
@@ -28,51 +28,24 @@ func TestDaemonUpgradeSurvival(t *testing.T) {
 
 			createVM(t, host.VM, ref, "old")
 			host.MustRun(t, "vm", "start", "old")
-			identity := hostIdentity(t, host, "old")
+			identity := host.HostProcess(t, "old")
+			launches := host.Launches(t)
 
-			var started chan error
+			var pending *pendingStart
 
-			if pending {
+			if name == "pending_start" {
 				createVM(t, host.VM, ref, "pending")
+				pending = freezePendingStart(t, host, "pending")
+			}
 
-				started = make(chan error, 1)
+			host.Upgrade(t)
+			listed := runConcurrentList(t, host.VM)
 
-				go func() { _, err := host.Command(t, "vm", "start", "pending"); started <- err }()
-
-				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				defer cancel()
-
-				if err := fixture.WaitForControl(
-					ctx,
-					filepath.Join(host.Run, "vms", "pending", "ctl.sock"),
-				); err != nil {
-					t.Fatal(err)
-				}
-				// Freeze the host before native entry/readiness to make the upgrade race deterministic.
-				pendingPID := hostIdentity(t, host, "pending").PID
-				if err := syscall.Kill(pendingPID, syscall.SIGSTOP); err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = syscall.Kill(pendingPID, syscall.SIGCONT) }()
-
-				host.Upgrade(t)
-
-				select {
-				case err := <-started:
-					t.Fatalf("start completed before upgrade/readiness barrier: %v", err)
-				default:
-				}
-				// The replacement daemon waits for the admitted start before detaching.
-				results := make(chan error, 2)
-
-				for range 2 {
-					go func() { _, err := host.Command(t, "vm", "ls", "--json"); results <- err }()
-				}
-
-				detachDeadline := time.Now().Add(5 * time.Second)
+			if pending != nil {
+				deadline := time.Now().Add(5 * time.Second)
 				detached := false
 
-				for time.Now().Before(detachDeadline) {
+				for time.Now().Before(deadline) {
 					if _, err := (daemon.Client{Run: host.Run}).Probe(t.Context()); err != nil {
 						detached = true
 						break
@@ -85,36 +58,21 @@ func TestDaemonUpgradeSurvival(t *testing.T) {
 					t.Fatal("upgrade did not close admission while start waited for readiness")
 				}
 
-				if err := syscall.Kill(pendingPID, syscall.SIGCONT); err != nil {
-					t.Fatal(err)
-				}
+				pending.assertHeld(t, host)
+				pending.resume(t)
 
-				for range 2 {
-					if err := <-results; err != nil {
-						t.Fatal(err)
-					}
-				}
-
-				if err := <-started; err != nil {
+				if err := <-pending.started; err != nil {
 					t.Fatalf("start across detach: %v", err)
-				}
-			} else {
-				host.Upgrade(t)
-
-				results := make(chan error, 2)
-
-				for range 2 {
-					go func() { _, err := host.Command(t, "vm", "ls", "--json"); results <- err }()
-				}
-
-				for range 2 {
-					if err := <-results; err != nil {
-						t.Fatal(err)
-					}
 				}
 			}
 
+			listed()
 			host.Wait(t, "0.2.1")
+
+			if got := host.Launches(t); got != launches+1 {
+				t.Fatalf("concurrent upgrade launches: got %d want %d", got, launches+1)
+			}
+
 			waitInventory(t, host, func(entries []daemon.Entry) bool {
 				for _, entry := range entries {
 					if entry.Name == "old" {
@@ -125,8 +83,12 @@ func TestDaemonUpgradeSurvival(t *testing.T) {
 				return false
 			})
 
-			if got := hostIdentity(t, host, "old"); got != identity {
+			if got := host.HostProcess(t, "old"); got != identity {
 				t.Fatalf("upgrade replaced old VM host: %+v -> %+v", identity, got)
+			}
+
+			if pending != nil {
+				pending.assertRunning(t, host)
 			}
 
 			output, err := host.Command(t, "vm", "exec", "old", "--", "/workload", "echo", "old-host")
@@ -137,71 +99,157 @@ func TestDaemonUpgradeSurvival(t *testing.T) {
 			}
 
 			host.MustRun(t, "vm", "stop", "old")
+			host.Restart(t)
 		})
 	}
 }
 
-type processIdentity struct {
-	PID    int
-	Record string
-}
-
-func hostIdentity(t *testing.T, host fixture.NativeUnit, name string) processIdentity {
-	t.Helper()
-	// Read the kernel-authenticated peer, as the P1 lifecycle test does.
-	conn, err := net.DialUnix(
-		"unix",
-		nil,
-		&net.UnixAddr{Name: filepath.Join(host.Run, "vms", name, "ctl.sock"), Net: "unix"},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	peer, err := unixpeer.Credentials(conn)
-	_ = conn.Close()
-
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if int64(peer.UID) != int64(syscall.Getuid()) || peer.PID <= 0 {
-		t.Fatalf("unexpected VM host peer: %+v", peer)
-	}
-
-	return processRecord(t, peer.PID)
-}
-
-func processRecord(t *testing.T, pid int) processIdentity {
+func runConcurrentList(t *testing.T, host fixture.VM) func() {
 	t.Helper()
 
-	output, err := exec.CommandContext(t.Context(), "ps", "-p", strconv.Itoa(pid), "-o", "lstart=,command=").Output()
-	if err != nil || len(output) == 0 {
-		t.Fatalf("process identity: %v %s", err, output)
+	results := make(chan error, 2)
+
+	for range 2 {
+		go func() { _, err := host.Command(t, "vm", "ls", "--json"); results <- err }()
 	}
 
-	return processIdentity{PID: pid, Record: string(output)}
+	return func() {
+		t.Helper()
+
+		for range 2 {
+			if err := <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
-func childIdentity(t *testing.T, parent processIdentity) processIdentity {
+type pendingStart struct {
+	host    fixture.ProcessIdentity
+	child   fixture.ProcessIdentity
+	started <-chan error
+	resume  func(*testing.T)
+	name    string
+}
+
+func freezePendingStart(t *testing.T, host fixture.NativeUnit, name string) *pendingStart {
 	t.Helper()
 
-	output, err := exec.CommandContext(t.Context(), "pgrep", "-P", strconv.Itoa(parent.PID)).Output()
-	if err != nil {
+	started := make(chan error, 1)
+
+	go func() { _, err := host.Command(t, "vm", "start", name); started <- err }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	if err := fixture.WaitForControl(ctx, filepath.Join(host.Run, "vms", name, "ctl.sock")); err != nil {
 		t.Fatal(err)
 	}
 
-	pid, err := strconv.Atoi(strings.TrimSpace(string(output)))
-	if err != nil {
+	identity := host.HostProcess(t, name)
+
+	child := host.ChildProcess(t, name)
+	if err := child.Signal(t.Context(), syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
 
-	identity := processRecord(t, pid)
-	if !strings.Contains(identity.Record, "__vm ") {
-		t.Fatalf("unexpected child: %+v", identity)
+	resumed := false
+
+	t.Cleanup(func() {
+		if resumed {
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		same, err := child.Matches(ctx)
+		if err != nil {
+			t.Errorf("check paused child during cleanup: %v", err)
+			return
+		}
+
+		if !same {
+			return
+		}
+
+		if err := child.Signal(ctx, syscall.SIGCONT); err != nil {
+			t.Errorf("resume owned paused child: %v", err)
+		}
+	})
+	pending := &pendingStart{host: identity, child: child, started: started, name: name, resume: func(t *testing.T) {
+		t.Helper()
+
+		if resumed {
+			t.Fatal("pending VM child was already resumed")
+		}
+
+		if err := child.Signal(t.Context(), syscall.SIGCONT); err != nil {
+			t.Fatal(err)
+		}
+
+		resumed = true
+	}}
+	pending.assertHeld(t, host)
+
+	return pending
+}
+
+func (p *pendingStart) assertHeld(t *testing.T, host fixture.NativeUnit) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	paused := false
+
+	for time.Now().Before(deadline) {
+		output, err := exec.CommandContext(t.Context(), "ps", "-p", strconv.Itoa(p.child.PID), "-o", "state=").Output()
+		if err != nil {
+			t.Fatalf("inspect paused VM child: %v", err)
+		}
+
+		if strings.HasPrefix(strings.TrimSpace(string(output)), "T") {
+			paused = true
+			break
+		}
+
+		time.Sleep(time.Millisecond)
 	}
 
-	return identity
+	if !paused {
+		t.Fatal("VM child did not reach the held boot barrier")
+	}
+
+	store := vmstore.Store{State: host.State, Cache: "", Run: host.Run}
+
+	status, err := vmrun.Status(t.Context(), store, p.name)
+	if err != nil || status.State != "starting" {
+		t.Fatalf("host crossed readiness before the held barrier: %+v %v", status, err)
+	}
+
+	select {
+	case err := <-p.started:
+		t.Fatalf("start completed before readiness barrier: %v", err)
+	default:
+	}
+}
+
+func (p *pendingStart) assertRunning(t *testing.T, host fixture.NativeUnit) {
+	t.Helper()
+	waitInventory(t, host, func(entries []daemon.Entry) bool {
+		for _, entry := range entries {
+			if entry.Name == p.name {
+				return entry.State == daemonRunning
+			}
+		}
+
+		return false
+	})
+
+	if got := host.HostProcess(t, p.name); got != p.host {
+		t.Fatalf("pending host replaced: %+v -> %+v", p.host, got)
+	}
+
+	host.MustRun(t, "vm", "exec", p.name, "--", "/workload", "process")
 }
 
 func createVM(t *testing.T, host fixture.VM, ref, name string) {

@@ -21,6 +21,7 @@ type NativeUnit struct {
 	Label   string
 	Manager *unit.Manager
 	Run     string
+	Version string
 }
 
 // NewNativeUnit builds a signed, uniquely labelled binary before installing its native unit.
@@ -42,36 +43,7 @@ func NewNativeUnit(t *testing.T) NativeUnit {
 		t.Fatal(err)
 	}
 
-	binary := filepath.Join(root, "sbxr-0.2.0")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary,
-		"-ldflags=-X main.version=0.2.0 -X github.com/albertsko/sbxr/internal/local/unit.defaultLabel="+label,
-		"./cmd/sbxr")
-	build.Dir = "../.."
-
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build native fixture: %v\n%s", err, output)
-	}
-
-	signNativeBinary(t, binary)
-
-	info, err := buildinfo.ReadFile(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	linked := false
-
-	for _, setting := range info.Settings {
-		if setting.Key == "-ldflags" && strings.Contains(setting.Value, "unit.defaultLabel="+label) {
-			linked = true
-			break
-		}
-	}
-
-	if !linked {
-		t.Fatal("disposable binary does not declare the private unit label")
-	}
+	binary := buildNativeBinary(t, root, label, "0.2.0")
 
 	if err := os.Symlink(
 		filepath.Join(filepath.Dir(host.Binary), "libexec"),
@@ -109,7 +81,7 @@ func NewNativeUnit(t *testing.T) NativeUnit {
 		t.Fatal(err)
 	}
 
-	result := NativeUnit{VM: host, Label: label, Manager: manager, Run: dirs.Runtime}
+	result := NativeUnit{VM: host, Label: label, Manager: manager, Run: dirs.Runtime, Version: "0.2.0"}
 	prepareNativeUnit(t, manager.Path(), label)
 	// Uninstall before the manager search-path link and application roots are removed.
 	t.Cleanup(func() {
@@ -131,7 +103,7 @@ func NewNativeUnit(t *testing.T) NativeUnit {
 }
 
 // Wait requires the native manager to rediscover the fixture daemon at the expected version.
-func (u NativeUnit) Wait(t *testing.T, version string) {
+func (u *NativeUnit) Wait(t *testing.T, version string) {
 	t.Helper()
 
 	deadline := time.Now().Add(15 * time.Second)
@@ -154,28 +126,17 @@ func (u NativeUnit) Wait(t *testing.T, version string) {
 }
 
 // Restart uses the native manager's explicit restart operation on the owned unit.
-func (u NativeUnit) Restart(t *testing.T) {
+func (u *NativeUnit) Restart(t *testing.T) {
 	t.Helper()
 	restartNativeUnit(t, u.Label)
-	u.Wait(t, "0.2.0")
+	u.Wait(t, u.Version)
 }
 
 // Upgrade atomically changes the unresolved invocation path to a second signed version.
-func (u NativeUnit) Upgrade(t *testing.T) {
+func (u *NativeUnit) Upgrade(t *testing.T) {
 	t.Helper()
 
-	binary := filepath.Join(filepath.Dir(u.Binary), "sbxr-0.2.1")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary,
-		"-ldflags=-X main.version=0.2.1 -X github.com/albertsko/sbxr/internal/local/unit.defaultLabel="+u.Label,
-		"./cmd/sbxr")
-	build.Dir = "../.."
-
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build upgraded fixture: %v\n%s", err, output)
-	}
-
-	signNativeBinary(t, binary)
+	binary := buildNativeBinary(t, filepath.Dir(u.Binary), u.Label, "0.2.1")
 
 	temporary := u.Binary + ".next"
 	if err := os.Symlink(binary, temporary); err != nil {
@@ -185,10 +146,12 @@ func (u NativeUnit) Upgrade(t *testing.T) {
 	if err := os.Rename(temporary, u.Binary); err != nil {
 		t.Fatal(err)
 	}
+
+	u.Version = "0.2.1"
 }
 
 // Stop simulates intentional session shutdown without removing the private unit file.
-func (u NativeUnit) Stop(t *testing.T) {
+func (u *NativeUnit) Stop(t *testing.T) {
 	t.Helper()
 
 	if err := u.Manager.Stop(t.Context()); err != nil {
@@ -197,12 +160,49 @@ func (u NativeUnit) Stop(t *testing.T) {
 }
 
 // Start simulates login through the native manager.
-func (u NativeUnit) Start(t *testing.T) {
+func (u *NativeUnit) Start(t *testing.T) {
 	t.Helper()
 
 	if err := u.Manager.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
-	u.Wait(t, "0.2.0")
+	u.Wait(t, u.Version)
+}
+
+func buildNativeBinary(t *testing.T, root, label, version string) string {
+	t.Helper()
+
+	binary := filepath.Join(root, "sbxr-"+version)
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary,
+		"-ldflags=-X main.version="+version+" -X github.com/albertsko/sbxr/internal/local/unit.defaultLabel="+label,
+		"./cmd/sbxr")
+	build.Dir = "../.."
+
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build native fixture: %v\n%s", err, output)
+	}
+
+	signNativeBinary(t, binary)
+
+	info, err := buildinfo.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	linked := false
+
+	for _, setting := range info.Settings {
+		if setting.Key == "-ldflags" && strings.Contains(setting.Value, "unit.defaultLabel="+label) {
+			linked = true
+			break
+		}
+	}
+
+	if !linked {
+		t.Fatal("disposable binary does not declare the private unit label")
+	}
+
+	return binary
 }

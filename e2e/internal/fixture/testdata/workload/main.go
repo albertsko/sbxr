@@ -222,13 +222,30 @@ func main() {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM)
 	if len(os.Args) > 1 && os.Args[1] == "lifecycle" {
-		if err := os.WriteFile("/lifecycle-write", []byte("busy"), 0600); err != nil {
+		proof, err := os.OpenFile("/lifecycle-proof", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			panic(err)
+		}
+		if _, err := proof.WriteString("synced-before-crash"); err != nil {
+			panic(err)
+		}
+		if err := proof.Sync(); err != nil {
+			panic(err)
+		}
+		if err := proof.Close(); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile("/lifecycle-activity", []byte("busy"), 0o600); err != nil {
 			panic(err)
 		}
 		syscall.Sync()
+		if err := os.WriteFile("/tmp/lifecycle-ready", []byte("ready"), 0o600); err != nil {
+			panic(err)
+		}
+
 		go func() {
 			for {
-				if err := os.WriteFile("/lifecycle-write", []byte("busy"), 0600); err != nil {
+				if err := os.WriteFile("/lifecycle-activity", []byte("busy"), 0o600); err != nil {
 					panic(err)
 				}
 				syscall.Sync()
@@ -239,8 +256,9 @@ func main() {
 	fmt.Println("READY")
 	<-signals
 	if len(os.Args) > 1 && os.Args[1] == "lifecycle" {
+		fmt.Println("STOP RECEIVED")
 		record := fmt.Sprintf("%s %d", hostname, time.Now().UnixNano())
-		if err := os.WriteFile("/lifecycle-stop", []byte(record), 0600); err != nil {
+		if err := os.WriteFile("/lifecycle-stop", []byte(record), 0o600); err != nil {
 			panic(err)
 		}
 		syscall.Sync()
@@ -371,7 +389,7 @@ func saveExecMember(kind string) {
 		panic(err)
 	}
 	record := fmt.Sprintf("%d\n%s\n%s", os.Getpid(), strings.Fields(string(stat))[21], strings.TrimSpace(strings.TrimPrefix(string(group), "0::")))
-	if err := os.WriteFile("/tmp/exec-"+kind+".record", []byte(record), 0600); err != nil {
+	if err := os.WriteFile("/tmp/exec-"+kind+".record", []byte(record), 0o600); err != nil {
 		panic(err)
 	}
 }

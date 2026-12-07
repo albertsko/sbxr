@@ -69,8 +69,8 @@ exec dockerd --host=unix:///var/run/docker.sock --storage-driver=vfs --iptables=
 	socket := fixture.DockerSocket(host.VM, "crash")
 	fixture.WaitDocker(t, host.VM, "crash", socket)
 	assertPublished(t, port)
-	identity := hostIdentity(t, host, "crash")
-	child := childIdentity(t, identity)
+	identity := host.HostProcess(t, "crash")
+	child := host.ChildProcess(t, "crash")
 
 	ca := host.MustRun(t, "vm", "exec", "crash", "--", "cat", "/run/sbxr/ca.pem")
 	if !strings.Contains(ca, "BEGIN CERTIFICATE") {
@@ -190,11 +190,11 @@ exec dockerd --host=unix:///var/run/docker.sock --storage-driver=vfs --iptables=
 		t.Fatalf("native daemon was not restarted: %+v %v", daemonAfter, err)
 	}
 
-	if got := hostIdentity(t, host, "crash"); got != identity {
+	if got := host.HostProcess(t, "crash"); got != identity {
 		t.Fatalf("host changed: %+v -> %+v", identity, got)
 	}
 
-	if got := childIdentity(t, identity); got != child {
+	if got := host.ChildProcess(t, "crash"); got != child {
 		t.Fatalf("child changed: %+v -> %+v", child, got)
 	}
 
@@ -216,11 +216,11 @@ exec dockerd --host=unix:///var/run/docker.sock --storage-driver=vfs --iptables=
 		t.Fatal("upgrade changed guest public CA")
 	}
 
-	if got := hostIdentity(t, host, "crash"); got != identity {
+	if got := host.HostProcess(t, "crash"); got != identity {
 		t.Fatal("upgrade replaced VM host")
 	}
 
-	if got := childIdentity(t, identity); got != child {
+	if got := host.ChildProcess(t, "crash"); got != child {
 		t.Fatal("upgrade replaced VM child")
 	}
 
@@ -240,38 +240,38 @@ func TestVMHostDeath(t *testing.T) {
 	defer shutdown()
 
 	createVM(t, host.VM, ref, "death")
-	editConfig(t, host.VM, "death", func(config *vm.Config) { config.Image.Config.User = "0:0" })
+	editConfig(t, host.VM, "death", func(config *vm.Config) { config.Image.Config.User = lifecycleRootUser })
 	host.MustRun(t, "vm", "start", "death")
-	waitProbe(t, host.VM, "death", "/lifecycle-write", "busy")
-	identity := hostIdentity(t, host, "death")
+	waitProbe(t, host.VM, "death", "/tmp/lifecycle-ready", "ready")
+	identity := host.HostProcess(t, "death")
 
-	child := childIdentity(t, identity)
+	child := host.ChildProcess(t, "death")
 	if !strings.Contains(identity.Record, "__vm-host") {
 		t.Fatalf("wrong kill target: %+v", identity)
 	}
 
-	if got := processRecord(t, identity.PID); got != identity {
-		t.Fatal("host identity changed before signal")
-	}
-
-	if err := syscall.Kill(identity.PID, syscall.SIGKILL); err != nil {
+	if err := identity.Signal(t.Context(), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 
 	deadline := time.Now().Add(10 * time.Second)
+	exited := false
+
 	for time.Now().Before(deadline) {
-		output, err := exec.CommandContext(t.Context(), "ps", "-p", strconv.Itoa(child.PID), "-o", "lstart=,command=").
-			Output()
-		if err != nil || string(output) != child.Record {
+		same, err := child.Matches(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !same {
+			exited = true
 			break
 		}
 
 		time.Sleep(25 * time.Millisecond)
 	}
 
-	if output, err := exec.CommandContext(t.Context(), "ps", "-p", strconv.Itoa(child.PID), "-o", "lstart=,command=").
-		Output(); err == nil &&
-		string(output) == child.Record {
+	if !exited {
 		t.Fatal("native VM child survived owned host death")
 	}
 
@@ -298,7 +298,16 @@ func TestVMHostDeath(t *testing.T) {
 	})
 	host.MustRun(t, "vm", "start", "death")
 
-	if got := host.MustRun(t, "vm", "exec", "death", "--", "/workload", "read", "/lifecycle-write"); got != "busy" {
+	if got := host.MustRun(
+		t,
+		"vm",
+		"exec",
+		"death",
+		"--",
+		"/workload",
+		"read",
+		"/lifecycle-proof",
+	); got != "synced-before-crash" {
 		t.Fatalf("disk after host death: %q", got)
 	}
 }
@@ -356,23 +365,7 @@ func TestDaemonCrashPendingStart(t *testing.T) {
 
 	createVM(t, host.VM, ref, "pending")
 
-	started := make(chan error, 1)
-
-	go func() { _, err := host.Command(t, "vm", "start", "pending"); started <- err }()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-
-	if err := fixture.WaitForControl(ctx, filepath.Join(host.Run, "vms", "pending", "ctl.sock")); err != nil {
-		t.Fatal(err)
-	}
-
-	identity := hostIdentity(t, host, "pending")
-	if err := syscall.Kill(identity.PID, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-
-	defer func() { _ = syscall.Kill(identity.PID, syscall.SIGCONT) }()
+	pending := freezePendingStart(t, host, "pending")
 
 	unit, err := host.Manager.Status(t.Context())
 	if err != nil || unit.PID == 0 {
@@ -383,11 +376,10 @@ func TestDaemonCrashPendingStart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := syscall.Kill(identity.PID, syscall.SIGCONT); err != nil {
-		t.Fatal(err)
-	}
-	// An interrupted start may report ambiguity. The successfully booted host must survive it.
-	<-started
+	pending.resume(t)
+	// A disconnected CLI may report ambiguity. The original host must still finish booting.
+	<-pending.started
+
 	host.Wait(t, "0.2.0")
 	waitInventory(
 		t,
@@ -395,8 +387,8 @@ func TestDaemonCrashPendingStart(t *testing.T) {
 		func(entries []daemon.Entry) bool { return len(entries) == 1 && entries[0].State == daemonRunning },
 	)
 
-	if got := hostIdentity(t, host, "pending"); got != identity {
-		t.Fatalf("pending host replaced after daemon crash: %+v -> %+v", identity, got)
+	if got := host.HostProcess(t, "pending"); got != pending.host {
+		t.Fatalf("pending host replaced after daemon crash: %+v -> %+v", pending.host, got)
 	}
 
 	host.MustRun(t, "vm", "exec", "pending", "--", "/workload", "process")

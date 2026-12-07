@@ -1,8 +1,11 @@
 package daemon_test
 
 import (
+	"bufio"
 	"encoding/json/v2"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,13 +17,15 @@ import (
 
 	"github.com/albertsko/sbxr/e2e/internal/fixture"
 	"github.com/albertsko/sbxr/internal/local/daemon"
+	"github.com/albertsko/sbxr/internal/local/unixpeer"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
 const (
-	daemonRunning = "running"
-	daemonStopped = "stopped"
+	daemonRunning     = "running"
+	daemonStopped     = "stopped"
+	lifecycleRootUser = "0:0"
 )
 
 var shutdownNames = []string{"alpha", "beta"}
@@ -61,8 +66,14 @@ func TestDaemonNativeRestart(t *testing.T) {
 	}
 
 	output := host.MustRun(t, "vm", "ls", "--json")
-	if !strings.Contains(output, `"name":"restart","state":"stopped"`) {
-		t.Fatalf("intentional native restart must gracefully stop autostart-off VM: %s", output)
+
+	var entries []daemon.Entry
+	if err := json.Unmarshal([]byte(output), &entries); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(entries) != 1 || entries[0].Name != "restart" || entries[0].State != daemonStopped {
+		t.Fatalf("intentional native restart must gracefully stop autostart-off VM: %+v", entries)
 	}
 
 	logs := host.MustRun(t, "vm", "logs", "restart")
@@ -112,11 +123,11 @@ func TestDaemonAutostart(t *testing.T) {
 
 		return false
 	})
-	failedIdentity := hostIdentity(t, host, "failed")
+	failedIdentity := host.HostProcess(t, "failed")
 
 	time.Sleep(1100 * time.Millisecond) // A crashed workload must not cause native service or autostart retries.
 
-	if got := hostIdentity(t, host, "failed"); got != failedIdentity {
+	if got := host.HostProcess(t, "failed"); got != failedIdentity {
 		t.Fatalf("failed workload retried: %+v -> %+v", failedIdentity, got)
 	}
 
@@ -156,9 +167,7 @@ func checkLinger(t *testing.T, host fixture.VM) {
 
 	output, _ := host.Command(t, "doctor", "--json")
 
-	var report struct {
-		Checks []struct{ Name, State, Hint string }
-	}
+	var report lingerReport
 	if err := json.Unmarshal([]byte(output), &report); err != nil {
 		t.Fatalf("doctor linger output: %v %s", err, output)
 	}
@@ -196,12 +205,84 @@ func TestDaemonParallelLogout(t *testing.T) {
 
 	for _, name := range shutdownNames {
 		createVM(t, host.VM, ref, name)
-		editConfig(t, host.VM, name, func(config *vm.Config) { config.Image.Config.User = "0:0" })
+		editConfig(t, host.VM, name, func(config *vm.Config) { config.Image.Config.User = lifecycleRootUser })
 		host.MustRun(t, "vm", "start", name)
-		waitProbe(t, host.VM, name, "/lifecycle-write", "busy")
+		waitProbe(t, host.VM, name, "/tmp/lifecycle-ready", "ready")
 	}
 
-	host.Stop(t)
+	createVM(t, host.VM, ref, "late")
+	editConfig(t, host.VM, "late", func(config *vm.Config) { config.Image.Config.User = lifecycleRootUser })
+
+	conn, err := unixpeer.DialContext(t.Context(), filepath.Join(host.Run, "daemon.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://daemon/v1/status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := request.Write(conn); err != nil {
+		t.Fatal(err)
+	}
+
+	reader := bufio.NewReader(conn)
+
+	response, err := http.ReadResponse(reader, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- host.Manager.Stop(t.Context()) }()
+
+	waitConsoleMarker(t, host.VM, "alpha", "STOP RECEIVED")
+	// This connection was admitted before shutdown. Its start races the frozen stop set.
+	request, err = http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"http://daemon/v1/vms/late/start",
+		strings.NewReader("{}"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := request.Write(conn); err == nil {
+		response, err = http.ReadResponse(reader, request)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, response.Body)
+
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				t.Error("shutdown admitted a competing start after its stop set was frozen")
+			}
+		}
+	}
+
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+
+	assertDiskUnlocked(t, host, "late")
+
+	entries, err := daemon.List(t.Context(), vmstore.Store{State: host.State, Run: host.Run, Cache: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, entry := range entries {
+		if entry.State != daemonStopped {
+			t.Fatalf("shutdown left a host: %+v", entry)
+		}
+	}
 
 	for _, name := range shutdownNames {
 		assertDiskUnlocked(t, host, name)
@@ -246,7 +327,16 @@ func TestDaemonParallelLogout(t *testing.T) {
 
 		times = append(times, stopped)
 
-		if got := host.MustRun(t, "vm", "exec", name, "--", "/workload", "read", "/lifecycle-write"); got != "busy" {
+		if got := host.MustRun(
+			t,
+			"vm",
+			"exec",
+			name,
+			"--",
+			"/workload",
+			"read",
+			"/lifecycle-proof",
+		); got != "synced-before-crash" {
 			t.Fatalf("persisted write %s: %q", name, got)
 		}
 
@@ -343,4 +433,50 @@ func waitProbe(t *testing.T, host fixture.VM, name, path, want string) {
 	}
 
 	t.Fatalf("probe %s: got %q want %q: %v", path, output, want, err)
+}
+
+type lingerReport struct {
+	Checks []struct {
+		Name   string `json:"name"`
+		State  string `json:"state"`
+		Detail string `json:"detail"`
+		Hint   string `json:"hint"`
+	} `json:"checks"`
+}
+
+func TestDoctorLingerJSON(t *testing.T) {
+	t.Parallel()
+
+	var report lingerReport
+	if err := json.Unmarshal(
+		[]byte(
+			`{"cli_version":"0.2.0","checks":[`+
+				`{"name":"linger","state":"warning","detail":"linger is off","hint":"Run loginctl enable-linger"}]}`,
+		),
+		&report,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(report.Checks) != 1 || report.Checks[0].Name != "linger" ||
+		report.Checks[0].State != "warning" || report.Checks[0].Detail != "linger is off" ||
+		report.Checks[0].Hint != "Run loginctl enable-linger" {
+		t.Fatalf("doctor JSON lost linger check: %+v", report)
+	}
+}
+
+func waitConsoleMarker(t *testing.T, host fixture.VM, name, marker string) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(filepath.Join(host.State, "vms", name, "console.log"))
+		if err == nil && strings.Contains(string(data), marker) {
+			return
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("guest %s did not reach %s", name, marker)
 }

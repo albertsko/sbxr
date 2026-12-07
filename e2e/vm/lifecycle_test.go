@@ -3,19 +3,15 @@ package vm_test
 import (
 	"context"
 	"encoding/json/v2"
-	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/albertsko/sbxr/e2e/internal/fixture"
-	"github.com/albertsko/sbxr/internal/local/unixpeer"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -255,36 +251,12 @@ func killHost(t *testing.T, host fixture.VM, name string, child bool) {
 		t.Fatalf("socket directory permissions: %v, %v", info, err)
 	}
 
-	conn, err := net.DialUnix(
-		"unix",
-		nil,
-		&net.UnixAddr{Name: filepath.Join(run, "vms", name, "ctl.sock"), Net: "unix"},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	peer, err := unixpeer.Credentials(conn)
-	conn.Close()
-
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	pid := peer.PID
+	identity := host.HostProcess(t, name)
 	if child {
-		output, err := exec.CommandContext(t.Context(), "pgrep", "-P", strconv.Itoa(pid)).Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		pid, err = strconv.Atoi(strings.TrimSpace(string(output)))
-		if err != nil {
-			t.Fatal(err)
-		}
+		identity = host.ChildProcess(t, name)
 	}
 
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	if err := identity.Signal(t.Context(), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 }

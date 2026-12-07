@@ -2,9 +2,12 @@ package fixture
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -49,7 +52,9 @@ func prepareNativeUnit(t *testing.T, path, label string) {
 
 	t.Cleanup(func() {
 		// #nosec G703 -- Remove only the uniquely named link created by this fixture.
-		_ = os.Remove(link)
+		if err := os.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("remove owned manager link: %v", err)
+		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -69,4 +74,31 @@ func restartNativeUnit(t *testing.T, label string) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("restart owned systemd unit: %v %s", err, output)
 	}
+}
+
+// Launches returns the native manager's cumulative daemon launch count for this unit.
+func (u *NativeUnit) Launches(t *testing.T) int {
+	t.Helper()
+	// #nosec G204 -- Inspect only the fixture's validated private native unit.
+	command := exec.CommandContext(
+		t.Context(),
+		"systemctl",
+		"--user",
+		"show",
+		"--property=NRestarts",
+		"--value",
+		u.Label+".service",
+	)
+
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("read owned native launch count: %v %s", err, output)
+	}
+
+	count, err := strconv.Atoi(strings.TrimSpace(string(output)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return count + 1
 }
