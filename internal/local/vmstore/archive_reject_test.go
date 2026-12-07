@@ -58,29 +58,35 @@ func TestArchiveRejectsMalformed(t *testing.T) {
 	t.Parallel()
 	base := smallArchive(t)
 
-	cases := map[string][]byte{
-		"missing":           append(bytes.Clone(base[:2048]), make([]byte, 1024)...),
-		"duplicate member":  append(bytes.Clone(base[:1024]), base...),
-		"second tar":        append(bytes.Clone(base), base...),
-		"header truncated":  base[:511],
-		"payload truncated": base[:512],
-		"padding truncated": base[:1023],
-		"end truncated":     base[:len(base)-1],
+	type rejection struct {
+		raw     []byte
+		message string
+	}
+
+	cases := map[string]rejection{
+		"second tar":        {append(bytes.Clone(base), base...), "unexpected decoded data after archive terminator"},
+		"header truncated":  {base[:511], "read archive header"},
+		"payload truncated": {base[:512], "read archive member vm.json"},
+		"padding truncated": {base[:1023], "read archive padding"},
+		"end truncated":     {base[:len(base)-1], "read archive terminator"},
 	}
 
 	for i, member := range []string{archiveConfigName, archiveDiskName, archiveManifestName} {
 		offset := i * 1024
-		cases["missing "+member] = append(bytes.Clone(base[:offset]), base[offset+1024:]...)
+		cases["missing "+member] = rejection{
+			append(
+				bytes.Clone(base[:offset]),
+				base[offset+1024:]...),
+			"archive requires manifest.json, vm.json and disk.raw",
+		}
 		duplicate := append(bytes.Clone(base[:offset]), base[offset:offset+1024]...)
-		cases["duplicate "+member] = append(duplicate, base[offset:]...)
+		cases["duplicate "+member] = rejection{append(duplicate, base[offset:]...), "duplicate archive member"}
 	}
 
 	for _, name := range []string{"../outside", "/outside", "extra"} {
-		data := bytes.Clone(base)
-		clear(data[:100])
-		copy(data, name)
-		archiveHeaderChecksum(data[:512])
-		cases[name] = data
+		member := append(archiveHeaderFixture(t, name, 1, tar.FormatGNU), 'x')
+		member = append(member, make([]byte, 511)...)
+		cases[name] = rejection{append(member, base...), "unexpected archive member"}
 	}
 
 	for _, flag := range []byte{
@@ -88,33 +94,56 @@ func TestArchiveRejectsMalformed(t *testing.T) {
 		tar.TypeGNULongName, tar.TypeGNULongLink,
 	} {
 		for _, offset := range []int{0, 1024, 3072} {
-			header := bytes.Clone(base[:512])
-			header[156] = flag
-			copy(header[157:], "../outside")
-			archiveHeaderChecksum(header)
-			data := append(bytes.Clone(base[:offset]), header...)
+			payload := []byte("21 comment=extension\n")
+			format := tar.FormatUSTAR
+
+			switch flag {
+			case tar.TypeGNULongName:
+				nextName := archiveDiskName
+				if offset == 0 {
+					nextName = archiveConfigName
+				}
+
+				payload, format = append([]byte(nextName), 0), tar.FormatGNU
+			case tar.TypeGNULongLink:
+				payload, format = []byte{0}, tar.FormatGNU
+			case tar.TypeSymlink, tar.TypeLink:
+				payload = nil
+			}
+
+			member := archiveHeaderFixture(t, archiveDiskName, int64(len(payload)), format)
+
+			member[156] = flag
+			if flag == tar.TypeSymlink || flag == tar.TypeLink {
+				copy(member[157:], "../outside")
+			}
+
+			archiveHeaderChecksum(member)
+			member = append(member, payload...)
+			member = append(member, make([]byte, (512-len(payload)%512)%512)...)
+			data := append(bytes.Clone(base[:offset]), member...)
 			data = append(data, base[offset:]...)
-			cases[fmt.Sprintf("type %c at %d", flag, offset)] = data
+			cases[fmt.Sprintf("type %c at %d", flag, offset)] = rejection{data, "physical regular file"}
 		}
 	}
 
-	for _, name := range []string{archiveManifestName, archiveConfigName, archiveDiskName} {
-		limit := int64(archiveDiskLimit)
-		if name == archiveConfigName {
-			limit = archiveConfigLimit
+	for _, member := range []struct {
+		name  string
+		limit int64
+	}{
+		{archiveManifestName, archiveManifestLimit},
+		{archiveConfigName, archiveConfigLimit},
+		{archiveDiskName, archiveDiskLimit},
+	} {
+		cases[member.name+" oversized"] = rejection{
+			archiveHeaderFixture(t, member.name, member.limit+1, tar.FormatGNU), "invalid archive member size",
 		}
-
-		if name == archiveManifestName {
-			limit = archiveManifestLimit
-		}
-
-		cases[name+" oversized"] = archiveHeaderFixture(t, name, limit+1, tar.FormatGNU)
 	}
 
-	for name, raw := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			assertRejectedArchive(t, compressArchive(t, raw), "")
+			assertRejectedArchive(t, compressArchive(t, tc.raw), tc.message)
 		})
 	}
 
@@ -143,8 +172,9 @@ func assertRejectedArchive(t *testing.T, encoded []byte, message string) {
 	}
 	defer disk.Close()
 
-	if _, err := readImportArchive(t.Context(), bytes.NewReader(encoded), disk); err == nil {
-		t.Fatal("malformed stream reached semantic verification")
+	_, err = readImportArchive(t.Context(), bytes.NewReader(encoded), disk)
+	if err == nil || !strings.Contains(err.Error(), message) {
+		t.Fatalf("stream rejection: %v, want %q", err, message)
 	}
 
 	assertRejectedImport(t, encoded, message)
@@ -196,12 +226,7 @@ func assertRejectedImport(t *testing.T, encoded []byte, message string) {
 		}
 	}
 
-	lock, err = s.Lock(archiveTargetName)
-	if err != nil {
-		t.Fatalf("rejection retained lock: %v", err)
-	}
-
-	lock.Close()
+	assertLockReleased(t, s, archiveTargetName)
 }
 
 func TestArchiveRejectsIndependentCorruption(t *testing.T) {
@@ -365,7 +390,7 @@ func TestArchiveExportPreRenameIOFailure(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
 
 	filename := filepath.Join(root, "archive.zst")
-	if err := s.Export(t.Context(), "source", filename); !errors.Is(err, os.ErrPermission) {
+	if err := s.Export(t.Context(), archiveSourceName, filename); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("pre-rename I/O failure: %v", err)
 	}
 
@@ -374,12 +399,7 @@ func TestArchiveExportPreRenameIOFailure(t *testing.T) {
 		t.Fatalf("failed export left files: %v %v", entries, err)
 	}
 
-	lock, err := s.Lock("source")
-	if err != nil {
-		t.Fatalf("I/O failure retained lock: %v", err)
-	}
-
-	lock.Close()
+	assertLockReleased(t, s, archiveSourceName)
 }
 
 func corruptArchiveMember(t *testing.T, writer io.Writer, reader io.Reader, member string) {

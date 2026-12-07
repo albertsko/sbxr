@@ -4,6 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -86,20 +89,18 @@ func FuzzArchiveStream(f *testing.F) {
 	f.Add(encoder.EncodeAll(raw, nil))
 	encoder.Close()
 	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) > 64<<10 {
-			t.Skip()
-		}
 		// Bound decoded work before exercising the streaming parser on a private disk.
-		decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(1<<20))
+		decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(64<<20),
+			zstd.WithDecoderMaxWindow(8<<20), zstd.WithDecodeAllCapLimit(true))
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		_, err = decoder.DecodeAll(data, nil)
+		decoded, decodeErr := decoder.DecodeAll(data, make([]byte, 0, 1<<20))
 		decoder.Close()
 
-		if err != nil {
-			return
+		if errors.Is(decodeErr, zstd.ErrDecoderSizeExceeded) {
+			t.Skip("decoded input exceeds 1 MiB")
 		}
 
 		disk, err := os.Create(filepath.Join(t.TempDir(), "disk"))
@@ -111,6 +112,25 @@ func FuzzArchiveStream(f *testing.F) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 
-		_, _ = readImportArchive(ctx, bytes.NewReader(data), disk)
+		contents, streamErr := readImportArchive(ctx, bytes.NewReader(data), disk)
+		if decodeErr != nil && streamErr == nil {
+			t.Fatalf("stream accepted failed compression: %v", decodeErr)
+		}
+
+		if streamErr != nil {
+			return
+		}
+
+		if len(contents.manifestData) == 0 || len(contents.manifestData) > archiveManifestLimit ||
+			len(contents.configData) == 0 || len(contents.configData) > archiveConfigLimit ||
+			contents.diskSize <= 0 || contents.diskSize > int64(len(decoded)) {
+			t.Fatalf("accepted incomplete contents: %+v", contents)
+		}
+
+		restored, err := os.ReadFile(disk.Name())
+		if err != nil || int64(len(restored)) != contents.diskSize ||
+			contents.diskDigest != fmt.Sprintf("sha256:%x", sha256.Sum256(restored)) {
+			t.Fatalf("restored disk does not match stream: %v", err)
+		}
 	})
 }

@@ -12,12 +12,15 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/albertsko/sbxr/internal/vm"
 )
 
 const (
@@ -64,9 +67,7 @@ func TestArchiveHelperProcess(t *testing.T) {
 	name, filename := request.Name, request.Filename
 	switch request.Operation {
 	case archiveExport:
-		if err := s.Export(t.Context(), name, filename); err != nil {
-			t.Fatal(err)
-		}
+		reportArchiveOutcome(t, s.Export(t.Context(), name, filename))
 	case archiveExportLimit:
 		info, err := os.Stat(filename + ".reference")
 		if err != nil {
@@ -99,11 +100,13 @@ func TestArchiveHelperProcess(t *testing.T) {
 		}
 	case archiveImport:
 		result, err := s.Import(t.Context(), filename, name)
-		if err != nil || !result.Published {
-			t.Fatalf("import: %+v %v", result, err)
+		if err == nil && !result.Published {
+			t.Fatal("successful import did not publish")
 		}
+
+		reportArchiveOutcome(t, err)
 	case archiveInherit:
-		lock := os.NewFile(4, "inherited-lock")
+		lock := os.NewFile(5, "inherited-lock")
 		defer lock.Close()
 
 		if _, err := decoder.ReadValue(); err != nil {
@@ -114,11 +117,43 @@ func TestArchiveHelperProcess(t *testing.T) {
 	}
 }
 
+type archiveOutcome string
+
+const (
+	archivePublished archiveOutcome = "published"
+	archiveCollision archiveOutcome = "collision"
+	archiveBusy      archiveOutcome = "busy"
+)
+
+func reportArchiveOutcome(t *testing.T, err error) {
+	t.Helper()
+
+	outcome := archivePublished
+
+	switch {
+	case errors.Is(err, os.ErrExist):
+		outcome = archiveCollision
+	case errors.Is(err, ErrBusy):
+		outcome = archiveBusy
+	case err != nil:
+		t.Fatal(err)
+	}
+
+	result := os.NewFile(4, "outcome")
+	defer result.Close()
+
+	if _, err := result.WriteString(string(outcome)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type archiveChild struct {
 	command *exec.Cmd
 	gate    io.WriteCloser
 	output  bytes.Buffer
-	waited  bool
+	done    chan struct{}
+	err     error
+	outcome archiveOutcome
 }
 
 func startArchiveChild(t *testing.T, s Store, operation, name, filename string, lock *os.File) *archiveChild {
@@ -126,7 +161,10 @@ func startArchiveChild(t *testing.T, s Store, operation, name, filename string, 
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	t.Cleanup(cancel)
 
-	child := &archiveChild{command: exec.CommandContext(ctx, os.Args[0], "-test.run=^TestArchiveHelperProcess$")}
+	child := &archiveChild{
+		command: exec.CommandContext(ctx, os.Args[0], "-test.run=^TestArchiveHelperProcess$"),
+		done:    make(chan struct{}),
+	}
 
 	child.command.Env = append(os.Environ(), "SBXR_ARCHIVE_HELPER=1")
 	child.command.Stdout, child.command.Stderr = &child.output, &child.output
@@ -138,7 +176,13 @@ func startArchiveChild(t *testing.T, s Store, operation, name, filename string, 
 	defer ready.Close()
 	defer writer.Close()
 
-	child.command.ExtraFiles = []*os.File{writer}
+	resultReader, resultWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resultWriter.Close()
+
+	child.command.ExtraFiles = []*os.File{writer, resultWriter}
 	if lock != nil {
 		child.command.ExtraFiles = append(child.command.ExtraFiles, lock)
 	}
@@ -152,13 +196,28 @@ func startArchiveChild(t *testing.T, s Store, operation, name, filename string, 
 		t.Fatal(err)
 	}
 
+	resultWriter.Close()
+
+	go func() {
+		defer close(child.done)
+		defer resultReader.Close()
+
+		waitErr := child.command.Wait()
+		data, readErr := io.ReadAll(resultReader)
+		child.err = errors.Join(waitErr, readErr)
+		child.outcome = archiveOutcome(data)
+	}()
+
 	t.Cleanup(func() {
 		child.gate.Close()
 
-		if !child.waited {
+		select {
+		case <-child.done:
+		default:
 			_ = child.command.Process.Kill()
-			_ = child.command.Wait()
 		}
+
+		<-child.done
 	})
 	writer.Close()
 
@@ -189,8 +248,8 @@ func (c *archiveChild) release(t *testing.T) {
 }
 
 func (c *archiveChild) wait() error {
-	c.waited = true
-	return c.command.Wait() //nolint:wrapcheck // Tests inspect the actual child exit status.
+	<-c.done
+	return c.err
 }
 
 func stopAtArchiveStage(t *testing.T, child *archiveChild, pattern string) string {
@@ -203,6 +262,12 @@ func stopAtArchiveStage(t *testing.T, child *archiveChild, pattern string) strin
 	defer tick.Stop()
 
 	for {
+		select {
+		case <-child.done:
+			t.Fatalf("child exited before its archive stage was observed: %v\n%s", child.err, &child.output)
+		default:
+		}
+
 		stages, err := filepath.Glob(pattern)
 		if err != nil {
 			t.Fatal(err)
@@ -217,6 +282,8 @@ func stopAtArchiveStage(t *testing.T, child *archiveChild, pattern string) strin
 		}
 
 		select {
+		case <-child.done:
+			t.Fatalf("child exited before its archive stage was observed: %v\n%s", child.err, &child.output)
 		case <-tick.C:
 		case <-deadline.C:
 			t.Fatal("no owned archive stage observed before deadline")
@@ -253,15 +320,8 @@ func sourceDigests(t *testing.T, s Store) [2][32]byte {
 			t.Fatal(err)
 		}
 
-		hash := sha256.New()
-		_, err = io.Copy(hash, file)
+		digests[i] = archiveFileDigest(t, file)
 		file.Close()
-
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		copy(digests[i][:], hash.Sum(nil))
 	}
 
 	return digests
@@ -292,12 +352,7 @@ func TestArchiveCompressorCloseIOFailure(t *testing.T) {
 		t.Fatalf("file-size failure retained stages: %v %v", stages, err)
 	}
 
-	lock, err := s.Lock(archiveSourceName)
-	if err != nil {
-		t.Fatalf("file-size failure retained lock: %v", err)
-	}
-
-	lock.Close()
+	assertLockReleased(t, s, archiveSourceName)
 }
 
 func TestArchiveImportFileSizeFailure(t *testing.T) {
@@ -324,12 +379,7 @@ func TestArchiveImportFileSizeFailure(t *testing.T) {
 		t.Fatalf("I/O failure changed archive source: %v", err)
 	}
 
-	lock, err := s.Lock(archiveTargetName)
-	if err != nil {
-		t.Fatalf("import I/O failure retained lock: %v", err)
-	}
-
-	lock.Close()
+	assertLockReleased(t, s, archiveTargetName)
 }
 
 func TestArchiveOperationOwnsLock(t *testing.T) {
@@ -339,16 +389,14 @@ func TestArchiveOperationOwnsLock(t *testing.T) {
 	for _, operation := range []string{archiveExport, archiveImport, archiveInherit} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
-			s := archiveSource(t)
-			name := archiveSourceName
-			root := t.TempDir()
-			path := filepath.Join(root, "archive.zst")
-			pattern := filepath.Join(root, ".sbxr-export-*")
 
-			if operation == archiveImport {
-				name, path = archiveTargetName, filename
-				pattern = filepath.Join(s.State, "vms", ".target.stage-*")
+			s := importStore(t)
+			if operation != archiveImport {
+				s = archiveSource(t)
 			}
+
+			name, path, pattern := archiveOpTarget(t, s, operation, filename)
+			root := filepath.Dir(path)
 
 			var inherited *os.File
 
@@ -413,12 +461,7 @@ func TestArchiveOperationOwnsLock(t *testing.T) {
 				t.Fatal("killed helper succeeded")
 			}
 
-			lock, err := s.Lock(name)
-			if err != nil {
-				t.Fatalf("lock remained held after child exit: %v", err)
-			}
-
-			lock.Close()
+			assertLockReleased(t, s, name)
 
 			after, err := os.Stat(lockPath)
 			if err != nil || !os.SameFile(before, after) {
@@ -431,18 +474,14 @@ func TestArchiveOperationOwnsLock(t *testing.T) {
 func TestArchiveInterruptedPublication(t *testing.T) {
 	t.Parallel()
 
-	filename, _ := importFixture(t, []string{archiveConfigName, archiveDiskName, archiveManifestName}, nil)
+	filename, wantConfig := importFixture(t, []string{archiveConfigName, archiveDiskName, archiveManifestName}, nil)
+
+	wantDigest := archiveFixtureDigest(t, filename)
 	for _, operation := range []string{archiveImport, archiveExport} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
 			s := archiveSource(t)
-			name, path := archiveSourceName, filepath.Join(t.TempDir(), "archive.zst")
-
-			pattern := filepath.Join(filepath.Dir(path), ".sbxr-export-*")
-			if operation == archiveImport {
-				name, path = archiveTargetName, filename
-				pattern = filepath.Join(s.State, "vms", ".target.stage-*")
-			}
+			name, path, pattern := archiveOpTarget(t, s, operation, filename)
 
 			child := startArchiveChild(t, s, operation, name, path, nil)
 			child.release(t)
@@ -473,7 +512,7 @@ func TestArchiveInterruptedPublication(t *testing.T) {
 					t.Fatalf("same-name import retry: %+v %v", result, err)
 				}
 
-				assertCompleteImport(t, s, name)
+				assertCompleteImport(t, s, name, wantConfig, wantDigest)
 
 				if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("abandoned import stage retained: %v", err)
@@ -501,17 +540,30 @@ func assertImportAbsentTarget(t *testing.T, s Store, name string) {
 	}
 }
 
-func assertCompleteImport(t *testing.T, s Store, name string) {
+func assertCompleteImport(t *testing.T, s Store, name string, want vm.Config, wantDigest [32]byte) {
 	t.Helper()
 
+	want.Autostart = false
+	want.Credentials = []vm.Credential{}
+
 	config, err := s.Read(name)
-	if err != nil || config.Autostart || len(config.Credentials) != 0 {
+	if err != nil || !reflect.DeepEqual(config, want) {
 		t.Fatalf("imported config not sanitized: %+v %v", config, err)
 	}
 
 	info, err := os.Stat(filepath.Join(s.State, "vms", name, archiveDiskName))
 	if err != nil || info.Size() != 1<<30 || info.Mode().Perm() != 0o600 {
 		t.Fatalf("incomplete imported disk: %v %v", info, err)
+	}
+
+	disk, err := os.Open(filepath.Join(s.State, "vms", name, archiveDiskName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+
+	if got := archiveFileDigest(t, disk); got != wantDigest {
+		t.Fatalf("imported disk digest=%x, want %x", got, wantDigest)
 	}
 }
 
@@ -543,19 +595,22 @@ func verifyArchiveFile(t *testing.T, filename string) {
 func TestArchiveConcurrentPublication(t *testing.T) {
 	t.Parallel()
 
-	filename, _ := importFixture(t, []string{archiveConfigName, archiveDiskName, archiveManifestName}, nil)
+	filename, wantConfig := importFixture(t, []string{archiveConfigName, archiveDiskName, archiveManifestName}, nil)
+
+	wantDigest := archiveFixtureDigest(t, filename)
 	for _, operation := range []string{archiveImport, archiveExport} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
-			s := archiveSource(t)
 
-			path, name := filename, archiveTargetName
+			s := importStore(t)
 			if operation == archiveExport {
-				path, name = filepath.Join(t.TempDir(), "archive.zst"), archiveSourceName
+				s = archiveSource(t)
 				if err := s.Create("second", importConfig(), func(string, *os.File) error { return nil }); err != nil {
 					t.Fatal(err)
 				}
 			}
+
+			name, path, _ := archiveOpTarget(t, s, operation, filename)
 
 			first := startArchiveChild(t, s, operation, name, path, nil)
 			if operation == archiveExport {
@@ -566,22 +621,25 @@ func TestArchiveConcurrentPublication(t *testing.T) {
 			first.release(t)
 			second.release(t)
 
-			a, b := first.wait(), second.wait()
-			if (a == nil) == (b == nil) {
-				t.Fatalf("want one complete winner, got %v, %v\n%s\n%s", a, b, &first.output, &second.output)
+			for _, child := range []*archiveChild{first, second} {
+				if err := child.wait(); err != nil {
+					t.Fatalf("publication child: %v\n%s", err, &child.output)
+				}
 			}
 
-			loser := &first.output
-			if a == nil {
-				loser = &second.output
+			outcomes := []archiveOutcome{first.outcome, second.outcome}
+			if (first.outcome == archivePublished) == (second.outcome == archivePublished) {
+				t.Fatalf("want one published winner, got %v", outcomes)
 			}
 
-			if !bytes.Contains(loser.Bytes(), []byte("exist")) && !bytes.Contains(loser.Bytes(), []byte("busy")) {
-				t.Fatalf("unexpected losing error: %s", loser)
+			for _, outcome := range outcomes {
+				if outcome != archivePublished && outcome != archiveCollision && outcome != archiveBusy {
+					t.Fatalf("unexpected publication outcome %q", outcome)
+				}
 			}
 
 			if operation == archiveImport {
-				assertCompleteImport(t, s, archiveTargetName)
+				assertCompleteImport(t, s, archiveTargetName, wantConfig, wantDigest)
 			} else {
 				verifyArchiveFile(t, path)
 			}
@@ -596,15 +654,17 @@ func TestArchiveLatePublicationCollision(t *testing.T) {
 	for _, operation := range []string{archiveImport, archiveExport} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
-			s := archiveSource(t)
-			name, path := archiveTargetName, filename
-			target := filepath.Join(s.State, "vms", name)
 
-			pattern := filepath.Join(s.State, "vms", ".target.stage-*")
+			s := importStore(t)
 			if operation == archiveExport {
-				name, path = archiveSourceName, filepath.Join(t.TempDir(), "archive.zst")
-				target = path
-				pattern = filepath.Join(filepath.Dir(path), ".sbxr-export-*")
+				s = archiveSource(t)
+			}
+
+			name, path, pattern := archiveOpTarget(t, s, operation, filename)
+
+			target := path
+			if operation == archiveImport {
+				target = filepath.Join(s.State, "vms", name)
 			}
 
 			child := startArchiveChild(t, s, operation, name, path, nil)
@@ -628,8 +688,8 @@ func TestArchiveLatePublicationCollision(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := child.wait(); err == nil || !bytes.Contains(child.output.Bytes(), []byte("exist")) {
-				t.Fatalf("late collision was not rejected: %v\n%s", err, &child.output)
+			if err := child.wait(); err != nil || child.outcome != archiveCollision {
+				t.Fatalf("late collision: outcome=%q error=%v\n%s", child.outcome, err, &child.output)
 			}
 
 			after, err := os.Lstat(target)
@@ -649,12 +709,7 @@ func TestArchiveLatePublicationCollision(t *testing.T) {
 				t.Fatalf("collision retained stages: %v %v", stages, err)
 			}
 
-			lock, err := s.Lock(name)
-			if err != nil {
-				t.Fatalf("collision retained lock: %v", err)
-			}
-
-			lock.Close()
+			assertLockReleased(t, s, name)
 		})
 	}
 }
@@ -666,18 +721,16 @@ func TestArchiveCancellationDuringCopy(t *testing.T) {
 	for _, operation := range []string{archiveImport, archiveExport} {
 		t.Run(operation, func(t *testing.T) {
 			t.Parallel()
-			s := archiveSource(t)
+
+			s := importStore(t)
+			if operation == archiveExport {
+				s = archiveSource(t)
+			}
+
+			name, path, pattern := archiveOpTarget(t, s, operation, filename)
 
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-
-			name, path := archiveTargetName, filename
-
-			pattern := filepath.Join(s.State, "vms", ".target.stage-*")
-			if operation == archiveExport {
-				name, path = archiveSourceName, filepath.Join(t.TempDir(), "archive.zst")
-				pattern = filepath.Join(filepath.Dir(path), ".sbxr-export-*")
-			}
 
 			result := make(chan error, 1)
 
@@ -742,12 +795,95 @@ func TestArchiveCancellationDuringCopy(t *testing.T) {
 				t.Fatalf("cancellation published archive: %v", err)
 			}
 
-			lock, err := s.Lock(name)
-			if err != nil {
-				t.Fatalf("cancellation retained lock: %v", err)
-			}
-
-			lock.Close()
+			assertLockReleased(t, s, name)
 		})
 	}
+}
+
+func TestArchiveCancellationAfterBlock(t *testing.T) {
+	t.Parallel()
+
+	const block = 1 << 20
+
+	source, err := os.Create(filepath.Join(t.TempDir(), "source.raw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+
+	if err := source.Truncate(4 * block); err != nil {
+		t.Fatal(err)
+	}
+
+	disk, err := os.Create(filepath.Join(t.TempDir(), "disk.raw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	input := &cancelAfterReader{source: source, remaining: block, cancel: cancel}
+
+	_, err = copySparse(ctx, disk, input, 4*block)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("copy did not report cancellation: %v", err)
+	}
+
+	position, err := source.Seek(0, io.SeekCurrent)
+	if err != nil || position != block || input.remaining != 0 {
+		t.Fatalf(
+			"copy continued reading after cancellation: position=%d remaining=%d error=%v",
+			position,
+			input.remaining,
+			err,
+		)
+	}
+}
+
+func archiveOpTarget(t *testing.T, s Store, operation, filename string) (name, path, pattern string) {
+	t.Helper()
+
+	if operation == archiveImport {
+		return archiveTargetName, filename, filepath.Join(s.State, "vms", ".target.stage-*")
+	}
+
+	root := t.TempDir()
+
+	return archiveSourceName, filepath.Join(root, "archive.zst"), filepath.Join(root, ".sbxr-export-*")
+}
+
+func assertLockReleased(t *testing.T, s Store, name string) {
+	t.Helper()
+
+	lock, err := s.Lock(name)
+	if err != nil {
+		t.Fatalf("archive operation retained lock: %v", err)
+	}
+
+	lock.Close()
+}
+
+func archiveFixtureDigest(t *testing.T, filename string) [32]byte {
+	t.Helper()
+
+	disk, err := os.Open(filepath.Join(filepath.Dir(filename), archiveSourceName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+
+	return archiveFileDigest(t, disk)
+}
+
+func archiveFileDigest(t *testing.T, file *os.File) [32]byte {
+	t.Helper()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		t.Fatal(err)
+	}
+
+	return [32]byte(hash.Sum(nil))
 }
