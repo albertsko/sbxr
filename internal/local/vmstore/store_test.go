@@ -122,6 +122,15 @@ func TestCreateOwnsLock(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	released, err := s.Lock("alpha")
+	if err != nil {
+		t.Fatalf("Lock immediately after Create = %v", err)
+	}
+
+	if err := released.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 	before, err := os.Stat(filepath.Join(s.State, "locks", "alpha.lock"))
 	if err != nil {
 		t.Fatal(err)

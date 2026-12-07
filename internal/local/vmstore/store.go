@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/state"
@@ -148,7 +149,7 @@ func (s Store) Names() ([]string, error) {
 // ErrBusy means another operation owns the VM's persistent disk.
 var ErrBusy = errors.New("VM is busy")
 
-// Lock acquires the stable nonblocking disk lock. Close the file to release it.
+// Lock retries contention for up to 250 ms. Close the returned file to release the disk lock.
 func (s Store) Lock(name string) (*os.File, error) {
 	if err := paths.ValidateVMName(name); err != nil {
 		return nil, fmt.Errorf("lock VM: %w", err)
@@ -173,7 +174,18 @@ func (s Store) Lock(name string) (*os.File, error) {
 		return nil, err
 	}
 
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	deadline := time.Now().Add(250 * time.Millisecond)
+
+	for {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EWOULDBLOCK) || !time.Now().Before(deadline) {
+			break
+		}
+
+		time.Sleep(min(10*time.Millisecond, time.Until(deadline))) // Let fork-to-exec descriptor copies close.
+	}
+
+	if err != nil {
 		_ = file.Close()
 
 		if errors.Is(err, syscall.EWOULDBLOCK) {

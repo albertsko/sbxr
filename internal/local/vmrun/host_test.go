@@ -82,7 +82,7 @@ func (e *statusError) Error() string {
 
 func TestHostRejectsDiskSize(t *testing.T) {
 	t.Parallel()
-	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: "/tmp/sbxr-t7"}
+	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortRunDir(t)}
 	cfg := vm.DefaultConfig(vm.Image{Ref: "fixture", Digest: "sha256:" + strings.Repeat("a", 64)}, runtime.GOARCH)
 
 	cfg.DiskGiB = 1
@@ -334,4 +334,18 @@ func TestStartupDetachesCancellationAtResult(t *testing.T) {
 	if !detached {
 		t.Fatal("running result still owns startup cancellation")
 	}
+}
+
+func shortRunDir(t *testing.T) string {
+	t.Helper()
+
+	//nolint:usetesting // macOS Unix sockets require a short path.
+	run, err := os.MkdirTemp("/tmp", "sbxr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(run) })
+
+	return run
 }

@@ -38,7 +38,7 @@ func TestInstallNeedsAckAndExit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			store := vmstore.Store{State: filepath.Join(root, "state"), Run: "/tmp/sbxr-test"}
+			store := vmstore.Store{State: filepath.Join(root, "state"), Run: shortRunDir(t)}
 			cfg := vm.DefaultConfig(
 				vm.Image{Ref: "fixture", Digest: "sha256:" + strings.Repeat("a", 64)},
 				runtime.GOARCH,
@@ -272,7 +272,7 @@ func TestInstallFailureNotPublished(t *testing.T) {
 
 	frame.WriteString(message)
 
-	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: "/tmp/sbxr-test"}
+	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortRunDir(t)}
 	cfg := vm.DefaultConfig(vm.Image{Ref: "failure-frame", Digest: "sha256:" + strings.Repeat("a", 64)}, runtime.GOARCH)
 	cfg.DiskGiB = 1
 
