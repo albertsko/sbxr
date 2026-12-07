@@ -84,6 +84,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		envCommand(),
 		daemonCommand(),
 		daemonControlCommand(),
+		doctorCommand(),
 	)
 	addUpgradePreflight(root)
 	root.SetArgs(args)

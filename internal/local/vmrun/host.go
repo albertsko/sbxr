@@ -164,6 +164,7 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 		},
 		mu:          sync.Mutex{},
 		dockerError: "",
+		dns:         netRuntime.DNSState,
 	}
 
 	closeDocker, err := startDocker(ctx, run, boot.ConsolePath, state.recordDocker)
@@ -349,6 +350,7 @@ func initializeGuest(
 type hostControl struct {
 	consolePath string
 	dockerError string
+	dns         func() network.DNSState
 	mu          sync.Mutex
 	guest       *guestclient.Client
 	status      proto.Status
@@ -379,8 +381,15 @@ func (h *hostControl) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 			status = current
 		}
 
+		reply := ControlStatus{Status: status, DNS: nil}
+
+		if h.dns != nil {
+			dns := h.dns()
+			reply.DNS = &dns
+		}
+
 		writer.Header().Set("Content-Type", "application/json")
-		_ = json.MarshalWrite(writer, status)
+		_ = json.MarshalWrite(writer, reply)
 	case request.Method == http.MethodPost && request.URL.Path == "/v1/stop":
 		failed := make(chan error, 1)
 		select {

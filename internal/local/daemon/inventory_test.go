@@ -418,3 +418,37 @@ const (
 	testUnknown      = "unknown"
 	testStopEndpoint = "/v1/stop"
 )
+
+func TestInventoryCarriesHostDNS(t *testing.T) {
+	t.Parallel()
+
+	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortDirectory(t)}
+	replies := map[string]string{
+		"current": `{"state":"running","workload":"none","dns":{"mode":"auto","public_resolver":"host",` +
+			`"vpn_default":true,"split_domains":[],"search_domains":[],"private_domains":[]}}`,
+		"older": `{"state":"running","workload":"none"}`,
+	}
+
+	for name, reply := range replies {
+		serveUnix(t, filepath.Join(store.Run, "vms", name, "ctl.sock"), http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Sbxr-Version", testVersion)
+				_, _ = fmt.Fprint(w, reply)
+			},
+		))
+	}
+
+	entries, err := List(t.Context(), store)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("inventory = %+v %v", entries, err)
+	}
+
+	current, older := entries[0], entries[1]
+	if current.DNS == nil || current.DNS.PublicResolver != "host" || !current.DNS.VPNDefault {
+		t.Fatalf("current host DNS = %+v", current.DNS)
+	}
+
+	if older.DNS != nil || older.State != testRunning || older.Version != testVersion {
+		t.Fatalf("older host entry = %+v", older)
+	}
+}

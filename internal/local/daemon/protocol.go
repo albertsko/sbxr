@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/albertsko/sbxr/internal/host/network"
 	"github.com/albertsko/sbxr/internal/proto"
 	"github.com/albertsko/sbxr/internal/vm"
 )
@@ -15,11 +16,12 @@ import (
 type Entry struct {
 	Name string `json:"name"`
 	proto.Status
-	Autostart bool     `json:"autostart"`
-	Image     string   `json:"image"`
-	Ports     []string `json:"ports"`
-	Version   string   `json:"version"`
-	Error     string   `json:"error"`
+	Autostart bool              `json:"autostart"`
+	Image     string            `json:"image"`
+	Ports     []string          `json:"ports"`
+	Version   string            `json:"version"`
+	Error     string            `json:"error"`
+	DNS       *network.DNSState `json:"dns,omitzero"`
 }
 
 // StartRequest distinguishes reused ports from an explicitly empty override.

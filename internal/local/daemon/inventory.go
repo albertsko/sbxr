@@ -72,6 +72,7 @@ func inspect(ctx context.Context, store vmstore.Store, name string) Entry {
 		Ports:     []string{},
 		Version:   "",
 		Error:     "",
+		DNS:       nil,
 	}
 
 	var diagnostics []string
@@ -88,7 +89,9 @@ func inspect(ctx context.Context, store vmstore.Store, name string) Entry {
 		}
 	}
 
-	entry.Status, entry.Version, err = vmrun.StatusVersion(ctx, store, name)
+	status, version, err := vmrun.Inspect(ctx, store, name)
+	entry.Status, entry.DNS, entry.Version = status.Status, status.DNS, version
+
 	if err != nil {
 		entry.State = "unknown"
 

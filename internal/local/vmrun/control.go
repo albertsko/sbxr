@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/host/network"
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/unixpeer"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
@@ -32,16 +33,23 @@ func Status(ctx context.Context, store vmstore.Store, name string) (proto.Status
 	return status, err
 }
 
-// StatusVersion returns status and the responding host's executable version.
-func StatusVersion(ctx context.Context, store vmstore.Store, name string) (proto.Status, string, error) {
+// ControlStatus is the host status reply. Hosts older than DNS diagnostics omit DNS.
+type ControlStatus struct {
+	proto.Status
+	DNS *network.DNSState `json:"dns,omitzero"`
+}
+
+// Inspect returns status with live DNS diagnostics and the responding host's executable version.
+// A stopped VM is reported only after verifying disk ownership.
+func Inspect(ctx context.Context, store vmstore.Store, name string) (ControlStatus, string, error) {
 	if err := paths.ValidateVMName(name); err != nil {
-		return proto.Status{}, "", fmt.Errorf("VM status: %w", err)
+		return ControlStatus{}, "", fmt.Errorf("VM status: %w", err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	var status proto.Status
+	var status ControlStatus
 
 	version, err := controlRequestVersion(ctx, store, name, http.MethodGet, "/v1/status", &status)
 	if err == nil {
@@ -49,33 +57,35 @@ func StatusVersion(ctx context.Context, store vmstore.Store, name string) (proto
 		case vmRunning, vmStarting, vmStopping:
 			return status, version, nil
 		default:
-			return proto.Status{}, version, fmt.Errorf("VM status: invalid host state %q", status.State)
+			return ControlStatus{}, version, fmt.Errorf("VM status: invalid host state %q", status.State)
 		}
 	}
 
 	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
-		return proto.Status{}, version, fmt.Errorf("VM status: %w", err)
+		return ControlStatus{}, version, fmt.Errorf("VM status: %w", err)
 	}
 
 	lock, lockErr := store.Lock(name)
 	if lockErr != nil {
-		return proto.Status{}, version, fmt.Errorf("starting or stopping: %w", lockErr)
+		return ControlStatus{}, version, fmt.Errorf("starting or stopping: %w", lockErr)
 	}
 
 	defer func() { _ = lock.Close() }()
 
 	if _, err := store.Read(name); err != nil {
-		return proto.Status{}, version, fmt.Errorf("VM status: %w", err)
+		return ControlStatus{}, version, fmt.Errorf("VM status: %w", err)
 	}
 
-	return proto.Status{
-		State:       "stopped",
-		Workload:    "none",
-		Reason:      "",
-		ExitCode:    nil,
-		Signal:      "",
-		DockerError: "",
-	}, "", nil
+	stopped := proto.Status{State: "stopped", Workload: "none", Reason: "", ExitCode: nil, Signal: "", DockerError: ""}
+
+	return ControlStatus{Status: stopped, DNS: nil}, "", nil
+}
+
+// StatusVersion returns status and the responding host's executable version.
+func StatusVersion(ctx context.Context, store vmstore.Store, name string) (proto.Status, string, error) {
+	status, version, err := Inspect(ctx, store, name)
+
+	return status.Status, version, err
 }
 
 // Stop waits until the VM child has exited and its disk lock has been released.
