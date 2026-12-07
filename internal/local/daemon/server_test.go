@@ -93,7 +93,7 @@ func TestDaemonStartSurvivesDisconnect(t *testing.T) {
 func TestDaemonAutostart(t *testing.T) {
 	names := []string{"alpha", "beta", "gamma", "delta", "epsilon"}
 
-	skipped := []string{"broken", "busy", "live"}
+	skipped := []string{"broken", "busy"}
 
 	store := daemonHostStore(t, append(append([]string{}, names...), skipped...)...)
 	for _, name := range append(append([]string{}, names...), skipped...) {
@@ -118,14 +118,6 @@ func TestDaemonAutostart(t *testing.T) {
 	}
 	defer busy.Close()
 
-	serveUnix(
-		t,
-		filepath.Join(store.Run, "vms", "live", "ctl.sock"),
-		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("X-Sbxr-Version", testVersion)
-			fmt.Fprint(w, `{"state":"running"}`)
-		}),
-	)
 	cancel, done := runTestDaemon(t, store)
 	deadline := time.Now().Add(3 * time.Second)
 
@@ -157,15 +149,6 @@ func TestDaemonAutostart(t *testing.T) {
 	}
 
 	busy.Close()
-
-	config, err := store.Read("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := store.SavePorts("broken", config); err != nil {
-		t.Fatal(err)
-	}
 
 	cancel()
 
@@ -331,13 +314,20 @@ func TestDaemonStartPorts(t *testing.T) {
 //nolint:paralleltest // Subprocess fixtures inherit a test-scoped environment variable.
 func TestDaemonStartDeadline(t *testing.T) {
 	store := daemonHostStore(t, "unready")
-	s := newServer(store, testVersion, slog.New(slog.DiscardHandler))
+
+	cancel, done := runTestDaemon(t, store)
+	defer func() { cancel(); <-done }()
+
 	began := time.Now()
-	status, err := s.start(t.Context(), "unready", nil)
+	status, err := (Client{Run: store.Run}).Start(t.Context(), "unready", nil)
 	elapsed := time.Since(began)
 
 	if err == nil || status.State == testRunning {
 		t.Fatalf("unready start = %+v, %v", status, err)
+	}
+
+	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
+		t.Fatalf("HTTP startup timeout lost its reason: %v", err)
 	}
 
 	if elapsed < 74*time.Second || elapsed > 78*time.Second {
@@ -392,3 +382,143 @@ func TestDaemonShutdownReapsUnreadyStart(t *testing.T) {
 
 	lock.Close()
 }
+
+//nolint:paralleltest // Subprocess fixtures inherit a test-scoped environment variable.
+func TestDaemonDetachCancelsAutostart(t *testing.T) {
+	store := daemonHostStore(t, "live")
+
+	config, err := store.Read("live")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config.Autostart = true
+	if err := store.SavePorts("live", config); err != nil {
+		t.Fatal(err)
+	}
+
+	probed := make(chan struct{}, 1)
+	canceled := make(chan struct{}, 1)
+
+	serveUnix(
+		t,
+		filepath.Join(store.Run, "vms", "live", "ctl.sock"),
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Sbxr-Version", testVersion)
+
+			if r.URL.Path != testStatusEndpoint {
+				return
+			}
+
+			probed <- struct{}{}
+
+			<-r.Context().Done()
+
+			canceled <- struct{}{}
+		}),
+	)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, store, testVersion, slog.New(slog.DiscardHandler)) }()
+
+	select {
+	case <-probed:
+	case <-time.After(time.Second):
+		t.Fatal("autostart did not probe host")
+	}
+
+	if err := (Client{Run: store.Run}).Detach(t.Context(), testVersion); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-done; !errors.Is(err, ErrDetached) {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-canceled:
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("autostart probe outlived daemon ownership")
+	}
+}
+
+//nolint:paralleltest // Subprocess fixtures inherit a test-scoped environment variable.
+func TestDaemonAutostartFinishesInventory(t *testing.T) {
+	store := daemonHostStore(t, scanLive, scanMalformed, "z-eligible")
+	for _, name := range []string{scanLive, scanMalformed, "z-eligible"} {
+		config, err := store.Read(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		config.Autostart = true
+		if err := store.SavePorts(name, config); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	probed := make(chan string, 2)
+
+	for _, name := range []string{scanLive, scanMalformed} {
+		serveUnix(
+			t,
+			filepath.Join(store.Run, "vms", name, "ctl.sock"),
+			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Sbxr-Version", testVersion)
+
+				if r.URL.Path != testStatusEndpoint {
+					return
+				}
+
+				probed <- name
+
+				if name == scanLive {
+					fmt.Fprint(w, `{"state":"running"}`)
+					return
+				}
+
+				fmt.Fprint(w, `{"state":123}`)
+			}),
+		)
+	}
+
+	hostGate(t, store, "z-eligible.bind")
+	hostGate(t, store, "z-eligible.ready")
+	s := newServer(store, testVersion, slog.New(slog.DiscardHandler))
+	done := make(chan struct{})
+
+	go func() { s.autostart(); close(done) }()
+
+	for range 2 {
+		select {
+		case <-probed:
+		case <-time.After(time.Second):
+			t.Fatal("autostart skipped peer probe")
+		}
+	}
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("autostart did not finish scan")
+	}
+
+	for _, name := range []string{scanLive, scanMalformed} {
+		if _, err := os.Stat(filepath.Join(store.Cache, name+".launched")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("autostart launched ineligible host %s: %v", name, err)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(store.Cache, "z-eligible.launched")); err != nil {
+		t.Fatalf("malformed peer hid eligible VM: %v", err)
+	}
+}
+
+const (
+	testStatusEndpoint = "/v1/status"
+	scanLive           = "a-live"
+	scanMalformed      = "b-malformed"
+)

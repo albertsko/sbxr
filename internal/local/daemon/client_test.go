@@ -132,7 +132,7 @@ func TestDaemonWireContract(t *testing.T) {
 		}
 
 		for _, wire := range []string{
-			`{"ports":[],testUnknown:true}`, `{} {}`, `{"ports":{}}`, "", testNull, `{}` + strings.Repeat(" ", 64<<10),
+			`{"ports":[],"unknown":true}`, `{} {}`, `{"ports":{}}`, "", testNull, `{}` + strings.Repeat(" ", 64<<10),
 		} {
 			if _, err := DecodeStart(strings.NewReader(wire)); err == nil {
 				t.Errorf("accepted malformed/oversize input: %.80s", wire)

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -36,7 +37,8 @@ const (
 
 // Host supervises a VM and reports its launch result through inherited fd 3.
 func Host(ctx context.Context, store vmstore.Store, name string, ports *[]vm.Port) error {
-	syscall.Umask(0o077) // This dedicated process and its child bind private sockets from creation.
+	signal.Ignore(syscall.SIGPIPE) // Detached hosts survive closed stdout and stderr readers.
+	syscall.Umask(0o077)           // This dedicated process and its child bind private sockets from creation.
 
 	ready := os.NewFile(3, "startup result")
 	defer func() { _ = ready.Close() }()

@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/local/paths"
+	"github.com/albertsko/sbxr/internal/local/unixpeer"
 	"github.com/albertsko/sbxr/internal/local/vmrun"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
 	"github.com/albertsko/sbxr/internal/logging"
@@ -19,19 +21,24 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
-const vmNameKey = "name"
+const (
+	vmNameKey    = "name"
+	startTimeout = 75 * time.Second
+)
 
 type server struct {
-	store     vmstore.Store
-	version   string
-	logger    *slog.Logger
-	mu        sync.Mutex
-	closed    bool
-	closing   chan struct{}
-	detach    chan struct{}
-	jobs      map[string]*startJob
-	slots     chan struct{}
-	responses sync.WaitGroup
+	store           vmstore.Store
+	version         string
+	logger          *slog.Logger
+	mu              sync.Mutex
+	closed          bool
+	closing         chan struct{}
+	detach          chan struct{}
+	jobs            map[string]*startJob
+	slots           chan struct{}
+	responses       sync.WaitGroup
+	autostartCtx    context.Context
+	cancelAutostart context.CancelFunc
 }
 type startJob struct {
 	done   chan struct{}
@@ -39,17 +46,21 @@ type startJob struct {
 }
 
 func newServer(store vmstore.Store, version string, logger *slog.Logger) *server {
+	ctx, cancel := context.WithCancel(context.Background())
+
 	return &server{
-		store:     store,
-		version:   version,
-		logger:    logger,
-		mu:        sync.Mutex{},
-		closed:    false,
-		closing:   make(chan struct{}),
-		detach:    make(chan struct{}),
-		jobs:      make(map[string]*startJob),
-		slots:     make(chan struct{}, 4),
-		responses: sync.WaitGroup{},
+		store:           store,
+		version:         version,
+		logger:          logger,
+		mu:              sync.Mutex{},
+		closed:          false,
+		closing:         make(chan struct{}),
+		detach:          make(chan struct{}),
+		jobs:            make(map[string]*startJob),
+		slots:           make(chan struct{}, 4),
+		responses:       sync.WaitGroup{},
+		autostartCtx:    ctx,
+		cancelAutostart: cancel,
 	}
 }
 
@@ -60,6 +71,7 @@ func (s *server) closeAdmission() map[string]*startJob {
 	if !s.closed {
 		s.closed = true
 		close(s.closing)
+		s.cancelAutostart()
 	}
 
 	jobs := make(map[string]*startJob, len(s.jobs))
@@ -69,7 +81,7 @@ func (s *server) closeAdmission() map[string]*startJob {
 }
 
 func (s *server) start(ctx context.Context, name string, ports *[]vm.Port) (proto.Status, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 75*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), startTimeout)
 	defer cancel()
 
 	select {
@@ -101,6 +113,10 @@ func (s *server) start(ctx context.Context, name string, ports *[]vm.Port) (prot
 
 	status, err := vmrun.Start(ctx, s.store, name, ports)
 	if err != nil {
+		if ctx.Err() != nil {
+			err = errors.Join(ctx.Err(), err)
+		}
+
 		return status, fmt.Errorf("start VM: %w", err)
 	}
 
@@ -139,11 +155,17 @@ func (s *server) shutdown(jobs map[string]*startJob) {
 
 	maps.Copy(targets, jobs)
 
-	var workers sync.WaitGroup
+	var (
+		workers sync.WaitGroup
+		forced  sync.WaitGroup
+	)
+	forced.Add(len(targets))
+
 	for name, job := range targets {
 		workers.Go(func() {
 			err := s.stopPending(grace, name, job)
 			if err == nil {
+				forced.Done()
 				return
 			}
 
@@ -151,22 +173,18 @@ func (s *server) shutdown(jobs map[string]*startJob) {
 
 			<-grace.Done()
 
-			if job != nil {
-				job.cancel()
-			}
-
 			s.logger.Warn("forcing VM stop", slog.String(vmNameKey, name))
 
-			if err := vmrun.Stop(ctx, s.store, name, true); err != nil {
-				s.logger.Error("incomplete VM shutdown", slog.String(vmNameKey, name), logging.Err(err))
-			}
+			forceCtx, cancelForce := context.WithTimeout(ctx, time.Second)
+			forceErr := s.stopHost(forceCtx, name, true)
 
-			if job != nil {
-				select {
-				case <-job.done:
-				case <-ctx.Done():
-					s.logger.Error("start cleanup incomplete", slog.String(vmNameKey, name))
-				}
+			cancelForce()
+			forced.Done()
+			forced.Wait() // Every host receives a force attempt before owned starts can be killed.
+
+			forceErr = s.reapStart(ctx, name, job, forceErr)
+			if forceErr != nil {
+				s.logger.Error("incomplete VM shutdown", slog.String(vmNameKey, name), logging.Err(forceErr))
 			}
 		})
 	}
@@ -184,7 +202,7 @@ func (s *server) shutdown(jobs map[string]*startJob) {
 
 func (s *server) stopPending(ctx context.Context, name string, job *startJob) error {
 	for {
-		err := vmrun.Stop(ctx, s.store, name, false)
+		err := s.stopHost(ctx, name, false)
 		if job == nil {
 			if err != nil {
 				return fmt.Errorf("stop VM: %w", err)
@@ -265,9 +283,14 @@ func (s *server) autostartOne(name string) {
 		return
 	}
 
-	status, err := vmrun.Status(context.Background(), s.store, name)
+	status, err := vmrun.Status(s.autostartCtx, s.store, name)
 	if err != nil {
+		if s.autostartCtx.Err() != nil {
+			return
+		}
+
 		s.logger.Error("autostart status failed", slog.String(vmNameKey, name), logging.Err(err))
+
 		return
 	}
 
@@ -275,7 +298,58 @@ func (s *server) autostartOne(name string) {
 		return
 	}
 
-	if _, err := s.start(context.Background(), name, nil); err != nil && !errors.Is(err, errClosing) {
+	if _, err := s.start(s.autostartCtx, name, nil); err != nil && !errors.Is(err, errClosing) {
 		s.logger.Error("autostart failed", slog.String(vmNameKey, name), logging.Err(err))
 	}
+}
+
+// stopHost treats an unreachable, unlocked disk as stopped even if its definition is corrupt.
+func (s *server) stopHost(ctx context.Context, name string, force bool) error {
+	err := vmrun.Stop(ctx, s.store, name, force)
+	if err == nil {
+		return nil
+	}
+
+	conn, probeErr := unixpeer.DialContext(ctx, filepath.Join(s.store.Run, "vms", name, "ctl.sock"))
+	if probeErr == nil {
+		_ = conn.Close()
+		return fmt.Errorf("stop host: %w", err)
+	}
+
+	if !errors.Is(probeErr, os.ErrNotExist) && !errors.Is(probeErr, syscall.ECONNREFUSED) {
+		return fmt.Errorf("stop host: %w", err)
+	}
+
+	lock, lockErr := s.store.Lock(name)
+	if lockErr != nil {
+		return fmt.Errorf("stop host: %w", errors.Join(err, lockErr))
+	}
+
+	_ = lock.Close()
+
+	return nil
+}
+
+func (s *server) reapStart(ctx context.Context, name string, job *startJob, forceErr error) error {
+	if job == nil {
+		return forceErr
+	}
+
+	select {
+	case <-job.done:
+	default:
+		job.cancel()
+	}
+
+	select {
+	case <-job.done:
+	case <-ctx.Done():
+		return errors.Join(forceErr, fmt.Errorf("start cleanup incomplete: %w", ctx.Err()))
+	}
+
+	if forceErr != nil {
+		return s.stopHost(ctx, name, true)
+	}
+
+	return nil
 }

@@ -170,3 +170,50 @@ func TestStartInheritsDiagnostics(t *testing.T) {
 		t.Fatal("VM host diagnostics were discarded")
 	}
 }
+
+func TestHostSurvivesClosedDiagnosticPipes(t *testing.T) {
+	t.Parallel()
+
+	reader, ready, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reader.Close()
+	defer ready.Close()
+
+	stderrReader, stderr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stderrReader.Close()
+	defer stderr.Close()
+
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHostDiagnosticLossHelper$")
+
+	child.Env = append(os.Environ(), "SBXR_TEST_CLOSED_HOST_PIPES=1")
+	child.ExtraFiles = []*os.File{ready, ready}
+
+	child.Stderr = stderr
+	if err := child.Run(); err != nil {
+		t.Fatalf("closed readiness and diagnostic readers killed host: %v", err)
+	}
+}
+
+func TestHostDiagnosticLossHelper(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv("SBXR_TEST_CLOSED_HOST_PIPES") != "1" {
+		return
+	}
+
+	if err := Host(t.Context(), vmstore.Store{}, "invalid name", nil); err == nil {
+		t.Fatal("invalid fixture name accepted")
+	}
+
+	ready := os.NewFile(4, "startup report")
+	if err := reportStartup(ready, startup{Status: proto.Status{State: wantRunning}}); err != nil {
+		t.Fatal(err)
+	}
+}

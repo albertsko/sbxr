@@ -45,7 +45,12 @@ func Run(ctx context.Context, store vmstore.Store, version string, logger *slog.
 
 	serving := make(chan error, 1)
 	go func() { serving <- httpServer.Serve(daemonListener{listener}) }()
-	go s.autostart()
+
+	autostartDone := make(chan struct{})
+
+	go func() { s.autostart(); close(autostartDone) }()
+
+	defer func() { s.closeAdmission(); <-autostartDone }()
 
 	select {
 	case <-ctx.Done():
@@ -153,7 +158,14 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.MarshalWrite(w, entries)
 	case r.Method == http.MethodPost &&
 		strings.HasPrefix(r.URL.Path, "/v1/vms/") && strings.HasSuffix(r.URL.Path, "/start"):
-		name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/vms/"), "/start")
+		name, _ := strings.CutPrefix(r.URL.Path, "/v1/vms/")
+
+		name, ok := strings.CutSuffix(name, "/start")
+		if !ok || name == "" {
+			http.NotFound(w, r)
+			return
+		}
+
 		if err := paths.ValidateVMName(name); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -179,7 +191,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer s.responses.Done()
 
 		controller := http.NewResponseController(w)
-		_ = controller.SetWriteDeadline(time.Now().Add(75 * time.Second))
+		_ = controller.SetWriteDeadline(time.Now().Add(startTimeout + 5*time.Second))
 		status, err := s.start(r.Context(), name, request.Ports)
 
 		result := StartResult{Status: status, Error: ""}
@@ -201,6 +213,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/detach":
 		s.closeAdmission()
+		w.Header().Set("Content-Length", "0")
 		w.WriteHeader(http.StatusOK)
 
 		if err := http.NewResponseController(w).Flush(); err != nil {

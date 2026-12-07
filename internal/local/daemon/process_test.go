@@ -97,6 +97,18 @@ func daemonTestHost(name string) error {
 			w.Header().Set("X-Sbxr-Version", testVersion)
 
 			if r.URL.Path == "/v1/stop" {
+				if name == "force-pending" {
+					if r.URL.Query().Get("force") != "1" {
+						http.Error(w, "grace rejected", http.StatusBadGateway)
+						return
+					}
+
+					if err := os.WriteFile(filepath.Join(store.Cache, name+".forced"), nil, 0o600); err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+				}
+
 				once.Do(func() { close(stop) })
 				<-done
 
@@ -110,22 +122,28 @@ func daemonTestHost(name string) error {
 	defer server.Close()
 	go func() { _ = server.Serve(listener) }()
 
-	if err := waitHostGate(ctx, store.Cache, name+".ready"); err != nil {
-		return err
-	}
+	if name == "force-pending" {
+		<-stop
+	} else {
+		if err := waitHostGate(ctx, store.Cache, name+".ready"); err != nil {
+			return err
+		}
 
-	if err := guestapi.WriteFrame(ready, struct {
-		Status proto.Status `json:"status"`
-	}{Status: proto.Status{State: testRunning, Workload: "none"}}); err != nil {
-		return err
+		if err := guestapi.WriteFrame(ready, struct {
+			Status proto.Status `json:"status"`
+		}{Status: proto.Status{State: testRunning, Workload: "none"}}); err != nil {
+			return err
+		}
+
+		ready.Close()
+
+		select {
+		case <-stop:
+		case <-ctx.Done():
+		}
 	}
 
 	ready.Close()
-
-	select {
-	case <-stop:
-	case <-ctx.Done():
-	}
 
 	listener.Close()
 	lock.Close()
