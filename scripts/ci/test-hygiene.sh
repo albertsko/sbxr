@@ -184,7 +184,6 @@ for interpreter in /bin/bash bash; do
 		package)
 			path=images/Dockerfile
 			content="    | grep -vE '^(python""3)$' \\"
-			expected=0
 			;;
 		package_extra)
 			path=images/Dockerfile
@@ -197,7 +196,6 @@ for interpreter in /bin/bash bash; do
 		bytecode | env_result)
 			path=images/Dockerfile
 			content="    source=\${directory%/*}/\${name%%.*}.p"'y'
-			expected=0
 			;;
 		esac
 		mkdir -p "$(dirname "$path")"
@@ -247,7 +245,6 @@ for interpreter in /bin/bash bash; do
 	done
 	for path in images/vendor-notices/moby.txt images/vendor-notices/check.sh images/notes.txt; do
 		expected=1
-		[[ $path != images/vendor-notices/moby.txt ]] || expected=0
 		mkdir -p "$(dirname "$path")"
 		printf '%s\n' 'waiv''er of all liability.' >"$path"
 		git add "$path"

@@ -61,26 +61,16 @@ if [[ -n "$tracked" ]]; then
 	status=1
 fi
 python_pattern="python""3|${boundary}uv (run|pip)|pip""x|wheels\\.lock|\\.p""y${end}"
-grep_rule python -nE "$python_pattern" -- . \
-	':!images/Dockerfile' ':!mise.toml'
+grep_rule python -nE "$python_pattern" -- . ':!mise.toml'
 result=0
-docker_matches=$(git grep -nE "$python_pattern" -- \
-	images/Dockerfile mise.toml) || result=$?
+docker_matches=$(git grep -nE "$python_pattern" -- mise.toml) || result=$?
 [[ $result -le 1 ]] || exit "$result"
-package_exclusion="^[[:space:]]*\\| grep -vE '\\^\\(python""3\\)\\$' \\\\$"
 builder_packages='^GUEST_TOOLS_PACKAGES = "([a-z0-9+_.-]+=[a-zA-Z0-9+_.:-]+ ?)+"$'
 while IFS= read -r match; do
 	[[ -n "$match" ]] || continue
 	line=${match#*:}
 	line=${line#*:}
-	if [[ $match == mise.toml:* && $line =~ $builder_packages ]]; then
-		continue # Upstream guest tool build dependencies are not project Python code.
-	fi
-	if [[ $match == images/Dockerfile:* ]]; then
-		[[ $line =~ $package_exclusion ]] && continue
-		bytecode_source="    source=\${directory%/*}/\${name%%.*}.p""y"
-		[[ $line == "$bytecode_source" ]] && continue # Guest package cleanup is not Python code.
-	fi
+	[[ ! $line =~ $builder_packages ]] || continue # Upstream guest tool build dependencies are not project Python code.
 	printf 'hygiene: python: %s\n' "$match" >&2
 	status=1
 done <<<"$docker_matches"
@@ -88,8 +78,7 @@ done <<<"$docker_matches"
 stages="${boundary}stage[ _-]?[1-6]${end}|stage[1-6]|${boundary}g4[_A-Z]|${boundary}G4${end}"
 stages+="|${boundary}K10${end}|phase[ -]?[ab]${end}|waiver|${boundary}ADR${end}|pre-stage|by this stage"
 grep_rule stages -nIiE \
-	"$stages" -- . ':!scripts/ci/hygiene.sh' ':!internal/host/roots/mozilla.pem' \
-	':(glob,exclude)images/vendor-notices/*.txt'
+	"$stages" -- . ':!scripts/ci/hygiene.sh' ':!internal/host/roots/mozilla.pem'
 
 # Out of scope: multiline links, filename parentheses, nested 4-backtick fences and unequal inline delimiter runs.
 inline_link='\]\([[:space:]]*(<[^>]+>|[^[:space:]()]+)'

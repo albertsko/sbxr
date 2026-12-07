@@ -15,3 +15,4 @@ scripts/ci/workflow-rules-test.sh
 scripts/ci/hygiene.sh
 scripts/ci/test-hygiene.sh
 scripts/ci/libkrun-verify-linux-test.sh
+scripts/ci/libkrun-lock-test.sh

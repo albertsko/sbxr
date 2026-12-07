@@ -18,7 +18,7 @@ run = "scripts/guest-kernel/build.sh"
 [tools]
 rust = "1.100.0"
 go = "1.27.4"
-perl = "5.42.2.0"
+"github:goreleaser/goreleaser" = "2.20.3"
 "github:golangci/golangci-lint" = "2.15.0"
 "github:jdx/hk" = "2.14.0"
 "github:jdx/jactionlint" = "2.6.0"
@@ -37,6 +37,12 @@ linux-arm64 = { asset_pattern = "apple-codesign-*-aarch64-unknown-linux-musl.tar
 macos-arm64 = { asset_pattern = "apple-codesign-*-aarch64-apple-darwin.tar.gz" }
 
 [env]
+UBUNTU_IMAGE = "docker.io/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"
+BUILDKIT_IMAGE = "moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
+DOCKERFILE_SYNTAX = "docker/dockerfile:1.29@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183"
+GUEST_ARGP_STANDALONE_VERSION = "1.5.0"
+GUEST_ARGP_STANDALONE_SHA256 = "c29eae929dfebd575c38174f2c8c315766092cec99a8f987569d0cad3c6d64f6"
+
 # macOS keychain helper
 SBXR_KEYCHAIN_HELPER_VERSION = "2"
 SBXR_KEYCHAIN_HELPER_PROTOCOL = "1"

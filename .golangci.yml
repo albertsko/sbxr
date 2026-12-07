@@ -136,13 +136,13 @@ linters:
           files: ["$all"]
           deny:
             - pkg: github.com/knadh/koanf
-              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+              desc: use encoding/json/v2 for vm.json; no YAML or external config libraries
             - pkg: sigs.k8s.io/yaml
-              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+              desc: use encoding/json/v2 for vm.json; no YAML or external config libraries
             - pkg: github.com/ghodss/yaml
-              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+              desc: use encoding/json/v2 for vm.json; no YAML or external config libraries
             - pkg: github.com/spf13/viper
-              desc: use go.yaml.in/yaml/v4 nodes, which keep comments, positions, and key order
+              desc: use encoding/json/v2 for vm.json; no YAML or external config libraries
         mocks:
           files: ["$all"]
           deny:

@@ -16,10 +16,7 @@ import (
 	"github.com/albertsko/sbxr/internal/host/roots"
 )
 
-var errUsage = errors.New(
-	"usage: sbxr-build <kernel-config|kernel-format|kernel-manifest|" +
-		"initramfs|kernel-stage> <arguments>",
-)
+var errUsage = errors.New("usage: sbxr-build <kernel-config|kernel-format|initramfs> <arguments>")
 
 func main() {
 	if len(os.Args) < 2 {
@@ -34,32 +31,13 @@ func main() {
 		err = checkConfig(os.Args[2:])
 	case "kernel-format":
 		err = checkFormat(os.Args[2:])
-	case "kernel-manifest":
-		err = writeManifest(os.Args[2:])
 	case "initramfs":
 		err = writeInitramfs(os.Args[2:])
-	case "kernel-stage":
-		err = imageCommand(os.Args[1], os.Args[2:])
 	default:
 		err = errUsage
 	}
 
 	finish(err)
-}
-
-func imageCommand(command string, args []string) error {
-	switch {
-	case command == "kernel-stage" && len(args) == 3:
-		if err := kernel.Stage(args[0], args[1], args[2]); err != nil {
-			return fmt.Errorf("kernel stage: %w", err)
-		}
-
-		fmt.Println(os.Getenv("KERNEL_VERSION") + "-" + os.Getenv("KERNEL_REVISION"))
-
-		return nil
-	default:
-		return errUsage
-	}
 }
 
 func writeInitramfs(args []string) error {
@@ -196,19 +174,6 @@ func checkFormat(args []string) error {
 
 	if err := kernel.CheckFormat(args[0], data, ram, initrd); err != nil {
 		return fmt.Errorf("%s: %w", args[1], err)
-	}
-
-	return nil
-}
-
-func writeManifest(args []string) error {
-	args, err := parseFlags(flag.NewFlagSet("kernel-manifest", flag.ContinueOnError), args, 2)
-	if err != nil {
-		return err
-	}
-
-	if err := kernel.WriteManifest(os.Stdout, args[0], args[1], os.DirFS(".")); err != nil {
-		return fmt.Errorf("manifest: %w", err)
 	}
 
 	return nil
