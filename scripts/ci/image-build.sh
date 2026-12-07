@@ -17,5 +17,8 @@ docker load --input "$out/image-$arch.oci.tar"
 docker run --rm --network=none --entrypoint sh "$ref" -ec \
 	'test -s /usr/share/sbxr/packages.tsv && test -s /usr/share/sbxr/LICENSES.md &&
 while IFS="$(printf "\t")" read -r package version source; do
-  test -s "/usr/share/doc/${package%%:*}/copyright" || exit 1
+  test -s "/usr/share/doc/${package%%:*}/copyright" || {
+    echo "missing copyright notice: $package" >&2
+    exit 1
+  }
 done </usr/share/sbxr/packages.tsv'
