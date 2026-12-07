@@ -349,3 +349,54 @@ func shortRunDir(t *testing.T) string {
 
 	return run
 }
+
+func TestHostRejectsAliasedDisk(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{"symlink", "hardlink"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortRunDir(t)}
+			cfg := vm.DefaultConfig(
+				vm.Image{Ref: "alias-fixture", Digest: "sha256:" + strings.Repeat("a", 64)},
+				runtime.GOARCH,
+			)
+
+			cfg.DiskGiB = 1
+			for _, name := range []string{"original", "alias"} {
+				if err := store.Create(name, cfg, func(_ string, _ *os.File) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			original := filepath.Join(store.State, "vms", "original", "disk.raw")
+			if err := os.Truncate(original, 1024); err != nil {
+				t.Fatal(err)
+			}
+
+			alias := filepath.Join(store.State, "vms", "alias", "disk.raw")
+			if err := os.Remove(alias); err != nil {
+				t.Fatal(err)
+			}
+
+			link := os.Link
+			if kind == "symlink" {
+				link = os.Symlink
+			}
+
+			if err := link(original, alias); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := host(
+				t.Context(),
+				store,
+				"alias",
+				io.Discard,
+			); err == nil ||
+				(!strings.Contains(err.Error(), "open VM disk") && !strings.Contains(err.Error(), "hard links")) {
+				t.Fatalf("aliased disk start error = %v", err)
+			}
+		})
+	}
+}

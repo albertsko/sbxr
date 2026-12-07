@@ -59,7 +59,7 @@ func TestStopDuringInitialization(t *testing.T) {
 
 	state.stop <- stopRequest{}
 
-	waitHostState(t, state, "stopping")
+	waitHostState(t, state, wantStopping)
 	delivered := serveStopReplies(t, socket, false)
 
 	initialized <- startup{Status: proto.Status{State: wantRunning, Workload: wantNoWorkload}}
@@ -70,7 +70,7 @@ func TestStopDuringInitialization(t *testing.T) {
 		t.Fatal("pending stop was not delivered after initialization")
 	}
 
-	waitHostState(t, state, "stopping")
+	waitHostState(t, state, wantStopping)
 }
 
 func waitHostState(t *testing.T, state *hostControl, want string) {
@@ -209,7 +209,7 @@ func TestStopFailureAllowsRetry(t *testing.T) {
 		}
 	}
 
-	waitHostState(t, state, "stopping")
+	waitHostState(t, state, wantStopping)
 }
 
 func TestForceDuringBootSuppressesLateStartup(t *testing.T) {
@@ -234,7 +234,7 @@ func TestForceDuringBootSuppressesLateStartup(t *testing.T) {
 
 	state.stop <- stopRequest{force: true}
 
-	waitHostState(t, state, "stopping")
+	waitHostState(t, state, wantStopping)
 
 	initialized <- startup{Status: proto.Status{State: wantRunning, Workload: wantNoWorkload}}
 
@@ -324,7 +324,7 @@ func TestStartupReturnsWhileAcknowledgedStopTimesOut(t *testing.T) {
 		close(responded)
 	}()
 
-	waitHostState(t, state, "stopping")
+	waitHostState(t, state, wantStopping)
 
 	initialized <- startup{Status: proto.Status{State: wantRunning, Workload: wantNoWorkload}}
 
@@ -352,7 +352,7 @@ func TestStartupReturnsWhileAcknowledgedStopTimesOut(t *testing.T) {
 
 	select {
 	case reply := <-started:
-		if reply.Error != "" || reply.Status.State != "stopping" {
+		if reply.Error == "" || reply.Status.State != wantStopping {
 			t.Fatalf("startup result=%+v", reply)
 		}
 	default:

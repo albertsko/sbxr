@@ -27,6 +27,7 @@ import (
 const (
 	vmRunning  = "running"
 	vmStarting = "starting"
+	vmStopping = "stopping"
 )
 
 // Host supervises a VM and reports its launch result through inherited fd 3.
@@ -66,9 +67,24 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 
 	diskPath := filepath.Join(store.State, "vms", name, "disk.raw")
 
-	disk, err := os.Stat(diskPath)
+	diskFile, err := os.OpenFile(diskPath, os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("open VM disk: %w", err)
+	}
+	defer func() { _ = diskFile.Close() }()
+
+	disk, err := diskFile.Stat()
 	if err != nil {
 		return fmt.Errorf("inspect VM disk: %w", err)
+	}
+
+	if !disk.Mode().IsRegular() {
+		return errors.New("VM disk must be a regular file")
+	}
+
+	stat, ok := disk.Sys().(*syscall.Stat_t)
+	if !ok || stat.Nlink != 1 {
+		return errors.New("VM disk must not have hard links")
 	}
 
 	if disk.Size() != config.DiskGiB<<30 {
@@ -336,7 +352,7 @@ func (stop *hostStop) accept(request stopRequest, state *hostControl, child *os.
 	stop.stopping = true
 
 	state.mu.Lock()
-	state.status.State = "stopping"
+	state.status.State = vmStopping
 	state.mu.Unlock()
 
 	if request.force {
@@ -383,6 +399,10 @@ func (stop *hostStop) completed(err error, state *hostControl) {
 }
 
 func reportStartup(ready io.Writer, reply startup) error {
+	if reply.Status.State == vmStopping && reply.Error == "" {
+		reply.Error = "VM start interrupted by stop"
+	}
+
 	err := guestapi.WriteFrame(ready, reply)
 	if file, ok := ready.(*os.File); ok {
 		_ = file.Close()
@@ -437,7 +457,7 @@ func superviseHost(
 
 			state.status = reply.Status
 			if stop.stopping {
-				state.status.State = "stopping"
+				state.status.State = vmStopping
 			}
 			state.mu.Unlock()
 			stop.deliver(ctx, state)

@@ -564,7 +564,7 @@ func (d *deferredEntries) extractEntry(root *os.Root, header *tar.Header, reader
 		d.addLink(header)
 
 		ready = header.Linkname
-		if _, err := root.Lstat(ready); errors.Is(err, os.ErrNotExist) {
+		if _, err := root.Lstat(ready); notReachableYet(err) {
 			return nil
 		} else if err != nil {
 			return fmt.Errorf("stat hard link target: %w", err)

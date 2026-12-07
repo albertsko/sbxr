@@ -138,7 +138,7 @@ func (s Store) Names() ([]string, error) {
 	var names []string
 
 	for _, entry := range entries {
-		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+		if entry.IsDir() && paths.ValidateVMName(entry.Name()) == nil {
 			names = append(names, entry.Name())
 		}
 	}

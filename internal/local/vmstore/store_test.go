@@ -612,6 +612,12 @@ func TestNamesSorted(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for _, name := range []string{"INVALID", "bad name", "-bad", strings.Repeat("x", 64)} {
+		if err := os.Mkdir(filepath.Join(s.State, "vms", name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	names, err := s.Names()
 	if err != nil {
 		t.Fatal(err)

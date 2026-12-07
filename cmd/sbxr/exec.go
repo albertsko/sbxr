@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -98,24 +99,46 @@ func runExec(command *cobra.Command, args []string) error {
 	)
 	defer resize()
 
-	go sendExecInput(input, send)
+	inputResult := make(chan error, 1)
 
-	return receiveExecOutput(conn, command.OutOrStdout(), command.ErrOrStderr())
+	go func() {
+		err := sendExecInput(input, send)
+		inputResult <- err
+
+		if err != nil {
+			_ = conn.Close()
+		}
+	}()
+
+	outputErr := receiveExecOutput(conn, command.OutOrStdout(), command.ErrOrStderr())
+
+	select {
+	case inputErr := <-inputResult:
+		return errors.Join(inputErr, outputErr)
+	default:
+		return outputErr
+	}
 }
 
-func sendExecInput(input io.Reader, send func(proto.ExecFrame) error) {
+func sendExecInput(input io.Reader, send func(proto.ExecFrame) error) error {
 	buffer := make([]byte, 32<<10)
 	for {
 		n, err := input.Read(buffer)
 		if n > 0 {
-			if send(proto.ExecFrame{Type: 1, Data: buffer[:n]}) != nil {
-				return
+			if sendErr := send(proto.ExecFrame{Type: 1, Data: buffer[:n]}); sendErr != nil &&
+				(err == nil || errors.Is(err, io.EOF)) {
+				return nil // The command can exit successfully without consuming all stdin.
 			}
 		}
 
-		if err != nil {
+		if errors.Is(err, io.EOF) {
 			_ = send(proto.ExecFrame{Type: 2, Data: nil})
-			return
+
+			return nil
+		}
+
+		if err != nil {
+			return fmt.Errorf("read command input: %w", err)
 		}
 	}
 }
