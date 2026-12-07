@@ -51,18 +51,32 @@ func buildImage(t *testing.T, files []imageFile, process v1.Config) v1.Image {
 			t.Fatal(err)
 		}
 
-		layer, err := tarball.LayerFromOpener(
-			func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data.Bytes())), nil },
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		image, err = mutate.AppendLayers(image, layer)
-		if err != nil {
-			t.Fatal(err)
-		}
+		image = appendLayer(t, image, data.Bytes())
 	}
+
+	return withProcess(t, image, process)
+}
+
+func appendLayer(t *testing.T, image v1.Image, archive []byte) v1.Image {
+	t.Helper()
+
+	layer, err := tarball.LayerFromOpener(
+		func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(archive)), nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	image, err = mutate.AppendLayers(image, layer)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return image
+}
+
+func withProcess(t *testing.T, image v1.Image, process v1.Config) v1.Image {
+	t.Helper()
 
 	config, err := image.ConfigFile()
 	if err != nil {
@@ -102,30 +116,5 @@ func publishImage(t *testing.T, image v1.Image) (string, func()) {
 func ArchiveImage(t *testing.T, archive []byte, process v1.Config) (string, func()) {
 	t.Helper()
 
-	layer, err := tarball.LayerFromOpener(
-		func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(archive)), nil },
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	image, err := mutate.AppendLayers(empty.Image, layer)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	config, err := image.ConfigFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	config.Architecture, config.OS = runtime.GOARCH, linuxOS
-	config.Config = process
-
-	image, err = mutate.ConfigFile(image, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return publishImage(t, image)
+	return publishImage(t, withProcess(t, appendLayer(t, empty.Image, archive), process))
 }

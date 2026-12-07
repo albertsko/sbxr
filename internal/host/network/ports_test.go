@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -548,50 +547,61 @@ func TestPublishIPv4WildcardKeepsIPv6Separate(t *testing.T) {
 		t.Run(protocol, func(t *testing.T) {
 			t.Parallel()
 
-			var (
-				probe io.Closer
-				err   error
-			)
-			if protocol == udpTransport {
-				probe, err = (&net.ListenConfig{}).ListenPacket(t.Context(), "udp6", "[::1]:0")
-			} else {
-				probe, err = (&net.ListenConfig{}).Listen(t.Context(), "tcp6", "[::1]:0")
-			}
-
-			if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL) {
-				t.Skipf("IPv6 loopback unavailable: %v", err)
-			}
-
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			probe.Close()
+			ipv6, port := listenIPv6Wildcard(t, protocol)
+			defer ipv6.Close()
 
 			p, release := reservePort(t, protocol, publishLoopback4)
 			release()
 
-			p.HostAddr = "0.0.0.0"
+			p.HostAddr, p.HostPort = "0.0.0.0", port
 
 			r := publishRuntime(t)
 			if err := r.Publish(t.Context(), []vm.Port{p}); err != nil {
-				t.Fatal(err)
+				t.Fatalf("IPv4 wildcard conflicts with IPv6-only listener: %v", err)
 			}
-
-			ipv6Address := net.JoinHostPort("::", strconv.Itoa(int(p.HostPort)))
-			if protocol == udpTransport {
-				probe, err = (&net.ListenConfig{}).ListenPacket(t.Context(), "udp6", ipv6Address)
-			} else {
-				probe, err = (&net.ListenConfig{}).Listen(t.Context(), "tcp6", ipv6Address)
-			}
-
-			if err != nil {
-				t.Fatalf("IPv4 wildcard occupied IPv6 port: %v", err)
-			}
-
-			probe.Close()
 		})
 	}
+}
+
+// listenIPv6Wildcard holds an IPv6-only wildcard socket on an ephemeral port.
+// Go sets IPV6_V6ONLY for tcp6 and udp6, so an IPv4 publish on the same port
+// succeeds only when it does not open a dual-stack socket.
+func listenIPv6Wildcard(t *testing.T, protocol string) (io.Closer, uint16) {
+	t.Helper()
+
+	listener, address, err := listenIPv6(t.Context(), protocol)
+	if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL) {
+		t.Skipf("IPv6 unavailable: %v", err)
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addrPort, err := netip.ParseAddrPort(address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return listener, addrPort.Port()
+}
+
+func listenIPv6(ctx context.Context, protocol string) (io.Closer, net.Addr, error) {
+	if protocol == udpTransport {
+		conn, err := (&net.ListenConfig{}).ListenPacket(ctx, "udp6", "[::]:0")
+		if err != nil {
+			return nil, nil, fmt.Errorf("listen udp6: %w", err)
+		}
+
+		return conn, conn.LocalAddr(), nil
+	}
+
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp6", "[::]:0")
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen tcp6: %w", err)
+	}
+
+	return ln, ln.Addr(), nil
 }
 
 func reserveDualPort(t *testing.T, address string) (vm.Port, func()) {
