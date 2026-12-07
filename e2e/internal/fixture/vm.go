@@ -123,7 +123,13 @@ func Image(t *testing.T, invalid bool) string {
 func (vm VM) Command(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	return vm.commandWithTimeout(t, time.Minute, args...)
+}
+
+func (vm VM) commandWithTimeout(t *testing.T, timeout time.Duration, args ...string) (string, error) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 
 	// #nosec G204 -- VM.Binary is the normal build artifact, arguments come from tests.

@@ -1,23 +1,36 @@
 package fixture
 
 import (
-	"context"
-	"os/exec"
+	"bytes"
 	"testing"
 	"time"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
 )
 
 // ArchiveCommand gives logical disk transfers a bounded five-minute lifetime.
 func ArchiveCommand(t *testing.T, host VM, args ...string) (string, error) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
-	defer cancel()
+	return host.commandWithTimeout(t, 5*time.Minute, args...)
+}
 
-	// #nosec G204 -- The executable and arguments come from the isolated test fixture.
-	command := exec.CommandContext(ctx, host.Binary, args...)
-	command.Env = host.Env
-	output, err := command.CombinedOutput()
+// ArchiveVolumeImage supplies the pinned host-platform Alpine image for Docker load.
+func ArchiveVolumeImage(t *testing.T) []byte {
+	t.Helper()
 
-	return string(output), err
+	image := upstreamImage(t, "SBXR_E2E_ALPINE")
+
+	tag, err := name.NewTag("archive-test:latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var archive bytes.Buffer
+	if err := tarball.Write(tag, image, &archive); err != nil {
+		t.Fatal(err)
+	}
+
+	return archive.Bytes()
 }

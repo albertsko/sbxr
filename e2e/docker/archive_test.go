@@ -1,19 +1,13 @@
 package docker_test
 
 import (
-	"bytes"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/albertsko/sbxr/e2e/internal/fixture"
-	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/google/go-containerregistry/pkg/v1/tarball"
 )
 
 func TestDockerArchiveVolume(t *testing.T) {
@@ -37,7 +31,7 @@ func TestDockerArchiveVolume(t *testing.T) {
 	socket := fixture.DockerSocket(host, "docker-source")
 	fixture.WaitDocker(t, host, "docker-source", socket)
 
-	fixture.MustDocker(t, socket, archiveVolumeImage(t), "load")
+	fixture.MustDocker(t, socket, fixture.ArchiveVolumeImage(t), "load")
 	fixture.MustDocker(t, socket, nil, "run", "--rm", "--pull=never", "--network=none",
 		"-v", "saved:/data", "archive-test", "sh", "-c", "printf persistent > /data/value")
 	host.MustRun(t, "vm", "stop", "docker-source")
@@ -54,7 +48,7 @@ func TestDockerArchiveVolume(t *testing.T) {
 
 	host.MustRun(t, "vm", "start", "docker-restored")
 	line := host.MustRun(t, "env", "docker-restored")
-	command := exec.CommandContext(t.Context(), "sh", "-c", line+`printf '%s' "$DOCKER_HOST"`)
+	command := exec.CommandContext(t.Context(), "sh", "-c", line+"\n"+`printf '%s' "$DOCKER_HOST"`)
 
 	output, err := command.Output()
 	if err != nil {
@@ -74,36 +68,4 @@ func TestDockerArchiveVolume(t *testing.T) {
 	}
 
 	host.MustRun(t, "vm", "stop", "docker-restored")
-}
-
-func archiveVolumeImage(t *testing.T) []byte {
-	t.Helper()
-
-	value := os.Getenv("SBXR_E2E_ALPINE")
-	if value == "" {
-		t.Fatal("missing fixture input SBXR_E2E_ALPINE; run with mise exec")
-	}
-
-	reference, err := name.ParseReference(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	image, err := remote.Image(reference, remote.WithContext(t.Context()),
-		remote.WithPlatform(v1.Platform{OS: "linux", Architecture: runtime.GOARCH}))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	tag, err := name.NewTag("archive-test:latest")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var archive bytes.Buffer
-	if err := tarball.Write(tag, image, &archive); err != nil {
-		t.Fatal(err)
-	}
-
-	return archive.Bytes()
 }

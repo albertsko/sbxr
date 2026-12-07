@@ -2,6 +2,7 @@ package vm_test
 
 import (
 	"crypto/sha256"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"os"
@@ -22,7 +23,6 @@ func TestArchiveMetadataRoundTrip(t *testing.T) {
 	host := fixture.NewVMWithoutDaemon(t)
 	daemon := fixture.StartDaemon(t, host)
 	host.StopOnCleanup(t, "metadata")
-	host.StopOnCleanup(t, "restored")
 	ref, closeRegistry := fixture.MetadataImage(t)
 	t.Cleanup(closeRegistry)
 
@@ -95,7 +95,8 @@ func TestArchiveMetadataRoundTrip(t *testing.T) {
 		t.Fatalf("persisted configuration changed: got %+v, want %+v", imported, source)
 	}
 
-	if output, err := fixture.ArchiveCommand(t, host, "vm", "import", archive, "restored"); err == nil {
+	collisionArchive := differentMetadataArchive(t, host, store, source)
+	if output, err := fixture.ArchiveCommand(t, host, "vm", "import", collisionArchive, "restored"); err == nil {
 		t.Fatalf("duplicate import succeeded: %s", output)
 	}
 
@@ -106,6 +107,8 @@ func TestArchiveMetadataRoundTrip(t *testing.T) {
 
 	closeRegistry()
 
+	removed := false
+
 	for _, item := range host.Env {
 		if cache, ok := strings.CutPrefix(item, "XDG_CACHE_HOME="); ok {
 			if err := os.RemoveAll(cache); err != nil {
@@ -115,9 +118,15 @@ func TestArchiveMetadataRoundTrip(t *testing.T) {
 			if _, err := os.Stat(cache); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("OCI cache remains: %v", err)
 			}
+
+			removed = true
 		}
 	}
-	// Remove the autostart source before restarting the private daemon.
+
+	if !removed {
+		t.Fatal("missing XDG_CACHE_HOME in fixture env")
+	}
+
 	host.MustRun(t, "vm", "rm", "metadata")
 
 	if err := daemon.Signal(syscall.SIGTERM); err != nil {
@@ -171,15 +180,65 @@ func assertArchiveMetadata(t *testing.T, host fixture.VM, name string) {
 func assertArchiveStopped(t *testing.T, host fixture.VM, name string) {
 	t.Helper()
 
-	if output := host.MustRun(
-		t,
-		"vm",
-		"ls",
-		"--json",
-	); !strings.Contains(output, `"name":"`+name+`"`) ||
-		!strings.Contains(output, `"state":"stopped"`) {
-		t.Fatalf("import started without explicit start: %s", output)
+	output := host.MustRun(t, "vm", "ls", "--json")
+
+	var entries []struct {
+		Name  string `json:"name"`
+		State string `json:"state"`
 	}
+	if err := json.Unmarshal([]byte(output), &entries); err != nil {
+		t.Fatalf("decode VM inventory: %v\n%s", err, output)
+	}
+
+	for _, entry := range entries {
+		if entry.Name != name {
+			continue
+		}
+
+		if entry.State != "stopped" {
+			t.Fatalf("import started without explicit start: %+v", entry)
+		}
+
+		return
+	}
+
+	t.Fatalf("import %q missing from inventory: %s", name, output)
+}
+
+func differentMetadataArchive(t *testing.T, host fixture.VM, store vmstore.Store, config vm.Config) string {
+	t.Helper()
+
+	config.Image.Config.Env = []string{"TASK8_ENV=collision"}
+	lock, err := store.Lock("metadata")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.SavePorts("metadata", config); err != nil {
+		_ = lock.Close()
+
+		t.Fatal(err)
+	}
+
+	disk, err := os.OpenFile(filepath.Join(host.State, "vms", "metadata", "disk.raw"), os.O_WRONLY, 0)
+	if err != nil {
+		_ = lock.Close()
+
+		t.Fatal(err)
+	}
+
+	_, err = disk.WriteAt([]byte("different archive disk"), 0)
+	_ = disk.Close()
+	_ = lock.Close()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	archive := filepath.Join(t.TempDir(), "collision.tar.zst")
+	runArchive(t, host, "vm", "export", "metadata", archive)
+
+	return archive
 }
 
 func runArchive(t *testing.T, host fixture.VM, args ...string) string {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -99,28 +98,9 @@ func TestArchiveSparse64GiB(t *testing.T) {
 
 	fsType := fmt.Sprintf("0x%x", filesystem.Type)
 
-	fsName := "unknown"
-	if fsType == "0x1a" {
-		fsName = "APFS"
-	}
+	fsName := archiveFilesystemName(t, restored)
 
-	if runtime.GOOS == "linux" {
-		output, err := exec.CommandContext(t.Context(), "df", "-T", restored).Output()
-		if err != nil {
-			t.Fatalf("identify test filesystem: %v", err)
-		}
-
-		lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-
-		fields := strings.Fields(lines[len(lines)-1])
-		if len(fields) < 2 {
-			t.Fatalf("unexpected df output: %s", output)
-		}
-
-		fsName = fields[1]
-	}
-
-	if fsName != "APFS" && fsName != "ext4" {
+	if fsName != "apfs" && fsName != "ext4" {
 		t.Log("APFS/ext4 filesystem gate pending on this host")
 	}
 
