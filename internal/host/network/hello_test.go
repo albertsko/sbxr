@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 )
@@ -78,6 +79,22 @@ func TestClientHelloReplay(t *testing.T) {
 			helloRecord(helloHandshake(append(bytes.Clone(sni), helloExtension(12345, []byte{1, 2})...))),
 			clientHello{host: helloTestHost, valid: true},
 		},
+		{
+			"malformed ALPN",
+			helloRecord(helloHandshake(append(bytes.Clone(sni), helloExtension(16, []byte{0, 3, 2, 'h'})...))),
+			clientHello{},
+		},
+		{
+			"empty ALPN name",
+			helloRecord(helloHandshake(append(bytes.Clone(sni), helloExtension(16, []byte{0, 1, 0})...))),
+			clientHello{},
+		},
+		{
+			"valid ALPN",
+			helloRecord(helloHandshake(append(bytes.Clone(sni), helloExtension(16, []byte{0, 3, 2, 'h', '2'})...))),
+			clientHello{host: helloTestHost, valid: true},
+		},
+
 		{"non TLS", []byte("GET / HTTP/1.1\r\n\r\n"), clientHello{}},
 		{"EOF", nil, clientHello{}},
 		{"partial header", []byte{22, 3}, clientHello{}},
@@ -86,7 +103,11 @@ func TestClientHelloReplay(t *testing.T) {
 		{"invalid host", helloRecord(helloHandshake(helloSNI("api.example:443"))), clientHello{}},
 		{
 			"duplicate unknown extension",
-			helloRecord(helloHandshake(append(helloExtension(12345, nil), helloExtension(12345, nil)...))),
+			helloRecord(
+				helloHandshake(
+					append(bytes.Clone(sni), append(helloExtension(12345, nil), helloExtension(12345, nil)...)...),
+				),
+			),
 			clientHello{},
 		},
 	}
@@ -151,39 +172,64 @@ func TestClientHelloReplay(t *testing.T) {
 func TestClientHelloReplayDeadline(t *testing.T) {
 	t.Parallel()
 
-	conn, peer := net.Pipe()
-	defer conn.Close()
-	defer peer.Close()
+	for name, prefix := range map[string][]byte{"silent": nil, "partial record": {22, 3, 1, 0, 20, 1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	conn.SetDeadline(time.Now().Add(8 * time.Second))
-	start := time.Now()
+			conn, peer := net.Pipe()
+			defer conn.Close()
+			defer peer.Close()
 
-	replay, hello, err := peekClientHello(conn)
-	if err != nil || hello.valid {
-		t.Fatalf("stalled inspection: %+v %v", hello, err)
-	}
+			conn.SetDeadline(time.Now().Add(8 * time.Second))
 
-	if elapsed := time.Since(start); elapsed < 4*time.Second || elapsed > 7*time.Second {
-		t.Fatalf("inspection took %v", elapsed)
-	}
+			prefixDone := make(chan error, 1)
 
-	done := make(chan error, 1)
+			go func() {
+				if len(prefix) == 0 {
+					prefixDone <- nil
+					return
+				}
 
-	go func() { _, writeErr := peer.Write([]byte("after deadline")); done <- writeErr }()
+				_, err := peer.Write(prefix)
+				prefixDone <- err
+			}()
 
-	data := make([]byte, 14)
-	if _, err := io.ReadFull(replay, data); err != nil || string(data) != "after deadline" {
-		t.Fatalf("inspection deadline not cleared: %q %v", data, err)
-	}
+			start := time.Now()
 
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+			replay, hello, err := peekClientHello(conn)
+			if err != nil || hello.valid {
+				t.Fatalf("stalled inspection: %+v %v", hello, err)
+			}
 
-	replay.Close()
+			if elapsed := time.Since(start); elapsed < 4*time.Second || elapsed > 7*time.Second {
+				t.Fatalf("inspection took %v", elapsed)
+			}
 
-	if _, err := peer.Write([]byte{1}); !errors.Is(err, io.ErrClosedPipe) {
-		t.Fatalf("close not delegated: %v", err)
+			if err := <-prefixDone; err != nil {
+				t.Fatal(err)
+			}
+
+			done := make(chan error, 1)
+
+			go func() { _, writeErr := peer.Write([]byte("after deadline")); done <- writeErr }()
+
+			want := append(bytes.Clone(prefix), []byte("after deadline")...)
+
+			data := make([]byte, len(want))
+			if _, err := io.ReadFull(replay, data); err != nil || !bytes.Equal(data, want) {
+				t.Fatalf("inspection deadline not cleared: %q %v", data, err)
+			}
+
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+
+			replay.Close()
+
+			if _, err := peer.Write([]byte{1}); !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("close not delegated: %v", err)
+			}
+		})
 	}
 }
 
@@ -321,5 +367,130 @@ func TestClientHelloReplayCaptureLimit(t *testing.T) {
 	replay, err := io.ReadAll(io.MultiReader(bytes.NewReader(captured), source))
 	if err != nil || !bytes.Equal(replay, wire) {
 		t.Fatal("size limit lost bytes")
+	}
+}
+
+func TestClientHelloReplayConcurrentReads(t *testing.T) {
+	t.Parallel()
+	conn, peer := helloTCPPair(t)
+	wire := helloRecord(helloHandshake(append(helloSNI(helloTestHost), helloExtension(12345, make([]byte, 15000))...)))
+	wire = append(wire, bytes.Repeat([]byte{42}, 4096)...)
+	done := make(chan error, 1)
+
+	go func() {
+		defer peer.CloseWrite()
+
+		_, err := peer.Write(wire)
+		done <- err
+	}()
+
+	replay, hello, err := peekClientHello(conn)
+	if err != nil || !hello.valid {
+		t.Fatalf("peek: %+v %v", hello, err)
+	}
+
+	replay.SetReadDeadline(time.Now().Add(10 * time.Second))
+
+	start := make(chan struct{})
+	results := make(chan []byte, 16)
+
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			<-start
+
+			var (
+				received []byte
+				one      [1]byte
+			)
+			for {
+				n, readErr := replay.Read(one[:])
+				received = append(received, one[:n]...)
+
+				if readErr != nil {
+					if !errors.Is(readErr, io.EOF) {
+						t.Errorf("read: %v", readErr)
+					}
+
+					break
+				}
+			}
+
+			results <- received
+		})
+	}
+
+	close(start)
+	wg.Wait()
+	close(results)
+
+	var (
+		got  [256]int
+		want [256]int
+	)
+	for _, b := range wire {
+		want[b]++
+	}
+
+	for result := range results {
+		for _, b := range result {
+			got[b]++
+		}
+	}
+
+	if got != want {
+		t.Fatal("concurrent reads lost or duplicated bytes")
+	}
+
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClientHelloReplayRecognizedExtensions(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		kind uint16
+		good []byte
+		bad  []byte
+	}{
+		{"ALPN", 16, []byte{0, 3, 2, 'h', '2'}, []byte{0, 2, 2, 'h'}},
+		{"status request", 5, []byte{1, 0, 0, 0, 0}, []byte{1, 0, 1, 0, 0}},
+		{"supported groups", 10, []byte{0, 2, 0, 29}, []byte{0, 1, 0}},
+		{"point formats", 11, []byte{1, 0}, []byte{0}},
+		{"signature algorithms", 13, []byte{0, 2, 4, 3}, []byte{0, 1, 4}},
+		{"certificate signature algorithms", 50, []byte{0, 2, 4, 3}, []byte{0, 1, 4}},
+		{"renegotiation info", 0xff01, []byte{0}, []byte{1}},
+		{"extended master secret", 23, nil, []byte{0}},
+		{"SCT", 18, nil, []byte{0}},
+		{"supported versions", 43, []byte{2, 3, 4}, []byte{1, 3}},
+		{"cookie", 44, []byte{0, 1, 1}, []byte{0, 0}},
+		{"key share", 51, []byte{0, 5, 0, 29, 0, 1, 1}, []byte{0, 4, 0, 29, 0, 0}},
+		{"early data", 42, nil, []byte{0}},
+		{"PSK modes", 45, []byte{1, 1}, []byte{0}},
+		{"pre shared key", 41, []byte{0, 7, 0, 1, 1, 0, 0, 0, 0, 0, 2, 1, 1}, []byte{0, 1, 0, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			good := helloHandshake(append(helloSNI(helloTestHost), helloExtension(tc.kind, tc.good)...))[4:]
+			if got := parseClientHello(good); !got.valid {
+				t.Fatalf("valid extension rejected: %+v", got)
+			}
+
+			bad := helloHandshake(append(helloSNI(helloTestHost), helloExtension(tc.kind, tc.bad)...))[4:]
+			if got := parseClientHello(bad); got.valid {
+				t.Fatalf("malformed extension eligible: %+v", got)
+			}
+
+			withTrailing := helloExtension(tc.kind, append(bytes.Clone(tc.good), 0))
+
+			trailing := helloHandshake(append(helloSNI(helloTestHost), withTrailing...))[4:]
+			if got := parseClientHello(trailing); got.valid {
+				t.Fatalf("trailing extension data eligible: %+v", got)
+			}
+		})
 	}
 }

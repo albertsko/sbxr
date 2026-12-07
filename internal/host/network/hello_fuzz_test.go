@@ -3,7 +3,12 @@ package network
 import (
 	"bytes"
 	"io"
+	"net"
+	"os"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func FuzzClientHelloReplay(f *testing.F) {
@@ -32,8 +37,64 @@ func FuzzClientHelloReplay(f *testing.F) {
 			t.Fatal("capture lost or duplicated bytes")
 		}
 
+		conn, peer := helloFuzzPair(t)
+		conn.SetDeadline(time.Now().Add(10 * time.Second))
+		peer.SetDeadline(time.Now().Add(10 * time.Second))
+
+		done := make(chan error, 1)
+
+		go func() {
+			defer peer.CloseWrite()
+
+			_, writeErr := peer.Write(wire)
+			done <- writeErr
+		}()
+
+		replayConn, _, err := peekClientHello(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		replayConn.SetReadDeadline(time.Now().Add(10 * time.Second))
+
+		actual, err := io.ReadAll(replayConn)
+		if err != nil || !bytes.Equal(actual, wire) {
+			t.Fatalf("production replay differs: %v", err)
+		}
+
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+
 		if len(wire) <= 65536 {
 			_ = parseClientHello(wire)
 		}
 	})
+}
+
+func helloFuzzPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+	t.Helper()
+
+	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var connections [2]*net.UnixConn
+
+	for i, fd := range descriptors {
+		file := os.NewFile(uintptr(fd), "hello-fuzz")
+		conn, connErr := net.FileConn(file)
+		file.Close()
+
+		if connErr != nil {
+			t.Fatal(connErr)
+		}
+
+		t.Cleanup(func() { conn.Close() })
+
+		connections[i] = conn.(*net.UnixConn)
+	}
+
+	return connections[0], connections[1]
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -20,14 +21,25 @@ type clientHello struct {
 
 type helloReplay struct {
 	net.Conn
+	readMu   sync.Mutex
 	captured *bytes.Reader
 	eof      bool
 }
 
 func (r *helloReplay) Read(p []byte) (int, error) {
-	if r.captured.Len() > 0 {
-		return r.captured.Read(p) //nolint:wrapcheck // Preserve net.Conn read errors.
+	r.readMu.Lock()
+	defer r.readMu.Unlock()
+
+	if r.captured != nil && r.captured.Len() > 0 {
+		n, err := r.captured.Read(p)
+		if r.captured.Len() == 0 {
+			r.captured = nil
+		}
+
+		return n, err //nolint:wrapcheck // Preserve net.Conn read errors.
 	}
+
+	r.captured = nil
 
 	if r.eof {
 		return 0, io.EOF
@@ -45,6 +57,7 @@ func peekClientHello(conn net.Conn) (net.Conn, clientHello, error) {
 
 	replay := &helloReplay{
 		Conn:     conn,
+		readMu:   sync.Mutex{},
 		captured: bytes.NewReader(captured),
 		eof:      errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF),
 	}
@@ -191,6 +204,10 @@ func parseHelloExtensions(data []byte) clientHello {
 			hello.host = host
 		case 0xfe0d:
 			hello.ech = true
+		default:
+			if !validHelloExtension(extension, value) || extension == 41 && len(c.data) != 0 {
+				return clientHello{}
+			}
 		}
 	}
 
@@ -216,4 +233,123 @@ func parseHelloServerName(data []byte) (string, bool) {
 	}
 
 	return string(name), true
+}
+
+// validHelloExtension checks the framing consumed by crypto/tls before interception.
+// Session tickets, QUIC parameters, ECH, and unknown extensions remain opaque.
+func validHelloExtension(kind uint16, data []byte) bool {
+	c := helloCursor{data: data, bad: false}
+
+	switch kind {
+	case 5: // status_request
+		c.take(1)
+
+		responders := helloCursor{data: c.vector(2), bad: false}
+		for len(responders.data) > 0 && !responders.bad {
+			responders.vector(2)
+		}
+
+		if responders.bad {
+			return false
+		}
+
+		c.vector(2)
+	case 10, 13, 50: // supported_groups and signature algorithm lists
+		values := c.vector(2)
+		if len(values) == 0 || len(values)%2 != 0 {
+			return false
+		}
+	case 11, 45: // ec_point_formats and psk_key_exchange_modes
+		if len(c.vector(1)) == 0 {
+			return false
+		}
+	case 0xff01: // renegotiation_info
+		c.vector(1)
+	case 18, 23, 42: // signed_certificate_timestamp, extended_master_secret, early_data
+	case 16: // ALPN
+		if !validHelloProtocolList(c.vector(2)) {
+			return false
+		}
+	case 43: // supported_versions
+		versions := c.vector(1)
+		if len(versions) == 0 || len(versions)%2 != 0 {
+			return false
+		}
+	case 44: // cookie
+		if len(c.vector(2)) == 0 {
+			return false
+		}
+	case 51: // key_share
+		if !validHelloKeyShares(c.vector(2)) {
+			return false
+		}
+	case 41: // pre_shared_key
+		if !validHelloPSK(c.vector(2), c.vector(2)) {
+			return false
+		}
+	default:
+		return true
+	}
+
+	return !c.bad && len(c.data) == 0
+}
+
+func validHelloProtocolList(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+
+	c := helloCursor{data: data, bad: false}
+	for len(c.data) > 0 && !c.bad {
+		if len(c.vector(1)) == 0 {
+			return false
+		}
+	}
+
+	return !c.bad
+}
+
+func validHelloKeyShares(data []byte) bool {
+	c := helloCursor{data: data, bad: false}
+	for len(c.data) > 0 && !c.bad {
+		c.take(2)
+
+		if len(c.vector(2)) == 0 {
+			return false
+		}
+	}
+
+	return !c.bad
+}
+
+func validHelloPSK(identities, binders []byte) bool {
+	c := helloCursor{data: identities, bad: false}
+	identityCount := 0
+
+	for len(c.data) > 0 && !c.bad {
+		if len(c.vector(2)) == 0 {
+			return false
+		}
+
+		c.take(4)
+
+		identityCount++
+	}
+
+	if c.bad || identityCount == 0 {
+		return false
+	}
+
+	c = helloCursor{data: binders, bad: false}
+	binderCount := 0
+
+	for len(c.data) > 0 && !c.bad {
+		if len(c.vector(1)) == 0 {
+			return false
+		}
+
+		binderCount++
+	}
+
+	return !c.bad && identityCount == binderCount
 }
