@@ -12,7 +12,7 @@ source tasks/deps/libkrun/_lib.sh
 tmp=$(mktemp -d)
 test_pid=$(exec sh -c 'printf "%s\n" "$PPID"')
 cleanup() {
-	local child cleanup_pid
+	local status=$? child cleanup_pid
 	cleanup_pid=$(exec sh -c 'printf "%s\n" "$PPID"')
 	[[ "$cleanup_pid" == "$test_pid" ]] || return 0
 	[[ -z "${nested_child:-}" ]] || kill "$nested_child" 2>/dev/null || :
@@ -20,6 +20,9 @@ cleanup() {
 		kill "$child" 2>/dev/null || :
 	done < <(jobs -pr)
 	wait || :
+	if [[ $status != 0 && -s "$tmp/install.stderr" ]]; then
+		printf '%s\n' "$(<"$tmp/install.stderr")" >&2
+	fi
 	rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -27,7 +30,7 @@ trap cleanup EXIT
 acquire_libkrun_lock "$tmp" bootstrap darwin-arm64 0
 release_libkrun_lock
 mkdir "$tmp/bin"
-for tool in mkdir rmdir rm mv sh sleep tar sha256sum cut mktemp uname ln; do
+for tool in mkdir rmdir rm mv sh sleep tar gzip sha256sum cut mktemp uname ln; do
 	ln -s "$(command -v "$tool")" "$tmp/bin/$tool"
 done
 export PATH="$tmp/bin"
@@ -113,7 +116,8 @@ export XDG_CACHE_HOME="$tmp/cache"
 			wait_for_file "$tmp/install-continue"
 			command tar "$@"
 		}
-		install_libkrun_archive nested darwin-arm64 "$tmp/archive.tar.gz" "$want" fixture >"$tmp/installed"
+		install_libkrun_archive nested darwin-arm64 "$tmp/archive.tar.gz" "$want" fixture \
+			>"$tmp/installed" 2>"$tmp/install.stderr"
 		printf 'done\n' >"$tmp/install-done"
 	) &
 	installer=$!
