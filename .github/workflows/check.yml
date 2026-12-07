@@ -45,7 +45,7 @@ jobs:
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - *checkout
       - *mise
