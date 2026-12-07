@@ -28,9 +28,7 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 		return nil, fmt.Errorf("exec request: %w", err)
 	}
 
-	roots := []string{"/sys/fs/cgroup/sbxr/workload", "/sys/fs/cgroup/sbxr"}
-	if err := errors.Join(s.sweepExecResources(ctx, s.owners.owned),
-		sweepExecGroups(ctx, false, s.owners.owned, roots...)); err != nil {
+	if err := s.sweepBeforeExec(ctx, runtimeDirectory, execWorkloadRoot, execRepairRoot); err != nil {
 		return nil, err
 	}
 
@@ -71,7 +69,11 @@ func (s *Supervisor) Exec(ctx context.Context, request proto.ExecRequest, files 
 		args = append(args[:len(args)-1], "--cgroup", filepath.Base(dir), containerID)
 	}
 
-	cleanup = func() { _ = s.cleanupExecDirectory(context.Background(), dir); release() }
+	cleanup = func() {
+		_ = s.cleanupExecDirectory(context.Background(), dir, execWorkloadRoot, execRepairRoot)
+
+		release()
+	}
 	launch := &execLaunch{
 		pidPath:  filepath.Join(dir, "pid"),
 		children: s.children,
@@ -279,10 +281,17 @@ func receiveConsole(listener *net.UnixListener) (*os.File, error) {
 	return os.NewFile(uintptr(descriptors[0]), "exec console"), nil
 }
 
+func (s *Supervisor) sweepBeforeExec(ctx context.Context, bundles, workloadRoot, repairRoot string) error {
+	return errors.Join(s.sweepExecResources(ctx, s.owners.owned, bundles, workloadRoot, repairRoot),
+		sweepExecGroups(ctx, false, s.owners.owned, workloadRoot, repairRoot))
+}
+
 // sweepExecResources owns bundles retained while descendants are still running.
 // It skips bundles that owned reports; a nil owned sweeps every bundle.
-func (s *Supervisor) sweepExecResources(ctx context.Context, owned func(string) bool) error {
-	entries, err := os.ReadDir(runtimeDirectory)
+func (s *Supervisor) sweepExecResources(
+	ctx context.Context, owned func(string) bool, bundles, workloadRoot, repairRoot string,
+) error {
+	entries, err := os.ReadDir(bundles)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -296,16 +305,19 @@ func (s *Supervisor) sweepExecResources(ctx context.Context, owned func(string) 
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() && strings.HasPrefix(name, "exec-") && (owned == nil || !owned(name)) {
-			result = errors.Join(result, s.cleanupExecDirectory(ctx, filepath.Join(runtimeDirectory, name)))
+			result = errors.Join(
+				result,
+				s.cleanupExecDirectory(ctx, filepath.Join(bundles, name), workloadRoot, repairRoot),
+			)
 		}
 	}
 
 	return result
 }
 
-func (s *Supervisor) cleanupExecDirectory(ctx context.Context, dir string) error {
+func (s *Supervisor) cleanupExecDirectory(ctx context.Context, dir, workloadRoot, repairRoot string) error {
 	id := filepath.Base(dir)
-	group := "/sys/fs/cgroup/sbxr/workload/" + id
+	group := filepath.Join(workloadRoot, id)
 	_, err := os.Stat(filepath.Join(dir, "config.json"))
 
 	repair := err == nil
@@ -314,7 +326,7 @@ func (s *Supervisor) cleanupExecDirectory(ctx context.Context, dir string) error
 	}
 
 	if repair {
-		group = "/sys/fs/cgroup/sbxr/" + id
+		group = filepath.Join(repairRoot, id)
 	}
 
 	return cleanupExecResource(dir, group, func() error {

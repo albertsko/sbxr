@@ -146,6 +146,9 @@ func (s Store) Names() ([]string, error) {
 	return names, nil
 }
 
+// ErrNotFound means the named VM directory does not exist.
+var ErrNotFound = errors.New("VM does not exist")
+
 // ErrBusy means another operation owns the VM's persistent disk.
 var ErrBusy = errors.New("VM is busy")
 
@@ -251,6 +254,10 @@ func (s Store) Read(name string) (vm.Config, error) {
 	}
 
 	if err := checkDirectory(filepath.Join(s.State, "vms", name)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return vm.Config{}, fmt.Errorf("%w: %w", ErrNotFound, err)
+		}
+
 		return vm.Config{}, err
 	}
 

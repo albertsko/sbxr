@@ -252,3 +252,46 @@ func TestExecCgroupNaturalExitSweep(t *testing.T) {
 		t.Fatalf("empty exec cgroup remains: %v", err)
 	}
 }
+
+func TestPrelaunchSweepPreservesOwnedResources(t *testing.T) {
+	t.Parallel()
+	supervisor := New(t.TempDir(), nil)
+	bundles, workloadRoot, repairRoot := t.TempDir(), t.TempDir(), t.TempDir()
+
+	release := supervisor.owners.claim("exec-owned")
+	defer release()
+
+	for _, root := range []string{bundles, workloadRoot, repairRoot} {
+		for _, name := range []string{"exec-owned", "exec-abandoned"} {
+			if err := os.Mkdir(filepath.Join(root, name), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if err := supervisor.sweepBeforeExec(t.Context(), bundles, workloadRoot, repairRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, root := range []string{bundles, workloadRoot, repairRoot} {
+		if _, err := os.Stat(filepath.Join(root, "exec-owned")); err != nil {
+			t.Fatalf("owned resource removed: %v", err)
+		}
+
+		if _, err := os.Stat(filepath.Join(root, "exec-abandoned")); !os.IsNotExist(err) {
+			t.Fatalf("abandoned resource remains: %v", err)
+		}
+	}
+
+	release()
+
+	if err := supervisor.sweepBeforeExec(t.Context(), bundles, workloadRoot, repairRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, root := range []string{bundles, workloadRoot, repairRoot} {
+		if _, err := os.Stat(filepath.Join(root, "exec-owned")); !os.IsNotExist(err) {
+			t.Fatalf("released resource remains: %v", err)
+		}
+	}
+}

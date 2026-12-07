@@ -12,6 +12,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const (
+	runtimeDirectory = "/run/guest"
+	execWorkloadRoot = "/sys/fs/cgroup/sbxr/workload"
+	execRepairRoot   = "/sys/fs/cgroup/sbxr"
+)
+
 // Execution owns one command's exit notification, cgroup and resources.
 type Execution struct {
 	Done    <-chan ChildExit
@@ -33,8 +39,10 @@ func (s *Supervisor) stopExec(ctx context.Context) error {
 	s.mu.Unlock()
 
 	// Stop sweeps owned resources too because Execution.Close waits for the operation lock that Stop holds.
-	sweep := func(ctx context.Context) error { return s.sweepExecResources(ctx, nil) }
-	err := finishExecStop(ctx, sweep, "/sys/fs/cgroup/sbxr/workload", "/sys/fs/cgroup/sbxr")
+	sweep := func(ctx context.Context) error {
+		return s.sweepExecResources(ctx, nil, runtimeDirectory, execWorkloadRoot, execRepairRoot)
+	}
+	err := finishExecStop(ctx, sweep, execWorkloadRoot, execRepairRoot)
 
 	for _, execution := range active {
 		select {

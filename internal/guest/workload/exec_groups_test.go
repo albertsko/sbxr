@@ -3,9 +3,6 @@ package workload
 import (
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
 	"path/filepath"
 	"sync"
@@ -113,61 +110,5 @@ func TestSweepGroupWrappedErrors(t *testing.T) {
 				t.Fatalf("lost IO failure: %v", err)
 			}
 		})
-	}
-}
-
-func TestExecSweepsUseOwnerPredicate(t *testing.T) {
-	t.Parallel()
-
-	file, err := parser.ParseFile(token.NewFileSet(), "exec_linux.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	found := make(map[string]bool)
-
-	ast.Inspect(file, func(node ast.Node) bool {
-		call, ok := node.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-
-		name, index := "", 0
-
-		switch fun := call.Fun.(type) {
-		case *ast.Ident:
-			name, index = fun.Name, 2
-		case *ast.SelectorExpr:
-			name, index = fun.Sel.Name, 1
-		}
-
-		if name != "sweepExecGroups" && name != "sweepExecResources" {
-			return true
-		}
-
-		if len(call.Args) <= index {
-			return true
-		}
-
-		predicate, ok := call.Args[index].(*ast.SelectorExpr)
-		if !ok || predicate.Sel.Name != "owned" {
-			return true
-		}
-
-		owners, ok := predicate.X.(*ast.SelectorExpr)
-		if !ok || owners.Sel.Name != "owners" {
-			return true
-		}
-
-		receiver, ok := owners.X.(*ast.Ident)
-		if ok && receiver.Name == "s" {
-			found[name] = true
-		}
-
-		return true
-	})
-
-	if !found["sweepExecGroups"] || !found["sweepExecResources"] {
-		t.Fatalf("production owner predicates: %v", found)
 	}
 }

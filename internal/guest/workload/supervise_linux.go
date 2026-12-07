@@ -12,8 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const runtimeDirectory = "/run/guest"
-
 func (s *Supervisor) launch(ctx context.Context, bundle []byte) (launchErr error) {
 	s.children.mu.Lock()
 	s.children.pending = make(map[int]ChildExit)

@@ -291,7 +291,7 @@ func startResponseCode(status proto.Status, err error) int {
 		return http.StatusServiceUnavailable
 	case errors.Is(err, vmstore.ErrBusy):
 		return http.StatusConflict
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, vmstore.ErrNotFound):
 		return http.StatusNotFound
 	default:
 		return http.StatusInternalServerError

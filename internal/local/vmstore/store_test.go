@@ -895,3 +895,24 @@ func TestSavePortsAtomicFailure(t *testing.T) {
 		t.Fatalf("temporary state leaked: %v %v", entries, err)
 	}
 }
+
+func TestReadDistinguishesMissingVMFromMissingConfig(t *testing.T) {
+	t.Parallel()
+
+	store := newStore(t)
+	if err := store.Create("existing", config(), noInstall); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.Read("missing"); !errors.Is(err, vmstore.ErrNotFound) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing VM error=%v", err)
+	}
+
+	if err := os.Remove(filepath.Join(store.State, "vms", "existing", "vm.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.Read("existing"); errors.Is(err, vmstore.ErrNotFound) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing config error=%v", err)
+	}
+}

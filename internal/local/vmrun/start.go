@@ -38,7 +38,7 @@ func startupResult(reader io.Reader) (proto.Status, error) {
 	if result.Error != "" {
 		switch result.Failure {
 		case startupMissing:
-			return result.Status, fmt.Errorf("%w: %s", os.ErrNotExist, result.Error)
+			return result.Status, fmt.Errorf("%w: %s", vmstore.ErrNotFound, result.Error)
 		case startupBusy:
 			return result.Status, fmt.Errorf("%w: %s", vmstore.ErrBusy, result.Error)
 		default:
@@ -143,7 +143,7 @@ func hostArguments(name string, ports *[]vm.Port) ([]string, error) {
 
 func startupFailure(err error) string {
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, vmstore.ErrNotFound):
 		return startupMissing
 	case errors.Is(err, vmstore.ErrBusy):
 		return startupBusy

@@ -484,7 +484,14 @@ func TestInventoryBoundsValidHostReason(t *testing.T) {
 		t.Fatalf("inventory count=%d error=%v", len(entries), err)
 	}
 
-	if entries[0].Name != testVM || entries[0].State != testRunning || len(entries[1].Reason) > 1024 {
-		t.Fatalf("inventory reason bytes=%d", len(entries[1].Reason))
+	if entries[0].Name != testVM || entries[0].State != testRunning {
+		t.Fatalf("healthy host lost: %+v", entries[0])
+	}
+
+	large := entries[1]
+	if large.Name != testBroken || large.State != testRunning || large.Workload != testWorkloadFailed ||
+		len(large.Reason) > 1024 || !strings.HasPrefix(large.Reason, "界") ||
+		!strings.HasSuffix(large.Reason, "... [truncated]") {
+		t.Fatalf("long-reason host lost or changed: %+v", large)
 	}
 }

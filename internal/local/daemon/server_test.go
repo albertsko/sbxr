@@ -19,6 +19,7 @@ import (
 
 	"github.com/albertsko/sbxr/internal/local/vmrun"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
+	"github.com/albertsko/sbxr/internal/proto"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -533,8 +534,13 @@ const (
 )
 
 func TestDaemonStartFailureHTTPStatus(t *testing.T) {
-	store := daemonHostStore(t, "busy", "broken", testFailedWorkload)
+	store := daemonHostStore(t, "busy", "broken", "missingconfig", testFailedWorkload)
 	t.Setenv("SBXR_TEST_REAL_HOST", "1")
+
+	if err := os.Remove(filepath.Join(store.State, "vms", "missingconfig", "vm.json")); err != nil {
+		t.Fatal(err)
+	}
+
 	hostGate(t, store, "workloadfailed.bind")
 	hostGate(t, store, "workloadfailed.ready")
 	lock, err := store.Lock("busy")
@@ -553,6 +559,7 @@ func TestDaemonStartFailureHTTPStatus(t *testing.T) {
 		{"missing", http.StatusNotFound},
 		{"busy", http.StatusConflict},
 		{"broken", http.StatusInternalServerError},
+		{"missingconfig", http.StatusInternalServerError},
 		{testFailedWorkload, http.StatusOK},
 		{"closed", http.StatusServiceUnavailable},
 	} {
@@ -599,5 +606,14 @@ func TestDaemonStartFailureHTTPStatus(t *testing.T) {
 				t.Fatalf("workload failure lost: %s (%v)", body, err)
 			}
 		}
+	}
+}
+
+func TestStartResponseCodeMissingExecutable(t *testing.T) {
+	t.Parallel()
+
+	err := fmt.Errorf("start VM host: %w", &os.PathError{Op: "fork/exec", Path: "/missing/sbxr", Err: os.ErrNotExist})
+	if code := startResponseCode(proto.Status{}, err); code != http.StatusInternalServerError {
+		t.Fatalf("missing executable status=%d, want 500", code)
 	}
 }
