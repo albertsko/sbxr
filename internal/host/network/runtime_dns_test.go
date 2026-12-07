@@ -131,9 +131,44 @@ func TestRuntimeCloseWithPendingDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	n, err := guest.Read(make([]byte, 65536))
-	if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("guest read after shutdown = (%d, %v), want no frame and read deadline", n, err)
+	buffer := make([]byte, 65536)
+	for {
+		n, err := guest.Read(buffer)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		frame := buffer[:n]
+		if len(frame) < 34 || binary.BigEndian.Uint16(frame[12:14]) != 0x0800 {
+			continue
+		}
+
+		ip := frame[14:]
+
+		size := int(ip[0]&15) * 4
+		if ip[0]>>4 != 4 || size < 20 || len(ip) < size+8 || ip[9] != 17 {
+			continue
+		}
+
+		udp := ip[size:]
+		if binary.BigEndian.Uint16(udp[:2]) != 53 || binary.BigEndian.Uint16(udp[2:4]) != 40500 {
+			continue
+		}
+
+		length := int(binary.BigEndian.Uint16(udp[4:6]))
+		if length < 8 || length > len(udp) {
+			continue
+		}
+
+		answer := new(dns.Msg)
+		if answer.Unpack(udp[8:length]) == nil && answer.Response && answer.Id == q.Id &&
+			len(answer.Question) == 1 && answer.Question[0] == q.Question[0] {
+			t.Fatalf("pending DNS reply delivered after shutdown: %v", answer)
+		}
 	}
 
 	runtime.Close()

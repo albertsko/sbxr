@@ -58,7 +58,9 @@ func New(ctx context.Context, egress vm.Egress, config vm.DNS) (*Runtime, error)
 	dns.gate, dns.config, dns.public = g, config, newDoHClient()
 	dns.config.PrivateDomains = slices.Clone(config.PrivateDomains)
 	dns.diagnostic = func(message string) { _, _ = fmt.Fprintln(os.Stderr, message) }
-	dns.start(ctx, dnsSource{read: readSysDNS, watch: watchSysDNS, fallback: readHostDNS, retry: time.Second})
+	dns.start(ctx, dnsSource{read: readSysDNS, watch: func(ctx context.Context, changed func()) error {
+		return watchSysDNS(ctx, changed, dns.publishedSnapshot)
+	}, fallback: readHostDNS, retry: time.Second})
 
 	//nolint:exhaustruct_v5 // Stack supplies forwarding timeouts and limits.
 	network, err := newStack(ctx, stackOptions{Link: endpoint, Dialer: g, Resolver: dns})

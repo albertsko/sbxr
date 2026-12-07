@@ -38,6 +38,10 @@ func (g *gate) remember(answer *dns.Msg, now time.Time) {
 }
 
 func (g *gate) rememberLocked(answer *dns.Msg, now time.Time) {
+	if g.mode != "hostnames" {
+		return
+	}
+
 	if answer == nil || !answer.Response || answer.Truncated || answer.Rcode != dns.RcodeSuccess ||
 		answer.Opcode != dns.OpcodeQuery || len(answer.Question) != 1 {
 		return

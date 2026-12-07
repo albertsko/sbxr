@@ -263,7 +263,7 @@ func TestDarwinResolverInterface(t *testing.T) {
 	}
 
 	for _, address := range []string{"127.0.0.1", "::1", "fe80::1%lo0", "fe80::1%" + strconv.Itoa(loopback.Index)} {
-		got, err := resolverInterface(netip.MustParseAddr(address))
+		got, err := resolverInterface(t.Context(), netip.MustParseAddr(address))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -637,7 +637,7 @@ func TestDarwinNativeWatchCancel(t *testing.T) {
 	defer cancel()
 
 	done := make(chan error, 1)
-	go func() { done <- watchSysDNS(ctx, cancel) }()
+	go func() { done <- watchSysDNS(ctx, cancel, nil) }()
 
 	select {
 	case err := <-done:

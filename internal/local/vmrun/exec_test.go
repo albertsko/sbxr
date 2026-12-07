@@ -159,11 +159,11 @@ func TestControlHangupWithBufferedInput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = connections[1].Close()
-
 	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
+
+	_ = connections[1].Close()
 
 	var data [1]byte
 	if _, err := peer.Read(data[:]); !errors.Is(err, io.EOF) {

@@ -35,7 +35,7 @@ var (
 )
 
 // watchSysDNS joins all notifications before returning. The callback must return promptly.
-func watchSysDNS(ctx context.Context, changed func()) error {
+func watchSysDNS(ctx context.Context, changed func(), _ func() dnsSnapshot) error {
 	return watchSysDNSDirectory(ctx, "/etc/resolver", changed)
 }
 

@@ -687,7 +687,7 @@ func TestLinuxDNSWatchCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if err := watchSysDNS(ctx, func() { t.Error("callback after cancellation") }); err != nil {
+	if err := watchSysDNS(ctx, func() { t.Error("callback after cancellation") }, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -883,6 +883,15 @@ func TestLinuxDNSWatchSilentDomains(t *testing.T) {
 	}
 	publish([]resolvedDomain{})
 
+	service := &dnsService{gate: newGate("hostnames")}
+
+	initial, err := source.read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	service.publish(initial)
+	source.published = service.publishedSnapshot
 	before := linuxDNSFileState(source.path)
 	changed, done, cancel := startLinuxDNSWatch(t, source)
 	awaitLinuxDNSChange(t, changed, done)
@@ -904,6 +913,7 @@ func TestLinuxDNSWatchSilentDomains(t *testing.T) {
 		t.Fatal("fixture changed resolv.conf")
 	}
 
+	service.publish(state)
 	publish([]resolvedDomain{{7, "split.example.com", true}})
 
 	select {
@@ -932,7 +942,7 @@ func TestLinuxDNSWatchReconcileCanceled(t *testing.T) {
 
 	if err := server.ExportMethodTable(map[string]any{
 		"GetAll": func(_ string) (map[string]dbus.Variant, *dbus.Error) {
-			if calls.Add(1) > 1 {
+			if calls.Add(1) > 0 {
 				select {
 				case entered <- struct{}{}:
 				case <-release:

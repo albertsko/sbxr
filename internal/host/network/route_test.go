@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"reflect"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -95,18 +96,34 @@ func TestRouteSingleResolver(t *testing.T) {
 func hostDNSFixture(t *testing.T, handler dns.HandlerFunc) netip.AddrPort {
 	t.Helper()
 
-	var lc net.ListenConfig
+	var (
+		lc  net.ListenConfig
+		tcp net.Listener
+		udp net.PacketConn
+	)
 
-	tcp, err := lc.Listen(t.Context(), tcpNetwork, "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	for range 20 {
+		var err error
 
-	udp, err := lc.ListenPacket(t.Context(), "udp", tcp.Addr().String())
-	if err != nil {
+		tcp, err = lc.Listen(t.Context(), tcpNetwork, "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		udp, err = lc.ListenPacket(t.Context(), "udp", tcp.Addr().String())
+		if err == nil {
+			break
+		}
+
 		_ = tcp.Close()
 
-		t.Fatal(err)
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(err)
+		}
+	}
+
+	if udp == nil {
+		t.Fatal("could not bind TCP/UDP DNS pair after 20 attempts")
 	}
 
 	for _, server := range []*dns.Server{

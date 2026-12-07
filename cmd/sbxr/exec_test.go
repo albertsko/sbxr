@@ -176,10 +176,26 @@ func TestExecReadErrorPrecedesBlockedInputWrite(t *testing.T) {
 	release := make(chan struct{})
 	sent := make(chan struct{})
 
-	t.Cleanup(func() { close(release); <-sent })
+	t.Cleanup(func() {
+		close(release)
+
+		select {
+		case <-sent:
+		case <-time.After(2 * time.Second):
+			t.Error("input sender did not finish")
+		}
+	})
+
+	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
 	go func() {
-		<-writing
+		select {
+		case <-writing:
+		case <-time.After(2 * time.Second):
+			return
+		}
 
 		_ = proto.WriteExecFrame(guest, proto.ExecFrame{Type: 6, Data: []byte{0, 0, 0, 0}})
 	}()

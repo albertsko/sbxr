@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -168,20 +167,16 @@ func TestSavePortsPreRenameIdenticalBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = store.savePorts("ports", config, func(path string, data []byte) error {
+	failure := errors.New("writer failed before rename")
+
+	err = store.savePorts("ports", config, func(_ string, data []byte) error {
 		if string(data) != string(before) {
 			t.Fatal("fixture bytes differ")
 		}
 
-		dir := filepath.Dir(path)
-		if err := os.Chmod(dir, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		defer os.Chmod(dir, 0o700)
-
-		return state.AtomicWrite(path, data)
+		return failure
 	})
-	if !errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "durability uncertain") {
+	if !errors.Is(err, failure) || strings.Contains(err.Error(), "durability uncertain") {
 		t.Fatalf("pre-rename failure incorrectly reported durability: %v", err)
 	}
 

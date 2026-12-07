@@ -48,6 +48,13 @@ func (s *dnsService) publish(state dnsSnapshot) bool {
 	return true
 }
 
+func (s *dnsService) publishedSnapshot() dnsSnapshot {
+	s.gate.mu.Lock()
+	defer s.gate.mu.Unlock()
+
+	return cloneDNSState(s.state)
+}
+
 func (s *dnsService) Resolve(ctx context.Context, query DNSQuery, send func([]byte) error) error {
 	s.gate.mu.Lock()
 	if s.closing {

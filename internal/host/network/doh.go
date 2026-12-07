@@ -183,9 +183,15 @@ func validateDNSWire(wire []byte) error {
 	additionals := int(binary.BigEndian.Uint16(wire[10:12]))
 
 	for range answers + authorities + additionals {
-		_, next, err := dns.UnpackRR(wire, offset)
+		record, next, err := dns.UnpackRR(wire, offset)
 		if err != nil {
 			return fmt.Errorf("unpack DNS record: %w", err)
+		}
+
+		header := record.Header()
+		if (header.Rrtype == dns.TypeA && header.Rdlength != net.IPv4len) ||
+			(header.Rrtype == dns.TypeAAAA && header.Rdlength != net.IPv6len) {
+			return fmt.Errorf("invalid DNS address record length %d", header.Rdlength)
 		}
 
 		offset = next

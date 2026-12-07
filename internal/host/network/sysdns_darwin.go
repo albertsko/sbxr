@@ -682,7 +682,9 @@ func readSysDNS(ctx context.Context) (dnsSnapshot, error) {
 	}
 
 	state.Split = append(state.Split, scopes...)
-	if err := completeDNSRoutes(&state, resolverInterface); err != nil {
+	if err := completeDNSRoutes(&state, func(address netip.Addr) (*net.Interface, error) {
+		return resolverInterface(ctx, address)
+	}); err != nil {
 		return dnsSnapshot{}, err
 	}
 

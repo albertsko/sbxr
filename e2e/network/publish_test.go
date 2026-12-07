@@ -3,7 +3,9 @@ package network_test
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -48,25 +50,8 @@ func TestPublishSavedPorts(t *testing.T) {
 	var workers sync.WaitGroup
 	for _, nonce := range []string{"peer-one", "peer-two"} {
 		workers.Go(func() {
-			conn, err := (&net.Dialer{}).DialContext(t.Context(), "udp", publishedAddress(udp))
-			if err != nil {
+			if err := exchangePublishedUDP(t.Context(), udp, nonce); err != nil {
 				t.Error(err)
-				return
-			}
-			defer conn.Close()
-
-			conn.SetDeadline(time.Now().Add(5 * time.Second))
-
-			if _, err := conn.Write([]byte(nonce)); err != nil {
-				t.Error(err)
-				return
-			}
-
-			response := make([]byte, 256)
-
-			n, err := conn.Read(response)
-			if err != nil || string(response[:n]) != "reply:"+nonce {
-				t.Errorf("UDP reply %q: %v", response[:n], err)
 			}
 		})
 	}
@@ -569,24 +554,36 @@ const echoExecutable = "/echo"
 func assertPublishedUDP(t *testing.T, port vm.Port, request string) {
 	t.Helper()
 
-	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(t.Context(), "udp", publishedAddress(port))
-	if err != nil {
+	if err := exchangePublishedUDP(t.Context(), port, request); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func exchangePublishedUDP(ctx context.Context, port vm.Port, request string) error {
+	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "udp", publishedAddress(port))
+	if err != nil {
+		return fmt.Errorf("dial published UDP: %w", err)
 	}
 	defer conn.Close()
 
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
+		return fmt.Errorf("set UDP deadline: %w", err)
 	}
 
 	if _, err := conn.Write([]byte(request)); err != nil {
-		t.Fatal(err)
+		return fmt.Errorf("write UDP: %w", err)
 	}
 
 	response := make([]byte, 256)
 
 	n, err := conn.Read(response)
-	if err != nil || string(response[:n]) != "reply:"+request {
-		t.Fatalf("UDP response %q: %v", response[:n], err)
+	if err != nil {
+		return fmt.Errorf("read UDP: %w", err)
 	}
+
+	if string(response[:n]) != "reply:"+request {
+		return fmt.Errorf("UDP response %q, want %q", response[:n], "reply:"+request)
+	}
+
+	return nil
 }

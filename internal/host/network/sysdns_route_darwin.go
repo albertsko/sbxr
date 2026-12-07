@@ -1,6 +1,7 @@
 package network
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -17,7 +19,7 @@ import (
 
 var dnsRouteSequence atomic.Int32
 
-func resolverInterface(address netip.Addr) (*net.Interface, error) {
+func resolverInterface(ctx context.Context, address netip.Addr) (*net.Interface, error) {
 	if zone := address.Zone(); zone != "" {
 		iface, err := net.InterfaceByName(zone)
 		if index, parseErr := strconv.Atoi(zone); parseErr == nil {
@@ -41,7 +43,7 @@ func resolverInterface(address netip.Addr) (*net.Interface, error) {
 		fd,
 		unix.SOL_SOCKET,
 		unix.SO_RCVTIMEO,
-		&unix.Timeval{Sec: 1, Usec: 0},
+		&unix.Timeval{Sec: 0, Usec: 100000},
 	); err != nil {
 		return nil, fmt.Errorf("set route timeout: %w", err)
 	}
@@ -73,14 +75,26 @@ func resolverInterface(address netip.Addr) (*net.Interface, error) {
 		return nil, fmt.Errorf("query DNS route: %w", err)
 	}
 
-	return routeReplyInterface(request, func(buffer []byte) (int, error) { return unix.Read(fd, buffer) })
+	return routeReplyInterface(ctx, request, func(buffer []byte) (int, error) { return unix.Read(fd, buffer) })
 }
 
-func routeReplyInterface(request *route.RouteMessage, read func([]byte) (int, error)) (*net.Interface, error) {
+func routeReplyInterface(
+	ctx context.Context,
+	request *route.RouteMessage,
+	read func([]byte) (int, error),
+) (*net.Interface, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+
 	buffer := make([]byte, 8192)
+
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("read DNS route: %w", err)
+		}
+
 		n, err := read(buffer)
-		if errors.Is(err, unix.EINTR) {
+		if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) {
 			continue
 		}
 

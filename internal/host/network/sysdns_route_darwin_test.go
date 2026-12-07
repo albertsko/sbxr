@@ -1,9 +1,12 @@
 package network
 
 import (
+	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -50,7 +53,7 @@ func TestDarwinRouteReadInterrupted(t *testing.T) {
 
 	interrupted := false
 
-	got, err := routeReplyInterface(request, func(buffer []byte) (int, error) {
+	got, err := routeReplyInterface(t.Context(), request, func(buffer []byte) (int, error) {
 		if !interrupted {
 			interrupted = true
 			return 0, unix.EINTR
@@ -64,5 +67,37 @@ func TestDarwinRouteReadInterrupted(t *testing.T) {
 
 	if got.Index != iface.Index {
 		t.Fatalf("interface = %+v, want lo0", got)
+	}
+}
+
+func TestDarwinRouteReadDeadline(t *testing.T) {
+	t.Parallel()
+
+	started := time.Now()
+
+	_, err := routeReplyInterface(t.Context(), &route.RouteMessage{}, func([]byte) (int, error) {
+		if time.Since(started) > 1500*time.Millisecond {
+			return 0, unix.EIO
+		}
+
+		time.Sleep(time.Millisecond)
+
+		return 0, unix.EINTR
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("continuous interrupted reads escaped deadline: %v", err)
+	}
+}
+
+func TestDarwinRouteReadCancellation(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+
+	_, err := routeReplyInterface(ctx, &route.RouteMessage{}, func([]byte) (int, error) {
+		cancel()
+		return 0, unix.EINTR
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("route read ignored cancellation: %v", err)
 	}
 }

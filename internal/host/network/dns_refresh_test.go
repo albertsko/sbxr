@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,7 +21,15 @@ func TestDNSNotificationBlocksStaleRoutes(t *testing.T) {
 			t.Parallel()
 
 			arrived, answerRelease := make(chan struct{}), make(chan struct{})
+
+			releaseAnswer := sync.OnceFunc(func() { close(answerRelease) })
+			defer releaseAnswer()
+
 			reading, readRelease := make(chan struct{}), make(chan struct{})
+
+			releaseRead := sync.OnceFunc(func() { close(readRelease) })
+			defer releaseRead()
+
 			events := make(chan struct{}, 1)
 
 			var requests, reads atomic.Int32
@@ -87,14 +96,20 @@ func TestDNSNotificationBlocksStaleRoutes(t *testing.T) {
 			done := make(chan *dns.Msg, 1)
 			go func() { done <- resolveRefreshQuery(t, service, "old.corp.example.") }()
 
-			<-arrived
+			awaitDNSRefresh(t, arrived)
 
 			events <- struct{}{}
 
-			<-reading
-			close(answerRelease)
+			awaitDNSRefresh(t, reading)
+			releaseAnswer()
 
-			answer := <-done
+			var answer *dns.Msg
+			select {
+			case answer = <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("pending DNS answer did not finish")
+			}
+
 			if answer.Rcode != dns.RcodeServerFailure {
 				t.Errorf("answer during pending refresh = %v", answer)
 			}
@@ -117,7 +132,7 @@ func TestDNSNotificationBlocksStaleRoutes(t *testing.T) {
 				t.Error("new query reached stale upstream")
 			}
 
-			close(readRelease)
+			releaseRead()
 
 			deadline := time.Now().Add(time.Second)
 
@@ -264,19 +279,23 @@ func TestDNSQueuedNotificationStaysPending(t *testing.T) {
 
 	events <- struct{}{}
 
-	<-notified
+	awaitDNSRefresh(t, notified)
 
-	if count := <-reading; count != 2 {
+	if count := awaitDNSRefresh(t, reading); count != 2 {
 		t.Fatalf("read=%d", count)
 	}
 
 	events <- struct{}{}
 
-	<-notified
+	awaitDNSRefresh(t, notified)
 
-	release <- struct{}{}
+	select {
+	case release <- struct{}{}:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DNS read did not accept release")
+	}
 
-	if count := <-reading; count != 3 {
+	if count := awaitDNSRefresh(t, reading); count != 3 {
 		t.Fatalf("read=%d", count)
 	}
 
@@ -308,4 +327,19 @@ func TestDNSWatchLossPrecedesQueuedRefresh(t *testing.T) {
 	if refreshed.ReadErr == nil || len(refreshed.Default.Servers) != 0 {
 		t.Fatal("queued event restored scoped routing after watcher loss")
 	}
+}
+
+func awaitDNSRefresh[T any](t *testing.T, event <-chan T) T {
+	t.Helper()
+
+	select {
+	case value := <-event:
+		return value
+	case <-time.After(2 * time.Second):
+		t.Fatal("DNS refresh event did not arrive")
+	}
+
+	var zero T
+
+	return zero
 }

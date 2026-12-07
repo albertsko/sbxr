@@ -28,6 +28,7 @@ const (
 )
 
 type linuxDNSSource struct {
+	published   func() dnsSnapshot
 	routeSocket func() (int, error)
 	readRoute   func(int, []byte) (int, error)
 	connect     func(context.Context) (*dbus.Conn, error)
@@ -288,6 +289,7 @@ func linuxVPNInterface(link netlink.Link) bool {
 
 func systemLinuxDNS() linuxDNSSource {
 	return linuxDNSSource{
+		published: nil,
 		connect: func(ctx context.Context) (*dbus.Conn, error) {
 			connection, err := dbus.ConnectSystemBus(
 				dbus.WithContext(ctx),
@@ -403,9 +405,6 @@ func (source linuxDNSSource) watchChanges(
 	reconcile := time.NewTicker(time.Second)
 	defer reconcile.Stop()
 
-	lastSnapshot, lastFailure := source.watchSnapshot(ctx, connection)
-	sampleValid := true
-
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -429,18 +428,11 @@ func (source linuxDNSSource) watchChanges(
 				continue
 			}
 
-			// The consumer may publish a state newer than the last timer sample.
-			lastSnapshot, lastFailure = dnsSnapshot{}, ""
-			sampleValid = false
-
 		case <-reconcile.C:
 			snapshot, failure := source.watchSnapshot(ctx, connection)
-			if sampleValid && reflect.DeepEqual(snapshot, lastSnapshot) && failure == lastFailure {
+			if failure == "" && source.published != nil && reflect.DeepEqual(snapshot, source.published()) {
 				continue
 			}
-
-			lastSnapshot, lastFailure = snapshot, failure
-			sampleValid = true
 
 		case <-ticker.C:
 			current := linuxDNSFileState(source.path)
@@ -498,8 +490,11 @@ func linuxDNSFileState(path string) string {
 	return "data: " + string(data)
 }
 
-func watchSysDNS(ctx context.Context, changed func()) error {
-	return systemLinuxDNS().watch(ctx, changed)
+func watchSysDNS(ctx context.Context, changed func(), published func() dnsSnapshot) error {
+	source := systemLinuxDNS()
+	source.published = published
+
+	return source.watch(ctx, changed)
 }
 
 func openLinuxDNSRoutes() (int, error) {

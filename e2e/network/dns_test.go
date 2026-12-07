@@ -3,12 +3,14 @@ package network_test
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"net"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,7 +36,7 @@ func TestGuestDNS(t *testing.T) {
 	if runtime.GOOS == dnsLinux {
 		requireDNSLink(t)
 		startGuestDNSServer(t, "192.0.2.53:1053", "192.0.2.7")
-		wrongRoute = startGuestDNSServer(t, "192.0.2.54:1053", "192.0.2.8")
+		wrongRoute, _ = startGuestDNSServer(t, "192.0.2.54:1053", "192.0.2.8")
 
 		name, want = "answer.sbxr-e2e.internal.", "192.0.2.7"
 	}
@@ -102,7 +104,7 @@ func TestVPNRouteChange(t *testing.T) {
 	link := requireDNSLink(t)
 	domain, trap := requireDNSRoutingFixture(t)
 	startGuestDNSServer(t, "192.0.2.53:1053", "192.0.2.53")
-	replacement := startGuestDNSServer(t, "192.0.2.54:1053", "192.0.2.8")
+	replacement, _ := startGuestDNSServer(t, "192.0.2.54:1053", "192.0.2.8")
 	tcp, udp, receipts := startEchoes(t, "192.0.2.53")
 	createDNSVM(t, host, "auto")
 
@@ -229,18 +231,36 @@ func setResolvedDNS(t *testing.T, link, address string) {
 	}
 }
 
-func startGuestDNSServer(t *testing.T, address, answerAddress string) *atomic.Int32 {
+func startGuestDNSServer(t *testing.T, address, answerAddress string) (*atomic.Int32, string) {
 	t.Helper()
 
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), echoTCP, address)
-	if err != nil {
-		t.Fatal(err)
+	var (
+		listener net.Listener
+		packet   net.PacketConn
+	)
+
+	for range 20 {
+		var err error
+
+		listener, err = (&net.ListenConfig{}).Listen(t.Context(), echoTCP, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		packet, err = (&net.ListenConfig{}).ListenPacket(t.Context(), echoUDP, listener.Addr().String())
+		if err == nil {
+			break
+		}
+
+		_ = listener.Close()
+
+		if !errors.Is(err, syscall.EADDRINUSE) || !strings.HasSuffix(address, ":0") {
+			t.Fatal(err)
+		}
 	}
 
-	packet, err := (&net.ListenConfig{}).ListenPacket(t.Context(), echoUDP, address)
-	if err != nil {
-		listener.Close()
-		t.Fatal(err)
+	if packet == nil {
+		t.Fatal("could not bind TCP/UDP DNS pair after 20 attempts")
 	}
 
 	count := new(atomic.Int32)
@@ -285,20 +305,13 @@ func startGuestDNSServer(t *testing.T, address, answerAddress string) *atomic.In
 		t.Cleanup(func() { _ = server.Shutdown(); <-done })
 	}
 
-	return count
+	return count, listener.Addr().String()
 }
 
 func TestControlledLargeDNSAnswer(t *testing.T) {
 	t.Parallel()
 
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), echoTCP, "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	address := listener.Addr().String()
-	listener.Close()
-	startGuestDNSServer(t, address, "192.0.2.7")
+	_, address := startGuestDNSServer(t, "127.0.0.1:0", "192.0.2.7")
 
 	client := &dns.Client{Net: echoTCP, Timeout: time.Second}
 

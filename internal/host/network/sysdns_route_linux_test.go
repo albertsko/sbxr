@@ -438,49 +438,67 @@ func linuxDNSContinuousRead(ctx context.Context) func(int, []byte) (int, error) 
 	}
 }
 
-func TestLinuxDNSReconcileAfterSignal(t *testing.T) {
+func TestLinuxDNSReconcilePublishedState(t *testing.T) {
 	t.Parallel()
 	source, server := resolvedFixture(t)
-	publish := func(domain string) {
-		t.Helper()
 
+	publish := func(domain string) error {
 		_, err := prop.Export(server, resolvedPath, prop.Map{resolvedManager: {
 			resolvedDomainsProperty: {Value: []resolvedDomain{{7, domain, true}}},
 			resolvedDNSProperty:     {Value: []resolvedDNS{}},
 		}})
 		if err != nil {
-			t.Fatal(err)
+			return fmt.Errorf("publish resolved fixture: %w", err)
 		}
+
+		return nil
 	}
-	publish("a.example.com")
+	if err := publish("a.example.com"); err != nil {
+		t.Fatal(err)
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
+	service := &dnsService{gate: newGate("hostnames")}
+	source.published = service.publishedSnapshot
 	states := make(chan dnsSnapshot, 8)
+	failures := make(chan error, 1)
 	done := make(chan error, 1)
 
 	go func() {
 		phase := 0
-
 		done <- source.watch(ctx, func() {
+			// The watcher sees A, but the consumer reads B before A silently returns.
+			if phase == 0 {
+				if err := publish("b.example.com"); err != nil {
+					failures <- err
+
+					cancel()
+
+					return
+				}
+			}
+
 			state, err := source.read(ctx)
 			if err != nil {
-				t.Error(err)
+				failures <- err
+
+				cancel()
+
 				return
 			}
 
-			// Run the consumer and mutations inside the callback, between timer samples.
-			switch phase {
-			case 0:
-				publish("b.example.com")
+			service.publish(state)
 
-				if err := server.Emit(resolvedPath, "org.freedesktop.DBus.Properties.PropertiesChanged",
-					resolvedManager, map[string]dbus.Variant{}, []string{resolvedDomainsProperty}); err != nil {
-					t.Error(err)
+			if phase == 0 {
+				if err := publish("a.example.com"); err != nil {
+					failures <- err
+
+					cancel()
+
+					return
 				}
-			case 1:
-				publish("a.example.com")
 			}
 
 			phase++
@@ -489,12 +507,14 @@ func TestLinuxDNSReconcileAfterSignal(t *testing.T) {
 		})
 	}()
 
-	for _, domain := range []string{"a.example.com", "b.example.com", "a.example.com"} {
+	for _, domain := range []string{"b.example.com", "a.example.com"} {
 		select {
 		case state := <-states:
 			if chooseRoute(vm.DNS{Mode: linuxTestAuto}, state, "answer."+domain).Public {
 				t.Fatalf("consumer did not publish %s: %+v", domain, state)
 			}
+		case err := <-failures:
+			t.Fatal(err)
 		case err := <-done:
 			t.Fatalf("watch stopped: %v", err)
 		case <-time.After(3 * time.Second):
@@ -502,9 +522,22 @@ func TestLinuxDNSReconcileAfterSignal(t *testing.T) {
 		}
 	}
 
+	select {
+	case <-states:
+		t.Fatal("published snapshot triggered reconciliation")
+	case err := <-failures:
+		t.Fatal(err)
+	case <-time.After(1200 * time.Millisecond):
+	}
+
 	cancel()
 
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("watch did not stop")
 	}
 }

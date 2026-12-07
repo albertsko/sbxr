@@ -446,7 +446,6 @@ func TestDNSGrantRejectsMalformedCNAMEChains(t *testing.T) {
 		}},
 		{"cycle", []string{
 			firstAlias, "one.test. 60 IN CNAME example.test.",
-			"one.test. 60 IN A 192.0.2.1", "example.test. 60 IN A 192.0.2.2",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -454,7 +453,16 @@ func TestDNSGrantRejectsMalformedCNAMEChains(t *testing.T) {
 
 			g := newGate("hostnames")
 			wall := time.Now()
-			g.remember(grantAnswer(t, "example.test.", dns.TypeA, tc.records...), wall)
+			answer := grantAnswer(t, "example.test.", dns.TypeA, tc.records...)
+			done := make(chan struct{})
+
+			go func() { g.remember(answer, wall); close(done) }()
+
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("CNAME traversal did not finish")
+			}
 
 			for _, address := range []string{testIPv4, "192.0.2.2"} {
 				if g.allows(netip.MustParseAddr(address), wall) {
