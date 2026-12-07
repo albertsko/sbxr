@@ -18,6 +18,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "read" {
+		data, err := os.ReadFile(os.Args[2])
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		_, _ = os.Stdout.Write(data)
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "https" {
 		if err := probeHTTPS(); err != nil {
 			fmt.Println("HTTPS ERROR", err)
@@ -212,8 +221,31 @@ func main() {
 	}()
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM)
+	if len(os.Args) > 1 && os.Args[1] == "lifecycle" {
+		if err := os.WriteFile("/lifecycle-write", []byte("busy"), 0600); err != nil {
+			panic(err)
+		}
+		syscall.Sync()
+		go func() {
+			for {
+				if err := os.WriteFile("/lifecycle-write", []byte("busy"), 0600); err != nil {
+					panic(err)
+				}
+				syscall.Sync()
+				time.Sleep(20 * time.Millisecond)
+			}
+		}()
+	}
 	fmt.Println("READY")
 	<-signals
+	if len(os.Args) > 1 && os.Args[1] == "lifecycle" {
+		record := fmt.Sprintf("%s %d", hostname, time.Now().UnixNano())
+		if err := os.WriteFile("/lifecycle-stop", []byte(record), 0600); err != nil {
+			panic(err)
+		}
+		syscall.Sync()
+		time.Sleep(2 * time.Second)
+	}
 	fmt.Println("STOP SIGNAL")
 }
 

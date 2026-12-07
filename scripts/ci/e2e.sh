@@ -15,6 +15,16 @@ sudo udevadm settle
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends clang lld llvm bc bison flex gcc make \
 	libelf-dev libssl-dev pkg-config xz-utils curl
+if [[ $SHARD == daemon ]]; then
+	sudo apt-get install -y --no-install-recommends dbus-user-session
+	uid="$(id -u)"
+	sudo systemctl start "user-runtime-dir@$uid.service"
+	sudo systemctl start "user@$uid.service"
+	export XDG_RUNTIME_DIR="/run/user/$uid"
+	export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+	[[ -S $XDG_RUNTIME_DIR/bus ]]
+	systemctl --user show-environment >/dev/null
+fi
 if [[ $SHARD == network ]]; then
 	sudo apt-get install -y --no-install-recommends systemd-resolved iproute2
 	sudo systemctl start systemd-resolved

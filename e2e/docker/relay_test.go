@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -37,7 +38,18 @@ func TestDockerRelay(t *testing.T) {
 	host.MustRun(t, "vm", "create", "docker", "--image", ref, "--disk-gib", "4", "--memory-mib", "1024")
 	host.StopOnCleanup(t, "docker")
 	host.MustRun(t, "vm", "start", "docker")
-	socket := fixture.DockerSocket(host, "docker")
+	line := host.MustRun(t, "env", "docker")
+	command := exec.CommandContext(t.Context(), "sh", "-c", line+`printf '%s' "$DOCKER_HOST"`)
+
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("evaluate env shell line: %v", err)
+	}
+
+	socket, ok := strings.CutPrefix(string(output), "unix://")
+	if !ok || socket == "" {
+		t.Fatalf("env did not select a Unix Docker endpoint: %q", output)
+	}
 
 	info, err := os.Stat(socket)
 	if err != nil {
