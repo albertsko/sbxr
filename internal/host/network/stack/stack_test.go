@@ -450,20 +450,7 @@ func TestMTUBoundaryAndOversizeDrop(t *testing.T) {
 
 	before := fixture.hostLink.Stats().InboundDrops.Oversize
 
-	file, err := fixture.guestLink.DetachDescriptor()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := file.Write(make([]byte, link.MaxFrameSize+1)); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := fixture.guestLink.AttachDescriptor(file); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := fixture.guestLink.SetState(link.StateActive); err != nil {
+	if _, err := fixture.guestFile.Write(make([]byte, link.MaxFrameSize+1)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -472,81 +459,14 @@ func TestMTUBoundaryAndOversizeDrop(t *testing.T) {
 	})
 }
 
-func TestDetachReattachWhileUDPTrafficFlows(t *testing.T) {
-	t.Parallel()
-
-	udpEcho := startUDPEcho(t)
-	dns := startDNSServer(t)
-	fixture := newFixture(t, []string{udpEcho.address()}, dns.resolver())
-
-	remote := fullAddress(t, udpEcho.conn.LocalAddr())
-
-	conn, err := gonet.DialUDP(fixture.guest, nil, &remote, ipv4.ProtocolNumber)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		_ = conn.Close()
-	})
-
-	if err := conn.SetDeadline(time.Now().Add(testTimeout)); err != nil {
-		t.Fatal(err)
-	}
-
-	assertEcho(t, conn, []byte("before detach"))
-
-	file, err := fixture.hostLink.DetachDescriptor()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	before := fixture.hostLink.Stats().InboundDrops.Closed
-
-	for range 16 {
-		if _, err := conn.Write([]byte("during detach")); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if err := fixture.hostLink.AttachDescriptor(file); err != nil {
-		t.Fatal(err)
-	}
-
-	waitFor(t, func() bool {
-		return fixture.hostLink.Stats().InboundDrops.Closed > before
-	})
-
-	if err := fixture.hostLink.SetState(link.StateActive); err != nil {
-		t.Fatal(err)
-	}
-
-	fresh, err := gonet.DialUDP(fixture.guest, nil, &remote, ipv4.ProtocolNumber)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() {
-		_ = fresh.Close()
-	})
-
-	if err := fresh.SetDeadline(time.Now().Add(testTimeout)); err != nil {
-		t.Fatal(err)
-	}
-
-	assertEcho(t, fresh, []byte("after reattach"))
-}
-
-func TestClosedStateDialsNothing(t *testing.T) {
+func TestClosedStackDialsNothing(t *testing.T) {
 	t.Parallel()
 
 	tcpEcho := startTCPEcho(t)
 	dns := startDNSServer(t)
 
 	fixture := newFixture(t, []string{tcpEcho.address()}, dns.resolver())
-	if err := fixture.hostLink.SetState(link.StateClosed); err != nil {
-		t.Fatal(err)
-	}
+	fixture.host.Close()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
@@ -573,6 +493,7 @@ func TestClosedStateDialsNothing(t *testing.T) {
 }
 
 type fixture struct {
+	guestFile *os.File
 	host      *networkstack.Stack
 	hostLink  *link.Endpoint
 	guest     *gvstack.Stack
@@ -593,12 +514,8 @@ func newActivityFixture(
 	t.Helper()
 	hostFile, guestFile := socketPair(t)
 
-	hostLink, err := link.New(link.Options{LinkAddress: link.GatewayMAC, QueueDepth: 32})
+	hostLink, err := link.New(hostFile)
 	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := hostLink.AttachDescriptor(hostFile); err != nil {
 		t.Fatal(err)
 	}
 
@@ -620,24 +537,13 @@ func newActivityFixture(
 		t.Fatal(err)
 	}
 
-	guestLink, err := link.New(link.Options{LinkAddress: link.GuestMAC, QueueDepth: 32})
+	guestLink, err := link.New(guestFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := guestLink.AttachDescriptor(guestFile); err != nil {
-		t.Fatal(err)
-	}
-
+	guestLink.SetLinkAddress(link.GuestMAC)
 	guest := newGuestStack(t, guestLink)
-
-	if err := hostLink.SetState(link.StateActive); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := guestLink.SetState(link.StateActive); err != nil {
-		t.Fatal(err)
-	}
 
 	t.Cleanup(func() {
 		guest.Close()
@@ -645,6 +551,7 @@ func newActivityFixture(
 	})
 
 	return &fixture{
+		guestFile: guestFile,
 		host:      host,
 		hostLink:  hostLink,
 		guest:     guest,

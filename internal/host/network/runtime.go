@@ -57,7 +57,7 @@ func New(ctx context.Context) (*Runtime, error) {
 
 	defer func() { _ = host.Close() }()
 
-	endpoint, err := link.New(link.Options{})
+	endpoint, err := link.New(host)
 	if err != nil {
 		_ = guest.Close()
 		return nil, fmt.Errorf("create VM network: %w", err)
@@ -68,9 +68,6 @@ func New(ctx context.Context) (*Runtime, error) {
 		_ = guest.Close()
 
 		return nil, fmt.Errorf("create VM network: %w", err)
-	}
-	if err := endpoint.AttachDescriptor(host); err != nil {
-		return fail(err)
 	}
 
 	dns, err := resolver.New(resolver.Options{
@@ -89,11 +86,6 @@ func New(ctx context.Context) (*Runtime, error) {
 	//nolint:exhaustruct_v5 // Stack supplies forwarding timeouts and limits.
 	network, err := stack.New(ctx, stack.Options{Link: endpoint, Dialer: egressDialer{}, Resolver: dns})
 	if err != nil {
-		return fail(err)
-	}
-
-	if err := endpoint.SetState(link.StateActive); err != nil {
-		network.Close()
 		return fail(err)
 	}
 

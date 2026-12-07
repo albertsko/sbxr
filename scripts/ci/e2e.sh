@@ -2,7 +2,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 [[ $(uname -s)/$(uname -m) == Linux/x86_64 ]]
-[[ ${SHARD:?missing shard} == vm || $SHARD == docker ]]
+[[ ${SHARD:?missing shard} == vm || $SHARD == docker || $SHARD == network ]]
 printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
 	sudo tee /etc/udev/rules.d/99-sbxr-kvm.rules >/dev/null
 sudo udevadm control --reload-rules
@@ -19,8 +19,4 @@ export SBXR_KERNEL_DIR="$PWD/bin/guest-kernel/linux-amd64"
 # The kernel producer is native Linux. libkrun uses its existing native Docker producer.
 mise exec -- scripts/guest-kernel/build.sh amd64 "$SBXR_KERNEL_DIR"
 mise run build
-if [[ $SHARD == docker ]]; then
-	mise exec -- go test -count=1 -timeout 20m -v ./e2e/docker
-	exit 0
-fi
-mise exec -- go test -count=1 -timeout 20m -v ./e2e/vm ./e2e/network
+mise exec -- go test -count=1 -timeout 20m -v "./e2e/$SHARD"

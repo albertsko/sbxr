@@ -1,7 +1,6 @@
 package link_test
 
 import (
-	"errors"
 	"os"
 	"runtime"
 	"testing"
@@ -36,87 +35,34 @@ func TestEndpointWireContract(t *testing.T) {
 	}
 }
 
-func TestEndpointClosedDropsAndCountsFrames(t *testing.T) {
+func TestEndpointCountsOversizeFrames(t *testing.T) {
 	t.Parallel()
-
-	endpoint := newEndpoint(t)
-
 	host, peer := socketPair(t)
-	if err := endpoint.AttachDescriptor(host); err != nil {
+
+	endpoint, err := link.New(host)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := peer.Write(arpFrame()); err != nil {
-		t.Fatal(err)
-	}
-
-	waitFor(t, func() bool {
-		return endpoint.Stats().InboundDrops.Closed == 1
-	})
+	t.Cleanup(endpoint.Close)
 
 	if _, err := peer.Write(make([]byte, link.MaxFrameSize+1)); err != nil {
 		t.Fatal(err)
 	}
 
-	waitFor(t, func() bool {
-		return endpoint.Stats().InboundDrops.Oversize == 1
-	})
+	waitFor(t, func() bool { return endpoint.Stats().InboundDrops.Oversize == 1 })
 
-	stats := endpoint.Stats()
-	if stats.ReceivedFrames != 2 {
-		t.Fatalf("received frames = %d, want 2", stats.ReceivedFrames)
-	}
-}
-
-func TestEndpointDetachAndReattachStartsClosed(t *testing.T) {
-	t.Parallel()
-
-	endpoint := newEndpoint(t)
-
-	host, _ := socketPair(t)
-	if err := endpoint.AttachDescriptor(host); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := endpoint.SetState(link.StateActive); err != nil {
-		t.Fatal(err)
-	}
-
-	file, err := endpoint.DetachDescriptor()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if endpoint.State() != link.StateClosed {
-		t.Fatalf("state after detach = %v, want closed", endpoint.State())
-	}
-
-	if endpoint.DescriptorAttached() {
-		t.Fatal("descriptor remains attached")
-	}
-
-	if err := endpoint.AttachDescriptor(file); err != nil {
-		t.Fatal(err)
-	}
-
-	if endpoint.State() != link.StateClosed {
-		t.Fatalf("state after reattach = %v, want closed", endpoint.State())
-	}
-}
-
-func TestEndpointRejectsActiveWithoutDescriptor(t *testing.T) {
-	t.Parallel()
-
-	endpoint := newEndpoint(t)
-	if err := endpoint.SetState(link.StateActive); !errors.Is(err, link.ErrNoDescriptor) {
-		t.Fatalf("SetState(active) error = %v, want %v", err, link.ErrNoDescriptor)
+	if got := endpoint.Stats().ReceivedFrames; got != 1 {
+		t.Fatalf("received frames = %d, want 1", got)
 	}
 }
 
 func newEndpoint(t *testing.T) *link.Endpoint {
 	t.Helper()
 
-	endpoint, err := link.New(link.Options{})
+	host, _ := socketPair(t)
+
+	endpoint, err := link.New(host)
 	if err != nil {
 		t.Fatal(err)
 	}

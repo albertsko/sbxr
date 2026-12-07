@@ -293,7 +293,6 @@ func (s *Stack) configure(tcpMaxInFlight int) error {
 func (s *Stack) Close() {
 	s.close.Do(func() {
 		s.cancel()
-		_ = s.link.SetState(link.StateClosed)
 
 		s.flowMu.Lock()
 		s.closing = true
@@ -530,18 +529,7 @@ func (s *Stack) dial(
 	ctx, cancel := context.WithTimeout(ctx, s.dialTimeout)
 	defer cancel()
 
-	var (
-		conn    net.Conn
-		dialErr error
-	)
-
-	ran := s.link.WithActive(func() {
-		conn, dialErr = s.dialer.DialContext(ctx, network, address)
-	})
-	if !ran {
-		return nil, link.ErrInvalidState
-	}
-
+	conn, dialErr := s.dialer.DialContext(ctx, network, address)
 	if dialErr != nil {
 		s.stats.dialErrors.Add(1)
 		return nil, fmt.Errorf("dial %s %s: %w", network, address, dialErr)
@@ -813,19 +801,9 @@ func (s *Stack) resolve(transport string, id gvstack.TransportEndpointID, messag
 	ctx, cancel := context.WithTimeout(s.ctx, s.resolverTimeout)
 	defer cancel()
 
-	var (
-		response   []byte
-		resolveErr error
-	)
+	s.stats.dnsQueries.Add(1)
 
-	ran := s.link.WithActive(func() {
-		s.stats.dnsQueries.Add(1)
-		response, resolveErr = s.resolver.Resolve(ctx, query)
-	})
-	if !ran {
-		return nil, link.ErrInvalidState
-	}
-
+	response, resolveErr := s.resolver.Resolve(ctx, query)
 	if resolveErr != nil {
 		s.stats.dnsErrors.Add(1)
 		return nil, fmt.Errorf("resolve intercepted DNS query: %w", resolveErr)

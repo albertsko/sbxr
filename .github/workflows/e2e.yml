@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [vm, docker]
+        shard: [vm, docker, network]
     env:
       SBXR_E2E: "1"
       SHARD: ${{ matrix.shard }}

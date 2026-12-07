@@ -18,13 +18,6 @@ import (
 func TestEndpointReturnsBackpressureWhenQueueFills(t *testing.T) {
 	t.Parallel()
 
-	endpoint, err := New(Options{QueueDepth: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(endpoint.Close)
-
 	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -50,13 +43,14 @@ func TestEndpointReturnsBackpressureWhenQueueFills(t *testing.T) {
 		_ = peer.Close()
 	})
 
-	if err := endpoint.AttachDescriptor(host); err != nil {
+	endpoint, err := New(host)
+	_ = host.Close()
+
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := endpoint.SetState(StateActive); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(endpoint.Close)
 
 	frame := maximumIPv4Frame()
 	backpressure := false
@@ -162,3 +156,75 @@ func maximumIPv4Frame() []byte {
 
 	return frame
 }
+
+func TestLinkStartsWithFirstFrame(t *testing.T) {
+	t.Parallel()
+
+	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := os.NewFile(uintptr(descriptors[0]), "first-frame-host")
+	peer := os.NewFile(uintptr(descriptors[1]), "first-frame-peer")
+
+	t.Cleanup(func() { _ = host.Close(); _ = peer.Close() })
+
+	endpoint, err := New(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(endpoint.Close)
+
+	if err := host.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dispatcher := &frameDispatcher{frames: make(chan []byte, 1)}
+	endpoint.raw.Attach(dispatcher)
+
+	sentFrame := maximumIPv4Frame()
+	if _, err := peer.Write(sentFrame); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case firstFrame := <-dispatcher.frames:
+		if !bytes.Equal(firstFrame, sentFrame) {
+			t.Fatal("first frame differs from sent frame")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first valid frame was dropped before activation")
+	}
+
+	for range 10_000 {
+		if writeTestFrame(endpoint.raw, sentFrame) != nil {
+			break
+		}
+	}
+
+	if endpoint.Stats().OutboundDrops.QueueFull == 0 {
+		t.Fatal("outbound queue did not fill before close")
+	}
+
+	closed := make(chan struct{})
+
+	go func() { endpoint.Close(); endpoint.Close(); close(closed) }()
+
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("closing twice hung with a full queue")
+	}
+}
+
+type frameDispatcher struct{ frames chan []byte }
+
+func (d *frameDispatcher) DeliverNetworkPacket(_ tcpip.NetworkProtocolNumber, packet *gvstack.PacketBuffer) {
+	view := packet.ToView()
+	defer view.Release()
+
+	d.frames <- append([]byte(nil), view.AsSlice()...)
+}
+func (*frameDispatcher) DeliverLinkPacket(tcpip.NetworkProtocolNumber, *gvstack.PacketBuffer) {}
