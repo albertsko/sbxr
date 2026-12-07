@@ -3,30 +3,40 @@ package network
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
 
-func TestDarwinRouteBurst(t *testing.T) {
-	t.Parallel()
+type dnsWatchFixture struct {
+	queue     int
+	routeFD   int
+	writer    int
+	directory string
+	files     []int
+}
+
+func newDNSWatchFixture(t *testing.T) *dnsWatchFixture {
+	t.Helper()
 
 	queue, err := unix.Kqueue()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	defer func() { _ = unix.Close(queue) }()
+	t.Cleanup(func() { _ = unix.Close(queue) })
 
 	sockets, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	defer func() { _ = unix.Close(sockets[0]); _ = unix.Close(sockets[1]) }()
+	t.Cleanup(func() { _ = unix.Close(sockets[0]); _ = unix.Close(sockets[1]) })
 
 	for _, fd := range sockets {
 		if err := unix.SetNonblock(fd, true); err != nil {
@@ -49,60 +59,111 @@ func TestDarwinRouteBurst(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dir := t.TempDir()
-
-	var files []int
-	defer func() {
-		for _, fd := range files {
+	fixture := &dnsWatchFixture{queue: queue, routeFD: sockets[0], writer: sockets[1], directory: t.TempDir()}
+	t.Cleanup(func() {
+		for _, fd := range fixture.files {
 			_ = unix.Close(fd)
 		}
-	}()
+	})
 
-	if err := watchResolverFiles(queue, dir, &files); err != nil {
+	if err := watchResolverFiles(queue, fixture.directory, &fixture.files); err != nil {
 		t.Fatal(err)
 	}
 
-	for i := range 129 {
-		kind := unix.RTM_GET
-		if i == 128 {
-			kind = unix.RTM_CHANGE
-		}
+	return fixture
+}
 
-		message := &route.RouteMessage{Version: unix.RTM_VERSION, Type: kind, Seq: i + 1}
+func (f *dnsWatchFixture) send(t *testing.T, kind int) {
+	t.Helper()
 
-		wire, err := message.Marshal()
-		if err != nil {
-			t.Fatal(err)
-		}
+	message := &route.RouteMessage{Version: unix.RTM_VERSION, Type: kind}
 
-		if _, err := unix.Write(sockets[1], wire); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	file := filepath.Join(dir, "burst.example")
-	if err := os.WriteFile(file, []byte("nameserver 127.0.0.1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	changed, err := pollDNSChanges(t.Context(), queue, sockets[0], dir, &files)
+	wire, err := message.Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !changed {
-		t.Fatal("route change behind 128 query replies was not delivered in one pass")
+	if _, err := unix.Write(f.writer, wire); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *dnsWatchFixture) poll(ctx context.Context, read func(int, []byte) (int, error)) (bool, bool, error) {
+	return pollDNSChanges(ctx, f.queue, f.routeFD, f.directory, &f.files, read)
+}
+
+func waitDNSFixture(ctx context.Context, delay float64) error {
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Duration(delay * float64(time.Second))):
 	}
 
-	if _, err := unix.Read(sockets[0], make([]byte, 8192)); err != unix.EAGAIN {
-		t.Fatalf("route socket was not drained: %v", err)
+	return nil
+}
+
+// Peeking keeps the real socket readable without scheduler-dependent producer gaps.
+func peekDNSRoute(fd int, buffer []byte) (int, error) {
+	n, _, err := unix.Recvfrom(fd, buffer, unix.MSG_PEEK)
+	if err != nil {
+		return n, fmt.Errorf("peek route fixture: %w", err)
 	}
 
-	if err := os.WriteFile(file, []byte("nameserver 127.0.0.2\n"), 0o600); err != nil {
+	return n, nil
+}
+
+func TestDarwinRouteBurst(t *testing.T) {
+	t.Parallel()
+
+	fixture := newDNSWatchFixture(t)
+	for range 128 {
+		fixture.send(t, unix.RTM_GET)
+	}
+
+	fixture.send(t, unix.RTM_CHANGE)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	callbacks := 0
+	waits := 0
+
+	err := runDNSWatch(ctx, func(delay float64) error {
+		if waits > 0 && delay != 0 {
+			return fmt.Errorf("pending route work delayed by %g seconds", delay)
+		}
+
+		waits++
+
+		return waitDNSFixture(ctx, delay)
+	},
+		func() (bool, bool, error) { return fixture.poll(ctx, unix.Read) }, nil, func() {
+			callbacks++
+			if callbacks == 2 {
+				cancel()
+			}
+		})
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	changed, err = pollDNSChanges(t.Context(), queue, sockets[0], dir, &files)
+	if callbacks != 2 || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf(
+			"route-only burst did not deliver callback before deadline: callbacks=%d context=%v",
+			callbacks,
+			ctx.Err(),
+		)
+	}
+
+	if _, err := unix.Read(fixture.routeFD, make([]byte, 8192)); err != unix.EAGAIN {
+		t.Fatalf("burst remains after final change: %v", err)
+	}
+	// Only after the route-only assertion do file events enter the queue.
+	file := filepath.Join(fixture.directory, "burst.example")
+	if err := os.WriteFile(file, []byte("nameserver 127.0.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	changed, _, err := fixture.poll(t.Context(), unix.Read)
 	if err != nil || !changed {
 		t.Fatalf("file event after burst: changed=%v err=%v", changed, err)
 	}
@@ -140,11 +201,96 @@ func TestDarwinRouteDrainCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	// The cancelled drain must return before accessing even an invalid descriptor.
-	if _, err := drainDNSRoutes(ctx, -1); !errors.Is(err, context.Canceled) {
+	if _, _, err := drainDNSRoutes(ctx, -1, unix.Read); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled route drain: %v", err)
 	}
 
-	if _, err := pollDNSChanges(ctx, -1, -1, "", nil); !errors.Is(err, context.Canceled) {
+	if _, _, err := pollDNSChanges(ctx, -1, -1, "", nil, unix.Read); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled event drain: %v", err)
+	}
+}
+
+func TestDarwinContinuousRouteDrain(t *testing.T) {
+	t.Parallel()
+	fixture := newDNSWatchFixture(t)
+	fixture.send(t, unix.RTM_CHANGE)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	changed, more, err := drainDNSRoutes(ctx, fixture.routeFD, peekDNSRoute)
+	if err != nil || !changed || !more {
+		t.Fatalf("continuous route stream postponed change delivery: changed=%v more=%v err=%v", changed, more, err)
+	}
+}
+
+func TestDarwinContinuousEventPass(t *testing.T) {
+	t.Parallel()
+	fixture := newDNSWatchFixture(t)
+	fixture.send(t, unix.RTM_GET)
+
+	file := filepath.Join(fixture.directory, "continuous.example")
+	if err := os.WriteFile(file, []byte("nameserver 127.0.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	changed, more, err := fixture.poll(ctx, peekDNSRoute)
+	if err != nil || !changed || !more {
+		t.Fatalf("continuous events postponed file refresh: changed=%v more=%v err=%v", changed, more, err)
+	}
+
+	if len(fixture.files) != 3 {
+		t.Fatalf("new resolver file was not watched: %d watches", len(fixture.files))
+	}
+}
+
+func TestDarwinContinuousNotifications(t *testing.T) {
+	t.Parallel()
+	fixture := newDNSWatchFixture(t)
+	fixture.send(t, unix.RTM_CHANGE)
+	fixture.send(t, unix.RTM_GET)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	first := true
+	read := func(fd int, buffer []byte) (int, error) {
+		if first {
+			first = false
+			return unix.Read(fd, buffer)
+		}
+
+		return peekDNSRoute(fd, buffer)
+	}
+	callbacks := 0
+	file := filepath.Join(fixture.directory, "continuous.example")
+
+	err := runDNSWatch(ctx, func(delay float64) error { return waitDNSFixture(ctx, delay) },
+		func() (bool, bool, error) { return fixture.poll(ctx, read) }, nil, func() {
+			callbacks++
+			switch callbacks {
+			case 2, 3:
+				text := fmt.Sprintf("nameserver 127.0.0.%d\n", callbacks)
+				if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+					t.Error(err)
+					cancel()
+				}
+			case 4:
+				cancel()
+			}
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// After the one route change, only file creation and editing can trigger callbacks.
+	if callbacks != 4 || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatalf(
+			"continuous queries blocked file events or cancellation: callbacks=%d context=%v",
+			callbacks,
+			ctx.Err(),
+		)
 	}
 }

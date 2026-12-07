@@ -149,16 +149,39 @@ func watchSysDNSDirectory(ctx context.Context, directory string, changed func())
 		return err
 	}
 
-	changed()
-
-	for ctx.Err() == nil {
-		if result := runMode(mode, 0.1, true); result == 1 || result == 2 {
+	wait := func(delay float64) error {
+		if result := runMode(mode, delay, true); result == 1 || result == 2 {
 			return errors.New("DNS notification source stopped")
 		}
 
-		updated, err := pollDNSChanges(ctx, queue, routeFD, directory, &files)
-		if ctx.Err() != nil {
+		return nil
+	}
+	poll := func() (bool, bool, error) { return pollDNSChanges(ctx, queue, routeFD, directory, &files, unix.Read) }
+
+	return runDNSWatch(ctx, wait, poll, pending, changed)
+}
+
+func runDNSWatch(
+	ctx context.Context,
+	wait func(float64) error,
+	poll func() (bool, bool, error),
+	pending <-chan struct{},
+	changed func(),
+) error {
+	changed()
+
+	delay := 0.1
+	for ctx.Err() == nil {
+		if err := wait(delay); err != nil {
+			return err
+		}
+
+		updated, more, err := poll()
+
+		select {
+		case <-ctx.Done():
 			return nil
+		default:
 		}
 
 		if err != nil {
@@ -173,6 +196,11 @@ func watchSysDNSDirectory(ctx context.Context, directory string, changed func())
 
 		if updated && ctx.Err() == nil {
 			changed()
+		}
+
+		delay = 0.1
+		if more {
+			delay = 0
 		}
 	}
 
@@ -274,81 +302,84 @@ func watchDNSRoutes(queue int) (int, error) {
 	return fd, nil
 }
 
-func pollDNSChanges(ctx context.Context, queue, routeFD int, directory string, files *[]int) (bool, error) {
+func pollDNSChanges(
+	ctx context.Context,
+	queue, routeFD int,
+	directory string,
+	files *[]int,
+	read func(int, []byte) (int, error),
+) (bool, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, false, fmt.Errorf("poll DNS changes: %w", err)
+	}
+
 	events := make([]unix.Kevent_t, 16)
-	changed, filesChanged := false, false
 
-	for {
-		if err := ctx.Err(); err != nil {
-			return false, fmt.Errorf("poll DNS changes: %w", err)
-		}
+	n, err := unix.Kevent(queue, nil, events, &unix.Timespec{})
+	if errors.Is(err, unix.EINTR) {
+		return false, true, nil
+	}
 
-		n, err := unix.Kevent(queue, nil, events, &unix.Timespec{})
-		if errors.Is(err, unix.EINTR) {
+	if err != nil {
+		return false, false, fmt.Errorf("read DNS notifications: %w", err)
+	}
+
+	changed, filesChanged, more := false, false, n == len(events)
+	for _, event := range events[:n] {
+		if event.Filter != unix.EVFILT_READ {
+			filesChanged = true
 			continue
 		}
 
+		updated, remaining, err := drainDNSRoutes(ctx, routeFD, read)
 		if err != nil {
-			return false, fmt.Errorf("read DNS notifications: %w", err)
+			return false, false, err
 		}
 
-		if n == 0 {
-			break
-		}
-
-		for _, event := range events[:n] {
-			if event.Filter != unix.EVFILT_READ {
-				filesChanged = true
-				continue
-			}
-
-			updated, err := drainDNSRoutes(ctx, routeFD)
-			if err != nil {
-				return false, err
-			}
-
-			changed = changed || updated
-		}
+		changed = changed || updated
+		more = more || remaining
 	}
 
 	if filesChanged {
-		return true, watchResolverFiles(queue, directory, files)
+		return true, more, watchResolverFiles(queue, directory, files)
 	}
 
-	return changed, nil
+	return changed, more, nil
 }
 
-func drainDNSRoutes(ctx context.Context, fd int) (bool, error) {
+func drainDNSRoutes(ctx context.Context, fd int, read func(int, []byte) (int, error)) (bool, bool, error) {
 	wire := make([]byte, 8192)
 	changed := false
-
-	for {
+	// Yield even when route traffic never leaves the socket empty.
+	for range 64 {
 		if err := ctx.Err(); err != nil {
-			return false, fmt.Errorf("poll DNS changes: %w", err)
+			return false, false, fmt.Errorf("poll DNS changes: %w", err)
 		}
 
-		count, err := unix.Read(fd, wire)
+		count, err := read(fd, wire)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
 
 		if errors.Is(err, unix.EAGAIN) {
-			return changed, nil
+			return changed, false, nil
 		}
 
 		if err != nil {
-			return false, fmt.Errorf("read route notification: %w", err)
+			return false, false, fmt.Errorf("read route notification: %w", err)
 		}
 
 		if count == 0 {
-			return false, errors.New("DNS route notification socket closed")
+			return false, false, errors.New("DNS route notification socket closed")
 		}
 
 		updated, err := dnsRouteChanged(wire[:count])
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 
 		changed = changed || updated
 	}
+
+	return changed, true, nil
 }
