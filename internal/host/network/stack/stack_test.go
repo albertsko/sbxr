@@ -844,8 +844,15 @@ func socketPair(t *testing.T) (*os.File, *os.File) {
 		t.Fatal(err)
 	}
 
-	return os.NewFile(uintptr(descriptors[0]), "host-unixgram"),
-		os.NewFile(uintptr(descriptors[1]), "guest-unixgram")
+	host := os.NewFile(uintptr(descriptors[0]), "host-unixgram")
+	guest := os.NewFile(uintptr(descriptors[1]), "guest-unixgram")
+
+	t.Cleanup(func() {
+		_ = host.Close()
+		_ = guest.Close()
+	})
+
+	return host, guest
 }
 
 func fullAddress(t *testing.T, address net.Addr) tcpip.FullAddress {
@@ -947,5 +954,24 @@ func waitFor(t *testing.T, condition func() bool) {
 		}
 
 		runtime.Gosched()
+	}
+}
+
+func TestSocketPairCleanupClosesBorrowedFiles(t *testing.T) {
+	t.Parallel()
+
+	var host, guest *os.File
+
+	t.Run("fixture", func(t *testing.T) {
+		host, guest = socketPair(t)
+	})
+
+	for _, file := range []*os.File{host, guest} {
+		_, err := file.Stat()
+
+		_ = file.Close()
+		if !errors.Is(err, os.ErrClosed) {
+			t.Errorf("%s after fixture cleanup: got %v, want closed file", file.Name(), err)
+		}
 	}
 }

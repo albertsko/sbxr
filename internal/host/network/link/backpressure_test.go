@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"net"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,7 +176,13 @@ func TestLinkStartsWithFirstFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(endpoint.Close)
+	closeStarted := false
+
+	t.Cleanup(func() {
+		if !closeStarted {
+			endpoint.Close()
+		}
+	})
 
 	if err := host.Close(); err != nil {
 		t.Fatal(err)
@@ -210,6 +217,8 @@ func TestLinkStartsWithFirstFrame(t *testing.T) {
 
 	closed := make(chan struct{})
 
+	closeStarted = true
+
 	go func() { endpoint.Close(); endpoint.Close(); close(closed) }()
 
 	select {
@@ -228,3 +237,82 @@ func (d *frameDispatcher) DeliverNetworkPacket(_ tcpip.NetworkProtocolNumber, pa
 	d.frames <- append([]byte(nil), view.AsSlice()...)
 }
 func (*frameDispatcher) DeliverLinkPacket(tcpip.NetworkProtocolNumber, *gvstack.PacketBuffer) {}
+
+func TestLinkCloseJoinsDispatchWorker(t *testing.T) {
+	t.Parallel()
+
+	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := os.NewFile(uintptr(descriptors[0]), "join-host")
+	peer := os.NewFile(uintptr(descriptors[1]), "join-peer")
+
+	t.Cleanup(func() { _ = host.Close(); _ = peer.Close() })
+
+	endpoint, err := New(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	closeStarted := false
+
+	t.Cleanup(func() {
+		if !closeStarted {
+			endpoint.Close()
+		}
+	})
+
+	dispatcher := &heldDispatcher{entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(dispatcher.release) })
+	t.Cleanup(release)
+	endpoint.raw.Attach(dispatcher)
+
+	if _, err := peer.Write(maximumIPv4Frame()); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-dispatcher.entered:
+	case <-time.After(time.Second):
+		t.Fatal("dispatch worker did not enter callback")
+	}
+
+	closed := make(chan struct{})
+	closeStarted = true
+
+	go func() { endpoint.Close(); close(closed) }()
+
+	select {
+	case <-endpoint.raw.attachment.stop:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not start shutdown")
+	}
+
+	select {
+	case <-closed:
+		t.Fatal("Close returned before the dispatch worker was released")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	release()
+
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not finish after releasing the dispatch worker")
+	}
+}
+
+type heldDispatcher struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (d *heldDispatcher) DeliverNetworkPacket(tcpip.NetworkProtocolNumber, *gvstack.PacketBuffer) {
+	close(d.entered)
+	<-d.release
+}
+
+func (*heldDispatcher) DeliverLinkPacket(tcpip.NetworkProtocolNumber, *gvstack.PacketBuffer) {}
