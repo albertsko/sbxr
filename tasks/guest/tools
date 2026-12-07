@@ -26,6 +26,7 @@ for name in GUEST_TOOLS_BUILDER GUEST_TOOLS_PACKAGES GUEST_CRUN_VERSION GUEST_CR
 	[[ -n "${!name}" ]] || die "missing mise input: $name"
 	args+=(--build-arg "$name=${!name}")
 done
+command -v docker >/dev/null || die "building guest tools needs docker; supply verified tools in bin/guest-tools/linux-$arch instead"
 docker build --platform "linux/$arch" "${args[@]}" -t "$image" -f scripts/guest-tools/Dockerfile .
 out="bin/guest-tools/linux-$arch"
 mkdir -p "$out"

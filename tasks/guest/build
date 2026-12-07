@@ -51,8 +51,12 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$stage/sbxr-build" ./cmd/sb
 
 for target_arch in "${arches[@]}"; do
 	tools="bin/guest-tools/linux-$target_arch"
-	if [[ ! -x "$tools/crun" || ! -x "$tools/mke2fs" || ! -f "$tools/inputs" ]] ||
-		! cmp -s "$stage/inputs" "$tools/inputs"; then
+	if [[ ! -x "$tools/crun" || ! -x "$tools/mke2fs" || ! -f "$tools/inputs" ]]; then
+		echo "guest tools for linux-$target_arch are missing; rebuilding" >&2
+		tasks/guest/tools --arch "$target_arch"
+	elif ! cmp -s "$stage/inputs" "$tools/inputs"; then
+		echo "guest tools for linux-$target_arch were built from other inputs; rebuilding" >&2
+		diff "$tools/inputs" "$stage/inputs" >&2 || :
 		tasks/guest/tools --arch "$target_arch"
 	fi
 	parent="$out/linux-$target_arch"
