@@ -51,7 +51,7 @@ if [[ "${SBXR_GUEST_TOOLS_SKIP_TESTS:-0}" != 1 ]]; then
 		TMPDIR=/fixture /test/install.test -test.v
 	'
 	shasum -a 256 mise.toml go.mod go.sum scripts/guest-tools/Dockerfile tasks/guest/tools \
-		internal/guest/install/*.go >"$stage/inputs"
+		patches/crun/*.patch internal/guest/install/*.go >"$stage/inputs"
 fi
 rm -f "$out/inputs"
 mv "$stage/crun" "$stage/mke2fs" "$out/"

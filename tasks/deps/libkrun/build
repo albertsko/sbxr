@@ -6,6 +6,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.."
 source scripts/_lib.sh
 # shellcheck disable=SC1091
 source scripts/libkrun/_lib.sh
+require_env LIBKRUN_VERSION LIBKRUN_REVISION LIBKRUN_COMMIT
 # shellcheck disable=SC1091
 source tasks/deps/libkrun/_lib.sh
 [[ $# == 0 ]] || die "usage: mise run deps:libkrun:build"

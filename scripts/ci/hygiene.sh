@@ -63,7 +63,7 @@ fi
 python_pattern="python""3|${boundary}uv (run|pip)|pip""x|wheels\\.lock|\\.p""y${end}"
 grep_rule python -nE "$python_pattern" -- . ':!mise.toml'
 result=0
-docker_matches=$(git grep -nE "$python_pattern" -- mise.toml) || result=$?
+mise_matches=$(git grep -nE "$python_pattern" -- mise.toml) || result=$?
 [[ $result -le 1 ]] || exit "$result"
 builder_packages='^GUEST_TOOLS_PACKAGES = "([a-z0-9+_.-]+=[a-zA-Z0-9+_.:-]+ ?)+"$'
 while IFS= read -r match; do
@@ -73,7 +73,7 @@ while IFS= read -r match; do
 	[[ ! $line =~ $builder_packages ]] || continue # Upstream guest tool build dependencies are not project Python code.
 	printf 'hygiene: python: %s\n' "$match" >&2
 	status=1
-done <<<"$docker_matches"
+done <<<"$mise_matches"
 
 stages="${boundary}stage[ _-]?[1-6]${end}|stage[1-6]|${boundary}g4[_A-Z]|${boundary}G4${end}"
 stages+="|${boundary}K10${end}|phase[ -]?[ab]${end}|waiver|${boundary}ADR${end}|pre-stage|by this stage"

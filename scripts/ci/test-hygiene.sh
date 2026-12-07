@@ -145,7 +145,7 @@ for interpreter in /bin/bash bash; do
 		content=
 		expected=1
 		case "$fixture" in
-		guest_builder_package)
+		guest_builder_package | env_result)
 			path=mise.toml
 			content='GUEST_TOOLS_PACKAGES = "python''3=1.2.3-r0"'
 			expected=0
@@ -193,7 +193,7 @@ for interpreter in /bin/bash bash; do
 			content='pypi.org files.pythonhosted.org'
 			expected=0
 			;;
-		bytecode | env_result)
+		bytecode)
 			path=images/Dockerfile
 			content="    source=\${directory%/*}/\${name%%.*}.p"'y'
 			;;

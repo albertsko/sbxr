@@ -56,29 +56,60 @@ select_libkrun() {
 	fi
 }
 
+acquire_libkrun_guard() {
+	local guard="$1" limit="$2" attempts=0
+
+	# Never reclaim the mutation guard: an interrupted mutation must fail closed.
+	while ! mkdir "$guard" 2>/dev/null; do
+		((attempts += 1))
+		((attempts <= limit)) || die "timed out waiting for libkrun lock guard: $guard"
+		sleep 1
+	done
+}
+
 acquire_libkrun_lock() {
-	local cache_root="$1" version="$2" target="$3" attempts=0 owner limit="${4:-120}"
+	local cache_root="$1" version="$2" target="$3" attempts=0 owner guard pid limit="${4:-120}"
 
 	lock_held=false
 	lock_dir="$cache_root/.$version-$target.lock"
-	while ! mkdir "$lock_dir" 2>/dev/null; do
+	pid=${BASHPID:-}
+	[[ -n "$pid" ]] || pid=$(exec sh -c 'printf "%s\n" "$PPID"')
+	guard="$lock_dir.guard"
+	while :; do
+		acquire_libkrun_guard "$guard" "$limit"
 		owner=""
-		[[ ! -f "$lock_dir/pid" ]] || read -r owner <"$lock_dir/pid"
+		{ read -r owner <"$lock_dir/pid"; } 2>/dev/null || owner=""
 		if [[ "$owner" =~ ^[0-9]+$ ]] && ! kill -0 "$owner" 2>/dev/null; then
 			rm -rf -- "$lock_dir"
-			continue
 		fi
+
+		if mkdir "$lock_dir" 2>/dev/null; then
+			printf '%s\n' "$pid" >"$guard/pid"
+			mv "$guard/pid" "$lock_dir/pid"
+			lock_held=true
+		fi
+		rmdir "$guard"
+		[[ "$lock_held" == false ]] || return 0
 
 		((attempts += 1))
 		((attempts <= limit)) || die "timed out waiting for libkrun cache lock: $lock_dir"
 		sleep 1
 	done
-	printf '%s\n' "$$" >"$lock_dir/pid"
-	lock_held=true
 }
 
 release_libkrun_lock() {
-	[[ "${lock_held:-false}" == false ]] || rm -rf -- "$lock_dir"
+	local owner guard pid
+
+	if [[ "${lock_held:-false}" == true ]]; then
+		pid=${BASHPID:-}
+		[[ -n "$pid" ]] || pid=$(exec sh -c 'printf "%s\n" "$PPID"')
+		guard="$lock_dir.guard"
+		acquire_libkrun_guard "$guard" 120
+		owner=""
+		{ read -r owner <"$lock_dir/pid"; } 2>/dev/null || owner=""
+		[[ "$owner" != "$pid" ]] || rm -rf -- "$lock_dir"
+		rmdir "$guard"
+	fi
 	lock_held=false
 	lock_dir=""
 }
