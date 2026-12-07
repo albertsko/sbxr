@@ -169,7 +169,7 @@ func TestSavePortsPreRenameIdenticalBytes(t *testing.T) {
 
 	failure := errors.New("writer failed before rename")
 
-	err = store.savePorts("ports", config, func(_ string, data []byte) error {
+	err = store.saveConfig("ports", config, func(_ string, data []byte) error {
 		if string(data) != string(before) {
 			t.Fatal("fixture bytes differ")
 		}

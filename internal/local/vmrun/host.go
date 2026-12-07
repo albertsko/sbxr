@@ -66,6 +66,10 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 		return fmt.Errorf("VM host: %w", err)
 	}
 
+	if len(config.Credentials) != 0 {
+		return errors.New("credentials are not supported until P3")
+	}
+
 	var commit func() error
 
 	if ports != nil {

@@ -816,3 +816,43 @@ func TestGuestTrustBundleHostInitialization(t *testing.T) {
 		})
 	}
 }
+
+func TestHostRejectsCredentialsBeforeDiskAccess(t *testing.T) {
+	t.Parallel()
+	store := vmstore.Store{State: filepath.Join(t.TempDir(), "state"), Run: shortRunDir(t)}
+	cfg := vm.DefaultConfig(
+		vm.Image{Ref: "credential-fixture", Digest: "sha256:" + strings.Repeat("a", 64)},
+		runtime.GOARCH,
+	)
+
+	cfg.Credentials = []vm.Credential{{Host: "api.example", Secret: "token"}}
+	if err := store.Create("alpha", cfg, func(string, *os.File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	disk := filepath.Join(store.State, "vms", "alpha", "disk.raw")
+	if err := os.Remove(disk); err != nil {
+		t.Fatal(err)
+	}
+
+	override := []vm.Port{{HostPort: 8080, GuestPort: 80}}
+
+	var ready bytes.Buffer
+
+	err := host(t.Context(), store, "alpha", &ready, &override)
+	if err == nil || !strings.Contains(err.Error(), "credentials are not supported until P3") {
+		t.Fatalf("start guard: %v", err)
+	}
+
+	after, err := store.Read("alpha")
+	if err != nil || len(after.Ports) != 0 {
+		t.Fatalf("failed start changed ports: %+v %v", after.Ports, err)
+	}
+
+	lock, err := store.Lock("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lock.Close()
+}

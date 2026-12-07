@@ -154,8 +154,18 @@ func (c Config) Validate(hostArch string) error {
 		}
 	}
 
-	if len(c.Credentials) != 0 {
-		return errors.New("credentials are not supported until P3")
+	hosts := make(map[string]bool, len(c.Credentials))
+	for _, rule := range c.Credentials {
+		normalized, err := rule.Normalized()
+		if err != nil {
+			return err
+		}
+
+		if hosts[normalized.Host] {
+			return errors.New("duplicate credential host")
+		}
+
+		hosts[normalized.Host] = true
 	}
 
 	return nil

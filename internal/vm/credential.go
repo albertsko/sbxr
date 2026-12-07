@@ -1,21 +1,63 @@
-package creds
+package vm
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"net/netip"
 	"net/textproto"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/net/idna"
 )
 
-const (
-	defaultMaxValueBytes = 16 << 10
-	secretMarker         = "{secret}"
-)
+const secretMarker = "{secret}"
+
+// ValidateSecretName checks a stored secret name.
+func ValidateSecretName(name string) error {
+	if !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`).MatchString(name) {
+		return errors.New(
+			"secret name must be 1-63 lowercase letters, digits, underscores or hyphens, " +
+				"starting with a letter or digit",
+		)
+	}
+
+	return nil
+}
+
+// Normalized validates a credential and supplies defaults without changing the saved value.
+func (c Credential) Normalized() (Credential, error) {
+	if err := ValidateSecretName(c.Secret); err != nil {
+		return Credential{}, err
+	}
+
+	if c.Header == "" {
+		c.Header = "Authorization"
+	}
+
+	if c.Template == "" {
+		c.Template = "Bearer {secret}"
+	}
+
+	var err error
+
+	c.Host, err = canonicalDomain(c.Host)
+	if err != nil {
+		return Credential{}, fmt.Errorf("credential host: %w", err)
+	}
+
+	c.Header, err = canonicalHeader(c.Header)
+	if err != nil {
+		return Credential{}, fmt.Errorf("credential header: %w", err)
+	}
+
+	if err := validateTemplate(c.Template); err != nil {
+		return Credential{}, err
+	}
+
+	return c, nil
+}
 
 var forbiddenHeaders = map[string]struct{}{
 	"connection":          {},
@@ -40,16 +82,15 @@ func canonicalDomain(value string) (string, error) {
 		return "", errors.New("domain must not contain a wildcard, port, or URL syntax")
 	}
 
-	value = strings.TrimSuffix(value, ".")
-	if value == "" || strings.HasSuffix(value, ".") {
-		return "", errors.New("domain has an empty label")
+	if value != strings.ToLower(value) || strings.HasSuffix(value, ".") {
+		return "", errors.New("domain must be lowercase without a trailing dot")
 	}
 
 	if _, err := netip.ParseAddr(value); err == nil {
 		return "", errors.New("domain must not be an IP address")
 	}
 
-	canonical := strings.ToLower(value)
+	canonical := value
 	if len(canonical) > 253 {
 		return "", errors.New("domain exceeds the DNS length limit")
 	}
@@ -103,20 +144,20 @@ func canonicalHeader(value string) (string, error) {
 	}
 
 	lower := strings.ToLower(value)
-	if _, forbidden := forbiddenHeaders[lower]; forbidden {
+	if _, forbidden := forbiddenHeaders[lower]; forbidden || strings.HasPrefix(lower, "proxy-") {
 		return "", errors.New("header field is reserved for routing or framing")
 	}
 
 	return textproto.CanonicalMIMEHeaderKey(value), nil
 }
 
-func validateTemplate(value string, maxValueBytes int) error {
+func validateTemplate(value string) error {
 	if strings.Count(value, secretMarker) != 1 {
 		return errors.New("template must contain {secret} exactly once")
 	}
 
-	if len(value)-len(secretMarker)+1 > maxValueBytes {
-		return errors.New("template cannot produce a value within the size limit")
+	if len(value) > 32<<10 {
+		return errors.New("template exceeds 32 KiB")
 	}
 
 	prefix, suffix, _ := strings.Cut(value, secretMarker)
@@ -127,37 +168,6 @@ func validateTemplate(value string, maxValueBytes int) error {
 	return nil
 }
 
-func renderValue(template string, secret []byte, maxValueBytes int) (string, error) {
-	if len(secret) == 0 || len(secret) > maxValueBytes || !validFieldValue(secret) {
-		return "", newFailure(codeInvalidValue)
-	}
-
-	prefix, suffix, found := strings.Cut(template, secretMarker)
-	if !found || strings.Contains(suffix, secretMarker) {
-		return "", newFailure(codeInvalidValue)
-	}
-
-	length := len(prefix) + len(secret) + len(suffix)
-	if length > maxValueBytes {
-		return "", newFailure(codeInvalidValue)
-	}
-
-	value := make([]byte, 0, length)
-	value = append(value, prefix...)
-	value = append(value, secret...)
-	value = append(value, suffix...)
-
-	if !validFieldValue(value) {
-		clear(value)
-		return "", newFailure(codeInvalidValue)
-	}
-
-	rendered := string(value)
-	clear(value)
-
-	return rendered, nil
-}
-
 func validFieldValue(value []byte) bool {
 	for _, character := range value {
 		if character < 0x20 || character == 0x7f {
@@ -166,22 +176,6 @@ func validFieldValue(value []byte) bool {
 	}
 
 	return true
-}
-
-func validateSourceValue(value []byte, maxValueBytes int) ([]byte, error) {
-	if len(value) == 0 || len(value) > maxValueBytes || !validFieldValue(value) {
-		return nil, newFailure(codeInvalidValue)
-	}
-
-	return bytes.Clone(value), nil
-}
-
-func trimOneLineEnding(value []byte) []byte {
-	if bytes.HasSuffix(value, []byte("\r\n")) {
-		return value[:len(value)-2]
-	}
-
-	return bytes.TrimSuffix(value, []byte("\n"))
 }
 
 func isASCII(value string) bool {
@@ -198,20 +192,4 @@ func isHeaderTokenByte(value byte) bool {
 	}
 
 	return strings.ContainsRune("!#$%&'*+-.^_`|~", rune(value))
-}
-
-func sourceFailure(err error) *Failure {
-	if err == nil {
-		return nil
-	}
-
-	if failure, ok := errors.AsType[*Failure](err); ok {
-		return newFailure(failure.Code)
-	}
-
-	return newFailure(codeUnavailable)
-}
-
-func invalidRule(index int, reason string) error {
-	return fmt.Errorf("credential rule %d is invalid: %s", index+1, reason)
 }

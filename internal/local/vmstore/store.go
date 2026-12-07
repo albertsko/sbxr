@@ -406,16 +406,16 @@ func missingDirs(path string) ([]string, error) {
 
 // SavePorts persists the validated config. The caller must hold the VM lock.
 func (s Store) SavePorts(name string, config vm.Config) error {
-	return s.savePorts(name, config, state.AtomicWrite)
+	return s.saveConfig(name, config, state.AtomicWrite)
 }
 
-func (s Store) savePorts(name string, config vm.Config, write func(string, []byte) error) error {
+func (s Store) saveConfig(name string, config vm.Config, write func(string, []byte) error) error {
 	if err := paths.ValidateVMName(name); err != nil {
-		return fmt.Errorf("save VM ports: %w", err)
+		return fmt.Errorf("save VM config: %w", err)
 	}
 
 	if err := config.Validate(runtime.GOARCH); err != nil {
-		return fmt.Errorf("validate VM ports: %w", err)
+		return fmt.Errorf("validate VM config: %w", err)
 	}
 
 	if err := s.checkRoot(); err != nil {
@@ -429,7 +429,7 @@ func (s Store) savePorts(name string, config vm.Config, write func(string, []byt
 
 	data, err := json.Marshal(config)
 	if err != nil {
-		return fmt.Errorf("encode VM ports: %w", err)
+		return fmt.Errorf("encode VM config: %w", err)
 	}
 
 	data = append(data, '\n')
@@ -437,10 +437,10 @@ func (s Store) savePorts(name string, config vm.Config, write func(string, []byt
 	path := filepath.Join(dir, "vm.json")
 	if err := write(path, data); err != nil {
 		if errors.Is(err, state.ErrDurability) {
-			return fmt.Errorf("save VM ports (requested config is visible, durability uncertain): %w", err)
+			return fmt.Errorf("save VM config (requested config is visible, durability uncertain): %w", err)
 		}
 
-		return fmt.Errorf("save VM ports: %w", err)
+		return fmt.Errorf("save VM config: %w", err)
 	}
 
 	return nil

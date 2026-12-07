@@ -47,7 +47,7 @@ func TestValidation(t *testing.T) {
 	}{
 		{"credentials", func(c *vm.Config) {
 			c.Credentials = []vm.Credential{
-				{Host: "api.test", Header: "Authorization", Template: "Bearer {secret}", Secret: "token"},
+				{Host: "*.api.test", Header: "Authorization", Template: "Bearer {secret}", Secret: "token"},
 			}
 		}},
 		{"ports", func(c *vm.Config) {
