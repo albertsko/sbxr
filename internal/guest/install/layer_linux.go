@@ -206,7 +206,8 @@ func validateTarEnd(scratch *os.File, beforeNext int64) error {
 		return fmt.Errorf("stat tar: %w", err)
 	}
 
-	if end < (beforeNext+511)/512*512+1024 || info.Size()%512 != 0 {
+	// EOF must consume only padding and two physical end blocks, never a dangling extension.
+	if end != (beforeNext+511)/512*512+1024 || info.Size()%512 != 0 {
 		return errors.New("truncated tar padding or end blocks")
 	}
 
@@ -359,8 +360,8 @@ func extract(root *os.Root, reader *tar.Reader) error {
 		}
 	}
 
-	if len(deferred.pending) != 0 {
-		return errors.New("unresolved or cyclic layer hard links")
+	if err := deferred.resolveRemaining(root); err != nil {
+		return err
 	}
 
 	return finalizeDirectories(root, deferred.directories)
@@ -571,4 +572,29 @@ func (d *deferredEntries) extractEntry(root *os.Root, header *tar.Header, reader
 	}
 
 	return d.resolve(root, ready)
+}
+
+// resolveRemaining handles target spellings reached through in-root parent symlinks.
+// Literal target matches still resolve during extraction without a filesystem sweep.
+func (d *deferredEntries) resolveRemaining(root *os.Root) error {
+	for len(d.pending) > 0 {
+		before := len(d.pending)
+		for target := range d.waiting {
+			if _, err := root.Lstat(target); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return fmt.Errorf("stat remaining hardlink target: %w", err)
+			}
+
+			if err := d.resolve(root, target); err != nil {
+				return err
+			}
+		}
+
+		if len(d.pending) == before {
+			return errors.New("unresolved or cyclic layer hard links")
+		}
+	}
+
+	return nil
 }

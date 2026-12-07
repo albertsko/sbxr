@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -239,6 +240,14 @@ func TestXattrFallbackDoesNotFollowSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := unix.Setxattr(filepath.Join(root, fileName), "user.probe", []byte("supported"), 0); err != nil {
+		if err == unix.ENOTSUP {
+			t.Skip("filesystem does not support user xattrs")
+		}
+
+		t.Fatal(err)
+	}
+
 	parent, err := os.Open(root)
 	if err != nil {
 		t.Fatal(err)
@@ -312,5 +321,98 @@ func TestRequiredPrivilegeRejectsNonRoot(t *testing.T) {
 	output, err := command.CombinedOutput()
 	if err == nil || !strings.Contains(string(output), "required privileged metadata test is not running as root") {
 		t.Fatalf("required metadata test did not fail: %v, %s", err, output)
+	}
+}
+
+func TestDanglingTarExtensionsCannotApplyWhiteout(t *testing.T) {
+	t.Parallel()
+
+	for _, format := range []tar.Format{tar.FormatGNU, tar.FormatPAX} {
+		for _, endBlocks := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/%d", format, endBlocks), func(t *testing.T) {
+				t.Parallel()
+				root := t.TempDir()
+
+				keep := filepath.Join(root, "keep")
+				if err := os.WriteFile(keep, []byte(safeContent), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				layer, data := layerFixture(t, "plain", []*tar.Header{
+					{Name: ".wh.keep", Typeflag: tar.TypeReg},
+					{Name: strings.Repeat("n", 512), Typeflag: tar.TypeReg, Format: format},
+				})
+
+				extension := data[512:1024]
+				if extension[156] != tar.TypeGNULongName && extension[156] != tar.TypeXHeader {
+					t.Fatal("fixture did not produce an extension")
+				}
+
+				size, err := strconv.ParseInt(strings.Trim(string(extension[124:136]), "\x00 "), 8, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Keep only the extension header and payload, omitting the member it describes.
+				data = append(data[:1024+(size+511)/512*512:1024+(size+511)/512*512], make([]byte, endBlocks*512)...)
+				layer.Digest = digest(data)
+				layer.DiffID = digest(data)
+
+				layer.Size = int64(len(data))
+				if err := Apply(root, layer, bytes.NewReader(data)); err == nil {
+					t.Fatal("dangling tar extension accepted")
+				}
+
+				got, err := os.ReadFile(keep)
+				if err != nil || string(got) != safeContent {
+					t.Fatalf("dangling extension applied whiteout: %q, %v", got, err)
+				}
+			})
+		}
+	}
+}
+
+func TestForwardHardlinkThroughParentSymlink(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	applyEntries(t, root, "plain", []*tar.Header{
+		{Name: "real", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "alias", Typeflag: tar.TypeSymlink, Linkname: "real"},
+		{Name: "other", Typeflag: tar.TypeSymlink, Linkname: "."},
+	})
+	applyEntries(t, root, "plain", []*tar.Header{
+		{Name: "chained", Typeflag: tar.TypeLink, Linkname: "other/resolved-link"},
+		{Name: "resolved-link", Typeflag: tar.TypeLink, Linkname: "alias/file"},
+		{Name: "real/file", Typeflag: tar.TypeReg, Mode: 0o600, Size: 3},
+	}, "abc")
+
+	source, err := os.Stat(filepath.Join(root, "real", fileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"alias/file", "resolved-link", "chained"} {
+		linked, err := os.Stat(filepath.Join(root, name))
+		if err != nil || !os.SameFile(source, linked) {
+			t.Fatalf("hardlink %s differs: %v", name, err)
+		}
+	}
+}
+
+func TestRemainingHardlinksRejectMissingAndCyclicTargets(t *testing.T) {
+	t.Parallel()
+
+	for _, target := range []string{"missing", "cycle-a"} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+
+			layer, data := layerFixture(t, "plain", []*tar.Header{
+				{Name: "cycle-a", Typeflag: tar.TypeLink, Linkname: "cycle-b"},
+				{Name: "cycle-b", Typeflag: tar.TypeLink, Linkname: target},
+			})
+			if err := Apply(root, layer, bytes.NewReader(data)); err == nil {
+				t.Fatal("unresolved hardlink accepted")
+			}
+		})
 	}
 }
