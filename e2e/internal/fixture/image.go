@@ -19,6 +19,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 )
 
+const linuxOS = "linux"
+
 type imageFile struct {
 	name string
 	mode int64
@@ -67,7 +69,7 @@ func buildImage(t *testing.T, files []imageFile, process v1.Config) v1.Image {
 		t.Fatal(err)
 	}
 
-	config.Architecture, config.OS = runtime.GOARCH, "linux"
+	config.Architecture, config.OS = runtime.GOARCH, linuxOS
 	config.Config = process
 
 	image, err = mutate.ConfigFile(image, config)
@@ -94,4 +96,36 @@ func publishImage(t *testing.T, image v1.Image) (string, func()) {
 	}
 
 	return ref.Name(), server.Close
+}
+
+// ArchiveImage publishes an OCI image from a local root filesystem tar archive.
+func ArchiveImage(t *testing.T, archive []byte, process v1.Config) (string, func()) {
+	t.Helper()
+
+	layer, err := tarball.LayerFromOpener(
+		func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(archive)), nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	image, err := mutate.AppendLayers(empty.Image, layer)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := image.ConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config.Architecture, config.OS = runtime.GOARCH, linuxOS
+	config.Config = process
+
+	image, err = mutate.ConfigFile(image, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return publishImage(t, image)
 }

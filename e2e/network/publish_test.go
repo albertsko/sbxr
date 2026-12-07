@@ -3,11 +3,8 @@ package network_test
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"io"
-	"log"
 	"net"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,21 +17,20 @@ import (
 
 	"github.com/albertsko/sbxr/e2e/internal/fixture"
 	"github.com/albertsko/sbxr/internal/vm"
-	"github.com/google/go-containerregistry/pkg/name"
-	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/google/go-containerregistry/pkg/v1/empty"
-	"github.com/google/go-containerregistry/pkg/v1/mutate"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/google/go-containerregistry/pkg/v1/tarball"
 )
 
 func TestPublishSavedPorts(t *testing.T) {
 	t.Parallel()
 	host := fixture.NewVM(t)
-	ref := publishEchoImage(t, echoArchive(t))
+
+	ref, shutdown := fixture.ArchiveImage(t, echoArchive(t), v1.Config{Entrypoint: []string{"/echo"}})
+	defer shutdown()
+
 	host.MustRun(t, "vm", "create", "publish", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
-	tcp := unusedHostPort(t)
+	tcp, release := reserveHostPort(t)
+	release()
+
 	udp := tcp
 	udp.Proto = "udp"
 
@@ -82,13 +78,15 @@ func TestPublishConflict(t *testing.T) {
 	defer shutdown()
 
 	host.MustRun(t, "vm", "create", "conflict", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
-	first := unusedHostPort(t)
+	first, releaseFirst := reserveHostPort(t)
 
 	occupied, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer occupied.Close()
+
+	releaseFirst()
 
 	second := first
 	second.HostPort = uint16(occupied.Addr().(*net.TCPAddr).Port)
@@ -176,27 +174,27 @@ func TestPublishNestedDocker(t *testing.T) {
 	defer shutdown()
 
 	host.MustRun(t, "vm", "create", "nested", "--image", ref, "--disk-gib", "4", "--memory-mib", "1024")
-	published := unusedHostPort(t)
-	unpublished := unusedHostPort(t)
+	published, releasePublished := reserveHostPort(t)
+	unpublished, releaseUnpublished := reserveHostPort(t)
+
+	releasePublished()
+	releaseUnpublished()
+
 	unpublished.GuestPort = unpublished.HostPort
 
 	editVMConfig(t, host, "nested", func(config *vm.Config) { config.Ports = []vm.Port{published} })
 	host.StopOnCleanup(t, "nested")
 	host.MustRun(t, "vm", "start", "nested")
-	socket := publishDockerSocket(host)
+	socket := fixture.DockerSocket(host, "nested")
 
-	waitEcho(t, func() (string, error) {
-		output, err := publishDocker(t, socket, nil, "info")
-		if err == nil {
-			return "ready", nil
-		}
-
-		return output, err
-	})
-	mustPublishDocker(t, socket, archive, "import", "--change", `ENTRYPOINT ["/echo"]`, "-", "publish-echo")
-	mustPublishDocker(t, socket, nil, "run", "-d", "--name", "echo", "-p", "19100:19100", "-p",
+	fixture.WaitDocker(t, host, "nested", socket)
+	fixture.MustDocker(t, socket, archive, "import", "--change", `ENTRYPOINT ["/echo"]`, "-", "publish-echo")
+	fixture.MustDocker(t, socket, nil, "run", "-d", "--name", "echo", "-p", "19100:19100", "-p",
 		strconv.Itoa(int(unpublished.GuestPort))+":19100", "publish-echo")
-	waitEcho(t, func() (string, error) { return publishDocker(t, socket, nil, "exec", "echo", "/echo", "ready") })
+	waitEcho(
+		t,
+		func() (string, error) { return fixture.DockerCommand(t, socket, nil, "exec", "echo", "/echo", "ready") },
+	)
 	assertPublishedTCP(t, published, "nested Docker bridge")
 
 	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), "tcp", publishedAddress(unpublished))
@@ -208,21 +206,35 @@ func TestPublishNestedDocker(t *testing.T) {
 	host.MustRun(t, "vm", "stop", "nested")
 }
 
-func unusedHostPort(t *testing.T) vm.Port {
+func reserveHostPort(t *testing.T) (vm.Port, func()) {
 	t.Helper()
 
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
+	for range 100 {
+		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
 
-	return vm.Port{
-		HostAddr:  "127.0.0.1",
-		HostPort:  uint16(listener.Addr().(*net.TCPAddr).Port),
-		GuestPort: 19100,
-		Proto:     "tcp",
+		udp, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp4", listener.Addr().String())
+		if err != nil {
+			listener.Close()
+			continue
+		}
+
+		release := func() { listener.Close(); udp.Close() }
+		t.Cleanup(release)
+
+		return vm.Port{
+			HostAddr:  "127.0.0.1",
+			HostPort:  uint16(listener.Addr().(*net.TCPAddr).Port),
+			GuestPort: 19100,
+			Proto:     "tcp",
+		}, release
 	}
+
+	t.Fatal("could not reserve a port available for both TCP and UDP")
+
+	return vm.Port{}, nil
 }
 
 func publishedAddress(port vm.Port) string {
@@ -310,93 +322,6 @@ func echoArchive(t *testing.T) []byte {
 	}
 
 	return buffer.Bytes()
-}
-
-func publishEchoImage(t *testing.T, archive []byte) string {
-	t.Helper()
-
-	layer, err := tarball.LayerFromOpener(
-		func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(archive)), nil },
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	image, err := mutate.AppendLayers(empty.Image, layer)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	config, err := image.ConfigFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	config.Architecture, config.OS = runtime.GOARCH, "linux"
-	config.Config.Entrypoint = []string{"/echo"}
-
-	image, err = mutate.ConfigFile(image, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(registry.New(registry.Logger(log.New(io.Discard, "", 0))))
-	t.Cleanup(server.Close)
-
-	ref, err := name.NewTag(strings.TrimPrefix(server.URL, "http://") + "/echo:latest")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := remote.Write(ref, image, remote.WithContext(t.Context())); err != nil {
-		t.Fatal(err)
-	}
-
-	return ref.Name()
-}
-
-func publishDockerSocket(host fixture.VM) string {
-	for _, value := range host.Env {
-		if runtime.GOOS == "darwin" && strings.HasPrefix(value, "HOME=") {
-			return filepath.Join(strings.TrimPrefix(value, "HOME="), ".sbxr", "run", "vms", "nested", "docker.sock")
-		}
-
-		if runtime.GOOS == "linux" && strings.HasPrefix(value, "XDG_RUNTIME_DIR=") {
-			return filepath.Join(strings.TrimPrefix(value, "XDG_RUNTIME_DIR="), "sbxr", "vms", "nested", "docker.sock")
-		}
-	}
-
-	return ""
-}
-
-func publishDocker(t *testing.T, socket string, input []byte, args ...string) (string, error) {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-
-	command := exec.CommandContext(ctx, "docker", args...)
-
-	for _, value := range os.Environ() {
-		if !strings.HasPrefix(value, "DOCKER_") {
-			command.Env = append(command.Env, value)
-		}
-	}
-
-	command.Env = append(command.Env, "DOCKER_HOST=unix://"+socket)
-	command.Stdin = bytes.NewReader(input)
-	output, err := command.CombinedOutput()
-
-	return string(output), err
-}
-
-func mustPublishDocker(t *testing.T, socket string, input []byte, args ...string) {
-	t.Helper()
-
-	output, err := publishDocker(t, socket, input, args...)
-	if err != nil {
-		t.Fatalf("docker %v: %v %s", args, err, output)
-	}
 }
 
 const publishEchoSource = `package main

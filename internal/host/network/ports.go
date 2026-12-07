@@ -106,10 +106,18 @@ func bindPublished(ctx context.Context, port vm.Port) (io.Closer, error) {
 		socket io.Closer
 		err    error
 	)
+
+	address := netip.MustParseAddr(port.HostAddr) // Publish supplies a normalized numeric address.
+
+	network := port.Proto + "6"
+	if address.Is4() {
+		network = port.Proto + "4"
+	}
+
 	if port.Proto == udpTransport {
-		socket, err = (&net.ListenConfig{}).ListenPacket(ctx, port.Proto, portAddress(port))
+		socket, err = (&net.ListenConfig{}).ListenPacket(ctx, network, portAddress(port))
 	} else {
-		socket, err = (&net.ListenConfig{}).Listen(ctx, port.Proto, portAddress(port))
+		socket, err = (&net.ListenConfig{}).Listen(ctx, network, portAddress(port))
 	}
 
 	if err != nil {
@@ -243,7 +251,8 @@ func (u *publishedUDP) send(peer netip.AddrPort, data []byte) {
 			return
 		}
 
-		session = &publishedUDPSession{conn: conn, last: time.Time{}}
+		session = &publishedUDPSession{conn: conn, last: time.Now()}
+		_ = session.conn.SetReadDeadline(session.last.Add(u.relay.stack.udpIdleTimeout))
 		u.sessions[peer] = session
 		u.relay.workers.Go(func() { u.replies(peer, session) })
 	}
@@ -278,7 +287,7 @@ func (u *publishedUDP) replies(peer netip.AddrPort, session *publishedUDPSession
 
 			retry := errors.As(err, &timeout) && timeout.Timeout() &&
 				time.Since(session.last) < u.relay.stack.udpIdleTimeout
-			if !retry {
+			if !retry && u.sessions[peer] == session {
 				delete(u.sessions, peer)
 			}
 			u.mu.Unlock()

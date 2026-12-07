@@ -3,10 +3,13 @@ package network
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -99,7 +102,7 @@ func TestPublishCompleteSet(t *testing.T) {
 	for _, address := range []string{publishLoopback4, publishLoopback6} {
 		t.Run(address, func(t *testing.T) {
 			t.Parallel()
-			p, release := reservePort(t, tcpNetwork, address)
+			p, release := reserveDualPort(t, address)
 			release()
 
 			other := p
@@ -426,7 +429,19 @@ func TestPublishStopJoinsSilentRelays(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		p, release := reservePort(t, tcpNetwork, publishLoopback4)
+		silent, err := gonet.DialUDP(f.guest,
+			&tcpip.FullAddress{NIC: 1, Addr: addressFromNetip(GuestIPv4), Port: 19100}, nil, ipv4.ProtocolNumber)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { silent.Close() })
+
+		if err := silent.SetReadDeadline(time.Now().Add(testTimeout)); err != nil {
+			t.Fatal(err)
+		}
+
+		p, release := reserveDualPort(t, publishLoopback4)
 		release()
 
 		udp := p
@@ -451,7 +466,16 @@ func TestPublishStopJoinsSilentRelays(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		peer.Write([]byte("silent"))
+		if _, err := peer.Write([]byte("silent")); err != nil {
+			t.Fatal(err)
+		}
+
+		marker := make([]byte, 32)
+
+		n, _, err := silent.ReadFrom(marker)
+		if err != nil || string(marker[:n]) != "silent" {
+			t.Fatalf("guest marker %q: %v", marker[:n], err)
+		}
 
 		done := make(chan struct{})
 
@@ -467,6 +491,7 @@ func TestPublishStopJoinsSilentRelays(t *testing.T) {
 		guest.Close()
 		peer.Close()
 		listener.Close()
+		silent.Close()
 
 		_, release = bindPort(t, p)
 		release()
@@ -514,4 +539,80 @@ func TestPublishCancelDuringDial(t *testing.T) {
 			t.Fatal("closed Runtime published again")
 		}
 	}
+}
+
+func TestPublishIPv4WildcardKeepsIPv6Separate(t *testing.T) {
+	t.Parallel()
+
+	for _, protocol := range []string{tcpNetwork, udpTransport} {
+		t.Run(protocol, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				probe io.Closer
+				err   error
+			)
+			if protocol == udpTransport {
+				probe, err = (&net.ListenConfig{}).ListenPacket(t.Context(), "udp6", "[::1]:0")
+			} else {
+				probe, err = (&net.ListenConfig{}).Listen(t.Context(), "tcp6", "[::1]:0")
+			}
+
+			if errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL) {
+				t.Skipf("IPv6 loopback unavailable: %v", err)
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			probe.Close()
+
+			p, release := reservePort(t, protocol, publishLoopback4)
+			release()
+
+			p.HostAddr = "0.0.0.0"
+
+			r := publishRuntime(t)
+			if err := r.Publish(t.Context(), []vm.Port{p}); err != nil {
+				t.Fatal(err)
+			}
+
+			ipv6Address := net.JoinHostPort("::", strconv.Itoa(int(p.HostPort)))
+			if protocol == udpTransport {
+				probe, err = (&net.ListenConfig{}).ListenPacket(t.Context(), "udp6", ipv6Address)
+			} else {
+				probe, err = (&net.ListenConfig{}).Listen(t.Context(), "tcp6", ipv6Address)
+			}
+
+			if err != nil {
+				t.Fatalf("IPv4 wildcard occupied IPv6 port: %v", err)
+			}
+
+			probe.Close()
+		})
+	}
+}
+
+func reserveDualPort(t *testing.T, address string) (vm.Port, func()) {
+	t.Helper()
+
+	for range 100 {
+		port, releaseTCP := reservePort(t, tcpNetwork, address)
+
+		udp, err := (&net.ListenConfig{}).ListenPacket(t.Context(), udpTransport, portAddress(port))
+		if err != nil {
+			releaseTCP()
+			continue
+		}
+
+		release := func() { releaseTCP(); udp.Close() }
+		t.Cleanup(release)
+
+		return port, release
+	}
+
+	t.Fatal("could not reserve a port available for both TCP and UDP")
+
+	return vm.Port{}, nil
 }

@@ -1,14 +1,11 @@
 package docker_test
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +37,7 @@ func TestDockerRelay(t *testing.T) {
 	host.MustRun(t, "vm", "create", "docker", "--image", ref, "--disk-gib", "4", "--memory-mib", "1024")
 	host.StopOnCleanup(t, "docker")
 	host.MustRun(t, "vm", "start", "docker")
-	socket := dockerSocket(host)
+	socket := fixture.DockerSocket(host, "docker")
 
 	info, err := os.Stat(socket)
 	if err != nil {
@@ -81,7 +78,7 @@ func TestDockerRelay(t *testing.T) {
 	}
 
 	host.MustRun(t, "vm", "exec", "docker", "--", "touch", "/start-docker")
-	waitDocker(t, host, socket)
+	fixture.WaitDocker(t, host, "docker", socket)
 
 	console, err = os.ReadFile(filepath.Join(host.State, "vms", "docker", "console.log"))
 	if err != nil || !strings.Contains(string(console), "resolve workload Docker socket") {
@@ -98,12 +95,12 @@ func TestDockerRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mustDocker(t, socket, "", "build", "--network=none", "-t", "relay-test", build)
+	fixture.MustDocker(t, socket, nil, "build", "--network=none", "-t", "relay-test", build)
 
-	if output := mustDocker(
+	if output := fixture.MustDocker(
 		t,
 		socket,
-		"",
+		nil,
 		"run",
 		"--rm",
 		"--network=none",
@@ -114,10 +111,10 @@ func TestDockerRelay(t *testing.T) {
 		t.Fatalf("nested build: %q", output)
 	}
 
-	if output := mustDocker(
+	if output := fixture.MustDocker(
 		t,
 		socket,
-		"input\n",
+		[]byte("input\n"),
 		"run",
 		"--rm",
 		"--network=none",
@@ -131,10 +128,10 @@ func TestDockerRelay(t *testing.T) {
 	}
 
 	t.Log("exact half-close terminal line: AFTER_EOF")
-	mustDocker(
+	fixture.MustDocker(
 		t,
 		socket,
-		"",
+		nil,
 		"run",
 		"--rm",
 		"--network=none",
@@ -162,12 +159,12 @@ func TestDockerRelay(t *testing.T) {
 	}
 
 	host.MustRun(t, "vm", "start", "docker")
-	waitDocker(t, host, socket)
+	fixture.WaitDocker(t, host, "docker", socket)
 
-	if output := mustDocker(
+	if output := fixture.MustDocker(
 		t,
 		socket,
-		"",
+		nil,
 		"run",
 		"--rm",
 		"--network=none",
@@ -181,76 +178,6 @@ func TestDockerRelay(t *testing.T) {
 	}
 
 	host.MustRun(t, "vm", "stop", "docker")
-}
-
-func dockerSocket(host fixture.VM) string {
-	for _, value := range host.Env {
-		if runtime.GOOS == "darwin" && strings.HasPrefix(value, "HOME=") {
-			return filepath.Join(strings.TrimPrefix(value, "HOME="), ".sbxr", "run", "vms", "docker", "docker.sock")
-		}
-
-		if runtime.GOOS == "linux" && strings.HasPrefix(value, "XDG_RUNTIME_DIR=") {
-			return filepath.Join(strings.TrimPrefix(value, "XDG_RUNTIME_DIR="), "sbxr", "vms", "docker", "docker.sock")
-		}
-	}
-
-	return ""
-}
-
-func dockerCommand(t *testing.T, socket, input string, args ...string) (string, error) {
-	t.Helper()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-
-	command := exec.CommandContext(ctx, "docker", args...)
-	environment := []string{}
-
-	for _, item := range os.Environ() {
-		if strings.HasPrefix(item, "DOCKER_") {
-			continue
-		}
-
-		environment = append(environment, item)
-	}
-
-	environment = append(environment, "DOCKER_HOST=unix://"+socket)
-	command.Env = environment
-	command.Stdin = strings.NewReader(input)
-	output, err := command.CombinedOutput()
-
-	return string(output), err
-}
-
-func mustDocker(t *testing.T, socket, input string, args ...string) string {
-	t.Helper()
-
-	output, err := dockerCommand(t, socket, input, args...)
-	if err != nil {
-		t.Fatalf("docker %v: %v %s", args, err, output)
-	}
-
-	return output
-}
-
-func waitDocker(t *testing.T, host fixture.VM, socket string) {
-	t.Helper()
-
-	deadline := time.Now().Add(30 * time.Second)
-
-	for {
-		output, err := dockerCommand(t, socket, "", "info")
-		if err == nil {
-			return
-		}
-
-		if time.Now().After(deadline) {
-			console, _ := os.ReadFile(filepath.Join(host.State, "vms", "docker", "console.log"))
-			t.Fatalf("dockerd readiness: %v %s console=%s", err, output, console)
-		}
-
-		time.Sleep(100 * time.Millisecond)
-	}
 }
 
 func buildDockerfile() (string, error) {
@@ -280,7 +207,7 @@ func TestDockerDisconnect(t *testing.T) {
 	host.MustRun(t, "vm", "create", "docker", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
 	host.StopOnCleanup(t, "docker")
 	host.MustRun(t, "vm", "start", "docker")
-	socket := dockerSocket(host)
+	socket := fixture.DockerSocket(host, "docker")
 	waitDockerMarker(t, host, "/listening", "ready")
 
 	first, err := (&net.Dialer{}).DialContext(t.Context(), "unix", socket)
