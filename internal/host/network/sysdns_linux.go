@@ -1,0 +1,462 @@
+package network
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+)
+
+const (
+	resolvedService = "org.freedesktop.resolve1"
+	resolvedManager = "org.freedesktop.resolve1.Manager"
+	resolvedPath    = dbus.ObjectPath("/org/freedesktop/resolve1")
+)
+
+type linuxDNSSource struct {
+	routeSocket func() (int, error)
+	connect     func(context.Context) (*dbus.Conn, error)
+	path        string
+	lookup      func(netip.Addr) (*net.Interface, error)
+}
+
+func (source linuxDNSSource) read(ctx context.Context) (dnsSnapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	connection, err := source.connect(ctx)
+	if err != nil {
+		return dnsSnapshot{}, fmt.Errorf("connect to DNS system bus: %w", err)
+	}
+
+	defer func() { _ = connection.Close() }()
+
+	return source.readConnection(ctx, connection)
+}
+
+func (source linuxDNSSource) readConnection(ctx context.Context, connection *dbus.Conn) (dnsSnapshot, error) {
+	var owned bool
+	if err := connection.BusObject().
+		CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, resolvedService).
+		Store(&owned); err != nil {
+		return dnsSnapshot{}, fmt.Errorf("check resolved owner: %w", err)
+	}
+
+	if !owned {
+		state, err := readLinuxResolvConf(source.path)
+		if err != nil {
+			return dnsSnapshot{}, err
+		}
+
+		if len(state.Default.Servers) > 0 {
+			iface, err := source.lookup(state.Default.Servers[0].Addr())
+			if err != nil {
+				return dnsSnapshot{}, fmt.Errorf("route to fallback DNS: %w", err)
+			}
+
+			state.Default.IfIndex = iface.Index
+			state.VPNDefault = linuxVPNInterface(iface.Name)
+		}
+
+		return state, nil
+	}
+
+	var properties map[string]dbus.Variant
+
+	err := connection.Object(resolvedService, resolvedPath).CallWithContext(ctx,
+		"org.freedesktop.DBus.Properties.GetAll", 0, resolvedManager).Store(&properties)
+	if err != nil {
+		return dnsSnapshot{}, fmt.Errorf("read resolved properties: %w", err)
+	}
+
+	var domains []struct {
+		Index     int32
+		Domain    string
+		RouteOnly bool
+	}
+
+	value, found := properties["Domains"]
+	if !found {
+		return dnsSnapshot{}, fmt.Errorf("resolved Domains property missing")
+	}
+
+	if err := value.Store(&domains); err != nil {
+		return dnsSnapshot{}, fmt.Errorf("decode resolved Domains: %w", err)
+	}
+
+	state := dnsSnapshot{}
+
+	state.Default.Servers = []netip.AddrPort{netip.MustParseAddrPort("127.0.0.53:53")}
+	for _, domain := range domains {
+		state.Split = append(
+			state.Split,
+			dnsScope{Domains: []string{domain.Domain}, Servers: state.Default.Servers, IfIndex: 0, Order: 0},
+		)
+		if !domain.RouteOnly {
+			state.Search = append(state.Search, domain.Domain)
+		}
+	}
+
+	if err := source.resolvedDefault(ctx, connection, properties, &state); err != nil {
+		return dnsSnapshot{}, err
+	}
+
+	return state, nil
+}
+
+func readLinuxResolvConf(path string) (dnsSnapshot, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return dnsSnapshot{}, fmt.Errorf("read resolv.conf: %w", err)
+	}
+
+	state := dnsSnapshot{}
+
+	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	for scanner.Scan() {
+		line, _, _ := strings.Cut(scanner.Text(), "#")
+		line, _, _ = strings.Cut(line, ";")
+
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+
+		switch fields[0] {
+		case "nameserver":
+			if len(fields) < 2 {
+				return dnsSnapshot{}, fmt.Errorf("nameserver has no address")
+			}
+
+			addr, err := netip.ParseAddr(fields[1])
+			if err != nil {
+				return dnsSnapshot{}, fmt.Errorf("parse nameserver: %w", err)
+			}
+
+			server := netip.AddrPortFrom(addr.Unmap(), 53)
+			if !slices.Contains(state.Default.Servers, server) {
+				state.Default.Servers = append(state.Default.Servers, server)
+			}
+		case "search", "domain":
+			state.Search = slices.Clone(fields[1:])
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return dnsSnapshot{}, fmt.Errorf("scan resolv.conf: %w", err)
+	}
+
+	return state, nil
+}
+
+func (source linuxDNSSource) resolvedDefault(ctx context.Context, connection *dbus.Conn,
+	properties map[string]dbus.Variant, state *dnsSnapshot,
+) error {
+	var servers []struct {
+		Index   int32
+		Family  int32
+		Address []byte
+	}
+
+	value, found := properties["DNS"]
+	if !found {
+		return fmt.Errorf("resolved DNS property missing")
+	}
+
+	if err := value.Store(&servers); err != nil {
+		return fmt.Errorf("decode resolved DNS: %w", err)
+	}
+
+	for _, server := range servers {
+		if server.Index != 0 {
+			enabled, err := resolvedLinkDefault(ctx, connection, server.Index)
+			if err != nil {
+				return err
+			}
+
+			if !enabled {
+				continue
+			}
+		}
+
+		address, ok := netip.AddrFromSlice(server.Address)
+		if !ok || (server.Family != 2 && server.Family != 10) ||
+			(server.Family == 2 && !address.Is4()) || (server.Family == 10 && !address.Is6()) {
+			return fmt.Errorf("invalid resolved DNS address")
+		}
+
+		if address.IsLinkLocalUnicast() && server.Index > 0 {
+			address = address.WithZone(fmt.Sprint(server.Index))
+		}
+
+		iface, err := source.lookup(address)
+		if err != nil {
+			return fmt.Errorf("route to resolved upstream %s: %w", address, err)
+		}
+
+		state.VPNDefault = state.VPNDefault || linuxVPNInterface(iface.Name)
+	}
+
+	return nil
+}
+
+func resolvedLinkDefault(ctx context.Context, connection *dbus.Conn, index int32) (bool, error) {
+	var path dbus.ObjectPath
+	if err := connection.Object(resolvedService, resolvedPath).CallWithContext(ctx,
+		resolvedManager+".GetLink", 0, index).Store(&path); err != nil {
+		return false, fmt.Errorf("get resolved link: %w", err)
+	}
+
+	var value dbus.Variant
+	if err := connection.Object(resolvedService, path).CallWithContext(ctx,
+		"org.freedesktop.DBus.Properties.Get", 0, "org.freedesktop.resolve1.Link", "DefaultRoute").
+		Store(&value); err != nil {
+		return false, fmt.Errorf("read resolved default route: %w", err)
+	}
+
+	var enabled bool
+	if err := value.Store(&enabled); err != nil {
+		return false, fmt.Errorf("decode resolved default route: %w", err)
+	}
+
+	return enabled, nil
+}
+
+func linuxVPNInterface(name string) bool {
+	return strings.HasPrefix(name, "tun") || strings.HasPrefix(name, "tap") ||
+		strings.HasPrefix(name, "wg") || strings.HasPrefix(name, "ppp") || strings.HasPrefix(name, "ipsec")
+}
+
+func systemLinuxDNS() linuxDNSSource {
+	return linuxDNSSource{
+		connect: func(ctx context.Context) (*dbus.Conn, error) {
+			connection, err := dbus.ConnectSystemBus(
+				dbus.WithContext(ctx),
+				dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()),
+			)
+			if err != nil {
+				return nil, fmt.Errorf("connect system bus: %w", err)
+			}
+
+			return connection, nil
+		},
+		path: "/etc/resolv.conf", lookup: resolverInterface, routeSocket: openLinuxDNSRoutes,
+	}
+}
+
+func readSysDNS(ctx context.Context) (dnsSnapshot, error) { return systemLinuxDNS().read(ctx) }
+
+func resolverInterface(address netip.Addr) (*net.Interface, error) {
+	if zone := address.Zone(); zone != "" {
+		iface, err := net.InterfaceByName(zone)
+		if index, parseErr := strconv.Atoi(zone); parseErr == nil {
+			iface, err = net.InterfaceByIndex(index)
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("find DNS zone: %w", err)
+		}
+
+		return iface, nil
+	}
+
+	routes, err := netlink.RouteGet(net.IP(address.AsSlice()))
+	if err != nil {
+		return nil, fmt.Errorf("get DNS route: %w", err)
+	}
+
+	if len(routes) == 0 {
+		return nil, fmt.Errorf("no route to DNS server %s", address)
+	}
+
+	iface, err := net.InterfaceByIndex(routes[0].LinkIndex)
+	if err != nil {
+		return nil, fmt.Errorf("find DNS interface: %w", err)
+	}
+
+	return iface, nil
+}
+
+func (source linuxDNSSource) watch(ctx context.Context, changed func()) error {
+	if changed == nil {
+		return errors.New("DNS change callback is nil")
+	}
+
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	connection, err := source.connect(ctx)
+	if err != nil {
+		return fmt.Errorf("watch DNS bus: %w", err)
+	}
+
+	defer func() { _ = connection.Close() }()
+
+	signals := make(chan *dbus.Signal, 16)
+
+	connection.Signal(signals)
+	defer connection.RemoveSignal(signals)
+
+	matches := [][]dbus.MatchOption{
+		{
+			dbus.WithMatchSender(resolvedService),
+			dbus.WithMatchInterface("org.freedesktop.DBus.Properties"),
+			dbus.WithMatchMember("PropertiesChanged"),
+		},
+		{
+			dbus.WithMatchSender("org.freedesktop.DBus"),
+			dbus.WithMatchInterface("org.freedesktop.DBus"),
+			dbus.WithMatchMember("NameOwnerChanged"),
+			dbus.WithMatchArg(0, resolvedService),
+		},
+	}
+	for _, options := range matches {
+		if err := connection.AddMatchSignalContext(ctx, options...); err != nil {
+			return fmt.Errorf("subscribe to DNS changes: %w", err)
+		}
+	}
+
+	routeFD, err := source.routeSocket()
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = unix.Close(routeFD) }()
+
+	previous := linuxDNSFileState(source.path)
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	changed()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-connection.Context().Done():
+			if ctx.Err() != nil {
+				return nil
+			}
+
+			return errors.New("DNS bus disconnected")
+		case _, open := <-signals:
+			if !open {
+				return errors.New("DNS bus signal channel closed")
+			}
+
+			if ctx.Err() == nil {
+				changed()
+			}
+		case <-ticker.C:
+			current := linuxDNSFileState(source.path)
+
+			updated, err := pollLinuxDNSRoutes(routeFD)
+			if err != nil {
+				return err
+			}
+
+			if current != previous || updated {
+				previous = current
+
+				if ctx.Err() == nil {
+					changed()
+				}
+			}
+		}
+	}
+}
+
+func linuxDNSFileState(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+
+	return "data: " + string(data)
+}
+
+func watchSysDNS(ctx context.Context, changed func()) error {
+	return systemLinuxDNS().watch(ctx, changed)
+}
+
+func openLinuxDNSRoutes() (int, error) {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.NETLINK_ROUTE)
+	if err != nil {
+		return -1, fmt.Errorf("open DNS route notifications: %w", err)
+	}
+
+	address := &unix.SockaddrNetlink{
+		Family: unix.AF_NETLINK,
+		Groups: unix.RTMGRP_LINK | unix.RTMGRP_IPV4_ROUTE | unix.RTMGRP_IPV6_ROUTE |
+			unix.RTMGRP_IPV4_IFADDR | unix.RTMGRP_IPV6_IFADDR,
+		Pid: 0,
+		Pad: 0,
+	}
+	if err := unix.Bind(fd, address); err != nil {
+		_ = unix.Close(fd)
+		return -1, fmt.Errorf("subscribe to DNS route changes: %w", err)
+	}
+
+	return fd, nil
+}
+
+func pollLinuxDNSRoutes(fd int) (bool, error) {
+	buffer := make([]byte, 8192)
+
+	_, _, err := unix.Recvfrom(fd, buffer, unix.MSG_DONTWAIT)
+	if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, fmt.Errorf("read DNS route notification: %w", err)
+	}
+
+	return true, nil
+}
+
+func bindDNSInterface(dialer *net.Dialer, index int) {
+	if index == 0 {
+		return
+	}
+
+	previous := dialer.Control
+	dialer.Control = func(network, address string, raw syscall.RawConn) error {
+		if previous != nil {
+			if err := previous(network, address, raw); err != nil {
+				return err
+			}
+		}
+
+		iface, err := net.InterfaceByIndex(index)
+		if err != nil {
+			return fmt.Errorf("find DNS bind interface: %w", err)
+		}
+
+		var bindErr error
+
+		if err := raw.Control(func(fd uintptr) { bindErr = unix.BindToDevice(int(fd), iface.Name) }); err != nil {
+			return fmt.Errorf("control DNS socket: %w", err)
+		}
+
+		if bindErr != nil {
+			return fmt.Errorf("bind DNS interface %d: %w", index, bindErr)
+		}
+
+		return nil
+	}
+}
