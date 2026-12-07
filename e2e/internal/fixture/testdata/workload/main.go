@@ -17,6 +17,11 @@ import (
 )
 
 func main() {
+ if len(os.Args)>1 && os.Args[1]=="egress-echo" {
+  if err:=egressEcho(); err!=nil { fmt.Println("ECHO DENIED",err); os.Exit(1) }
+  return
+ }
+
  if len(os.Args)>1 && os.Args[1]=="dns" {
   if err:=queryDNS(); err!=nil { fmt.Println("DNS ERROR",err); os.Exit(1) }
   return
@@ -360,5 +365,19 @@ func queryDNS() error {
  wire,err:=answer.Pack()
  if err!=nil { return err }
  fmt.Printf("%x\n",wire)
+ return nil
+}
+
+func egressEcho() error {
+ if len(os.Args)!=5 { return fmt.Errorf("echo requires transport, destination and nonce") }
+ conn,err:=net.DialTimeout(os.Args[2],os.Args[3],3*time.Second)
+ if err!=nil { return err }
+ defer conn.Close()
+ if err:=conn.SetDeadline(time.Now().Add(3*time.Second)); err!=nil { return err }
+ if _,err:=conn.Write([]byte(os.Args[4])); err!=nil { return err }
+ reply:=make([]byte,len(os.Args[4]))
+ if _,err:=io.ReadFull(conn,reply); err!=nil { return err }
+ if string(reply)!=os.Args[4] { return fmt.Errorf("unexpected echo %q",reply) }
+ fmt.Println(string(reply))
  return nil
 }

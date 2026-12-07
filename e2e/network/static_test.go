@@ -59,6 +59,7 @@ func TestStaticNetwork(t *testing.T) {
 	ref, shutdown := fixture.WorkloadImage(t, "network", tcp.Addr().String(), udp.LocalAddr().String())
 	host.MustRun(t, "vm", "create", "network", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
 	shutdown()
+	setEgress(t, host, "network", "all")
 	host.StopOnCleanup(t, "network")
 	host.MustRun(t, "vm", "start", "network")
 

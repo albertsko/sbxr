@@ -19,7 +19,10 @@ import (
 	"github.com/miekg/dns"
 )
 
-const dnsLinux = "linux"
+const (
+	dnsLinux = "linux"
+	echoUDP  = "udp"
+)
 
 //nolint:paralleltest // Linux DNS cases share one controlled resolved link.
 func TestGuestDNS(t *testing.T) {
@@ -40,7 +43,7 @@ func TestGuestDNS(t *testing.T) {
 	createDNSVM(t, host, "auto")
 
 	for _, destination := range []string{"10.200.0.1:53", "8.8.8.8:53"} {
-		for _, transport := range []string{"udp", "tcp"} {
+		for _, transport := range []string{echoUDP, "tcp"} {
 			answer := guestDNS(t, host, transport, destination, name, "A")
 			if answer.Rcode != dns.RcodeSuccess || !hasDNSAddress(answer, want) {
 				t.Fatalf("%s %s: %v", transport, destination, answer)
@@ -54,7 +57,7 @@ func TestGuestDNS(t *testing.T) {
 	}
 
 	for _, destination := range []string{"10.200.0.1:53", "8.8.8.8:53"} {
-		answer := guestDNS(t, host, "udp", destination, large, "TXT")
+		answer := guestDNS(t, host, echoUDP, destination, large, "TXT")
 		if !answer.Truncated {
 			t.Fatalf("large UDP answer was not truncated: %v", answer)
 		}
@@ -99,8 +102,9 @@ func TestVPNRouteChange(t *testing.T) {
 	}
 
 	link := requireDNSLink(t)
-	startGuestDNSServer(t, "192.0.2.53:1053", "192.0.2.7")
+	startGuestDNSServer(t, "192.0.2.53:1053", "192.0.2.53")
 	startGuestDNSServer(t, "192.0.2.54:1053", "192.0.2.8")
+	tcp, udp := startEchoes(t, "192.0.2.53")
 	createDNSVM(t, host, "auto")
 
 	if answer := guestDNS(
@@ -112,10 +116,13 @@ func TestVPNRouteChange(t *testing.T) {
 		"A",
 	); !hasDNSAddress(
 		answer,
-		"192.0.2.7",
+		"192.0.2.53",
 	) {
 		t.Fatalf("initial route: %v", answer)
 	}
+
+	guestEcho(t, host, "dns", "tcp", tcp, true)
+	guestEcho(t, host, "dns", echoUDP, udp, true)
 
 	setResolvedDNS(t, link, "192.0.2.54:1053")
 	t.Cleanup(func() { setResolvedDNS(t, link, "192.0.2.53:1053") })
@@ -124,6 +131,9 @@ func TestVPNRouteChange(t *testing.T) {
 	for time.Now().Before(deadline) {
 		answer := guestDNS(t, host, "tcp", "10.200.0.1:53", "after.sbxr-e2e.internal.", "A")
 		if hasDNSAddress(answer, "192.0.2.8") {
+			guestEcho(t, host, "dns", "tcp", tcp, false)
+			guestEcho(t, host, "dns", echoUDP, udp, false)
+
 			return
 		}
 
@@ -131,7 +141,6 @@ func TestVPNRouteChange(t *testing.T) {
 	}
 
 	t.Fatal("running VM did not adopt the replacement DNS route")
-	// Guest old-address dial denial moves to T7b, which enables hostname egress.
 }
 
 func createDNSVM(t *testing.T, host fixture.VM, mode string) {
@@ -170,6 +179,12 @@ func createDNSVM(t *testing.T, host fixture.VM, mode string) {
 func guestDNS(t *testing.T, host fixture.VM, transport, destination, name, qtype string) *dns.Msg {
 	t.Helper()
 	output := host.MustRun(t, "vm", "exec", "dns", "--", "/workload", "dns", transport, destination, name, qtype)
+
+	return decodeGuestDNS(t, output)
+}
+
+func decodeGuestDNS(t *testing.T, output string) *dns.Msg {
+	t.Helper()
 
 	wire, err := hex.DecodeString(strings.TrimSpace(output))
 	if err != nil {
@@ -225,7 +240,7 @@ func startGuestDNSServer(t *testing.T, address, answerAddress string) *atomic.In
 		t.Fatal(err)
 	}
 
-	packet, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", address)
+	packet, err := (&net.ListenConfig{}).ListenPacket(t.Context(), echoUDP, address)
 	if err != nil {
 		listener.Close()
 		t.Fatal(err)
@@ -249,7 +264,7 @@ func startGuestDNSServer(t *testing.T, address, answerAddress string) *atomic.In
 			answer.Answer = []dns.RR{rr}
 		}
 
-		if w.LocalAddr().Network() == "udp" {
+		if w.LocalAddr().Network() == echoUDP {
 			answer.Truncate(512)
 		}
 

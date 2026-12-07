@@ -67,7 +67,7 @@ type Credential struct {
 	Secret   string `json:"secret"`
 }
 
-// DefaultConfig returns explicit P1 defaults for a resolved image and architecture.
+// DefaultConfig returns explicit defaults for a resolved image and architecture.
 func DefaultConfig(image Image, arch string) Config {
 	return Config{
 		Version:     1,
@@ -78,7 +78,7 @@ func DefaultConfig(image Image, arch string) Config {
 		DiskGiB:     64,
 		Autostart:   false,
 		Ports:       []Port{},
-		Egress:      Egress{Mode: "all"},
+		Egress:      Egress{Mode: "hostnames"},
 		DNS:         DNS{Mode: "auto", PrivateDomains: []string{}},
 		Credentials: []Credential{},
 	}
@@ -130,8 +130,8 @@ func (c Config) Validate(hostArch string) error {
 		return errors.New("image digest must be sha256 followed by 64 lowercase hex digits")
 	}
 
-	if c.Egress.Mode != "all" {
-		return errors.New("egress mode is not supported until P2; use all")
+	if c.Egress.Mode != "all" && c.Egress.Mode != "hostnames" && c.Egress.Mode != "none" {
+		return errors.New("egress mode must be hostnames, all or none")
 	}
 
 	if c.DNS.Mode != "auto" && c.DNS.Mode != "host" && c.DNS.Mode != "cloudflare" {

@@ -8,6 +8,8 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
+const hostnameMode = "hostnames"
+
 func TestDefaults(t *testing.T) {
 	t.Parallel()
 
@@ -17,7 +19,7 @@ func TestDefaults(t *testing.T) {
 	if c.Version != 1 || c.Image.Ref != image.Ref || c.Arch != "arm64" || c.CPUs != 2 || c.MemoryMiB != 2048 ||
 		c.DiskGiB != 64 ||
 		c.Autostart ||
-		c.Egress.Mode != "all" ||
+		c.Egress.Mode != hostnameMode ||
 		c.DNS.Mode != "auto" {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
@@ -51,7 +53,7 @@ func TestValidation(t *testing.T) {
 		}},
 		{"private_dns", func(c *vm.Config) { c.DNS.PrivateDomains = []string{"*.private.test"} }},
 		{"dns", func(c *vm.Config) { c.DNS.Mode = "invalid" }},
-		{"egress", func(c *vm.Config) { c.Egress.Mode = "hostnames" }},
+		{"egress", func(c *vm.Config) { c.Egress.Mode = "unknown" }},
 		{"digest_hex", func(c *vm.Config) { c.Image.Digest = "sha256:" + strings.Repeat("z", 64) }},
 		{"digest_uppercase", func(c *vm.Config) { c.Image.Digest = "sha256:" + strings.Repeat("A", 64) }},
 		{"negative_cpu", func(c *vm.Config) { c.CPUs = -1 }},
@@ -124,6 +126,29 @@ func TestDNSConfig(t *testing.T) {
 		c.DNS.PrivateDomains = []string{suffix}
 		if err := c.Validate("arm64"); err == nil {
 			t.Errorf("invalid suffix %q accepted", suffix)
+		}
+	}
+}
+
+func TestEgressModes(t *testing.T) {
+	t.Parallel()
+
+	c := validConfig()
+	if c.Egress.Mode != hostnameMode {
+		t.Errorf("default egress = %q, want hostnames", c.Egress.Mode)
+	}
+
+	for _, mode := range []string{hostnameMode, "all", "none"} {
+		c.Egress.Mode = mode
+		if err := c.Validate("arm64"); err != nil {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+
+	for _, mode := range []string{"unknown", ""} {
+		c.Egress.Mode = mode
+		if err := c.Validate("arm64"); err == nil {
+			t.Errorf("invalid mode %q accepted", mode)
 		}
 	}
 }
