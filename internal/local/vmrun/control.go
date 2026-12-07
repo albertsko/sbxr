@@ -28,33 +28,54 @@ func controlPath(store vmstore.Store, name string) string {
 
 // Status returns live guest state, or stopped only after verifying disk ownership.
 func Status(ctx context.Context, store vmstore.Store, name string) (proto.Status, error) {
+	status, _, err := StatusVersion(ctx, store, name)
+	return status, err
+}
+
+// StatusVersion returns status and the responding host's executable version.
+func StatusVersion(ctx context.Context, store vmstore.Store, name string) (proto.Status, string, error) {
 	if err := paths.ValidateVMName(name); err != nil {
-		return proto.Status{}, fmt.Errorf("VM status: %w", err)
+		return proto.Status{}, "", fmt.Errorf("VM status: %w", err)
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 
 	var status proto.Status
 
-	err := controlRequest(ctx, store, name, http.MethodGet, "/v1/status", &status)
+	version, err := controlRequestVersion(ctx, store, name, http.MethodGet, "/v1/status", &status)
 	if err == nil {
-		return status, nil
+		switch status.State {
+		case vmRunning, vmStarting, vmStopping:
+			return status, version, nil
+		default:
+			return proto.Status{}, version, fmt.Errorf("VM status: invalid host state %q", status.State)
+		}
 	}
 
 	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
-		return proto.Status{}, fmt.Errorf("VM status: %w", err)
+		return proto.Status{}, version, fmt.Errorf("VM status: %w", err)
 	}
 
 	lock, lockErr := store.Lock(name)
 	if lockErr != nil {
-		return proto.Status{}, fmt.Errorf("starting or stopping: %w", lockErr)
+		return proto.Status{}, version, fmt.Errorf("starting or stopping: %w", lockErr)
 	}
 
 	defer func() { _ = lock.Close() }()
 
 	if _, err := store.Read(name); err != nil {
-		return proto.Status{}, fmt.Errorf("VM status: %w", err)
+		return proto.Status{}, version, fmt.Errorf("VM status: %w", err)
 	}
 
-	return proto.Status{State: "stopped", Workload: "none", Reason: "", ExitCode: nil, Signal: "", DockerError: ""}, nil
+	return proto.Status{
+		State:       "stopped",
+		Workload:    "none",
+		Reason:      "",
+		ExitCode:    nil,
+		Signal:      "",
+		DockerError: "",
+	}, "", nil
 }
 
 // Stop waits until the VM child has exited and its disk lock has been released.
@@ -90,6 +111,39 @@ func Stop(ctx context.Context, store vmstore.Store, name string, force bool) err
 }
 
 func controlRequest(ctx context.Context, store vmstore.Store, name, method, path string, result any) error {
+	_, err := controlRequestVersion(ctx, store, name, method, path, result)
+	return err
+}
+
+func controlRequestVersion(
+	ctx context.Context,
+	store vmstore.Store,
+	name, method, path string,
+	result any,
+) (string, error) {
+	socket := controlPath(store, name)
+	if err := paths.CheckSocketPath(socket); err != nil {
+		return "", fmt.Errorf("VM control: %w", err)
+	}
+
+	info, err := os.Lstat(filepath.Dir(socket))
+	if err == nil && !info.IsDir() {
+		return "", errors.New("VM runtime path is not a real directory")
+	}
+
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("inspect VM runtime: %w", err)
+	}
+
+	info, err = os.Lstat(socket)
+	if err == nil && info.Mode()&os.ModeSocket == 0 {
+		return "", errors.New("VM control path is not a socket")
+	}
+
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("inspect VM control socket: %w", err)
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 
@@ -118,29 +172,48 @@ func controlRequest(ctx context.Context, store vmstore.Store, name, method, path
 
 	request, err := http.NewRequestWithContext(ctx, method, "http://vm"+path, nil)
 	if err != nil {
-		return fmt.Errorf("create control request: %w", err)
+		return "", fmt.Errorf("create control request: %w", err)
 	}
 
 	//nolint:exhaustruct_v5 // The request context supplies the deadline.
-	response, err := (&http.Client{Transport: transport}).Do(request)
+	client := &http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("VM control request: %w", err)
+		return "", fmt.Errorf("VM control request: %w", err)
 	}
 
 	defer func() { _ = response.Body.Close() }()
 
+	version := response.Header.Get("X-Sbxr-Version")
+	if version == "" {
+		return "", errors.New("VM control response missing version header X-Sbxr-Version")
+	}
+
 	if response.StatusCode != http.StatusOK {
 		data, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("VM control: %s: %s", response.Status, data)
+		return version, fmt.Errorf("VM control: %s: %s", response.Status, data)
 	}
 
 	if result != nil {
-		if err := json.UnmarshalRead(io.LimitReader(response.Body, 1<<20), result); err != nil {
-			return fmt.Errorf("decode VM status: %w", err)
+		data, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+		if err != nil {
+			return version, fmt.Errorf("read VM status: %w", err)
+		}
+
+		if len(data) > 1<<20 {
+			return version, errors.New("VM status exceeds 1 MiB")
+		}
+
+		if err := json.Unmarshal(data, result); err != nil {
+			return version, fmt.Errorf("decode VM status: %w", err)
 		}
 	}
 
-	return nil
+	return version, nil
 }
 
 type peerListener struct{ net.Listener }

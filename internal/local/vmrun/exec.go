@@ -172,8 +172,9 @@ func (h *hostControl) exec(writer http.ResponseWriter, request *http.Request) {
 
 	if _, err := fmt.Fprintf(
 		buffer,
-		"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n",
+		"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\nX-Sbxr-Version: %s\r\n\r\n",
 		proto.ExecUpgrade,
+		writer.Header().Get("X-Sbxr-Version"),
 	); err != nil {
 		return
 	}

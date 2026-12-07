@@ -1,0 +1,170 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/albertsko/sbxr/internal/local/paths"
+	"github.com/albertsko/sbxr/internal/local/unixpeer"
+	"github.com/albertsko/sbxr/internal/proto"
+	"github.com/albertsko/sbxr/internal/vm"
+)
+
+// Client connects to the daemon in Run.
+type Client struct{ Run string }
+
+// List returns inventory and the responding daemon's version.
+func (c Client) List(ctx context.Context) ([]Entry, string, error) {
+	var entries []Entry
+
+	version, err := c.request(ctx, http.MethodGet, "/v1/vms", nil, &entries)
+
+	return entries, version, err
+}
+
+// Start waits for guest readiness and reports workload failures with status.
+func (c Client) Start(ctx context.Context, name string, ports *[]vm.Port) (proto.Status, error) {
+	if err := paths.ValidateVMName(name); err != nil {
+		return proto.Status{}, fmt.Errorf("daemon start: %w", err)
+	}
+
+	var result StartResult
+
+	_, err := c.request(ctx, http.MethodPost, "/v1/vms/"+name+"/start", StartRequest{Ports: ports}, &result)
+	if err != nil {
+		return result.Status, err
+	}
+
+	if result.Status.State != "running" {
+		return result.Status, errors.New("daemon start response missing running VM status")
+	}
+
+	if result.Error != "" {
+		return result.Status, errors.New(result.Error)
+	}
+
+	return result.Status, nil
+}
+
+// Detach requests replacement only of the expected daemon version.
+func (c Client) Detach(ctx context.Context, expectedVersion string) error {
+	if expectedVersion == "" {
+		return errors.New("detach requires an expected version")
+	}
+
+	_, err := c.request(ctx, http.MethodPost, "/v1/detach", struct {
+		ExpectedVersion string `json:"expected_version"`
+	}{ExpectedVersion: expectedVersion}, nil)
+
+	return err
+}
+
+func (c Client) request(ctx context.Context, method, endpoint string, body, result any) (string, error) {
+	socket := filepath.Join(c.Run, "daemon.sock")
+	if err := paths.CheckSocketPath(socket); err != nil {
+		return "", fmt.Errorf("daemon socket: %w", err)
+	}
+
+	var data []byte
+
+	if body != nil {
+		var err error
+
+		data, err = json.Marshal(body)
+		if err != nil {
+			return "", fmt.Errorf("encode daemon request: %w", err)
+		}
+
+		if len(data) > 64<<10 {
+			return "", errors.New("daemon request exceeds 64 KiB")
+		}
+	}
+	//nolint:exhaustruct_v5 // Unix-only transport has no proxy and uses HTTP/1.1 defaults.
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		if err != nil {
+			return nil, fmt.Errorf("dial daemon: %w", err)
+		}
+
+		unixConn, ok := conn.(*net.UnixConn)
+		if !ok {
+			_ = conn.Close()
+			return nil, errors.New("daemon connection is not a Unix socket")
+		}
+
+		peer, err := unixpeer.Credentials(unixConn)
+		if err != nil || int64(peer.UID) != int64(os.Getuid()) {
+			_ = conn.Close()
+			return nil, errors.New("daemon peer UID rejected")
+		}
+
+		return conn, nil
+	}}
+	defer transport.CloseIdleConnections()
+
+	request, err := http.NewRequestWithContext(ctx, method, "http://daemon"+endpoint, bytes.NewReader(data))
+	if err != nil {
+		return "", fmt.Errorf("create daemon request: %w", err)
+	}
+
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	//nolint:exhaustruct_v5 // Caller cancellation and a boot-sized timeout bound requests.
+	client := &http.Client{
+		Transport:     transport,
+		Timeout:       90 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	response, err := client.Do(request)
+	if err != nil {
+		return "", fmt.Errorf("daemon request: %w", err)
+	}
+
+	defer func() { _ = response.Body.Close() }()
+
+	version := response.Header.Get("X-Sbxr-Version")
+	if version == "" {
+		return "", errors.New("daemon response missing version header X-Sbxr-Version")
+	}
+
+	if response.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+
+		var failure struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(data, &failure) == nil && failure.Error != "" {
+			return version, fmt.Errorf("daemon: %s: %s", response.Status, failure.Error)
+		}
+
+		return version, fmt.Errorf("daemon: %s: %s", response.Status, data)
+	}
+
+	data, err = io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+	if err != nil {
+		return version, fmt.Errorf("read daemon response: %w", err)
+	}
+
+	if len(data) > 1<<20 {
+		return version, errors.New("daemon response exceeds 1 MiB")
+	}
+
+	if result != nil {
+		if err := json.Unmarshal(data, result); err != nil {
+			return version, fmt.Errorf("decode daemon response: %w", err)
+		}
+	}
+
+	return version, nil
+}
