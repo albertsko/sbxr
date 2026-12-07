@@ -325,12 +325,6 @@ func extract(root *os.Root, reader *tar.Reader) error {
 		}
 
 		header.Name = name
-		if header.Typeflag == tar.TypeLink {
-			header.Linkname, err = cleanName(header.Linkname)
-			if err != nil {
-				return err
-			}
-		}
 
 		deferred.remove(name)
 
@@ -345,23 +339,25 @@ func extract(root *os.Root, reader *tar.Reader) error {
 
 			deferred.directories[name] = header
 			deferred.countParents(name, 1)
+		} else {
+			if err := root.RemoveAll(name); err != nil {
+				return fmt.Errorf("replace entry: %w", err)
+			}
 
-			continue
+			deferred.discardDescendants(name)
+
+			if err := deferred.extractEntry(root, header, reader); err != nil {
+				return err
+			}
 		}
 
-		if err := root.RemoveAll(name); err != nil {
-			return fmt.Errorf("replace entry: %w", err)
-		}
-
-		deferred.discardDescendants(name)
-
-		if err := deferred.extractEntry(root, header, reader); err != nil {
+		if err := deferred.resolveAvailable(root); err != nil {
 			return err
 		}
 	}
 
-	if err := deferred.resolveRemaining(root); err != nil {
-		return err
+	if len(deferred.pending) != 0 {
+		return errors.New("unresolved or cyclic layer hard links")
 	}
 
 	return finalizeDirectories(root, deferred.directories)
@@ -559,6 +555,12 @@ func (d *deferredEntries) resolve(root *os.Root, ready string) error {
 func (d *deferredEntries) extractEntry(root *os.Root, header *tar.Header, reader io.Reader) error {
 	ready := header.Name
 	if header.Typeflag == tar.TypeLink {
+		target, err := cleanName(header.Linkname)
+		if err != nil {
+			return err
+		}
+
+		header.Linkname = target
 		d.addLink(header)
 
 		ready = header.Linkname
@@ -574,9 +576,9 @@ func (d *deferredEntries) extractEntry(root *os.Root, header *tar.Header, reader
 	return d.resolve(root, ready)
 }
 
-// resolveRemaining handles target spellings reached through in-root parent symlinks.
-// Literal target matches still resolve during extraction without a filesystem sweep.
-func (d *deferredEntries) resolveRemaining(root *os.Root) error {
+// resolveAvailable binds aliases at first reachability, before later entries can change their parents.
+// This lookup runs after each entry only while forward links remain; literal matches use resolve first.
+func (d *deferredEntries) resolveAvailable(root *os.Root) error {
 	for len(d.pending) > 0 {
 		before := len(d.pending)
 		for target := range d.waiting {
@@ -592,7 +594,7 @@ func (d *deferredEntries) resolveRemaining(root *os.Root) error {
 		}
 
 		if len(d.pending) == before {
-			return errors.New("unresolved or cyclic layer hard links")
+			return nil
 		}
 	}
 

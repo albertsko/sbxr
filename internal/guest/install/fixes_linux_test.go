@@ -416,3 +416,64 @@ func TestRemainingHardlinksRejectMissingAndCyclicTargets(t *testing.T) {
 		})
 	}
 }
+
+func TestForwardHardlinkBindsBeforeParentSymlinkReplacement(t *testing.T) {
+	t.Parallel()
+
+	const (
+		original    = "original-tree"
+		replacement = "replacement-tree"
+		alias       = "parent-link"
+		bound       = "bound-inode"
+	)
+
+	for _, trigger := range []string{"regular-entry", "symlink-entry"} {
+		t.Run(trigger, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			lower := []*tar.Header{
+				{Name: original, Typeflag: tar.TypeDir, Mode: 0o755},
+				{Name: replacement, Typeflag: tar.TypeDir, Mode: 0o755},
+				{Name: replacement + "/" + fileName, Typeflag: tar.TypeReg, Mode: 0o600, Size: 3},
+			}
+			lowerContents := []string{"old"}
+			arrival := &tar.Header{Name: original + "/" + fileName, Typeflag: tar.TypeReg, Mode: 0o600, Size: 3}
+			upperContents := []string{"new"}
+
+			if trigger == "regular-entry" {
+				lower = append(lower, &tar.Header{Name: alias, Typeflag: tar.TypeSymlink, Linkname: original})
+			} else {
+				lower = append(lower, arrival)
+				lowerContents = append(lowerContents, "new")
+				arrival = &tar.Header{Name: alias, Typeflag: tar.TypeSymlink, Linkname: original}
+				upperContents = nil
+			}
+
+			applyEntries(t, root, "plain", lower, lowerContents...)
+			applyEntries(t, root, "plain", []*tar.Header{
+				{Name: bound, Typeflag: tar.TypeLink, Linkname: alias + "/" + fileName},
+				arrival,
+				{Name: alias, Typeflag: tar.TypeSymlink, Linkname: replacement},
+			}, upperContents...)
+
+			first, err := os.Stat(filepath.Join(root, original, fileName))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			later, err := os.Stat(filepath.Join(root, replacement, fileName))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			linked, err := os.Stat(filepath.Join(root, bound))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !os.SameFile(first, linked) || os.SameFile(later, linked) {
+				t.Fatal("forward link bound after its parent symlink changed")
+			}
+		})
+	}
+}
