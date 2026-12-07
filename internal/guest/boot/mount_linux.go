@@ -166,61 +166,6 @@ func mountAt(source, target, kind string, flags uintptr, options string) error {
 	return nil
 }
 
-func mountDirectory(root *os.Root, name, source, kind string, flags uintptr, options string) error {
-	target, err := mountTarget(root, name)
-	if err != nil {
-		return err
-	}
-	defer closeReadOnly(target)
-
-	return mountAt(source, fdPath(target), kind, flags, options)
-}
-
-func mountOverlay(root, data *os.Root, name string) error {
-	lower, err := mountTarget(root, name)
-	if err != nil {
-		return err
-	}
-	defer closeReadOnly(lower)
-
-	upper, err := mountTarget(data, name+"/upper")
-	if err != nil {
-		return err
-	}
-	defer closeReadOnly(upper)
-
-	work, err := mountTarget(data, name+"/work")
-	if err != nil {
-		return err
-	}
-	defer closeReadOnly(work)
-
-	options := "lowerdir=" + fdPath(lower) + ",upperdir=" + fdPath(upper) + ",workdir=" + fdPath(work) +
-		",index=off,metacopy=off,xino=off,redirect_dir=nofollow"
-
-	return mountAt("overlay", fdPath(lower), "overlay", 0, options)
-}
-
-func mountStore(root, data *os.Root, name string) error {
-	source, err := mountTarget(data, name)
-	if err != nil {
-		return err
-	}
-	defer closeReadOnly(source)
-
-	return mountDirectory(root, "var/lib/"+name, fdPath(source), "", unix.MS_BIND, "")
-}
-
-func bindRuntimeFile(root *os.Root, name string) error {
-	target, err := regularTarget(root, "etc/"+name)
-	if err != nil {
-		return err
-	}
-	defer closeReadOnly(target)
-
-	return mountAt("/sysroot/run/sbxr/"+name, fdPath(target), "", unix.MS_BIND, "")
-}
-
 func closeReadOnly(file io.Closer) {
 	_ = file.Close() // These handles have no pending writes.
 }

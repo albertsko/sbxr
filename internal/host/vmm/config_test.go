@@ -76,25 +76,14 @@ func TestConfigValidate(t *testing.T) {
 			wantErr: "cpus must be greater than zero",
 		},
 		{
-			name: "root writable",
-			mutate: func(cfg *Config) {
-				cfg.Disks[0].ReadOnly = false
-			},
-			wantErr: `root disk "sbxr-root" must be read-only`,
+			name:    "disk read-only",
+			mutate:  func(cfg *Config) { cfg.Disks[0].ReadOnly = true },
+			wantErr: "disk must be writable",
 		},
 		{
-			name: "data read-only",
-			mutate: func(cfg *Config) {
-				cfg.Disks[1].ReadOnly = true
-			},
-			wantErr: `data disk "sbxr-data" must be read-write`,
-		},
-		{
-			name: "same root and data path",
-			mutate: func(cfg *Config) {
-				cfg.Disks[1].Path = cfg.Disks[0].Path
-			},
-			wantErr: "root and data disks must use different paths",
+			name:    "second disk",
+			mutate:  func(cfg *Config) { cfg.Disks = append(cfg.Disks, cfg.Disks[0]) },
+			wantErr: "exactly one",
 		},
 		{
 			name: "unapproved MAC",
@@ -179,7 +168,7 @@ func TestConfigValidateReportsIndependentErrors(t *testing.T) {
 		"console_path is empty",
 		"cpus must be greater than zero",
 		"memory_mib must be greater than zero",
-		"disks must contain exactly root and data",
+		"disks must contain exactly one",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Validate() error = %v, want it to contain %q", err, want)
@@ -243,12 +232,11 @@ func validConfig(t *testing.T) Config {
 		LibDir:    filepath.Join(dir, "lib"),
 		Kernel:    filepath.Join(dir, "kernel"),
 		Initramfs: filepath.Join(dir, "initramfs.cpio"),
-		Cmdline:   "sbxr.data_init=blank",
+		Cmdline:   "",
 		CPUs:      2,
 		MemoryMiB: 2048,
 		Disks: []Disk{
-			{ID: RootBlockID, Path: filepath.Join(dir, "root.ext4"), ReadOnly: true},
-			{ID: DataBlockID, Path: filepath.Join(dir, "data.ext4"), ReadOnly: false},
+			{ID: RootBlockID, Path: filepath.Join(dir, "disk.raw"), ReadOnly: false},
 		},
 		NetFD: -1,
 		VsockPorts: []VsockPort{
@@ -271,5 +259,31 @@ func TestConfigValidateReturnsJoinedErrors(t *testing.T) {
 	joined := interface{ Unwrap() []error }(nil)
 	if !errors.As(err, &joined) {
 		t.Fatalf("Validate() error type = %T, want a joined error", err)
+	}
+}
+
+func TestInstallConfig(t *testing.T) {
+	t.Parallel()
+	cfg := validConfig(t)
+	cfg.Cmdline = "sbxr.mode=install"
+
+	cfg.VsockPorts = []VsockPort{{Port: 1026, Path: "/tmp/i/install.sock", Listen: false}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallRejectsOtherServices(t *testing.T) {
+	t.Parallel()
+	cfg := validConfig(t)
+
+	cfg.Cmdline = "sbxr.mode=install"
+	for i := range cfg.VsockPorts {
+		cfg.VsockPorts[i].Path = "/tmp/i/" + filepath.Base(cfg.VsockPorts[i].Path)
+	}
+
+	cfg.VsockPorts = append(cfg.VsockPorts, VsockPort{Port: 1026, Path: "/tmp/i/install.sock", Listen: false})
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("install boot exposed normal services")
 	}
 }

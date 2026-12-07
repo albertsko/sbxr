@@ -8,4 +8,8 @@ if [[ "$(go env GOOS)" == darwin && "${SBXR_SKIP_DARWIN_SIGNING:-}" != 1 ]]; the
 	codesign --force --sign - --entitlements packaging/entitlements.plist bin/sbxr
 	codesign --verify --strict bin/sbxr
 fi
-tasks/guest/build --arch "${SBXR_GUEST_ARCH:-all}"
+tasks/guest/build --arch "${SBXR_GUEST_ARCH:-$(go env GOARCH)}"
+if [[ "${SBXR_SKIP_VM_PAYLOAD:-0}" != 1 ]]; then
+	tasks/deps/_default
+	cp "bin/guest/linux-$(go env GOARCH)/initramfs.cpio" bin/libexec/sbxr/initramfs.cpio
+fi

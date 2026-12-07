@@ -7,7 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"runtime/debug"
+	"syscall"
 
 	"github.com/albertsko/sbxr/internal/logging"
 	"github.com/spf13/cobra"
@@ -69,11 +71,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 		},
 		RunE: func(command *cobra.Command, _ []string) error { return command.Help() },
 	}
+	root.AddCommand(vmCommand(), vmChildCommand())
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 
-	return executeCommand(context.Background(), root)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	return executeCommand(ctx, root)
 }
 
 func buildVersion() string {

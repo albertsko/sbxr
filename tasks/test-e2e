@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Build and run the accelerated VM install shard"
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+unset SBXR_SKIP_DARWIN_SIGNING SBXR_SKIP_VM_PAYLOAD
+mise run build
+SBXR_E2E=1 go test -count=1 -timeout 15m -v ./e2e/vm "$@"

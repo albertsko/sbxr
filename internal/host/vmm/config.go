@@ -9,6 +9,7 @@ import (
 	"net"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
@@ -59,6 +60,7 @@ type vsockContract struct {
 }
 
 var allowedVsockPorts = map[uint32]vsockContract{
+	1026:                {listen: false, socket: "install.sock"},
 	guestapi.AgentPort:  {listen: true, socket: guestapi.AgentSocketName},
 	guestapi.HostPort:   {listen: false, socket: guestapi.HostSocketName},
 	guestapi.DockerPort: {listen: true, socket: guestapi.DockerSocketName},
@@ -103,7 +105,13 @@ func (cfg Config) Validate() error {
 
 	errs = append(errs, validateDisks(cfg.Disks)...)
 	errs = append(errs, validateNetwork(cfg.NetFD, cfg.MAC)...)
+
 	errs = append(errs, validateVsockPorts(cfg.VsockPorts)...)
+	if slices.Contains(strings.Fields(cfg.Cmdline), "sbxr.mode=install") {
+		if cfg.NetFD != -1 || len(cfg.VsockPorts) != 1 || cfg.VsockPorts[0].Port != 1026 {
+			errs = append(errs, errors.New("install mode requires only the install bridge and no network"))
+		}
+	}
 
 	return errors.Join(errs...)
 }
@@ -122,63 +130,22 @@ func appendAbsolutePath(errs []error, name, path string) []error {
 }
 
 func validateDisks(disks []Disk) []error {
+	if len(disks) != 1 {
+		return []error{errors.New("disks must contain exactly one writable disk")}
+	}
+
 	var errs []error
-	if len(disks) != 2 {
-		errs = append(errs, fmt.Errorf("disks must contain exactly root and data, got %d entries", len(disks)))
+
+	disk := disks[0]
+	if disk.ID != RootBlockID {
+		errs = append(errs, errors.New("disk id must be sbxr-root"))
 	}
 
-	seen := make(map[string]bool, len(disks))
-	for i, disk := range disks {
-		if disk.ID == "" {
-			errs = append(errs, fmt.Errorf("disks[%d].id is empty", i))
-		} else {
-			if len(disk.ID) > 20 {
-				errs = append(errs, fmt.Errorf("disks[%d].id exceeds the 20-byte virtio-blk limit", i))
-			}
-
-			if strings.ContainsRune(disk.ID, 0) {
-				errs = append(errs, fmt.Errorf("disks[%d].id contains a NUL byte", i))
-			}
-
-			if seen[disk.ID] {
-				errs = append(errs, fmt.Errorf("duplicate disk id %q", disk.ID))
-			}
-
-			seen[disk.ID] = true
-		}
-
-		errs = appendAbsolutePath(errs, fmt.Sprintf("disks[%d].path", i), disk.Path)
+	if disk.ReadOnly {
+		errs = append(errs, errors.New("disk must be writable"))
 	}
 
-	root, hasRoot := diskByID(disks, RootBlockID)
-	if !hasRoot {
-		errs = append(errs, fmt.Errorf("disks must contain root id %q", RootBlockID))
-	} else if !root.ReadOnly {
-		errs = append(errs, fmt.Errorf("root disk %q must be read-only", RootBlockID))
-	}
-
-	data, hasData := diskByID(disks, DataBlockID)
-	if !hasData {
-		errs = append(errs, fmt.Errorf("disks must contain data id %q", DataBlockID))
-	} else if data.ReadOnly {
-		errs = append(errs, fmt.Errorf("data disk %q must be read-write", DataBlockID))
-	}
-
-	if hasRoot && hasData && filepath.Clean(root.Path) == filepath.Clean(data.Path) {
-		errs = append(errs, errors.New("root and data disks must use different paths"))
-	}
-
-	return errs
-}
-
-func diskByID(disks []Disk, id string) (Disk, bool) {
-	for _, disk := range disks {
-		if disk.ID == id {
-			return disk, true
-		}
-	}
-
-	return Disk{}, false
+	return appendAbsolutePath(errs, "disk path", disk.Path)
 }
 
 func validateNetwork(fd int, mac string) []error {

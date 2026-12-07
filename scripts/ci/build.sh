@@ -11,7 +11,7 @@ if [[ "$(go env GOOS)" == linux ]]; then
 	scripts/ci/guest-tools-cache-test.sh
 	SBXR_GUEST_TOOLS_SKIP_TESTS=0 tasks/guest/tools --arch "$SBXR_GUEST_ARCH"
 fi
-tasks/build
+SBXR_SKIP_VM_PAYLOAD=1 tasks/build
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 for target in linux/amd64 linux/arm64 darwin/arm64; do

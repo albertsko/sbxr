@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Install verified VM payloads into the shared cache"
+#MISE description="Assemble native VM build outputs beside the host executable"
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
@@ -15,3 +15,13 @@ darwin-arm64 | linux-amd64 | linux-arm64) ;;
 esac
 
 tasks/deps/libkrun/build
+
+arch=$(go env GOARCH)
+kernel_dir=${SBXR_KERNEL_DIR:-bin/guest-kernel/linux-$arch}
+[[ -f "$kernel_dir/kernel" ]] || die "missing kernel: set SBXR_KERNEL_DIR to a guest-kernel:build output directory"
+go run ./cmd/sbxr-build kernel-format "$arch" "$kernel_dir/kernel"
+payload=bin/libexec/sbxr
+mkdir -p "$payload"
+cp "$kernel_dir/kernel" "$payload/kernel"
+lib_dir="${XDG_CACHE_HOME:-$HOME/.cache}/sbxr/deps/libkrun/current/$target"
+cp -R "$lib_dir/" "$payload/"

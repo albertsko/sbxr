@@ -123,3 +123,23 @@ func checkStatus(code int) error {
 
 	return nil
 }
+
+func bootMode(line string) (string, error) {
+	mode := "normal"
+	seen := false
+
+	for field := range strings.FieldsSeq(line) {
+		key, value, _ := strings.Cut(field, "=")
+		if key != "sbxr.mode" {
+			continue
+		}
+
+		if seen || (value != "install" && value != "normal") {
+			return "", errors.New("unknown or duplicate sbxr.mode")
+		}
+
+		seen, mode = true, value
+	}
+
+	return mode, nil
+}
