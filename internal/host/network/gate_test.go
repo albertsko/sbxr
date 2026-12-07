@@ -193,7 +193,7 @@ func TestGateModes(t *testing.T) {
 
 			g := newGate(mode)
 			for _, addr := range []string{
-				"::ffff:192.0.2.1%en0", "127.0.0.1", "::1", "::ffff:127.0.0.1", "0.0.0.0", "::", "169.254.169.254",
+				"::ffff:192.0.2.1%en0", "127.0.0.1", "::1", "::ffff:127.0.0.1", wildcardIPv4, "::", "169.254.169.254",
 				"fe80::1", "ff02::1", "fd00:ec2::254", "100.100.100.200", "10.200.0.1", "fd00:5b58::1",
 			} {
 				g.grants[netip.MustParseAddr(addr).Unmap()] = wall.Add(time.Hour)

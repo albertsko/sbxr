@@ -24,6 +24,11 @@ type nameGrant struct {
 	ip   netip.Addr
 }
 
+const (
+	egressHostnames = "hostnames"
+	egressAll       = "all"
+)
+
 type gate struct {
 	names      map[nameGrant]time.Time
 	dnsPending bool
@@ -50,7 +55,9 @@ func (g *gate) remember(answer *dns.Msg, now time.Time) {
 }
 
 func (g *gate) rememberLocked(answer *dns.Msg, now time.Time) {
-	if g.mode != "hostnames" {
+	// Mode none never dials, so it keeps no grants. Mode all ignores IP
+	// grants but still needs name grants for credential interception.
+	if g.mode != egressHostnames && g.mode != egressAll {
 		return
 	}
 
@@ -109,7 +116,7 @@ func (g *gate) rememberLocked(answer *dns.Msg, now time.Time) {
 			g.names[key] = expires
 		}
 
-		if expires.After(g.grants[ip]) {
+		if g.mode == egressHostnames && expires.After(g.grants[ip]) {
 			g.grants[ip] = expires
 		}
 	}
@@ -223,11 +230,11 @@ func (g *gate) allows(ip netip.Addr, now time.Time) bool {
 		return false
 	}
 
-	if g.mode == "all" {
+	if g.mode == egressAll {
 		return true
 	}
 
-	if g.mode != "hostnames" {
+	if g.mode != egressHostnames {
 		return false
 	}
 
@@ -263,7 +270,7 @@ func (g *gate) DialContext(ctx context.Context, network, address string) (net.Co
 }
 
 func (g *gate) allowsName(host string, ip netip.Addr, now time.Time) bool {
-	if ip.Zone() != "" || excludedAddress(ip.Unmap()) || (g.mode != "all" && g.mode != "hostnames") {
+	if ip.Zone() != "" || excludedAddress(ip.Unmap()) || (g.mode != egressAll && g.mode != egressHostnames) {
 		return false
 	}
 

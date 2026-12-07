@@ -110,7 +110,7 @@ func TestCredentialNameGrants(t *testing.T) {
 		g := newGate(allMode)
 
 		for _, address := range []string{
-			publishLoopback4, publishLoopback6, "::ffff:127.0.0.1", "0.0.0.0", "::", "169.254.169.254",
+			publishLoopback4, publishLoopback6, "::ffff:127.0.0.1", wildcardIPv4, "::", "169.254.169.254",
 			"fe80::1", "ff02::1", "fd00:ec2::254", "100.100.100.200",
 			"10.200.0.1", "fd00:5b58::1", "::ffff:192.0.2.1%en0",
 		} {

@@ -21,6 +21,7 @@ import (
 
 const (
 	publishLoopback4 = "127.0.0.1"
+	wildcardIPv4     = "0.0.0.0"
 	publishLoopback6 = "::1"
 )
 
@@ -553,7 +554,7 @@ func TestPublishIPv4WildcardKeepsIPv6Separate(t *testing.T) {
 			p, release := reservePort(t, protocol, publishLoopback4)
 			release()
 
-			p.HostAddr, p.HostPort = "0.0.0.0", port
+			p.HostAddr, p.HostPort = wildcardIPv4, port
 
 			r := publishRuntime(t)
 			if err := r.Publish(t.Context(), []vm.Port{p}); err != nil {
