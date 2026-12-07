@@ -115,6 +115,29 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 
 	_ = console.Close()
 
+	guest := guestclient.New(filepath.Join(run, "agent.sock"))
+	state := &hostControl{
+		guest: guest,
+		stop:  make(chan stopRequest),
+		done:  make(chan struct{}),
+		status: proto.Status{
+			State:       vmStarting,
+			Workload:    "pending",
+			Reason:      "",
+			ExitCode:    nil,
+			Signal:      "",
+			DockerError: "",
+		},
+		mu:          sync.Mutex{},
+		dockerError: "",
+	}
+
+	closeDocker, err := startDocker(ctx, run, boot.ConsolePath, state.recordDocker)
+	if err != nil {
+		return err
+	}
+	defer closeDocker()
+
 	child, release, err := launchChild(context.Background(), executable, "normal", lock, boot, netRuntime.Guest)
 	if err != nil {
 		return fmt.Errorf("VM host: %w", err)
@@ -126,14 +149,6 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 	exited := make(chan error, 1)
 	go func() { exited <- child.Wait() }()
 
-	guest := guestclient.New(filepath.Join(run, "agent.sock"))
-	state := &hostControl{
-		guest:  guest,
-		stop:   make(chan stopRequest),
-		done:   make(chan struct{}),
-		status: proto.Status{State: vmStarting, Workload: "pending", Reason: "", ExitCode: nil, Signal: ""},
-		mu:     sync.Mutex{},
-	}
 	//nolint:exhaustruct_v5 // Other HTTP settings use defaults for the private socket.
 	server := &http.Server{Handler: state, ReadHeaderTimeout: 5 * time.Second}
 
@@ -159,6 +174,7 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 	reported, result = superviseHost(ctx, state, child.Process, exited, serving, initialized, ready)
 
 	cancelBoot()
+	closeDocker()
 	netRuntime.Close()
 	_ = listener.Close()
 	_ = os.Remove(filepath.Join(run, "agent.sock"))
@@ -240,11 +256,12 @@ func initializeGuest(
 }
 
 type hostControl struct {
-	mu     sync.Mutex
-	guest  *guestclient.Client
-	status proto.Status
-	stop   chan stopRequest
-	done   chan struct{}
+	dockerError string
+	mu          sync.Mutex
+	guest       *guestclient.Client
+	status      proto.Status
+	stop        chan stopRequest
+	done        chan struct{}
 }
 
 func (h *hostControl) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -256,6 +273,7 @@ func (h *hostControl) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 	case request.Method == http.MethodGet && request.URL.Path == "/v1/status":
 		h.mu.Lock()
 		status := h.status
+		status.DockerError = h.dockerError
 		h.mu.Unlock()
 
 		if status.State == vmRunning {
@@ -265,6 +283,7 @@ func (h *hostControl) ServeHTTP(writer http.ResponseWriter, request *http.Reques
 				return
 			}
 
+			current.DockerError = status.DockerError
 			status = current
 		}
 
@@ -466,7 +485,7 @@ func superviseHost(
 }
 
 func prepareSockets(run string) error {
-	for _, socket := range []string{"ctl.sock", "agent.sock"} {
+	for _, socket := range []string{"ctl.sock", "agent.sock", "docker.sock"} {
 		path := filepath.Join(run, socket)
 		if err := paths.CheckSocketPath(path); err != nil {
 			return fmt.Errorf("VM host: %w", err)

@@ -182,6 +182,8 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) error {
 	}
 
 	switch hello.Stream {
+	case "docker":
+		return s.serveDocker(ctx, conn)
 	case "exec":
 		return s.serveExec(ctx, conn)
 	case guestapi.StreamControl:
@@ -201,7 +203,7 @@ func validateHello(hello guestapi.Hello) error {
 	}
 
 	switch hello.Stream {
-	case guestapi.StreamControl, "exec":
+	case guestapi.StreamControl, "exec", "docker":
 		if hello.Shell != nil {
 			return errors.New("control hello contains shell setup")
 		}

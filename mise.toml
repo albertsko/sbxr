@@ -65,3 +65,4 @@ GUEST_E2FSPROGS_SHA256 = "857e6ef800feaa2bb4578fbc810214be5d3c88b072ea53c5384733
 # P1 workload verification inputs.
 SBXR_E2E_ALPINE = "docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 SBXR_E2E_SYSTEMD = "docker.io/geerlingguy/docker-ubuntu2404-ansible@sha256:8de35547f579463b406ebd4bbac9e06d30d6fe5adb44c529582a71f854d639a1"
+SBXR_E2E_DOCKER = "docker.io/library/docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679"

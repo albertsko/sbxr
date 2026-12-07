@@ -36,12 +36,28 @@ type Supervisor struct {
 // New returns an uninitialized workload supervisor.
 func New(root string, children *Children) *Supervisor {
 	return &Supervisor{
-		operation: sync.Mutex{}, mu: sync.Mutex{}, initialized: false, stopSignal: "",
-		exitOnce: sync.Once{}, containerPossible: false, childTracked: false, childPID: 0,
-		root: root, name: "", image: vm.ImageConfig{}, execs: make(map[*Execution]struct{}),
-		children: children,
-		exited:   make(chan struct{}),
-		status:   proto.Status{State: "starting", Workload: "pending", Reason: "", ExitCode: nil, Signal: ""},
+		operation:         sync.Mutex{},
+		mu:                sync.Mutex{},
+		initialized:       false,
+		stopSignal:        "",
+		exitOnce:          sync.Once{},
+		containerPossible: false,
+		childTracked:      false,
+		childPID:          0,
+		root:              root,
+		name:              "",
+		image:             vm.ImageConfig{},
+		execs:             make(map[*Execution]struct{}),
+		children:          children,
+		exited:            make(chan struct{}),
+		status: proto.Status{
+			State:       "starting",
+			Workload:    "pending",
+			Reason:      "",
+			ExitCode:    nil,
+			Signal:      "",
+			DockerError: "",
+		},
 	}
 }
 
@@ -70,7 +86,14 @@ func (s *Supervisor) Start(ctx context.Context, name string, image vm.ImageConfi
 	args := append(append([]string{}, image.Entrypoint...), image.Cmd...)
 	if len(args) == 0 {
 		s.mu.Lock()
-		s.status = proto.Status{State: stateRunning, Workload: "none", Reason: "", ExitCode: nil, Signal: ""}
+		s.status = proto.Status{
+			State:       stateRunning,
+			Workload:    "none",
+			Reason:      "",
+			ExitCode:    nil,
+			Signal:      "",
+			DockerError: "",
+		}
 		s.exitOnce.Do(func() { close(s.exited) })
 		s.mu.Unlock()
 
@@ -106,7 +129,14 @@ func (s *Supervisor) Status() proto.Status {
 func (s *Supervisor) failed(err error) proto.Status {
 	s.mu.Lock()
 
-	s.status = proto.Status{State: stateRunning, Workload: "failed", Reason: err.Error(), ExitCode: nil, Signal: ""}
+	s.status = proto.Status{
+		State:       stateRunning,
+		Workload:    "failed",
+		Reason:      err.Error(),
+		ExitCode:    nil,
+		Signal:      "",
+		DockerError: "",
+	}
 	if !s.containerPossible {
 		s.exitOnce.Do(func() { close(s.exited) })
 	}

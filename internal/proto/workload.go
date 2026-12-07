@@ -16,9 +16,10 @@ type Initialize struct {
 
 // Status distinguishes VM availability from the workload launch and exit disposition.
 type Status struct {
-	State    string `json:"state"`
-	Workload string `json:"workload"`
-	Reason   string `json:"reason,omitzero"`
-	ExitCode *int   `json:"exit_code,omitzero"`
-	Signal   string `json:"signal,omitzero"`
+	DockerError string `json:"docker_error,omitzero"`
+	State       string `json:"state"`
+	Workload    string `json:"workload"`
+	Reason      string `json:"reason,omitzero"`
+	ExitCode    *int   `json:"exit_code,omitzero"`
+	Signal      string `json:"signal,omitzero"`
 }

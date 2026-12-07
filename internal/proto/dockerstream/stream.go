@@ -3,6 +3,7 @@ package dockerstream
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -155,3 +156,66 @@ func (s *Input) InputEOF() bool { return s.inputEOF }
 
 // WaitDisconnect waits for physical disconnect after logical input EOF.
 func (s *Input) WaitDisconnect() { _, _ = s.reader.ReadByte() }
+
+// RelayGuest decodes input and relays the backend response without framing.
+func RelayGuest(ctx context.Context, frontend, backend net.Conn) error {
+	socket, ok := frontend.(streamSocket)
+	if !ok {
+		return errors.New("transport lacks Docker socket controls")
+	}
+
+	input := &Input{
+		streamSocket: socket, reader: bufio.NewReader(frontend), hijacked: true,
+		remaining: 0, plain: false, framed: true, inputEOF: false,
+	}
+
+	return Relay(ctx, input, backend)
+}
+
+// Relay preserves input half-close and closes both directions after response completion or cancellation.
+func Relay(ctx context.Context, frontend, backend net.Conn) error {
+	closeBoth := func() { _ = frontend.Close(); _ = backend.Close() }
+	defer closeBoth()
+
+	stop := context.AfterFunc(ctx, closeBoth)
+	defer stop()
+
+	writer, ok := backend.(interface{ CloseWrite() error })
+	if !ok {
+		return errors.New("backend lacks Docker half-close")
+	}
+
+	inputDone := make(chan error, 1)
+
+	go func() {
+		_, err := io.Copy(backend, frontend)
+		if err == nil {
+			err = writer.CloseWrite()
+		}
+
+		if err != nil {
+			closeBoth()
+		}
+
+		if input, ok := frontend.(*Input); ok {
+			if err == nil && input.InputEOF() {
+				input.WaitDisconnect()
+			}
+
+			closeBoth()
+		}
+
+		inputDone <- err
+	}()
+
+	_, outputErr := io.Copy(frontend, backend)
+
+	closeBoth()
+
+	inputErr := <-inputDone
+	if err := errors.Join(inputErr, outputErr); err != nil {
+		return fmt.Errorf("relay Docker bytes: %w", err)
+	}
+
+	return nil
+}

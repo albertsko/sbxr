@@ -54,7 +54,7 @@ func Status(ctx context.Context, store vmstore.Store, name string) (proto.Status
 		return proto.Status{}, fmt.Errorf("VM status: %w", err)
 	}
 
-	return proto.Status{State: "stopped", Workload: "none", Reason: "", ExitCode: nil, Signal: ""}, nil
+	return proto.Status{State: "stopped", Workload: "none", Reason: "", ExitCode: nil, Signal: "", DockerError: ""}, nil
 }
 
 // Stop waits until the VM child has exited and its disk lock has been released.
