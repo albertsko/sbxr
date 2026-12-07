@@ -3,11 +3,9 @@ package network_test
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json/v2"
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -105,7 +103,7 @@ func TestVPNRouteChange(t *testing.T) {
 	domain, trap := requireDNSRoutingFixture(t)
 	startGuestDNSServer(t, "192.0.2.53:1053", "192.0.2.53")
 	replacement := startGuestDNSServer(t, "192.0.2.54:1053", "192.0.2.8")
-	tcp, udp := startEchoes(t, "192.0.2.53")
+	tcp, udp, receipts := startEchoes(t, "192.0.2.53")
 	createDNSVM(t, host, "auto")
 
 	privateName := "answer." + domain + "."
@@ -130,8 +128,8 @@ func TestVPNRouteChange(t *testing.T) {
 		t.Fatalf("initial route: %v", answer)
 	}
 
-	guestEcho(t, host, "dns", echoTCP, tcp, true)
-	guestEcho(t, host, "dns", echoUDP, udp, true)
+	guestEcho(t, host, "dns", echoTCP, tcp, true, receipts)
+	guestEcho(t, host, "dns", echoUDP, udp, true, receipts)
 
 	t.Cleanup(func() { setResolvedDNS(t, link, "192.0.2.53:1053") })
 	t.Cleanup(func() { setResolvedDomains(t, link) })
@@ -151,8 +149,8 @@ func TestVPNRouteChange(t *testing.T) {
 				t.Fatalf("refresh fell back to host DNS: %v", trapAnswer)
 			}
 
-			guestEcho(t, host, "dns", echoTCP, tcp, false)
-			guestEcho(t, host, "dns", echoUDP, udp, false)
+			guestEcho(t, host, "dns", echoTCP, tcp, false, receipts)
+			guestEcho(t, host, "dns", echoUDP, udp, false, receipts)
 
 			return
 		}
@@ -169,28 +167,7 @@ func createDNSVM(t *testing.T, host fixture.VM, mode string) {
 	host.MustRun(t, "vm", "create", "dns", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
 	shutdown()
 
-	path := filepath.Join(host.State, "vms", "dns", "vm.json")
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var config vm.Config
-	if err := json.Unmarshal(data, &config); err != nil {
-		t.Fatal(err)
-	}
-
-	config.DNS.Mode = mode
-
-	data, err = json.Marshal(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	editVMConfig(t, host, "dns", func(config *vm.Config) { config.DNS.Mode = mode })
 
 	host.StopOnCleanup(t, "dns")
 	host.MustRun(t, "vm", "start", "dns")

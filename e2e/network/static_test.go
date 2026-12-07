@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/albertsko/sbxr/e2e/internal/fixture"
+	"github.com/albertsko/sbxr/internal/vm"
 )
 
 func TestStaticNetwork(t *testing.T) {
@@ -59,7 +60,7 @@ func TestStaticNetwork(t *testing.T) {
 	ref, shutdown := fixture.WorkloadImage(t, "network", tcp.Addr().String(), udp.LocalAddr().String())
 	host.MustRun(t, "vm", "create", "network", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
 	shutdown()
-	setEgress(t, host, "network", "all")
+	editVMConfig(t, host, "network", func(config *vm.Config) { config.Egress.Mode = allMode })
 	host.StopOnCleanup(t, "network")
 	host.MustRun(t, "vm", "start", "network")
 

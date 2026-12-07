@@ -1,6 +1,7 @@
 package network_test
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"io"
 	"net"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +18,10 @@ import (
 	"github.com/miekg/dns"
 )
 
-const hostnameMode = "hostnames"
+const (
+	hostnameMode = "hostnames"
+	allMode      = "all"
+)
 
 //nolint:paralleltest // Linux cases share the controlled resolved link.
 func TestGuestEgressModes(t *testing.T) {
@@ -30,7 +35,7 @@ func TestGuestEgressModes(t *testing.T) {
 	address := probe.LocalAddr().(*net.UDPAddr).IP.String()
 	probe.Close()
 
-	tcp, udp := startEchoes(t, address)
+	tcp, udp, receipts := startEchoes(t, address)
 	if runtime.GOOS == dnsLinux {
 		requireDNSLink(t)
 		startGuestDNSServer(t, "192.0.2.53:1053", address)
@@ -39,18 +44,18 @@ func TestGuestEgressModes(t *testing.T) {
 	ref, shutdown := fixture.WorkloadImage(t)
 	defer shutdown()
 
-	for _, mode := range []string{hostnameMode, "all", "none"} {
+	for _, mode := range []string{hostnameMode, allMode, "none"} {
 		host.MustRun(t, "vm", "create", mode, "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
 
 		if mode != hostnameMode {
-			setEgress(t, host, mode, mode)
+			editVMConfig(t, host, mode, func(config *vm.Config) { config.Egress.Mode = mode })
 		}
 
 		host.StopOnCleanup(t, mode)
 		host.MustRun(t, "vm", "start", mode)
 
 		for transport, destination := range map[string]string{"tcp": tcp, echoUDP: udp} {
-			guestEcho(t, host, mode, transport, destination, mode == "all")
+			guestEcho(t, host, mode, transport, destination, mode == allMode, receipts)
 		}
 
 		if mode == hostnameMode {
@@ -60,14 +65,14 @@ func TestGuestEgressModes(t *testing.T) {
 				}
 
 				guestEgressDNS(t, host, mode, "echo.sbxr-e2e.internal.", address)
-				guestEcho(t, host, mode, "tcp", tcp, true)
-				guestEcho(t, host, mode, echoUDP, udp, true)
+				guestEcho(t, host, mode, "tcp", tcp, true, receipts)
+				guestEcho(t, host, mode, echoUDP, udp, true, receipts)
 			})
 			host.MustRun(t, "vm", "create", "second", "--image", ref, "--disk-gib", "1", "--memory-mib", "256")
 			host.StopOnCleanup(t, "second")
 			host.MustRun(t, "vm", "start", "second")
-			guestEcho(t, host, "second", "tcp", tcp, false)
-			guestEcho(t, host, "second", echoUDP, udp, false)
+			guestEcho(t, host, "second", "tcp", tcp, false, receipts)
+			guestEcho(t, host, "second", echoUDP, udp, false, receipts)
 			host.MustRun(t, "vm", "stop", "second")
 		}
 
@@ -78,15 +83,15 @@ func TestGuestEgressModes(t *testing.T) {
 			}
 
 			guestEgressDNS(t, host, mode, name, want)
-			guestEcho(t, host, mode, "tcp", tcp, false)
-			guestEcho(t, host, mode, echoUDP, udp, false)
+			guestEcho(t, host, mode, "tcp", tcp, false, receipts)
+			guestEcho(t, host, mode, echoUDP, udp, false, receipts)
 		}
 
 		host.MustRun(t, "vm", "stop", mode)
 	}
 }
 
-func setEgress(t *testing.T, host fixture.VM, name, mode string) {
+func editVMConfig(t *testing.T, host fixture.VM, name string, change func(*vm.Config)) {
 	t.Helper()
 
 	path := filepath.Join(host.State, "vms", name, "vm.json")
@@ -101,7 +106,7 @@ func setEgress(t *testing.T, host fixture.VM, name, mode string) {
 		t.Fatal(err)
 	}
 
-	config.Egress.Mode = mode
+	change(&config)
 
 	data, err = json.Marshal(config)
 	if err != nil {
@@ -123,10 +128,20 @@ func guestEgressDNS(t *testing.T, host fixture.VM, name, question, want string) 
 	}
 }
 
-func guestEcho(t *testing.T, host fixture.VM, name, transport, destination string, allowed bool) {
+func guestEcho(
+	t *testing.T,
+	host fixture.VM,
+	name, transport, destination string,
+	allowed bool,
+	receipts *echoReceipts,
+) {
 	t.Helper()
 
 	nonce := "sbxr-" + name + "-" + transport + "-" + time.Now().Format("150405.000000000")
+
+	if !allowed {
+		receipts.forbid(nonce)
+	}
 
 	output, err := host.Command(t, "vm", "exec", name, "--", "/workload", "egress-echo", transport, destination, nonce)
 	if allowed {
@@ -142,7 +157,7 @@ func guestEcho(t *testing.T, host fixture.VM, name, transport, destination strin
 	}
 }
 
-func startEchoes(t *testing.T, address string) (string, string) {
+func startEchoes(t *testing.T, address string) (string, string, *echoReceipts) {
 	t.Helper()
 
 	tcp, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(address, "0"))
@@ -157,9 +172,22 @@ func startEchoes(t *testing.T, address string) (string, string) {
 		t.Fatal(err)
 	}
 
-	t.Cleanup(func() { _ = udp.Close() })
+	receipts := &echoReceipts{}
 
-	go func() {
+	var workers sync.WaitGroup
+
+	t.Cleanup(func() {
+		_ = tcp.Close()
+		_ = udp.Close()
+
+		workers.Wait()
+
+		if got := receipts.deniedReceived(); len(got) != 0 {
+			t.Errorf("forbidden nonces reached host: %v", got)
+		}
+	})
+
+	workers.Go(func() {
 		for {
 			conn, err := tcp.Accept()
 			if err != nil {
@@ -167,11 +195,15 @@ func startEchoes(t *testing.T, address string) (string, string) {
 			}
 
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-			_, _ = io.Copy(conn, conn)
+
+			var data bytes.Buffer
+
+			_, _ = io.Copy(conn, io.TeeReader(conn, &data))
+			receipts.record(data.String())
 			conn.Close()
 		}
-	}()
-	go func() {
+	})
+	workers.Go(func() {
 		data := make([]byte, 1024)
 		for {
 			n, peer, err := udp.ReadFrom(data)
@@ -179,9 +211,92 @@ func startEchoes(t *testing.T, address string) (string, string) {
 				return
 			}
 
+			receipts.record(string(data[:n]))
 			_, _ = udp.WriteTo(data[:n], peer)
 		}
-	}()
+	})
 
-	return tcp.Addr().String(), udp.LocalAddr().String()
+	return tcp.Addr().String(), udp.LocalAddr().String(), receipts
+}
+
+// echoReceipts tracks host delivery independently of the guest reply.
+type echoReceipts struct {
+	mu        sync.Mutex
+	payloads  []string
+	forbidden []string
+}
+
+func (r *echoReceipts) record(payload string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.payloads = append(r.payloads, payload)
+}
+
+func (r *echoReceipts) forbid(nonce string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.forbidden = append(r.forbidden, nonce)
+}
+
+func (r *echoReceipts) deniedReceived() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var found []string
+
+	for _, nonce := range r.forbidden {
+		if r.receivedLocked(nonce) {
+			found = append(found, nonce)
+		}
+	}
+
+	return found
+}
+
+func (r *echoReceipts) received(nonce string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.receivedLocked(nonce)
+}
+
+func (r *echoReceipts) receivedLocked(nonce string) bool {
+	for _, payload := range r.payloads {
+		if strings.Contains(payload, nonce) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func TestEchoReceiptsWithoutReply(t *testing.T) {
+	t.Parallel()
+
+	tcp, udp, receipts := startEchoes(t, "127.0.0.1")
+	for transport, address := range map[string]string{echoTCP: tcp, echoUDP: udp} {
+		nonce := "forbidden-" + transport
+
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), transport, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := conn.Write([]byte(nonce)); err != nil {
+			t.Fatal(err)
+		}
+
+		conn.Close()
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && (!receipts.received("forbidden-tcp") || !receipts.received("forbidden-udp")) {
+		time.Sleep(time.Millisecond)
+	}
+
+	if !receipts.received("forbidden-tcp") || !receipts.received("forbidden-udp") {
+		t.Fatal("TCP/UDP delivery was not recorded without reading a reply")
+	}
 }
