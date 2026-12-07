@@ -597,6 +597,7 @@ func TestUnitMutationsSerialize(t *testing.T) {
 
 		if operation == testInstallOperation {
 			_ = waitLaunchdPID(t, manager)
+			waitLaunchdLog(t, manager, "started\n")
 
 			data, err := os.ReadFile(manager.logPath())
 			if err != nil || strings.Count(string(data), "started\n") != 1 {

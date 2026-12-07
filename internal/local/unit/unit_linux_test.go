@@ -296,29 +296,43 @@ func TestSystemdUninstallLinkedAndGone(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	calls := filepath.Join(root, "calls")
+
 	t.Setenv("SBXR_UNIT_FILE", manager.Path())
 	t.Setenv("SBXR_STOPPED", filepath.Join(root, "stopped"))
+	t.Setenv("SBXR_CALLS", calls)
+	t.Setenv("SBXR_LOAD_STATE", "")
+	t.Setenv("SBXR_DENY_SHOW", "0")
+	t.Setenv("SBXR_DENY_STOP", "0")
+	t.Setenv("SBXR_DENY_DISABLE", "0")
 	t.Setenv("PATH", root)
 
 	const control = `#!/bin/sh
+printf '%s\n' "$2" >> "$SBXR_CALLS"
 case "$2" in
- show) printf 'LoadState=loaded\nActiveState=inactive\nMainPID=0\n' ;;
+ show)
+  [ "$SBXR_DENY_SHOW" != 1 ] || exit 1
+  state=not-found
+  [ ! -f "$SBXR_UNIT_FILE" ] || state=loaded
+  [ -z "$SBXR_LOAD_STATE" ] || state=$SBXR_LOAD_STATE
+  printf 'LoadState=%s\nActiveState=inactive\nMainPID=0\n' "$state"
+  ;;
  stop)
-  [ -f "$SBXR_UNIT_FILE" ] || exit 5
-  [ "$SBXR_DENY_STOP" != 1 ] || exit 5
+  [ -f "$SBXR_UNIT_FILE" ] || exit 1
+  [ "$SBXR_DENY_STOP" != 1 ] || exit 1
   : > "$SBXR_STOPPED"
   ;;
  disable)
   [ "$SBXR_DENY_DISABLE" != 1 ] || exit 1
-  if [ "$3" = --now ]; then
-   printf 'Removed user link. Unit not loaded.\n' >&2
-   exit 5
+  [ "$3" != --now ] || exit 1
+  if [ ! -f "$SBXR_UNIT_FILE" ]; then
+   printf 'Failed to disable unit: Unit does not exist.\n' >&2
+   exit 1
   fi
-  [ -f "$SBXR_UNIT_FILE" ] || exit 5
-  [ -f "$SBXR_STOPPED" ] || exit 9
+  [ -f "$SBXR_STOPPED" ] || exit 1
   ;;
  daemon-reload) ;;
- *) exit 10 ;;
+ *) exit 1 ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(root, "systemctl"), []byte(control), 0o700); err != nil {
@@ -329,32 +343,67 @@ esac
 		t.Fatal(err)
 	}
 
-	t.Setenv("SBXR_DENY_STOP", "1")
+	for _, deny := range []string{"SBXR_DENY_STOP", "SBXR_DENY_DISABLE"} {
+		t.Setenv(deny, "1")
 
-	if err := manager.Uninstall(t.Context()); err == nil {
-		t.Fatal("ignored exit 5 while the unit file still exists")
+		if err := manager.Uninstall(t.Context()); err == nil {
+			t.Fatalf("ignored %s while removal was required", deny)
+		}
+
+		if _, err := os.Stat(manager.Path()); err != nil {
+			t.Fatalf("failed removal deleted unit: %v", err)
+		}
+
+		t.Setenv(deny, "0")
 	}
 
-	if _, err := os.Stat(manager.Path()); err != nil {
-		t.Fatalf("failed stop removed unit: %v", err)
+	if err := os.WriteFile(calls, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
-	t.Setenv("SBXR_DENY_STOP", "0")
+	if err := manager.Uninstall(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
-	for range 2 {
-		if err := manager.Uninstall(t.Context()); err != nil {
-			t.Fatalf("idempotent linked unit removal: %v", err)
+	if data, err := os.ReadFile(calls); err != nil || string(data) != "show\nstop\ndisable\ndaemon-reload\n" {
+		t.Fatalf("unexpected uninstall command order: %q, %v", data, err)
+	}
+
+	if err := os.WriteFile(calls, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Uninstall(t.Context()); err != nil {
+		t.Fatalf("second uninstall: %v", err)
+	}
+
+	if data, err := os.ReadFile(calls); err != nil || string(data) != "show\n" {
+		t.Fatalf("absent unit triggered native mutations: %q, %v", data, err)
+	}
+
+	for _, state := range []string{"loaded", "error"} {
+		t.Setenv("SBXR_LOAD_STATE", state)
+
+		if err := manager.Uninstall(t.Context()); err == nil {
+			t.Fatalf("ignored removal failure for absent file with LoadState=%s", state)
 		}
 	}
 
-	t.Setenv("SBXR_DENY_DISABLE", "1")
+	t.Setenv("SBXR_LOAD_STATE", "not-found")
+	t.Setenv("SBXR_DENY_SHOW", "1")
 
 	if err := manager.Uninstall(t.Context()); err == nil {
-		t.Fatal("ignored a non-absence failure after the unit file was removed")
+		t.Fatal("ignored native manager failure with absent file")
 	}
 
-	if _, err := os.Stat(manager.Path()); !os.IsNotExist(err) {
-		t.Fatalf("unit remains: %v", err)
+	t.Setenv("SBXR_DENY_SHOW", "0")
+
+	if err := os.Symlink(filepath.Join(root, "missing.service"), manager.Path()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := manager.Uninstall(t.Context()); err == nil {
+		t.Fatal("treated a dangling unit symlink as an absent file")
 	}
 }
 
