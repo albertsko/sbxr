@@ -56,7 +56,7 @@ func (s Store) Export(ctx context.Context, name, filename string) error {
 		return err
 	}
 
-	disk, err := openExportFile(filepath.Join(dir, "disk.raw"))
+	disk, err := openExportFile(filepath.Join(dir, archiveDiskName))
 	if err != nil {
 		return err
 	}
@@ -152,7 +152,7 @@ func writeExport(ctx context.Context, output io.Writer, data []byte, config vm.C
 	}
 
 	diskSize := config.DiskGiB << 30
-	if err := writeExportHeader(writer, "disk.raw", diskSize); err != nil {
+	if err := writeExportHeader(writer, archiveDiskName, diskSize); err != nil {
 		return err
 	}
 
@@ -197,7 +197,7 @@ func writeExport(ctx context.Context, output io.Writer, data []byte, config vm.C
 		return fmt.Errorf("encode export manifest: %w", err)
 	}
 
-	if err := writeExportMember(writer, "manifest.json", manifestData); err != nil {
+	if err := writeExportMember(writer, archiveManifestName, manifestData); err != nil {
 		return err
 	}
 

@@ -9,6 +9,9 @@ import (
 )
 
 const (
+	archiveTestARM64    = "arm64"
+	archiveTestAMD64    = "amd64"
+	archiveTestRISCV64  = "riscv64"
 	archiveTestNull     = "null"
 	archiveTestDigest   = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	archiveTestManifest = `{"version":1,"boot_abi":1,"arch":"arm64","config":{"size":1,"sha256":"` +
@@ -27,8 +30,8 @@ func TestArchiveManifest(t *testing.T) {
 		{"maximum sizes", strings.ReplaceAll(
 			strings.ReplaceAll(archiveTestManifest, `"size":1,`, `"size":1048576,`),
 			"68719476736", "1099511627776"), true},
-		{"host mismatch", strings.ReplaceAll(archiveTestManifest, "arm64", "amd64"), false},
-		{"unsupported arch", strings.ReplaceAll(archiveTestManifest, "arm64", "riscv64"), false},
+		{"host mismatch", strings.ReplaceAll(archiveTestManifest, archiveTestARM64, archiveTestAMD64), false},
+		{"unsupported arch", strings.ReplaceAll(archiveTestManifest, archiveTestARM64, archiveTestRISCV64), false},
 		{"version", strings.ReplaceAll(archiveTestManifest, `"version":1`, `"version":2`), false},
 		{"ABI", strings.ReplaceAll(archiveTestManifest, `"boot_abi":1`, `"boot_abi":2`), false},
 		{"zero config", strings.ReplaceAll(archiveTestManifest, `"size":1,`, `"size":0,`), false},
@@ -53,6 +56,9 @@ func TestArchiveManifest(t *testing.T) {
 		{"missing records", `{"version":1,"boot_abi":1,"arch":"arm64"}`, false},
 		{"null config", strings.ReplaceAll(
 			archiveTestManifest, `{"size":1,"sha256":"`+archiveTestDigest+`"}`, archiveTestNull), false},
+		{"null disk", strings.ReplaceAll(archiveTestManifest,
+			`"disk":{"size":68719476736,"sha256":"`+archiveTestDigest+`"}`,
+			`"disk":null`), false},
 		{"trailing", archiveTestManifest + " {}", false},
 		{"too large", archiveTestManifest + strings.Repeat(" ", 65536), false},
 		{"limit", archiveTestManifest + strings.Repeat(" ", 65536-len(archiveTestManifest)), true},
@@ -60,7 +66,7 @@ func TestArchiveManifest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := decodeManifest([]byte(tc.data), "arm64")
+			got, err := decodeManifest([]byte(tc.data), archiveTestARM64)
 			if (err == nil) != tc.valid {
 				t.Fatalf("decodeManifest() = %+v, %v; valid = %v", got, err, tc.valid)
 			}
@@ -70,7 +76,7 @@ func TestArchiveManifest(t *testing.T) {
 				wantConfigSize, wantDiskSize = 1048576, 1099511627776
 			}
 
-			if tc.valid && (got.Version != 1 || got.BootABI != 1 || got.Arch != "arm64" ||
+			if tc.valid && (got.Version != 1 || got.BootABI != 1 || got.Arch != archiveTestARM64 ||
 				got.Config.Size != wantConfigSize || got.Disk.Size != wantDiskSize ||
 				got.Config.SHA256 != archiveTestDigest || got.Disk.SHA256 != archiveTestDigest) {
 				t.Fatalf("manifest = %+v", got)
@@ -82,14 +88,14 @@ func TestArchiveManifest(t *testing.T) {
 func TestArchiveManifestArchitecture(t *testing.T) {
 	t.Parallel()
 
-	for _, arch := range []string{"amd64", "riscv64"} {
+	for _, arch := range []string{archiveTestAMD64, archiveTestRISCV64} {
 		t.Run(arch, func(t *testing.T) {
 			t.Parallel()
 
-			data := strings.ReplaceAll(archiveTestManifest, "arm64", arch)
+			data := strings.ReplaceAll(archiveTestManifest, archiveTestARM64, arch)
 
 			manifest, err := decodeManifest([]byte(data), arch)
-			if (err == nil) != (arch == "amd64") {
+			if (err == nil) != (arch == archiveTestAMD64) {
 				t.Fatalf("architecture %s: %v", arch, err)
 			}
 
@@ -103,7 +109,7 @@ func TestArchiveManifestArchitecture(t *testing.T) {
 func TestArchiveConfigStrict(t *testing.T) {
 	t.Parallel()
 
-	config := vm.DefaultConfig(vm.Image{Ref: "example/image", Digest: archiveTestDigest}, "arm64")
+	config := vm.DefaultConfig(vm.Image{Ref: "example/image", Digest: archiveTestDigest}, archiveTestARM64)
 
 	data, err := json.Marshal(config)
 	if err != nil {
@@ -123,7 +129,7 @@ func TestArchiveConfigStrict(t *testing.T) {
 		{"trailing", valid + " {}", false},
 		{"null input", archiveTestNull, false},
 		{"missing", "{}", false},
-		{"arch", strings.ReplaceAll(valid, "arm64", "amd64"), false},
+		{"arch", strings.ReplaceAll(valid, archiveTestARM64, archiveTestAMD64), false},
 		{"egress", strings.ReplaceAll(valid, "hostnames", "invalid"), false},
 		{"DNS", strings.ReplaceAll(valid, `"mode":"auto"`, `"mode":"invalid"`), false},
 		{"port", strings.ReplaceAll(valid, `"ports":[]`, `"ports":[{"host_port":0,"guest_port":80}]`), false},
@@ -137,7 +143,7 @@ func TestArchiveConfigStrict(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := decodeArchiveConfig([]byte(tc.data), "arm64")
+			got, err := decodeArchiveConfig([]byte(tc.data), archiveTestARM64)
 			if (err == nil) != tc.valid {
 				t.Fatalf("decodeArchiveConfig() = %+v, %v; valid = %v", got, err, tc.valid)
 			}
@@ -147,11 +153,39 @@ func TestArchiveConfigStrict(t *testing.T) {
 				want.DiskGiB = 1024
 			}
 
-			if tc.valid && (got.Version != 1 || got.Arch != "arm64" || got.DiskGiB != want.DiskGiB ||
+			if tc.valid && (got.Version != 1 || got.Arch != archiveTestARM64 || got.DiskGiB != want.DiskGiB ||
 				got.CPUs != 2 || got.MemoryMiB != 2048 || got.Image.Ref != "example/image" ||
 				got.Image.Digest != archiveTestDigest || got.Autostart || got.Egress.Mode != "hostnames" ||
 				got.DNS.Mode != "auto" || len(got.Ports) != 0 || len(got.Credentials) != 0) {
 				t.Fatalf("config = %+v", got)
+			}
+		})
+	}
+}
+
+func TestArchiveManifestArchitectureError(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		arch, host, want string
+	}{
+		{
+			archiveTestARM64, archiveTestAMD64,
+			`archive architecture "arm64" is not compatible with host architecture "amd64"`,
+		},
+		{
+			archiveTestRISCV64, archiveTestRISCV64,
+			`archive architecture "riscv64" is not compatible with host architecture "riscv64"`,
+		},
+	} {
+		t.Run(tc.arch, func(t *testing.T) {
+			t.Parallel()
+
+			data := strings.ReplaceAll(archiveTestManifest, archiveTestARM64, tc.arch)
+
+			_, err := decodeManifest([]byte(data), tc.host)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("architecture error = %v, want %s", err, tc.want)
 			}
 		})
 	}

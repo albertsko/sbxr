@@ -41,7 +41,7 @@ func TestArchiveHeaders(t *testing.T) {
 	t.Parallel()
 
 	for _, format := range []tar.Format{tar.FormatUSTAR, tar.FormatGNU} {
-		for _, name := range []string{archiveConfigName, "disk.raw", "manifest.json"} {
+		for _, name := range []string{archiveConfigName, archiveDiskName, archiveManifestName} {
 			t.Run(fmt.Sprintf("%s/%s", format, name), func(t *testing.T) {
 				t.Parallel()
 				reader := bytes.NewReader(append(archiveHeaderFixture(t, name, 1, format), 'x'))
@@ -61,7 +61,9 @@ func TestArchiveHeaders(t *testing.T) {
 	t.Run("GNU base256 64 GiB", func(t *testing.T) {
 		t.Parallel()
 
-		header, err := readArchiveHeader(bytes.NewReader(archiveHeaderFixture(t, "disk.raw", 64<<30, tar.FormatGNU)))
+		header, err := readArchiveHeader(
+			bytes.NewReader(archiveHeaderFixture(t, archiveDiskName, 64<<30, tar.FormatGNU)),
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,7 +74,7 @@ func TestArchiveHeaders(t *testing.T) {
 	})
 	t.Run("legacy regular flag", func(t *testing.T) {
 		t.Parallel()
-		block := archiveHeaderFixture(t, "disk.raw", 1, tar.FormatUSTAR)
+		block := archiveHeaderFixture(t, archiveDiskName, 1, tar.FormatUSTAR)
 		block[156] = 0
 		archiveHeaderChecksum(block)
 
@@ -84,7 +86,7 @@ func TestArchiveHeaders(t *testing.T) {
 	for _, name := range []string{"../disk.raw", "./disk.raw", "/disk.raw", "dir/disk.raw", "other", "disk.raw/"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			block := archiveHeaderFixture(t, "disk.raw", 1, tar.FormatGNU)
+			block := archiveHeaderFixture(t, archiveDiskName, 1, tar.FormatGNU)
 			clear(block[:100])
 			copy(block, name)
 			archiveHeaderChecksum(block)
@@ -101,12 +103,12 @@ func TestArchiveHeaders(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("type %c", flag), func(t *testing.T) {
 			t.Parallel()
-			block := archiveHeaderFixture(t, "disk.raw", 1, tar.FormatGNU)
+			block := archiveHeaderFixture(t, archiveDiskName, 1, tar.FormatGNU)
 			block[156] = flag
 			archiveHeaderChecksum(block)
 			// A dangling extension and one followed by a valid member must both fail.
 			for _, data := range [][]byte{
-				block, append(bytes.Clone(block), archiveHeaderFixture(t, "disk.raw", 1, tar.FormatGNU)...),
+				block, append(bytes.Clone(block), archiveHeaderFixture(t, archiveDiskName, 1, tar.FormatGNU)...),
 			} {
 				if _, err := readArchiveHeader(bytes.NewReader(data)); err == nil || errors.Is(err, io.EOF) {
 					t.Fatalf("forbidden header: %v", err)
@@ -128,7 +130,7 @@ func TestArchiveHeaders(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			block := archiveHeaderFixture(t, "disk.raw", max(tc.size, 0), tar.FormatGNU)
+			block := archiveHeaderFixture(t, archiveDiskName, max(tc.size, 0), tar.FormatGNU)
 			if tc.size < 0 {
 				for i := 124; i < 136; i++ {
 					block[i] = 0xff
@@ -147,7 +149,7 @@ func TestArchiveHeaders(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		limit int64
-	}{{archiveConfigName, 1 << 20}, {"manifest.json", 1 << 16}} {
+	}{{archiveConfigName, 1 << 20}, {archiveManifestName, 1 << 16}} {
 		for _, delta := range []int64{0, 1} {
 			t.Run(fmt.Sprintf("%s limit+%d", tc.name, delta), func(t *testing.T) {
 				t.Parallel()
@@ -173,7 +175,7 @@ func TestArchiveHeaders(t *testing.T) {
 		{"partial second zero block", make([]byte, 1023), false},
 		{"terminator", make([]byte, 1024), true},
 		{"nonzero second block", append(
-			make([]byte, 512), archiveHeaderFixture(t, "disk.raw", 1, tar.FormatGNU)...), false},
+			make([]byte, 512), archiveHeaderFixture(t, archiveDiskName, 1, tar.FormatGNU)...), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -182,21 +184,25 @@ func TestArchiveHeaders(t *testing.T) {
 			if err == nil || errors.Is(err, io.EOF) != tc.eof {
 				t.Fatalf("terminator error = %v; want EOF = %v", err, tc.eof)
 			}
+
+			if len(tc.data) < 1024 && !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("truncated block error = %v, want unexpected EOF", err)
+			}
 		})
 	}
 
 	t.Run("checksum", func(t *testing.T) {
 		t.Parallel()
-		block := archiveHeaderFixture(t, "disk.raw", 1, tar.FormatGNU)
+		block := archiveHeaderFixture(t, archiveDiskName, 1, tar.FormatGNU)
 
-		block[0] = 'X'
+		block[153] ^= 1
 		if _, err := readArchiveHeader(bytes.NewReader(block)); err == nil {
 			t.Fatal("accepted bad checksum")
 		}
 	})
 	t.Run("link target", func(t *testing.T) {
 		t.Parallel()
-		block := archiveHeaderFixture(t, "disk.raw", 1, tar.FormatGNU)
+		block := archiveHeaderFixture(t, archiveDiskName, 1, tar.FormatGNU)
 		copy(block[157:], "target")
 		archiveHeaderChecksum(block)
 
@@ -206,7 +212,7 @@ func TestArchiveHeaders(t *testing.T) {
 	})
 	t.Run("V7", func(t *testing.T) {
 		t.Parallel()
-		block := archiveHeaderFixture(t, "disk.raw", 1, tar.FormatUSTAR)
+		block := archiveHeaderFixture(t, archiveDiskName, 1, tar.FormatUSTAR)
 		clear(block[257:265])
 		archiveHeaderChecksum(block)
 

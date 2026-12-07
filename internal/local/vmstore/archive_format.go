@@ -14,7 +14,9 @@ import (
 
 const (
 	archiveVersion       = 1
+	archiveManifestName  = "manifest.json"
 	archiveConfigName    = "vm.json"
+	archiveDiskName      = "disk.raw"
 	archiveManifestLimit = 64 << 10
 	archiveConfigLimit   = 1 << 20
 	archiveDiskLimit     = 1 << 40
@@ -54,7 +56,11 @@ func decodeManifest(data []byte, hostArch string) (archiveManifest, error) {
 	}
 
 	if (manifest.Arch != "arm64" && manifest.Arch != "amd64") || manifest.Arch != hostArch {
-		return archiveManifest{}, errors.New("archive architecture does not match host architecture")
+		return archiveManifest{}, fmt.Errorf(
+			"archive architecture %q is not compatible with host architecture %q",
+			manifest.Arch,
+			hostArch,
+		)
 	}
 
 	if manifest.Config.Size <= 0 || manifest.Config.Size > archiveConfigLimit {
@@ -99,20 +105,12 @@ func decodeArchiveConfig(data []byte, hostArch string) (vm.Config, error) {
 // Only a complete two-block zero terminator returns io.EOF.
 func readArchiveHeader(r io.Reader) (*tar.Header, error) {
 	var block [512]byte
-	if _, err := io.ReadFull(r, block[:]); err != nil {
-		if errors.Is(err, io.EOF) {
-			err = io.ErrUnexpectedEOF
-		}
-
+	if err := readArchiveBlock(r, &block); err != nil {
 		return nil, fmt.Errorf("read archive header: %w", err)
 	}
 
 	if block == [512]byte{} {
-		if _, err := io.ReadFull(r, block[:]); err != nil {
-			if errors.Is(err, io.EOF) {
-				err = io.ErrUnexpectedEOF
-			}
-
+		if err := readArchiveBlock(r, &block); err != nil {
 			return nil, fmt.Errorf("read archive terminator: %w", err)
 		}
 
@@ -143,11 +141,11 @@ func readArchiveHeader(r io.Reader) (*tar.Header, error) {
 	var limit int64
 
 	switch header.Name {
-	case "manifest.json":
+	case archiveManifestName:
 		limit = archiveManifestLimit
 	case archiveConfigName:
 		limit = archiveConfigLimit
-	case "disk.raw":
+	case archiveDiskName:
 		limit = archiveDiskLimit
 	default:
 		return nil, fmt.Errorf("unexpected archive member %q", header.Name)
@@ -158,4 +156,14 @@ func readArchiveHeader(r io.Reader) (*tar.Header, error) {
 	}
 
 	return header, nil
+}
+
+//nolint:wrapcheck // The caller adds header or terminator context to the read error.
+func readArchiveBlock(r io.Reader, block *[512]byte) error {
+	_, err := io.ReadFull(r, block[:])
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+
+	return err
 }
