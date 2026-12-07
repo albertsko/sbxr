@@ -53,7 +53,31 @@ jobs:
       - run: scripts/ci/linux-test-tools.sh
       - run: scripts/ci/test.sh
       - *save
+  guest-tools-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *mise
+      - id: key
+        run: hash=$(scripts/ci/deps-cache-key.sh guest-tools arm64) && echo "hash=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools-cache
+        with:
+          path: bin/guest-tools/linux-arm64
+          key: deps-guest-tools-${{ runner.os }}-${{ runner.arch }}-arm64-${{ steps.key.outputs.hash }}
+      - run: tasks/guest/tools --arch arm64
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        env:
+          SBXR_GUEST_TOOLS_SKIP_TESTS: "0"
+      - run: shasum -a 256 --check --status bin/guest-tools/linux-arm64/inputs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-guest-tools-arm64
+          path: bin/guest-tools/linux-arm64/
+          if-no-files-found: error
   build:
+    needs: guest-tools-arm64
     name: Build (${{ matrix.runner }})
     strategy:
       fail-fast: false
@@ -65,6 +89,13 @@ jobs:
       - *checkout
       - *mise
       - *restore
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        if: runner.os == 'macOS'
+        with:
+          name: ci-guest-tools-arm64
+          path: bin/guest-tools/linux-arm64/
+      - run: chmod +x bin/guest-tools/linux-arm64/crun bin/guest-tools/linux-arm64/mke2fs
+        if: runner.os == 'macOS'
       - run: scripts/ci/build.sh
       - run: scripts/ci/keychain.sh
         if: runner.os == 'macOS'

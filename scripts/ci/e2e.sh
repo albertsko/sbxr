@@ -12,9 +12,9 @@ sudo udevadm settle
 	echo 'required KVM device is missing or inaccessible' >&2
 	exit 1
 }
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends clang lld llvm bc bison flex gcc make \
-	libelf-dev libssl-dev pkg-config xz-utils curl
+if [[ $SHARD == daemon || $SHARD == network ]]; then
+	sudo apt-get update
+fi
 if [[ $SHARD == daemon ]]; then
 	sudo apt-get install -y --no-install-recommends dbus-user-session
 	uid="$(id -u)"
@@ -44,6 +44,7 @@ if [[ $SHARD == network ]]; then
 fi
 export SBXR_KERNEL_DIR="$PWD/candidate"
 if [[ ! -f $SBXR_KERNEL_DIR/kernel ]]; then
+	scripts/ci/guest-kernel-install.sh
 	mise run guest-kernel:build amd64 candidate
 fi
 if [[ ! -f dist/libkrun/linux-amd64/SHA256SUMS ]]; then

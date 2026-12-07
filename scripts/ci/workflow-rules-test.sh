@@ -97,8 +97,17 @@ sed '/contents: read/a\
 ' "$temp/pass.yml" >"$temp/packages-write.yml"
 sed 's/permissions:/permissions: {packages: write}/; /contents: read/d' \
 	"$temp/pass.yml" >"$temp/packages-write-inline.yml"
+sed 's/packages: write/packages: "write"/' "$temp/packages-write.yml" >"$temp/packages-write-double.yml"
+sed "s/packages: write/packages: 'write'/" "$temp/packages-write-inline.yml" >"$temp/packages-write-single.yml"
+sed 's/contents: read/contents: read # packages: write/' "$temp/pass.yml" >"$temp/pass-permission-comment.yml"
+sed '/contents: read/a\
+  # packages: write
+' "$temp/pass.yml" >"$temp/pass-permission-comment-line.yml"
 cp "$temp/packages-write.yml" "$temp/image.yml"
-bash scripts/ci/workflow-rules.sh "$temp/image.yml" >"$temp/output" 2>&1
+if ! bash scripts/ci/workflow-rules.sh "$temp/image.yml" >"$temp/output" 2>&1; then
+	cat "$temp/output" >&2
+	exit 1
+fi
 rm "$temp/image.yml"
 
 status=0
@@ -124,7 +133,7 @@ for fixture in "$temp/"*.yml; do
 	[[ "$name" != pass* ]] || continue
 	rule=$name
 	case "$name" in
-	packages-write-inline) rule=packages-write ;;
+	packages-write-inline | packages-write-double | packages-write-single) rule=packages-write ;;
 	release-root-cache-block) rule=release-root-cache ;;
 	mise-cache-policy-env | mise-cache-policy-env-cache | mise-cache-policy-nested) rule=mise-cache-policy ;;
 	cache-save-input | cache-save-no-push | cache-save-or | cache-save-negated | cache-save-next-step | \

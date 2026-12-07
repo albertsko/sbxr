@@ -8,10 +8,10 @@ on:
       - patches/**
       - scripts/**
       - tasks/**
-      - internal/host/vmm/**
-      - internal/build/**
-      - internal/guest/install/**
-      - cmd/sbxr-build/**
+      - cmd/**
+      - internal/**
+      - "**/*.go"
+      - "**/*.rs"
       - .github/workflows/deps.yml
   push:
     branches: [main]
@@ -59,7 +59,7 @@ jobs:
       - run: scripts/ci/libkrun-verify-darwin.sh
         if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
       - run: scripts/ci/libkrun-verify-linux.sh
-        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        if: runner.os == 'Linux'
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         with:
@@ -101,7 +101,6 @@ jobs:
       - run: scripts/ci/guest-kernel-install.sh
         if: steps.cache.outputs.cache-hit != 'true'
       - run: mise run guest-kernel:check
-        if: steps.cache.outputs.cache-hit != 'true'
       - run: mise run guest-kernel:build "$ARCH" candidate
         if: steps.cache.outputs.cache-hit != 'true'
       - run: scripts/ci/guest-kernel-parity.sh

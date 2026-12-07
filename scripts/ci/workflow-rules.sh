@@ -44,12 +44,12 @@ function finish() {
 FNR == 1 { finish(); runIndent = stepsIndent = stepIndent = onIndent = eventIndent = -1 }
 {
 	line = $0
-	if (line ~ /(^|[,{[:space:]])packages:[[:space:]]*write([[:space:]},]|$)/ &&
-		FILENAME !~ /(^|\/)image[.]yml$/) fail("packages-write", FNR)
 	if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next
 	if (line ~ /^[[:space:]]*(-[[:space:]]+)?run:/ &&
 		line ~ /\$\{\{[[:space:]]*github\.(event\.|head_ref)/) fail("untrusted-run", FNR)
 	sub(/[[:space:]]+#.*$/, "", line)
+	if (line ~ /(^|[,{[:space:]])["\047]?packages["\047]?:[[:space:]]*["\047]?write["\047]?([[:space:]},]|$)/ &&
+		FILENAME !~ /(^|\/)image[.]yml$/) fail("packages-write", FNR)
 	match(line, /[^ ]/)
 	indent = RSTART - 1
 	if (runIndent >= 0 && indent > runIndent) {

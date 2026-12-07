@@ -6,10 +6,13 @@ set -euo pipefail
 }
 mkdir -p "$1"
 cd -- "$1"
+temp=$(mktemp -d .download.XXXXXX)
+trap 'rm -rf -- "$temp"' EXIT
 fetch() {
 	local file=$1 url=$2 sum=$3
-	curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' "$url" -o "$file"
-	printf '%s  %s\n' "$sum" "$file" | shasum -a 256 -c -
+	curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' "$url" -o "$temp/$file"
+	printf '%s  %s\n' "$sum" "$temp/$file" | shasum -a 256 -c -
+	mv "$temp/$file" "$file"
 }
 fetch "crun-${GUEST_CRUN_VERSION}.tar.gz" \
 	"https://github.com/containers/crun/releases/download/${GUEST_CRUN_VERSION}/crun-${GUEST_CRUN_VERSION}.tar.gz" \
