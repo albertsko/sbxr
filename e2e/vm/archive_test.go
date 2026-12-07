@@ -228,7 +228,7 @@ func differentMetadataArchive(t *testing.T, host fixture.VM, store vmstore.Store
 	}
 
 	_, err = disk.WriteAt([]byte("different archive disk"), 0)
-	_ = disk.Close()
+	err = errors.Join(err, disk.Close())
 	_ = lock.Close()
 
 	if err != nil {
