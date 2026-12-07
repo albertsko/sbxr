@@ -1,6 +1,7 @@
 package workload_test
 
 import (
+	"os"
 	"testing"
 
 	"github.com/albertsko/sbxr/internal/guest/workload"
@@ -29,5 +30,25 @@ func TestInvalidWorkloadStaysAvailable(t *testing.T) {
 	got := supervisor.Start(t.Context(), "demo", vm.ImageConfig{Entrypoint: []string{probeCommand}, User: "missing"})
 	if got.State != "running" || got.Workload != "failed" || got.Reason == "" || got.ExitCode != nil {
 		t.Fatalf("status = %#v", got)
+	}
+}
+
+func TestStopBeforeInitializeIsTerminal(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+
+	supervisor := workload.New(root, nil)
+	if err := supervisor.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	got := supervisor.Start(t.Context(), "demo", vm.ImageConfig{})
+	if got.State != "stopping" {
+		t.Fatalf("initialization reversed stop: %#v", got)
+	}
+
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("initialization touched stopped root: %v, %v", entries, err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -18,6 +19,10 @@ import (
 func Bundle(root, name string, image vm.ImageConfig, args []string) ([]byte, error) {
 	if args == nil {
 		args = append(append([]string{}, image.Entrypoint...), image.Cmd...)
+	}
+
+	if len(args) == 0 {
+		return nil, errors.New("workload arguments must not be empty")
 	}
 
 	view, err := os.OpenRoot(root)
@@ -138,7 +143,7 @@ func fullCapabilities() map[string][]string {
 
 // imagePath interprets absolute image symlinks inside the image root.
 func imagePath(root *os.Root, name string) (string, error) {
-	pending := strings.Split(strings.TrimPrefix(path.Clean("/"+name), "/"), "/")
+	pending := strings.Split(name, "/")
 	resolved := ""
 	links := 0
 
@@ -167,7 +172,12 @@ func imagePath(root *os.Root, name string) (string, error) {
 		}
 
 		if info.Mode()&os.ModeSymlink == 0 {
+			if len(pending) > 0 && !info.IsDir() {
+				return "", fmt.Errorf("image path component %q is not a directory", next)
+			}
+
 			resolved = next
+
 			continue
 		}
 
@@ -329,7 +339,10 @@ func Prepare(root, name string) error {
 		return err
 	}
 
-	for leaf, contents := range map[string]string{"hostname": name + "\n", "resolv.conf": "nameserver 10.200.0.1\n"} {
+	for leaf, contents := range map[string]string{
+		"hostname":    name + "\n",
+		"resolv.conf": "nameserver " + guestapi.GatewayIPv4 + "\n",
+	} {
 		target := path.Join(etc, leaf)
 		// Replacing the directory entry also avoids writing through image hard links.
 		if err := view.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {

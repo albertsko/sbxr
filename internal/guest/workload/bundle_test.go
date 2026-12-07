@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/albertsko/sbxr/internal/guest/workload"
+	"github.com/albertsko/sbxr/internal/proto/guestapi"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -328,5 +329,94 @@ func TestBundleCapabilitiesAndRootedSymlinks(t *testing.T) {
 		if len(caps) != 41 || !slices.Contains(caps, "CAP_SYS_ADMIN") || !slices.Contains(caps, "CAP_NET_ADMIN") {
 			t.Fatalf("%s capabilities = %v", set, caps)
 		}
+	}
+}
+
+func TestCwdResolvesSymlinksBeforeParentComponents(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name            string
+		inside, outside bool
+		wantOK          bool
+	}{
+		{name: "valid_target_parent", inside: true, wantOK: true},
+		{name: "invalid_target_parent", outside: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, "one", "two"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Symlink("/one/two", filepath.Join(root, "link")); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.inside {
+				if err := os.Mkdir(filepath.Join(root, "one", "work"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.outside {
+				if err := os.Mkdir(filepath.Join(root, "work"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			_, err := workload.Bundle(root, "demo", vm.ImageConfig{WorkingDir: "/link/../work"}, []string{probeCommand})
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("cwd outcome: %v, want valid=%t", err, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestBundleRejectsEmptyEffectiveArgs(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{nil, {}} {
+		if _, err := workload.Bundle(t.TempDir(), "demo", vm.ImageConfig{}, args); err == nil {
+			t.Fatalf("accepted empty effective args: %#v", args)
+		}
+	}
+}
+
+func TestResolverUsesGuestGateway(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	if err := workload.Prepare(root, "demo"); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(root, "etc", "resolv.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "nameserver " + guestapi.GatewayIPv4 + "\n"; string(data) != want {
+		t.Fatalf("resolver = %q, want %q", data, want)
+	}
+}
+
+func TestCwdRejectsFileBeforeParentComponent(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := workload.Bundle(
+		root,
+		"demo",
+		vm.ImageConfig{WorkingDir: "/file/../"},
+		[]string{probeCommand},
+	); err == nil {
+		t.Fatal("accepted traversal through regular file")
 	}
 }

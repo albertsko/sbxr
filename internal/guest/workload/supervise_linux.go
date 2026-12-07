@@ -14,7 +14,7 @@ import (
 
 const runtimeDirectory = "/run/guest"
 
-func (s *Supervisor) launch(ctx context.Context, bundle []byte) error {
+func (s *Supervisor) launch(ctx context.Context, bundle []byte) (launchErr error) {
 	s.children.mu.Lock()
 	s.children.pending = make(map[int]ChildExit)
 
@@ -29,23 +29,21 @@ func (s *Supervisor) launch(ctx context.Context, bundle []byte) error {
 		return fmt.Errorf("write bundle: %w", err)
 	}
 
-	started := false
-
-	var done <-chan ChildExit
+	s.mu.Lock()
+	s.containerPossible = true
+	s.mu.Unlock()
 
 	defer func() {
-		if started {
+		if launchErr == nil {
 			return
 		}
 
-		_ = s.command(context.Background(), "delete", "--force", "workload")
+		cleanupErr := s.command(context.Background(), "delete", "--force", "workload")
 
-		if done != nil {
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-			}
-		}
+		wait, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		launchErr = s.cleanupFailure(wait, launchErr, cleanupErr)
 	}()
 	// PID 1 remains on initramfs, whose rootfs cannot be the old root of pivot_root.
 	if err := s.command(
@@ -71,20 +69,22 @@ func (s *Supervisor) launch(ctx context.Context, bundle []byte) error {
 		return errors.New("invalid container PID")
 	}
 
-	done = s.children.Watch(pid)
+	s.track(s.children.Watch(pid))
+
 	if err := s.command(ctx, "start", "workload"); err != nil {
 		return err
 	}
 
 	s.mu.Lock()
+
 	s.status.State = stateRunning
-	s.status.Workload = stateRunning
+	select {
+	case <-s.exited:
+	default:
+		s.status.Workload = stateRunning
+	}
 
 	s.mu.Unlock()
-
-	started = true
-
-	go s.recordExit(done)
 
 	return nil
 }
@@ -132,38 +132,23 @@ func (s *Supervisor) command(parent context.Context, args ...string) error {
 }
 
 func (s *Supervisor) stop(ctx context.Context) error {
-	select {
-	case <-s.exited:
-		return nil
-	default:
-	}
+	return s.stopWithSignal(ctx, func(ctx context.Context, signal string) error {
+		args := []string{"kill", "workload", signal}
+		if signal == "SIGKILL" {
+			args = []string{"kill", "--all", "workload", signal}
+		}
 
-	grace, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
+		err := s.command(ctx, args...)
+		// Failed create may leave crun state before publishing a PID to watch.
+		s.mu.Lock()
+		tracked := s.childTracked
+		s.mu.Unlock()
 
-	signal := s.stopSignal
+		if !tracked && signal == "SIGKILL" {
+			cleanupErr := s.command(ctx, "delete", "--force", "workload")
+			return s.cleanupFailure(ctx, err, cleanupErr)
+		}
 
-	var signalErr error
-	if strings.HasPrefix(signal, "-") || strings.ContainsAny(signal, " \t\n\x00") {
-		signalErr = errors.New("invalid image stop signal")
-	} else {
-		signalErr = s.command(grace, "kill", "workload", signal)
-	}
-
-	select {
-	case <-s.exited:
-		return nil
-	case <-grace.Done():
-	}
-
-	force, stop := context.WithTimeout(context.Background(), 5*time.Second)
-	defer stop()
-
-	killErr := s.command(force, "kill", "--all", "workload", "SIGKILL")
-	select {
-	case <-s.exited:
-		return nil
-	case <-force.Done():
-		return errors.Join(errors.New("container did not exit after SIGKILL"), signalErr, killErr)
-	}
+		return err
+	})
 }

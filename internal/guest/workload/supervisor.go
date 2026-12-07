@@ -2,8 +2,11 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/albertsko/sbxr/internal/proto"
 	"github.com/albertsko/sbxr/internal/vm"
@@ -13,20 +16,24 @@ const stateRunning = "running"
 
 // Supervisor keeps one workload disposition for the lifetime of a VM boot.
 type Supervisor struct {
-	operation   sync.Mutex
-	mu          sync.Mutex
-	root        string
-	children    *Children
-	status      proto.Status
-	initialized bool
-	stopSignal  string
-	exited      chan struct{}
+	operation         sync.Mutex
+	mu                sync.Mutex
+	root              string
+	children          *Children
+	status            proto.Status
+	initialized       bool
+	stopSignal        string
+	exited            chan struct{}
+	exitOnce          sync.Once
+	containerPossible bool
+	childTracked      bool
 }
 
 // New returns an uninitialized workload supervisor.
 func New(root string, children *Children) *Supervisor {
 	return &Supervisor{
 		operation: sync.Mutex{}, mu: sync.Mutex{}, initialized: false, stopSignal: "",
+		exitOnce: sync.Once{}, containerPossible: false, childTracked: false,
 		root:     root,
 		children: children,
 		exited:   make(chan struct{}),
@@ -39,7 +46,7 @@ func (s *Supervisor) Start(ctx context.Context, name string, image vm.ImageConfi
 	s.operation.Lock()
 	defer s.operation.Unlock()
 
-	if s.initialized {
+	if s.initialized || s.Status().State == "stopping" {
 		return s.Status()
 	}
 
@@ -58,7 +65,7 @@ func (s *Supervisor) Start(ctx context.Context, name string, image vm.ImageConfi
 	if len(args) == 0 {
 		s.mu.Lock()
 		s.status = proto.Status{State: stateRunning, Workload: "none", Reason: "", ExitCode: nil, Signal: ""}
-		close(s.exited)
+		s.exitOnce.Do(func() { close(s.exited) })
 		s.mu.Unlock()
 
 		return s.Status()
@@ -92,8 +99,11 @@ func (s *Supervisor) Status() proto.Status {
 
 func (s *Supervisor) failed(err error) proto.Status {
 	s.mu.Lock()
+
 	s.status = proto.Status{State: stateRunning, Workload: "failed", Reason: err.Error(), ExitCode: nil, Signal: ""}
-	close(s.exited)
+	if !s.containerPossible {
+		s.exitOnce.Do(func() { close(s.exited) })
+	}
 	s.mu.Unlock()
 
 	return s.Status()
@@ -123,13 +133,90 @@ func (s *Supervisor) recordExit(done <-chan ChildExit) {
 	result := <-done
 
 	s.mu.Lock()
-	s.status.Workload = "exited"
+	defer s.mu.Unlock()
 
-	s.status.Signal = result.Signal
-	if result.Signal == "" {
-		s.status.ExitCode = &result.Code
+	if s.status.Workload != "failed" {
+		s.status.Workload = "exited"
+
+		s.status.Signal = result.Signal
+		if result.Signal == "" {
+			s.status.ExitCode = &result.Code
+		}
 	}
 
-	close(s.exited)
+	s.exitOnce.Do(func() { close(s.exited) })
+}
+
+func (s *Supervisor) track(done <-chan ChildExit) {
+	s.mu.Lock()
+	s.containerPossible = true
+	s.childTracked = true
+
 	s.mu.Unlock()
+	go s.recordExit(done)
+}
+
+func (s *Supervisor) cleanupFailure(ctx context.Context, launchErr, cleanupErr error) error {
+	if cleanupErr != nil {
+		return errors.Join(launchErr, fmt.Errorf("cleanup container: %w", cleanupErr))
+	}
+
+	s.mu.Lock()
+
+	tracked := s.childTracked
+	if !tracked {
+		s.containerPossible = false
+		s.exitOnce.Do(func() { close(s.exited) })
+	}
+	s.mu.Unlock()
+
+	select {
+	case <-s.exited:
+		return launchErr
+	case <-ctx.Done():
+		return errors.Join(launchErr, fmt.Errorf("wait for failed container cleanup: %w", ctx.Err()))
+	}
+}
+
+func (s *Supervisor) stopWithSignal(ctx context.Context, send func(context.Context, string) error) error {
+	select {
+	case <-s.exited:
+		return nil
+	default:
+	}
+
+	grace, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	signal := s.stopSignal
+
+	var signalErr error
+	if strings.HasPrefix(signal, "-") || strings.ContainsAny(signal, " \t\n\x00") {
+		signalErr = errors.New("invalid image stop signal")
+	} else {
+		signalErr = send(grace, signal)
+	}
+
+	if signalErr != nil {
+		signalErr = send(grace, "SIGTERM")
+	}
+
+	if signalErr == nil {
+		select {
+		case <-s.exited:
+			return nil
+		case <-grace.Done():
+		}
+	}
+
+	force, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+
+	killErr := send(force, "SIGKILL")
+	select {
+	case <-s.exited:
+		return nil
+	case <-force.Done():
+		return errors.Join(errors.New("container did not exit after SIGKILL"), signalErr, killErr)
+	}
 }

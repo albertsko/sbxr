@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"sync"
 	"time"
 
@@ -25,8 +26,15 @@ type Children struct {
 
 // NewChildren starts the single child-wait owner.
 func NewChildren(ctx context.Context, adopt bool) *Children {
+	return newChildren(ctx, adopt, time.Minute)
+}
+
+func newChildren(ctx context.Context, adopt bool, safetyInterval time.Duration) *Children {
 	c := &Children{mu: sync.Mutex{}, waiting: make(map[int]chan ChildExit), pending: nil}
-	go c.reap(ctx, adopt)
+	exits := make(chan os.Signal, 1)
+
+	signal.Notify(exits, unix.SIGCHLD)
+	go c.reap(ctx, adopt, safetyInterval, exits)
 
 	return c
 }
@@ -69,8 +77,10 @@ func (c *Children) Watch(pid int) <-chan ChildExit {
 	return done
 }
 
-func (c *Children) reap(ctx context.Context, adopt bool) {
-	ticker := time.NewTicker(10 * time.Millisecond)
+func (c *Children) reap(ctx context.Context, adopt bool, safetyInterval time.Duration, exits chan os.Signal) {
+	defer signal.Stop(exits)
+
+	ticker := time.NewTicker(safetyInterval)
 	defer ticker.Stop()
 
 	for {
@@ -78,6 +88,7 @@ func (c *Children) reap(ctx context.Context, adopt bool) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-exits:
 		}
 
 		c.mu.Lock()

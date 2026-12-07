@@ -176,3 +176,51 @@ func TestNormalStopAcknowledgesBeforePowerOff(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNormalControlRejectsLegacyStreams(t *testing.T) {
+	t.Parallel()
+
+	for _, stream := range []guestapi.StreamKind{guestapi.StreamShell, guestapi.StreamShellResize} {
+		t.Run(string(stream), func(t *testing.T) {
+			t.Parallel()
+			server := New(Config{Workload: workload.New(t.TempDir(), nil)})
+
+			client, guest := net.Pipe()
+			defer client.Close()
+
+			done := make(chan error, 1)
+
+			go func() { defer guest.Close(); done <- server.serveConn(t.Context(), guest) }()
+
+			if err := client.SetDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+
+			setup := &guestapi.ShellSetup{SessionID: strings.Repeat("a", 32)}
+			if stream == guestapi.StreamShell {
+				setup.Rows = 24
+				setup.Columns = 80
+			}
+
+			if err := guestapi.WriteFrame(
+				client,
+				guestapi.Hello{Version: guestapi.ProtocolVersion, Stream: stream, Shell: setup},
+			); err != nil {
+				t.Fatal(err)
+			}
+
+			var response guestapi.ShellResizeResult
+			if err := guestapi.ReadFrame(client, &response); err != nil {
+				t.Fatal(err)
+			}
+
+			if response.Error != "not available until exec lands" {
+				t.Fatalf("stream rejection = %q", response.Error)
+			}
+
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
