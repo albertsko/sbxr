@@ -16,6 +16,7 @@ description = "Build a native Linux guest kernel candidate"
 run = "scripts/guest-kernel/build.sh"
 
 [tools]
+yq = "4.54.3"
 rust = "1.100.0"
 go = "1.27.4"
 "github:goreleaser/goreleaser" = "2.20.3"

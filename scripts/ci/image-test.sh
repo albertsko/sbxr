@@ -120,4 +120,6 @@ diff -u "$tmp/want" "$tmp/args"
 UBUNTU_IMAGE=test-ubuntu DOCKERFILE_SYNTAX=test-syntax /bin/bash tasks/image/build --arch arm64
 grep -Fxq 'linux/arm64' "$tmp/args"
 grep -Fxq -- '--load' "$tmp/args"
+UBUNTU_IMAGE=test-ubuntu DOCKERFILE_SYNTAX=test-syntax bash tasks/image/build --arch arm64 --provenance=max
+grep -Fxq -- '--provenance=mode=max' "$tmp/args"
 printf 'PASS default image contract and build arguments\n'

@@ -20,17 +20,20 @@ tag="sha-${3:0:12}"
 archives=("$1" "$2")
 arches=(amd64 arm64)
 refs=()
+metadata=$(mktemp)
+trap 'rm -f "$metadata"' EXIT
 for i in 0 1; do
 	ref="$repo:$tag-${arches[$i]}"
 	docker load --input "${archives[$i]}" >&2
 	docker tag "sbxr-docker:ci-${arches[$i]}" "$ref" >&2
-	docker push "$ref" >&2
-	digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
+	result=$(docker push "$ref")
+	printf '%s\n' "$result" >&2
+	digest=$(sed -nE 's/^.*: digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' <<<"$result")
 	[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die 'invalid index digest'
 	refs+=("$repo@$digest")
 done
 
-docker buildx imagetools create -t "$repo:$tag" -t "$repo:$4" "${refs[@]}" >&2
-digest=$(docker buildx imagetools inspect "$repo:$tag" --format '{{.Manifest.Digest}}')
+docker buildx imagetools create --metadata-file "$metadata" -t "$repo:$tag" -t "$repo:$4" "${refs[@]}" >&2
+digest=$(yq -p=json -o=yaml -r '."containerimage.descriptor".digest' "$metadata")
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || die 'invalid index digest'
 printf '%s\n' "$digest"

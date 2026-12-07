@@ -4,6 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
 usage='usage: tasks/image/build [--arch <amd64|arm64>] [--tag <ref>] [--out <oci-tar>] [--sbom] [--provenance]'
+usage+=' [--provenance=max]'
 # shellcheck disable=SC1091
 source scripts/_lib.sh
 
@@ -33,6 +34,7 @@ while [[ $# -gt 0 ]]; do
 	--out=*) out=${1#*=} ;;
 	--sbom) sbom=1 ;;
 	--provenance) provenance=1 ;;
+	--provenance=max) provenance=max ;;
 	*) die "unknown argument: $1; $usage" ;;
 	esac
 	shift
@@ -50,5 +52,6 @@ else
 	args+=(--load)
 fi
 [[ $sbom == 0 ]] || args+=(--sbom=true)
-[[ $provenance == 0 ]] || args+=(--provenance=true)
+[[ $provenance != 1 ]] || args+=(--provenance=true)
+[[ $provenance != max ]] || args+=(--provenance=mode=max)
 exec docker "${args[@]}" .

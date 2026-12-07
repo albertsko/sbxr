@@ -22,6 +22,7 @@ scripts/ci/libkrun-verify-linux-test.sh
 scripts/ci/libkrun-lock-test.sh
 scripts/ci/image-test.sh
 scripts/ci/image-scripts-test.sh
+scripts/ci/image-workflow-test.sh
 mise exec -- goreleaser check
 scripts/ci/collect-notices-test.sh
 scripts/ci/release-assemble-test.sh

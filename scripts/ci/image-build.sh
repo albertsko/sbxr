@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-
 # shellcheck disable=SC1091
-source scripts/_lib.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../_lib.sh"
 [[ $# == 2 && ($1 == amd64 || $1 == arm64) && -n $2 ]] ||
 	die 'usage: image-build.sh <amd64|arm64> <out-dir>'
-: "${UBUNTU_IMAGE:?run with mise exec to set UBUNTU_IMAGE}"
-: "${DOCKERFILE_SYNTAX:?run with mise exec to set DOCKERFILE_SYNTAX}"
 arch=$1
 out=$2
 mkdir -p "$out"
+out=$(cd -- "$out" && pwd)
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 ref="sbxr-docker:ci-$arch"
 
-docker buildx build --file images/Dockerfile --platform "linux/$arch" \
-	--build-arg "UBUNTU_IMAGE=$UBUNTU_IMAGE" --build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX" \
-	--tag "$ref" --sbom=true --provenance=mode=max --output "type=oci,dest=$out/image-$arch.oci.tar" .
+tasks/image/build --arch "$arch" --tag "$ref" --out "$out/image-$arch.oci.tar" --sbom --provenance=max
 # The containerd image store preserves the OCI index and its attestations on import and push.
 docker load --input "$out/image-$arch.oci.tar"
 docker run --rm --network=none --entrypoint sh "$ref" -ec \

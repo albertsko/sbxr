@@ -15,6 +15,11 @@ on:
         description: Default image reference
         required: false
         type: string
+      shards:
+        description: Shard selection (all or candidate for vm and docker)
+        required: false
+        type: string
+        default: all
 permissions:
   contents: read
 concurrency:
@@ -32,6 +37,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [vm, network, docker, daemon]
+        exclude: ${{ fromJSON(inputs.shards == 'candidate' && '[{"shard":"network"},{"shard":"daemon"}]' || '[]') }}
     env:
       SBXR_E2E: "1"
       SBXR_E2E_DEFAULT_IMAGE: ${{ inputs.image_ref }}

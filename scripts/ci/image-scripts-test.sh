@@ -9,25 +9,57 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export IMAGE_TEST_LOG="$tmp/log"
 export IMAGE_TEST_DIGEST=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+export IMAGE_TEST_INDEX_DIGEST=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+export IMAGE_TEST_ROOT="$tmp/root"
+mkdir -p "$IMAGE_TEST_ROOT/share/sbxr" "$IMAGE_TEST_ROOT/share/doc/pkg"
+printf data >"$IMAGE_TEST_ROOT/share/sbxr/packages.tsv"
+printf data >"$IMAGE_TEST_ROOT/share/sbxr/LICENSES.md"
+printf data >"$IMAGE_TEST_ROOT/share/doc/pkg/copyright"
 export IMAGE_TEST_ARM64_DIGEST=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 export PATH="$tmp:$PATH"
 cat >"$tmp/docker" <<'DOCKER'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$@" END >>"$IMAGE_TEST_LOG"
-if [[ $1 == buildx && $2 == imagetools && $3 == inspect ]]; then
-	if [[ ${IMAGE_TEST_BAD_FINAL:-0} == 1 && $4 == *:sha-0123456789ab ]]; then
-		printf 'latest\n'
-		exit
-	fi
-	if [[ $4 == *-arm64 ]]; then
-		printf '%s\n' "$IMAGE_TEST_ARM64_DIGEST"
-		exit
-	fi
-	printf '%s\n' "$IMAGE_TEST_DIGEST"
+if [[ $1 == buildx && $2 == imagetools && $3 == create ]]; then
+	while [[ $# -gt 0 ]]; do
+		if [[ $1 == --metadata-file ]]; then
+			digest=${IMAGE_TEST_FINAL_DIGEST:-$IMAGE_TEST_INDEX_DIGEST}
+			{
+				printf '{"containerimage.descriptor":{"mediaType":"application/vnd.oci.image.index.v1+json",'
+				printf '"digest":"%s","size":4654},"image.name":"ghcr.io/albertsko/sbxr-docker"}\n' "$digest"
+			} >"$2"
+			printf '%s\n' --metadata-file METADATA >>"$IMAGE_TEST_LOG"
+			shift 2
+			continue
+		fi
+		printf '%s\n' "$1" >>"$IMAGE_TEST_LOG"
+		shift
+	done
+	printf 'END\n' >>"$IMAGE_TEST_LOG"
+	touch "$IMAGE_TEST_LOG.created"
+	exit
 fi
-if [[ $1 == run && ${IMAGE_TEST_NOTICE_FAILURE:-0} == 1 ]]; then
-	exit 1
+if [[ $1 == run ]]; then
+	predicate=${!#}
+	printf '%s\n' "${@:1:$#-1}" PREDICATE END >>"$IMAGE_TEST_LOG"
+	predicate=${predicate//\/usr\/share/$IMAGE_TEST_ROOT/share}
+	exec sh -ec "$predicate"
+fi
+printf '%s\n' "$@" END >>"$IMAGE_TEST_LOG"
+if [[ $1 == push ]]; then
+	digest=$IMAGE_TEST_DIGEST
+	[[ ${!#} != *-arm64 ]] || digest=$IMAGE_TEST_ARM64_DIGEST
+	printf 'The push refers to repository [ghcr.io/albertsko/sbxr-docker]\n'
+	printf '%s: digest: %s size: 856\n' "${!#}" "$digest"
+fi
+if [[ $1 == buildx && $2 == imagetools && $3 == inspect ]]; then
+	# A tag lookup after publication must not replace the operation result.
+	digest=$IMAGE_TEST_INDEX_DIGEST
+	[[ $4 != *-amd64 ]] || digest=$IMAGE_TEST_DIGEST
+	[[ $4 != *-arm64 ]] || digest=$IMAGE_TEST_ARM64_DIGEST
+	[[ ! -f $IMAGE_TEST_LOG.created ]] ||
+		digest=sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+	printf '%s\n' "$digest"
 fi
 DOCKER
 chmod +x "$tmp/docker"
@@ -78,8 +110,9 @@ diff -u "$tmp/want" "$IMAGE_TEST_LOG"
 [[ $(cat "$tmp/digest") == "$IMAGE_TEST_DIGEST" ]] || die 'promotion did not return candidate digest'
 
 : >"$IMAGE_TEST_LOG"
-bash scripts/ci/image-merge.sh "$tmp/amd64.tar" "$tmp/arm64.tar" "$sha" 20261207 >"$tmp/digest"
-[[ $(cat "$tmp/digest") == "$IMAGE_TEST_DIGEST" ]] || die 'merge did not return immutable digest'
+rm -f "$IMAGE_TEST_LOG.created"
+bash scripts/ci/image-merge.sh "$tmp/amd64.tar" "$tmp/arm64.tar" "$sha" 20261207 >"$tmp/digest" 2>"$tmp/progress"
+[[ $(cat "$tmp/digest") == "$IMAGE_TEST_INDEX_DIGEST" ]] || die 'merge did not return immutable digest'
 cat >"$tmp/want" <<ARGS
 load
 --input
@@ -91,13 +124,6 @@ ghcr.io/albertsko/sbxr-docker:sha-0123456789ab-amd64
 END
 push
 ghcr.io/albertsko/sbxr-docker:sha-0123456789ab-amd64
-END
-buildx
-imagetools
-inspect
-ghcr.io/albertsko/sbxr-docker:sha-0123456789ab-amd64
---format
-{{.Manifest.Digest}}
 END
 load
 --input
@@ -112,27 +138,15 @@ ghcr.io/albertsko/sbxr-docker:sha-0123456789ab-arm64
 END
 buildx
 imagetools
-inspect
-ghcr.io/albertsko/sbxr-docker:sha-0123456789ab-arm64
---format
-{{.Manifest.Digest}}
-END
-buildx
-imagetools
 create
+--metadata-file
+METADATA
 -t
 ghcr.io/albertsko/sbxr-docker:sha-0123456789ab
 -t
 ghcr.io/albertsko/sbxr-docker:20261207
 ghcr.io/albertsko/sbxr-docker@$IMAGE_TEST_DIGEST
 ghcr.io/albertsko/sbxr-docker@$IMAGE_TEST_ARM64_DIGEST
-END
-buildx
-imagetools
-inspect
-ghcr.io/albertsko/sbxr-docker:sha-0123456789ab
---format
-{{.Manifest.Digest}}
 END
 ARGS
 diff -u "$tmp/want" "$IMAGE_TEST_LOG"
@@ -141,7 +155,7 @@ if IMAGE_TEST_DIGEST=latest bash scripts/ci/image-merge.sh \
 	die 'accepted malformed registry digest'
 fi
 grep -Fq 'invalid index digest' "$tmp/output"
-if IMAGE_TEST_BAD_FINAL=1 bash scripts/ci/image-merge.sh \
+if IMAGE_TEST_FINAL_DIGEST=latest bash scripts/ci/image-merge.sh \
 	"$tmp/amd64.tar" "$tmp/arm64.tar" "$sha" 20261207 >"$tmp/output" 2>&1; then
 	die 'accepted malformed merged index digest'
 fi
@@ -163,10 +177,10 @@ UBUNTU_IMAGE=test-ubuntu
 BUILDKIT_SYNTAX=test-syntax
 --tag
 sbxr-docker:ci-$arch
---sbom=true
---provenance=mode=max
 --output
 type=oci,dest=$tmp/out/image-$arch.oci.tar
+--sbom=true
+--provenance=mode=max
 .
 END
 load
@@ -180,14 +194,25 @@ run
 sh
 sbxr-docker:ci-$arch
 -ec
-test -s /usr/share/sbxr/packages.tsv && test -s /usr/share/sbxr/LICENSES.md &&
-set -- /usr/share/doc/*/copyright && test -s "\$1"
+PREDICATE
 END
 ARGS
 	diff -u "$tmp/want" "$IMAGE_TEST_LOG"
 done
-if UBUNTU_IMAGE=test-ubuntu DOCKERFILE_SYNTAX=test-syntax IMAGE_TEST_NOTICE_FAILURE=1 \
-	bash scripts/ci/image-build.sh amd64 "$tmp/out" >"$tmp/output" 2>&1; then
-	die 'accepted missing image notices'
-fi
+for notice in share/sbxr/packages.tsv share/sbxr/LICENSES.md share/doc/pkg/copyright; do
+	mv "$IMAGE_TEST_ROOT/$notice" "$tmp/notice"
+	for state in missing empty; do
+		[[ $state != empty ]] || touch "$IMAGE_TEST_ROOT/$notice"
+		if UBUNTU_IMAGE=test-ubuntu DOCKERFILE_SYNTAX=test-syntax \
+			bash scripts/ci/image-build.sh amd64 "$tmp/out" >"$tmp/output" 2>&1; then
+			die "accepted $state $notice"
+		fi
+	done
+	mv "$tmp/notice" "$IMAGE_TEST_ROOT/$notice"
+done
+repo=$PWD
+mkdir -p "$tmp/caller"
+(cd "$tmp/caller" && UBUNTU_IMAGE=test-ubuntu DOCKERFILE_SYNTAX=test-syntax \
+	bash "$repo/scripts/ci/image-build.sh" amd64 out)
+[[ -d $tmp/caller/out ]] || die 'output directory resolved against repository instead of caller'
 printf 'PASS image build, merge, and promotion contracts\n'

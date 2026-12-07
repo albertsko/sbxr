@@ -2,6 +2,7 @@ name: Default image
 on:
   pull_request:
     paths: &image-paths
+      - tasks/image/build
       - images/**
       - LICENSES.md
       - mise.toml
@@ -14,8 +15,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: default-image
-  cancel-in-progress: false
+  group: default-image-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   build:
     runs-on: ${{ matrix.runner }}
@@ -64,6 +65,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          minimum_release_age: 7d
+          cache_save: false
       - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5
         with:
           daemon-config: '{"features":{"containerd-snapshotter":true}}'
@@ -81,45 +86,12 @@ jobs:
   verify:
     if: github.event_name != 'pull_request'
     needs: push
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [vm, docker]
-    env:
-      SBXR_E2E: "1"
-      SBXR_E2E_DEFAULT_IMAGE: ghcr.io/albertsko/sbxr-docker@${{ needs.push.outputs.digest }}
-      SHARD: ${{ matrix.shard }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          minimum_release_age: 7d
-          cache_save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - id: libkrun-key
-        run: hash=$(scripts/ci/deps-cache-key.sh libkrun linux-amd64) && echo "hash=$hash" >>"$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: dist/libkrun/linux-amd64
-          key: deps-libkrun-${{ runner.os }}-${{ runner.arch }}-linux-amd64-${{ steps.libkrun-key.outputs.hash }}
-      - id: kernel-key
-        run: hash=$(scripts/ci/deps-cache-key.sh kernel amd64) && echo "hash=$hash" >>"$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: candidate
-          key: deps-kernel-${{ runner.os }}-${{ runner.arch }}-amd64-${{ steps.kernel-key.outputs.hash }}
-      - id: guest-tools-key
-        run: hash=$(scripts/ci/deps-cache-key.sh guest-tools amd64) && echo "hash=$hash" >>"$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: bin/guest-tools/linux-amd64
-          key: deps-guest-tools-${{ runner.os }}-${{ runner.arch }}-amd64-${{ steps.guest-tools-key.outputs.hash }}
-      - run: scripts/ci/e2e.sh
+    uses: ./.github/workflows/e2e.yml
+    with:
+      image_ref: ghcr.io/albertsko/sbxr-docker@${{ needs.push.outputs.digest }}
+      shards: candidate
   promote:
     if: github.event_name != 'pull_request'
     needs: [push, verify]
