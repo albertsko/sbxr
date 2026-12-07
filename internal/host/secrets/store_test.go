@@ -2,6 +2,8 @@ package secrets
 
 import (
 	"bytes"
+	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -82,5 +84,36 @@ func TestSecretValueValidation(t *testing.T) {
 		if err := store.Remove(t.Context(), name); err == nil {
 			t.Fatal("removed invalid name")
 		}
+	}
+}
+
+func TestSecretClose(t *testing.T) {
+	t.Parallel()
+
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if err := store.Close(); err != nil {
+			t.Fatalf("Close must be idempotent: %v", err)
+		}
+	}
+
+	if value, err := store.Read(t.Context(), "token"); !errors.Is(err, errClosed) || value != nil {
+		t.Fatalf("read after Close: %v", err)
+	}
+
+	if names, err := store.Names(t.Context()); !errors.Is(err, errClosed) || names != nil {
+		t.Fatalf("list after Close: %v", err)
+	}
+
+	if err := store.Set(t.Context(), "token", []byte("valid")); !errors.Is(err, errClosed) {
+		t.Fatalf("set after Close: %v", err)
+	}
+
+	if err := store.Remove(t.Context(), "token"); !errors.Is(err, errClosed) {
+		t.Fatalf("remove after Close: %v", err)
 	}
 }

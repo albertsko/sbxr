@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,7 +177,7 @@ func TestSecretIndexAndLock(t *testing.T) {
 		}
 	}
 
-	lock.Close()
+	releaseLock(lock)
 	// Reads must consult the provider even when the names-only index still lists the item.
 	if err := store.backend.native.Delete(t.Context(), namespace, "alpha"); err != nil {
 		t.Fatal(err)
@@ -199,8 +200,10 @@ func TestSecretIndexAndLock(t *testing.T) {
 func TestSecretIndexPersistenceFailure(t *testing.T) {
 	t.Parallel()
 
+	const existingName = "existing"
+
 	store := testStore(t)
-	if err := store.Set(t.Context(), "token", []byte("first")); err != nil {
+	if err := store.Set(t.Context(), existingName, []byte("first")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,32 +213,42 @@ func TestSecretIndexPersistenceFailure(t *testing.T) {
 
 	t.Cleanup(func() { store.directory.Chmod(0o700) })
 
-	err := store.Set(t.Context(), "token", []byte("distinctive-secret-marker"))
+	err := store.Set(t.Context(), "new-token", []byte("distinctive-secret-marker"))
 	if err == nil || !strings.Contains(err.Error(), "Keychain mutation succeeded") ||
 		strings.Contains(err.Error(), "distinctive-secret-marker") {
 		t.Fatalf("unsanitized persistence result: %v", err)
 	}
 
-	got, err := store.Read(t.Context(), "token")
+	got, err := store.Read(t.Context(), "new-token")
 	if err != nil || string(got) != "distinctive-secret-marker" {
 		t.Fatalf("mutation did not succeed: %v", err)
+	}
+
+	names, err := store.Names(t.Context())
+	if err != nil || !slices.Equal(names, []string{existingName}) {
+		t.Fatalf("expected provider/index mismatch: %v, %v", names, err)
 	}
 
 	if err := store.directory.Chmod(0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := store.Set(t.Context(), "token", []byte("repaired")); err != nil {
+	if err := store.Set(t.Context(), "new-token", []byte("repaired")); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := store.Remove(t.Context(), "token"); err != nil {
+	names, err = store.Names(t.Context())
+	if err != nil || !slices.Equal(names, []string{existingName, "new-token"}) {
+		t.Fatalf("retry did not repair index: %v, %v", names, err)
+	}
+
+	if err := store.Remove(t.Context(), "new-token"); err != nil {
 		t.Fatal(err)
 	}
 
-	names, err := store.Names(t.Context())
-	if err != nil || len(names) != 0 {
-		t.Fatal("retry did not repair index")
+	names, err = store.Names(t.Context())
+	if err != nil || !slices.Equal(names, []string{existingName}) {
+		t.Fatal("remove did not preserve existing name")
 	}
 }
 
@@ -339,4 +352,116 @@ func TestSecretReadRevalidatesKeychainValue(t *testing.T) {
 	if err != nil || string(data) != `["token"]` {
 		t.Fatal("index not repaired")
 	}
+}
+
+//nolint:paralleltest // Umask affects the whole test process.
+func TestSecretLockRestrictiveUmask(t *testing.T) {
+	store := testStore(t)
+	previous := unix.Umask(0o777)
+	lock, err := store.lock()
+
+	unix.Umask(previous)
+
+	if err != nil {
+		t.Fatalf("first lock under restrictive umask: %v", err)
+	}
+
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(filepath.Join(store.directory.Name(), "secrets.lock"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("new lock mode: %v", err)
+	}
+
+	if err := store.Set(t.Context(), "token", []byte("normal-run")); err != nil {
+		t.Fatalf("subsequent mutation: %v", err)
+	}
+
+	path := filepath.Join(store.directory.Name(), "secrets.lock")
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if unsafe, err := store.lock(); err == nil {
+		releaseLock(unsafe)
+		t.Fatal("accepted unsafe existing lock")
+	}
+
+	info, err = os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatal("changed permissions of an existing lock")
+	}
+}
+
+func TestSecretReplacementCreateFailure(t *testing.T) {
+	t.Parallel()
+
+	store := testStore(t)
+	if err := store.Set(t.Context(), "token", []byte("old-distinctive-secret-marker")); err != nil {
+		t.Fatal(err)
+	}
+	// Bypass public value validation to make the real provider reject Create after the real Delete.
+	err := store.mutate(t.Context(), "token", []byte{})
+	if err == nil || err.Error() != "cannot create Keychain secret after deletion; previous value was not restored" {
+		t.Fatalf("replacement did not return the sanitized create error: %v", err)
+	}
+
+	if value, err := store.Read(t.Context(), "token"); err == nil || len(value) != 0 {
+		t.Fatal("failed replacement retained the old value")
+	}
+
+	if err := store.Set(t.Context(), "token", []byte("retry-value")); err != nil {
+		t.Fatal(err)
+	}
+
+	value, err := store.Read(t.Context(), "token")
+	if err != nil || string(value) != "retry-value" {
+		t.Fatalf("replacement retry failed: %v", err)
+	}
+}
+
+func TestSecretLockReleaseAcrossFork(t *testing.T) {
+	t.Parallel()
+	store := testStore(t)
+
+	lock, err := store.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseLock(lock)
+
+	child := exec.CommandContext(t.Context(), "/bin/sh", "-c", "printf ready; read -r ignored || :")
+	child.ExtraFiles = []*os.File{lock}
+
+	input, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { input.Close(); child.Wait() }()
+
+	ready := make([]byte, 5)
+	if _, err := io.ReadFull(output, ready); err != nil || string(ready) != "ready" {
+		t.Fatalf("child did not inherit descriptor: %v", err)
+	}
+
+	releaseLock(lock)
+
+	next, err := store.lock()
+	if err != nil {
+		t.Fatalf("released lock remained held by child: %v", err)
+	}
+
+	releaseLock(next)
 }

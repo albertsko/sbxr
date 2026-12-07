@@ -2,12 +2,10 @@ package secrets
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sync"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -180,50 +178,5 @@ func TestSecretUnsafeDirectories(t *testing.T) {
 				t.Fatal("opened unsafe directory")
 			}
 		})
-	}
-}
-
-func TestSecretConcurrentReplacement(t *testing.T) {
-	t.Parallel()
-	store := testStore(t)
-	oldValue := bytes.Repeat([]byte("a"), 16384)
-	newValue := bytes.Repeat([]byte("b"), 16384)
-
-	if err := store.Set(t.Context(), "token", oldValue); err != nil {
-		t.Fatal(err)
-	}
-
-	var group sync.WaitGroup
-	for worker := range 4 {
-		group.Go(func() {
-			for iteration := range 100 {
-				if worker == 0 {
-					value := oldValue
-					if iteration%2 == 0 {
-						value = newValue
-					}
-
-					if err := store.Set(t.Context(), "token", value); err != nil {
-						t.Error(err)
-						return
-					}
-
-					continue
-				}
-
-				got, err := store.Read(t.Context(), "token")
-				if err != nil || (!bytes.Equal(got, oldValue) && !bytes.Equal(got, newValue)) {
-					t.Error(fmt.Errorf("partial concurrent read: %w", err))
-					return
-				}
-			}
-		})
-	}
-
-	group.Wait()
-
-	entries, err := os.ReadDir(store.directory.Name())
-	if err != nil || len(entries) != 1 {
-		t.Fatal("replacement left temporary files")
 	}
 }

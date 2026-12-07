@@ -11,7 +11,8 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
-const maxValueBytes = 16384
+// MaxValueBytes is the largest supported secret value.
+const MaxValueBytes = 16384
 
 var (
 	errInvalidValue = errors.New("secret value must contain 1-16384 bytes without control bytes")
@@ -66,7 +67,7 @@ func (store *Store) Read(ctx context.Context, name string) ([]byte, error) {
 		return nil, err
 	}
 
-	if err := validateValue(value); err != nil {
+	if err := ValidateValue(value); err != nil {
 		return nil, err
 	}
 
@@ -79,7 +80,7 @@ func (store *Store) Set(ctx context.Context, name string, value []byte) error {
 		return fmt.Errorf("secret name: %w", err)
 	}
 
-	if err := validateValue(value); err != nil {
+	if err := ValidateValue(value); err != nil {
 		return err
 	}
 
@@ -90,7 +91,7 @@ func (store *Store) Set(ctx context.Context, name string, value []byte) error {
 		return err
 	}
 
-	return store.set(ctx, name, value)
+	return store.mutate(ctx, name, value)
 }
 
 // Names returns sorted names without reading any value.
@@ -118,7 +119,7 @@ func (store *Store) Remove(ctx context.Context, name string) error {
 		return err
 	}
 
-	return store.remove(ctx, name)
+	return store.mutate(ctx, name, nil)
 }
 
 // Close releases the pinned directory and prevents further operations.
@@ -150,8 +151,9 @@ func (store *Store) ready(ctx context.Context) error {
 	return nil
 }
 
-func validateValue(value []byte) error {
-	if len(value) == 0 || len(value) > maxValueBytes {
+// ValidateValue checks the shared storage and CLI value contract.
+func ValidateValue(value []byte) error {
+	if len(value) == 0 || len(value) > MaxValueBytes {
 		return errInvalidValue
 	}
 

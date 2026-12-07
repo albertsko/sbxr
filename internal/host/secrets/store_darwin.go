@@ -49,7 +49,7 @@ func (store *Store) read(ctx context.Context, name string) ([]byte, error) {
 }
 
 func (store *Store) lock() (*os.File, error) {
-	file, err := openPrivate(store.directory, "secrets.lock", unix.O_RDWR|unix.O_CREAT)
+	file, err := store.openLock()
 	if err != nil {
 		return nil, err
 	}
@@ -67,45 +67,49 @@ func (store *Store) lock() (*os.File, error) {
 	return file, nil
 }
 
-func (store *Store) set(ctx context.Context, name string, value []byte) error {
-	lock, err := store.lock()
+// openLock fixes permissions only on a newly created lock, never an existing file.
+func (store *Store) openLock() (*os.File, error) {
+	const name = "secrets.lock"
+
+	fd, err := unix.Openat(int(store.directory.Fd()), name,
+		unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
+	if errors.Is(err, unix.EEXIST) {
+		return openPrivate(store.directory, name, unix.O_RDWR)
+	}
+
 	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Close() }()
-
-	names, err := store.names()
-	if err != nil {
-		return err
+		return nil, errStorage
 	}
 
-	native, closeProvider, err := store.provider(ctx)
-	if err != nil {
-		return err
-	}
-	defer closeProvider()
+	file := os.NewFile(uintptr(fd), name)
 
-	if err := deleteItem(ctx, native, name); err != nil {
-		return err
-	}
+	ready := false
+	defer func() {
+		if !ready {
+			_ = file.Close()
+			_ = unix.Unlinkat(int(store.directory.Fd()), name, 0)
+		}
+	}()
 
-	if err := native.Create(ctx, namespace, name, value); err != nil {
-		return errors.New("cannot create Keychain secret after deletion; previous value was not restored")
-	}
-
-	if !slices.Contains(names, name) {
-		names = append(names, name)
+	if err := file.Chmod(0o600); err != nil {
+		return nil, errStorage
 	}
 
-	return store.writeIndex(names)
+	if err := checkFile(file, false); err != nil {
+		return nil, err
+	}
+
+	ready = true
+
+	return file, nil
 }
 
-func (store *Store) remove(ctx context.Context, name string) error {
+func (store *Store) mutate(ctx context.Context, name string, value []byte) error {
 	lock, err := store.lock()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = lock.Close() }()
+	defer releaseLock(lock)
 
 	names, err := store.names()
 	if err != nil {
@@ -123,6 +127,14 @@ func (store *Store) remove(ctx context.Context, name string) error {
 	}
 
 	names = slices.DeleteFunc(names, func(item string) bool { return item == name })
+
+	if value != nil {
+		if err := native.Create(ctx, namespace, name, value); err != nil {
+			return errors.New("cannot create Keychain secret after deletion; previous value was not restored")
+		}
+
+		names = append(names, name)
+	}
 
 	return store.writeIndex(names)
 }
@@ -188,4 +200,10 @@ func (store *Store) writeIndex(names []string) error {
 	}
 
 	return nil
+}
+
+func releaseLock(file *os.File) {
+	// A concurrent fork can inherit the descriptor until exec; closing the parent's copy alone does not release it.
+	_ = unix.Flock(int(file.Fd()), unix.LOCK_UN)
+	_ = file.Close()
 }

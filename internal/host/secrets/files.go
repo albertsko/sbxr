@@ -47,7 +47,8 @@ func checkFile(file *os.File, directory bool) error {
 		return nil
 	}
 
-	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o7777 != 0o600 || stat.Nlink != 1 {
+	// An atomically replaced file can lose its final link while a reader holds the old descriptor.
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || stat.Mode&0o7777 != 0o600 || stat.Nlink > 1 {
 		return errStorage
 	}
 

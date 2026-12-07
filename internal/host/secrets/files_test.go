@@ -1,9 +1,12 @@
 package secrets
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -142,5 +145,107 @@ func TestPrivateTemporaryCleanup(t *testing.T) {
 	entries, err := os.ReadDir(directory.Name())
 	if err != nil || len(entries) != 0 {
 		t.Fatal("failed write left a temporary file")
+	}
+}
+
+func TestPrivateSnapshotSurvivesReplacement(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"token", "secrets.json"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			directory, err := openDirectory(filepath.Join(t.TempDir(), "private"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer directory.Close()
+
+			if err := writePrivate(directory, name, []byte("old-complete-value")); err != nil {
+				t.Fatal(err)
+			}
+
+			fd, err := unix.Openat(
+				int(directory.Fd()),
+				name,
+				unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC,
+				0,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			snapshot := os.NewFile(uintptr(fd), "snapshot")
+			defer snapshot.Close()
+
+			if err := writePrivate(directory, name, []byte("new-complete-value")); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := checkFile(snapshot, false); err != nil {
+				t.Fatalf("valid replaced snapshot rejected: %v", err)
+			}
+
+			got, err := io.ReadAll(snapshot)
+			if err != nil || string(got) != "old-complete-value" {
+				t.Fatalf("old snapshot incomplete: %v", err)
+			}
+
+			got, err = readPrivate(directory, name, 16384)
+			if err != nil || string(got) != "new-complete-value" {
+				t.Fatalf("new snapshot incomplete: %v", err)
+			}
+		})
+	}
+}
+
+func TestPrivateConcurrentReplacement(t *testing.T) {
+	t.Parallel()
+
+	directory, err := openDirectory(filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+
+	oldValue := bytes.Repeat([]byte("a"), 16384)
+	newValue := bytes.Repeat([]byte("b"), 16384)
+
+	if err := writePrivate(directory, "token", oldValue); err != nil {
+		t.Fatal(err)
+	}
+
+	var group sync.WaitGroup
+	for worker := range 4 {
+		group.Go(func() {
+			for iteration := range 100 {
+				if worker == 0 {
+					value := oldValue
+					if iteration%2 == 0 {
+						value = newValue
+					}
+
+					if err := writePrivate(directory, "token", value); err != nil {
+						t.Error(err)
+						return
+					}
+
+					continue
+				}
+
+				got, err := readPrivate(directory, "token", MaxValueBytes)
+				if err != nil || (!bytes.Equal(got, oldValue) && !bytes.Equal(got, newValue)) {
+					t.Errorf("partial concurrent read: %v", err)
+					return
+				}
+			}
+		})
+	}
+
+	group.Wait()
+
+	entries, err := os.ReadDir(directory.Name())
+	if err != nil || len(entries) != 1 {
+		t.Fatal("replacement left temporary files")
 	}
 }

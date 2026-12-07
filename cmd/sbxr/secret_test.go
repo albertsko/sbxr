@@ -241,3 +241,34 @@ func TestSecretInputBoundedStream(t *testing.T) {
 		t.Fatal("accepted endless control-byte input")
 	}
 }
+
+func TestSecretInvalidNameBeforeInput(t *testing.T) {
+	t.Parallel()
+
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+
+	command := secretCommand()
+	command.SetArgs([]string{"set", "INVALID"})
+	command.SetIn(reader)
+	command.SetOut(io.Discard)
+	command.SetErr(io.Discard)
+
+	result := make(chan error, 1)
+	go func() { result <- command.ExecuteContext(t.Context()) }()
+
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "secret name") {
+			t.Fatalf("invalid name error: %v", err)
+		}
+	case <-time.After(time.Second):
+		writer.Close()
+		<-result
+		t.Fatal("invalid name waited for standard input")
+	}
+}

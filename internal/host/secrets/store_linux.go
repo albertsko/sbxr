@@ -39,15 +39,15 @@ func (store *Store) prepare() error {
 }
 
 func (store *Store) read(_ context.Context, name string) ([]byte, error) {
-	return readPrivate(store.directory, name, maxValueBytes)
+	return readPrivate(store.directory, name, MaxValueBytes)
 }
 
-func (store *Store) set(_ context.Context, name string, value []byte) error {
+func (store *Store) mutate(_ context.Context, name string, value []byte) error {
+	if value == nil {
+		return removePrivate(store.directory, name)
+	}
+
 	return writePrivate(store.directory, name, value)
-}
-
-func (store *Store) remove(_ context.Context, name string) error {
-	return removePrivate(store.directory, name)
 }
 
 func (store *Store) names() ([]string, error) {
