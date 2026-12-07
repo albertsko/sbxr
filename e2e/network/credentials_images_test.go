@@ -162,6 +162,28 @@ func TestCredentialSecretRefresh(t *testing.T) {
 		t.Fatal("missing secret did not fail safely on reused HTTP/2 session")
 	}
 
+	if missing.ErrorBody != "Bad Gateway\n" {
+		t.Fatalf("unexpected 502 body (bytes=%d)", len(missing.ErrorBody))
+	}
+
+	for _, secret := range []string{"original-token", "replacement-token"} {
+		if strings.Contains(missing.ErrorBody, secret) {
+			t.Fatal("502 body disclosed a synthetic secret")
+		}
+
+		for name, values := range missing.ResponseHeaders {
+			if strings.Contains(name, secret) {
+				t.Fatal("502 header name disclosed a synthetic secret")
+			}
+
+			for _, value := range values {
+				if strings.Contains(value, secret) {
+					t.Fatal("502 header value disclosed a synthetic secret")
+				}
+			}
+		}
+	}
+
 	fixture.WantCredentialPrivate(t, host, "original-token", "replacement-token")
 	session.Close(t)
 	fixture.RunCredentialCommand(t, host, "vm", "stop", "credential")

@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json/v2"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -27,6 +28,8 @@ import (
 type result struct {
 	Protocol, Header, Issuer, Root, PID string
 	Status                              int
+	ErrorBody                           string
+	ResponseHeaders                     map[string][]string
 	Reused, Trust                       bool
 }
 
@@ -55,7 +58,7 @@ func run() error {
 		// PID 1 exit kills this exec too. The host checks its 137 status before repair exec.
 		select {}
 	case "initial-result":
-		conn, err := net.DialTimeout("unix", "/tmp/credential.sock", 30*time.Second)
+		conn, err := initialConnection()
 		if err != nil {
 			return err
 		}
@@ -141,7 +144,9 @@ func request(client *http.Client) (result, error) {
 	defer response.Body.Close()
 	r.Protocol, r.Status = response.Proto, response.StatusCode
 	if response.StatusCode == 502 {
-		_, err := io.Copy(io.Discard, response.Body)
+		r.ResponseHeaders = response.Header.Clone()
+		body, err := io.ReadAll(response.Body)
+		r.ErrorBody = string(body)
 		return r, err
 	}
 	if response.StatusCode != 200 {
@@ -256,22 +261,49 @@ func trust() error {
 		}
 	}
 	original, err := os.ReadFile("/image-original.pem")
-	if err == nil {
-		bundle, err := os.ReadFile("/run/sbxr/ca-bundle.pem")
-		if err != nil {
-			return err
-		}
-		for len(original) > 0 {
-			block, rest := pem.Decode(original)
-			if block == nil {
-				break
-			}
-			original = rest
-			if !bytes.Contains(bundle, pem.EncodeToMemory(block)) {
-				return fmt.Errorf("original root missing from effective bundle")
-			}
+	if err != nil {
+		return err
+	}
+	snapshot, err := os.ReadFile("/original-trust.json")
+	if err != nil {
+		return err
+	}
+	var hashes map[string]string
+	if err := json.Unmarshal(snapshot, &hashes); err != nil {
+		return err
+	}
+	hasOriginal := false
+	for path, hash := range hashes {
+		if !strings.HasPrefix(path, "/run/") && hash != "absent" {
+			hasOriginal = true
 		}
 	}
+	bundle, err := os.ReadFile("/run/sbxr/ca-bundle.pem")
+	if err != nil {
+		return err
+	}
+	decoded := 0
+	for len(original) > 0 {
+		block, rest := pem.Decode(original)
+		if block == nil {
+			break
+		}
+		original = rest
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("original roots contain non-certificate PEM")
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return fmt.Errorf("invalid original root")
+		}
+		decoded++
+		if !bytes.Contains(bundle, pem.EncodeToMemory(block)) {
+			return fmt.Errorf("original root missing from effective bundle")
+		}
+	}
+	if hasOriginal && decoded == 0 {
+		return fmt.Errorf("snapshot requires at least one original root")
+	}
+
 	return unchanged(true)
 }
 
@@ -303,4 +335,24 @@ func unchanged(active bool) error {
 		}
 	}
 	return nil
+}
+
+// initialConnection tolerates exec reaching the socket before the initial workload listens.
+func initialConnection() (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", "/tmp/credential.sock")
+		if err == nil {
+			return conn, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }

@@ -30,7 +30,11 @@ type imageFile struct {
 func buildImage(t *testing.T, files []imageFile, process v1.Config) v1.Image {
 	t.Helper()
 
-	image := empty.Image
+	return withProcess(t, appendImageFiles(t, empty.Image, files), process)
+}
+
+func appendImageFiles(t *testing.T, image v1.Image, files []imageFile) v1.Image {
+	t.Helper()
 
 	for _, file := range files {
 		var data bytes.Buffer
@@ -54,7 +58,7 @@ func buildImage(t *testing.T, files []imageFile, process v1.Config) v1.Image {
 		image = appendLayer(t, image, data.Bytes())
 	}
 
-	return withProcess(t, image, process)
+	return image
 }
 
 func appendLayer(t *testing.T, image v1.Image, archive []byte) v1.Image {

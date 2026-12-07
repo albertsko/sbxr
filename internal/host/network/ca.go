@@ -90,6 +90,9 @@ func (a *authority) certificate(host string, now time.Time) (*tls.Certificate, e
 
 	// Backdate for guest clock skew without extending the 24-hour validity window.
 	start := now.Add(-5 * time.Minute)
+	if start.Before(a.root.NotBefore) {
+		start = a.root.NotBefore
+	}
 
 	expiry := start.Add(24 * time.Hour)
 	if expiry.After(a.root.NotAfter) {

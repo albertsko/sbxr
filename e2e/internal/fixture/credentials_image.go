@@ -94,25 +94,7 @@ func addCredentialProbe(t *testing.T, image v1.Image) v1.Image {
 		t.Fatal(err)
 	}
 
-	var layer bytes.Buffer
-
-	writer := tar.NewWriter(&layer)
-	//nolint:exhaustruct_v5 // A regular executable with deterministic default metadata suffices.
-	if err := writer.WriteHeader(
-		&tar.Header{Name: "credential-probe", Mode: 0o755, Size: int64(len(data))},
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := writer.Write(data); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	image = appendLayer(t, image, layer.Bytes())
+	image = appendImageFiles(t, image, []imageFile{{"credential-probe", 0o755, data}})
 
 	return recordOriginalTrust(t, image)
 }
@@ -163,25 +145,10 @@ func recordOriginalTrust(t *testing.T, image v1.Image) v1.Image {
 		t.Fatal(err)
 	}
 
-	var layer bytes.Buffer
-
-	writer := tar.NewWriter(&layer)
-	for filename, data := range map[string][]byte{"original-trust.json": metadata, "image-original.pem": original} {
-		//nolint:exhaustruct_v5 // Only regular file metadata is relevant.
-		if err := writer.WriteHeader(&tar.Header{Name: filename, Mode: 0o444, Size: int64(len(data))}); err != nil {
-			t.Fatal(err)
-		}
-
-		if _, err := writer.Write(data); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	return appendLayer(t, image, layer.Bytes())
+	return appendImageFiles(t, image, []imageFile{
+		{"original-trust.json", 0o444, metadata},
+		{"image-original.pem", 0o444, original},
+	})
 }
 
 func originalTrustFiles(t *testing.T, image v1.Image) (map[string][]byte, map[string]string) {

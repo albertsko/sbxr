@@ -19,6 +19,8 @@ import (
 type CredentialResult struct {
 	Protocol, Header, Issuer, Root, PID string
 	Status                              int
+	ErrorBody                           string
+	ResponseHeaders                     map[string][]string
 	Reused, Trust                       bool
 }
 

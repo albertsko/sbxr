@@ -223,3 +223,27 @@ func TestBootLeafGuestClockSkew(t *testing.T) {
 		t.Fatal("clock skew extended leaf validity beyond 24 hours")
 	}
 }
+
+func TestBootLeafValidityWithinRoot(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	authority, err := newAuthority(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leaf, err := authority.certificate(helloTestHost, authority.root.NotBefore.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if leaf.Leaf.NotBefore.Before(authority.root.NotBefore) {
+		t.Fatal("leaf validity starts before root validity")
+	}
+
+	if leaf.Leaf.NotAfter.Sub(leaf.Leaf.NotBefore) != 24*time.Hour {
+		t.Fatal("clamped leaf does not retain 24-hour validity")
+	}
+}
