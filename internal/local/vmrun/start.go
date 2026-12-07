@@ -72,6 +72,7 @@ func Start(ctx context.Context, store vmstore.Store, name string, ports *[]vm.Po
 		"SBXR_PRIVATE_CACHE="+store.Cache,
 	)
 	child.ExtraFiles = []*os.File{writer}
+	child.Stderr = os.Stderr
 
 	//nolint:exhaustruct_v5 // A detached session uses other process defaults.
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

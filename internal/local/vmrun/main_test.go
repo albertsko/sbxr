@@ -42,6 +42,10 @@ func TestMain(m *testing.M) {
 			os.Exit(3)
 		}
 
+		if os.Getenv("SBXR_TEST_HOST_DIAGNOSTIC") == "1" {
+			_, _ = os.Stderr.WriteString("test host startup diagnostic\n")
+		}
+
 		ready := os.NewFile(3, "startup result")
 		if err := guestapi.WriteFrame(
 			ready,

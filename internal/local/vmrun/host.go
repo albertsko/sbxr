@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/albertsko/sbxr/internal/host/vmm"
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
+	"github.com/albertsko/sbxr/internal/logging"
 	"github.com/albertsko/sbxr/internal/proto"
 	"github.com/albertsko/sbxr/internal/proto/guestapi"
 	"github.com/albertsko/sbxr/internal/vm"
@@ -476,6 +478,11 @@ func reportStartup(ready io.Writer, reply startup) error {
 	err := guestapi.WriteFrame(ready, reply)
 	if file, ok := ready.(*os.File); ok {
 		_ = file.Close()
+	}
+
+	if errors.Is(err, syscall.EPIPE) {
+		slog.New(slog.NewTextHandler(os.Stderr, nil)).Warn("startup reader vanished", logging.Err(err))
+		return nil
 	}
 
 	if err != nil {
