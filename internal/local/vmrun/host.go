@@ -111,7 +111,7 @@ func host(ctx context.Context, store vmstore.Store, name string, ready io.Writer
 		return fmt.Errorf("protect control socket: %w", err)
 	}
 
-	netRuntime, err := network.New(ctx)
+	netRuntime, err := network.New(ctx, config.Egress, config.DNS)
 	if err != nil {
 		return fmt.Errorf("VM host: %w", err)
 	}

@@ -3,7 +3,9 @@ package network
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,11 +22,12 @@ type dnsScope struct {
 }
 
 type dnsSnapshot struct {
-	Default    dnsScope
-	Split      []dnsScope
-	Search     []string
-	VPNDefault bool
-	ReadErr    error
+	SourceIdentity string
+	Default        dnsScope
+	Split          []dnsScope
+	Search         []string
+	VPNDefault     bool
+	ReadErr        error
 }
 
 type dnsRoute struct {
@@ -102,8 +105,10 @@ func exchangeHost(ctx context.Context, scope dnsScope, q *dns.Msg) (*dns.Msg, er
 	client := &dns.Client{}
 	client.Net = "udp"
 	client.Timeout = 5 * time.Second
+	client.Dialer = &net.Dialer{}
+	bindDNSInterface(client.Dialer, scope.IfIndex)
 
-	answer, _, err := client.ExchangeContext(ctx, q, endpoint)
+	answer, err := exchangeHostWire(ctx, client, q, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("exchange host DNS UDP: %w", err)
 	}
@@ -118,7 +123,7 @@ func exchangeHost(ctx context.Context, scope dnsScope, q *dns.Msg) (*dns.Msg, er
 
 	client.Net = "tcp"
 
-	answer, _, err = client.ExchangeContext(ctx, q, endpoint)
+	answer, err = exchangeHostWire(ctx, client, q, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("exchange host DNS TCP: %w", err)
 	}
@@ -132,4 +137,47 @@ func exchangeHost(ctx context.Context, scope dnsScope, q *dns.Msg) (*dns.Msg, er
 	}
 
 	return answer, nil
+}
+
+func exchangeHostWire(ctx context.Context, client *dns.Client, q *dns.Msg, endpoint string) (*dns.Msg, error) {
+	conn, err := client.DialContext(ctx, endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("dial host DNS: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, fmt.Errorf("set host DNS deadline: %w", err)
+	}
+
+	if err := conn.WriteMsg(q); err != nil {
+		return nil, fmt.Errorf("write host DNS query: %w", err)
+	}
+
+	conn.UDPSize = 65535
+
+	wire, err := conn.ReadMsgHeader(nil)
+	if err != nil {
+		return nil, fmt.Errorf("read host DNS reply: %w", err)
+	}
+
+	if err := validateDNSWire(wire); err != nil {
+		return nil, err
+	}
+
+	answer := new(dns.Msg)
+	if err := answer.Unpack(wire); err != nil {
+		return nil, fmt.Errorf("unpack host DNS reply: %w", err)
+	}
+
+	return answer, nil
+}
+
+func dnsSourceIdentity(entries []string) string {
+	slices.Sort(entries)
+	return strings.Join(slices.Compact(entries), "\n")
 }

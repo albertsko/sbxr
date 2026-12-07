@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+ "github.com/miekg/dns"
 	"fmt"
 	"golang.org/x/sys/unix"
 	"io"
@@ -16,6 +17,17 @@ import (
 )
 
 func main() {
+ if len(os.Args)>1 && os.Args[1]=="dns" {
+  if err:=queryDNS(); err!=nil { fmt.Println("DNS ERROR",err); os.Exit(1) }
+  return
+ }
+ if len(os.Args)>1 && os.Args[1]=="dns-dial" {
+  conn,err:=net.DialTimeout("tcp",os.Args[2],3*time.Second)
+  if err!=nil { fmt.Println("DIAL DENIED",err); os.Exit(1) }
+  conn.Close()
+  return
+ }
+
 	if len(os.Args) > 1 && os.Args[1] == "nested-cgroup" {
 		data, err := os.ReadFile("/proc/self/cgroup")
 		if err != nil {
@@ -337,4 +349,16 @@ func checkExecMember(kind string, alive bool) error {
 		return fmt.Errorf("exec cgroup %s still populated: %s", record[2], members)
 	}
 	return nil
+}
+
+func queryDNS() error {
+ if len(os.Args)!=6 { return fmt.Errorf("dns requires transport, destination, name and type") }
+ q:=new(dns.Msg).SetQuestion(dns.Fqdn(os.Args[4]),dns.StringToType[os.Args[5]])
+ client:=&dns.Client{Net:os.Args[2],Timeout:5*time.Second}
+ answer,_,err:=client.ExchangeContext(context.Background(),q,os.Args[3])
+ if err!=nil { return err }
+ wire,err:=answer.Pack()
+ if err!=nil { return err }
+ fmt.Printf("%x\n",wire)
+ return nil
 }

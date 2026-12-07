@@ -141,7 +141,9 @@ func (api *nativeAPI) close() error {
 	)
 }
 
-func readDynamicStore() (config dnsSnapshot, err error) {
+func readDynamicStore() (dnsSnapshot, error) { return readDynamicStoreScopes(true) }
+
+func readDynamicStoreScopes(scoped bool) (config dnsSnapshot, err error) {
 	api, err := openNativeAPI()
 	if err != nil {
 		return dnsSnapshot{}, err
@@ -174,6 +176,10 @@ func readDynamicStore() (config dnsSnapshot, err error) {
 		if err != nil {
 			return dnsSnapshot{}, fmt.Errorf("read global DNS servers: %w", err)
 		}
+	}
+
+	if !scoped {
+		return config, nil
 	}
 
 	err = api.readServices(store, &config)
@@ -768,4 +774,14 @@ func readResolverFile(path string) ([]byte, error) {
 	}
 
 	return data, nil
+}
+
+func readHostDNS(ctx context.Context) (dnsScope, error) {
+	if err := ctx.Err(); err != nil {
+		return dnsScope{}, fmt.Errorf("read current host DNS: %w", err)
+	}
+
+	state, err := readDynamicStoreScopes(false)
+
+	return state.Default, err
 }

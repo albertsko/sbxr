@@ -63,8 +63,9 @@ type DNSQuery struct {
 }
 
 // Resolver handles DNS requests intercepted before the general forwarders.
+// Resolve calls send synchronously to complete a bounded guest write before returning.
 type Resolver interface {
-	Resolve(ctx context.Context, query DNSQuery) ([]byte, error)
+	Resolve(ctx context.Context, query DNSQuery, send func([]byte) error) error
 }
 
 // Options configures a Stack.
@@ -722,19 +723,12 @@ func (s *Stack) serveTCPDNS(conn net.Conn, id gvstack.TransportEndpointID, relea
 			return
 		}
 
-		response, err := s.resolve("tcp", id, query)
-		if err != nil || len(response) == 0 || len(response) > maxDNSMessageSize {
-			return
-		}
-
-		responseSize := uint16(len(response)) //nolint:gosec // The length was bounded by maxDNSMessageSize.
-		binary.BigEndian.PutUint16(sizeBytes[:], responseSize)
-
-		if err := writeFull(conn, sizeBytes[:]); err != nil {
-			return
-		}
-
-		if err := writeFull(conn, response); err != nil {
+		if err := s.resolve(
+			"tcp",
+			id,
+			query,
+			func(response []byte) error { return sendDNS(conn, response, true) },
+		); err != nil {
 			return
 		}
 
@@ -771,13 +765,12 @@ func (s *Stack) serveUDPDNS(conn net.Conn, id gvstack.TransportEndpointID, relea
 			}
 		}
 
-		response, err := s.resolve("udp", id, buf[:n])
-		if err != nil || len(response) == 0 || len(response) > maxDNSMessageSize {
-			return
-		}
-
-		written, err := conn.Write(response)
-		if err != nil || written != len(response) {
+		if err := s.resolve(
+			"udp",
+			id,
+			buf[:n],
+			func(response []byte) error { return sendDNS(conn, response, false) },
+		); err != nil {
 			return
 		}
 
@@ -786,10 +779,15 @@ func (s *Stack) serveUDPDNS(conn net.Conn, id gvstack.TransportEndpointID, relea
 	}
 }
 
-func (s *Stack) resolve(transport string, id gvstack.TransportEndpointID, message []byte) ([]byte, error) {
+func (s *Stack) resolve(
+	transport string,
+	id gvstack.TransportEndpointID,
+	message []byte,
+	send func([]byte) error,
+) error {
 	destination, ok := netip.AddrFromSlice(id.LocalAddress.AsSlice())
 	if !ok {
-		return nil, errors.New("invalid DNS destination")
+		return errors.New("invalid DNS destination")
 	}
 
 	query := DNSQuery{
@@ -803,27 +801,39 @@ func (s *Stack) resolve(transport string, id gvstack.TransportEndpointID, messag
 
 	s.stats.dnsQueries.Add(1)
 
-	response, resolveErr := s.resolver.Resolve(ctx, query)
+	resolveErr := s.resolver.Resolve(ctx, query, send)
 	if resolveErr != nil {
 		s.stats.dnsErrors.Add(1)
-		return nil, fmt.Errorf("resolve intercepted DNS query: %w", resolveErr)
+		return fmt.Errorf("resolve intercepted DNS query: %w", resolveErr)
 	}
 
-	return response, nil
+	return nil
 }
 
-func writeFull(writer io.Writer, data []byte) error {
-	for len(data) != 0 {
-		n, err := writer.Write(data)
-		if err != nil {
-			return fmt.Errorf("write full buffer: %w", err)
-		}
+func sendDNS(conn net.Conn, response []byte, tcp bool) error {
+	if len(response) == 0 || len(response) > maxDNSMessageSize {
+		return errors.New("invalid DNS response size")
+	}
 
-		if n == 0 {
-			return io.ErrShortWrite
-		}
+	if err := conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return fmt.Errorf("set DNS write deadline: %w", err)
+	}
 
-		data = data[n:]
+	wire := response
+	if tcp {
+		wire = make([]byte, 2+len(response))
+		size := uint16(len(response)) //nolint:gosec // Response length is bounded above.
+		binary.BigEndian.PutUint16(wire[:2], size)
+		copy(wire[2:], response)
+	}
+
+	n, err := conn.Write(wire)
+	if err != nil {
+		return fmt.Errorf("write DNS response: %w", err)
+	}
+
+	if n != len(wire) {
+		return io.ErrShortWrite
 	}
 
 	return nil

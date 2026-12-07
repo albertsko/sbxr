@@ -15,6 +15,20 @@ sudo udevadm settle
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends clang lld llvm bc bison flex gcc make \
 	libelf-dev libssl-dev pkg-config xz-utils curl
+if [[ $SHARD == network ]]; then
+	sudo apt-get install -y --no-install-recommends systemd-resolved iproute2
+	sudo systemctl start systemd-resolved
+	sudo ip link add sbxr-dns type dummy
+	trap 'sudo resolvectl revert sbxr-dns; sudo ip link delete sbxr-dns' EXIT
+	sudo ip address add 192.0.2.53/32 dev sbxr-dns
+	sudo ip address add 192.0.2.54/32 dev sbxr-dns
+	sudo ip link set sbxr-dns up
+	sudo resolvectl dns sbxr-dns 192.0.2.53:1053
+	sudo resolvectl domain sbxr-dns '~sbxr-e2e.internal'
+	sudo resolvectl default-route sbxr-dns no
+	resolvectl status sbxr-dns
+	export SBXR_DNS_LINK=sbxr-dns
+fi
 export SBXR_KERNEL_DIR="$PWD/bin/guest-kernel/linux-amd64"
 # The kernel producer is native Linux. libkrun uses its existing native Docker producer.
 mise exec -- scripts/guest-kernel/build.sh amd64 "$SBXR_KERNEL_DIR"

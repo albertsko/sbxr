@@ -4,11 +4,13 @@ package network
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"os"
+	"slices"
+	"time"
+
+	"github.com/albertsko/sbxr/internal/vm"
 
 	"github.com/albertsko/sbxr/internal/host/network/link"
-	"github.com/albertsko/sbxr/internal/host/network/resolver"
 	"github.com/albertsko/sbxr/internal/host/network/stack"
 	"golang.org/x/sys/unix"
 )
@@ -18,10 +20,11 @@ type Runtime struct {
 	Guest *os.File
 	stack *stack.Stack
 	link  *link.Endpoint
+	dns   *dnsService
 }
 
 // New creates the all-mode network before the VM starts.
-func New(ctx context.Context) (*Runtime, error) {
+func New(ctx context.Context, egress vm.Egress, config vm.DNS) (*Runtime, error) {
 	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
 		return nil, fmt.Errorf("create network pair: %w", err)
@@ -47,30 +50,26 @@ func New(ctx context.Context) (*Runtime, error) {
 		return nil, fmt.Errorf("create VM network: %w", err)
 	}
 
-	dns, err := resolver.New(resolver.Options{
-		Host:       "sbxr",
-		DecideName: func(string) (bool, string, string) { return true, "", "" },
-		DecideAddr: func(netip.Addr) (bool, string, string) { return true, "", "" },
-		Upstreams:  hostResolvers,
-		OnRefused:  nil,
-		Clock:      nil,
-		Logger:     nil,
-	})
-	if err != nil {
-		return fail(err)
-	}
+	g := newGate(egress.Mode)
+	dns := new(dnsService)
+	dns.gate, dns.config, dns.public = g, config, newDoHClient()
+	dns.config.PrivateDomains = slices.Clone(config.PrivateDomains)
+	dns.diagnostic = func(message string) { _, _ = fmt.Fprintln(os.Stderr, message) }
+	dns.start(ctx, dnsSource{read: readSysDNS, watch: watchSysDNS, fallback: readHostDNS, retry: time.Second})
 
 	//nolint:exhaustruct_v5 // Stack supplies forwarding timeouts and limits.
-	network, err := stack.New(ctx, stack.Options{Link: endpoint, Dialer: newGate("all"), Resolver: dns})
+	network, err := stack.New(ctx, stack.Options{Link: endpoint, Dialer: g, Resolver: dns})
 	if err != nil {
+		dns.close()
 		return fail(err)
 	}
 
-	return &Runtime{Guest: guest, stack: network, link: endpoint}, nil
+	return &Runtime{Guest: guest, stack: network, link: endpoint, dns: dns}, nil
 }
 
 // Close stops network forwarding and releases descriptors.
 func (r *Runtime) Close() {
+	r.dns.close()
 	r.stack.Close()
 	r.link.Close()
 	_ = r.Guest.Close()

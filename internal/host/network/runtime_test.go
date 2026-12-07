@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/albertsko/sbxr/internal/vm"
 )
 
 const tcpNetwork = "tcp"
@@ -52,7 +54,7 @@ func TestAllModeDeniesLoopback(t *testing.T) {
 func TestRuntimeCloseReleasesNetwork(t *testing.T) {
 	t.Parallel()
 
-	network, err := New(t.Context())
+	network, err := New(t.Context(), vm.Egress{Mode: "all"}, vm.DNS{Mode: dnsTestAuto})
 	if err != nil {
 		t.Fatal(err)
 	}

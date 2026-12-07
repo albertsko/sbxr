@@ -649,20 +649,20 @@ type udpResolver struct {
 	dialer  net.Dialer
 }
 
-func (r *udpResolver) Resolve(ctx context.Context, query networkstack.DNSQuery) ([]byte, error) {
+func (r *udpResolver) Resolve(ctx context.Context, query networkstack.DNSQuery, send func([]byte) error) error {
 	conn, err := r.dialer.DialContext(ctx, "udp4", r.address)
 	if err != nil {
-		return nil, fmt.Errorf("dial test DNS server: %w", err)
+		return fmt.Errorf("dial test DNS server: %w", err)
 	}
 	defer conn.Close()
 
 	if _, err := conn.Write(query.Message); err != nil {
-		return nil, fmt.Errorf("write test DNS query: %w", err)
+		return fmt.Errorf("write test DNS query: %w", err)
 	}
 
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := conn.SetReadDeadline(deadline); err != nil {
-			return nil, fmt.Errorf("set test DNS deadline: %w", err)
+			return fmt.Errorf("set test DNS deadline: %w", err)
 		}
 	}
 
@@ -670,10 +670,10 @@ func (r *udpResolver) Resolve(ctx context.Context, query networkstack.DNSQuery) 
 
 	n, err := conn.Read(response)
 	if err != nil {
-		return nil, fmt.Errorf("read test DNS response: %w", err)
+		return fmt.Errorf("read test DNS response: %w", err)
 	}
 
-	return response[:n], nil
+	return send(response[:n])
 }
 
 const maxUDPPacketSize = 65535

@@ -30,6 +30,13 @@ func newGate(mode string) *gate {
 }
 
 func (g *gate) remember(answer *dns.Msg, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.rememberLocked(answer, now)
+}
+
+func (g *gate) rememberLocked(answer *dns.Msg, now time.Time) {
 	if answer == nil || !answer.Response || answer.Truncated || answer.Rcode != dns.RcodeSuccess ||
 		answer.Opcode != dns.OpcodeQuery || len(answer.Question) != 1 {
 		return
@@ -65,9 +72,6 @@ func (g *gate) remember(answer *dns.Msg, now time.Time) {
 			grants[ip] = expires
 		}
 	}
-
-	g.mu.Lock()
-	defer g.mu.Unlock()
 
 	for ip, expires := range g.grants {
 		if !now.Before(expires) {

@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -775,5 +777,95 @@ func TestLinuxDNSWatchInitialFileFailure(t *testing.T) {
 
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestResolvedSourceIdentity(t *testing.T) {
+	t.Parallel()
+	source, server := resolvedFixture(t)
+
+	type extendedDNS struct {
+		Index   int32
+		Family  int32
+		Address []byte
+		Port    uint16
+		Name    string
+	}
+
+	servers := []resolvedDNS{{0, 2, []byte{192, 0, 2, 53}}, {0, 2, []byte{192, 0, 2, 54}}}
+	domains := []resolvedDomain{{7, linuxTestDomain, true}, {8, "office.example", false}}
+	extended := []extendedDNS{{7, 2, []byte{192, 0, 2, 53}, 1053, "vpn.example"}}
+
+	properties, err := prop.Export(server, resolvedPath, prop.Map{resolvedManager: {
+		resolvedDNSProperty:     {Value: servers, Writable: true},
+		resolvedDomainsProperty: {Value: domains, Writable: true},
+		"DNSEx":                 {Value: extended, Writable: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read := func() dnsSnapshot {
+		t.Helper()
+
+		state, err := source.read(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return state
+	}
+
+	first := read()
+	if len(first.Default.Servers) != 1 || first.Default.Servers[0].String() != "127.0.0.53:53" {
+		t.Fatalf("default = %v", first.Default)
+	}
+
+	if !reflect.DeepEqual(first, read()) {
+		t.Fatal("repeated discovery changed snapshot")
+	}
+
+	slices.Reverse(servers)
+	slices.Reverse(domains)
+
+	if err := properties.Set(resolvedManager, resolvedDNSProperty, dbus.MakeVariant(servers)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := properties.Set(resolvedManager, resolvedDomainsProperty, dbus.MakeVariant(domains)); err != nil {
+		t.Fatal(err)
+	}
+
+	if !reflect.DeepEqual(first, read()) {
+		t.Fatal("property ordering changed effective snapshot")
+	}
+
+	servers[0].Address = []byte{192, 0, 2, 55}
+	if err := properties.Set(resolvedManager, resolvedDNSProperty, dbus.MakeVariant(servers)); err != nil {
+		t.Fatal(err)
+	}
+
+	changed := read()
+	if reflect.DeepEqual(first, changed) || !reflect.DeepEqual(first.Default, changed.Default) {
+		t.Fatal("upstream change behind the same stub did not change identity")
+	}
+
+	extended[0].Port = 2053
+	if err := properties.Set(resolvedManager, "DNSEx", dbus.MakeVariant(extended)); err != nil {
+		t.Fatal(err)
+	}
+
+	portChanged := read()
+	if reflect.DeepEqual(changed, portChanged) {
+		t.Fatal("DNSEx port change did not change identity")
+	}
+
+	domains[0].Index = 9
+	if err := properties.Set(resolvedManager, resolvedDomainsProperty, dbus.MakeVariant(domains)); err != nil {
+		t.Fatal(err)
+	}
+
+	if reflect.DeepEqual(portChanged, read()) {
+		t.Fatal("domain link change did not change identity")
 	}
 }

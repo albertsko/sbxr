@@ -2,6 +2,7 @@ package network
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -97,7 +98,39 @@ func (source linuxDNSSource) readConnection(ctx context.Context, connection *dbu
 		return dnsSnapshot{}, fmt.Errorf("decode resolved Domains: %w", err)
 	}
 
+	slices.SortFunc(domains, func(a, b struct {
+		Index     int32
+		Domain    string
+		RouteOnly bool
+	},
+	) int {
+		if order := cmp.Compare(a.Index, b.Index); order != 0 {
+			return order
+		}
+
+		if order := strings.Compare(a.Domain, b.Domain); order != 0 {
+			return order
+		}
+
+		if a.RouteOnly == b.RouteOnly {
+			return 0
+		}
+
+		if a.RouteOnly {
+			return 1
+		}
+
+		return -1
+	})
+	domains = slices.Compact(domains)
 	state := dnsSnapshot{}
+
+	identity, err := resolvedSourceIdentity(properties)
+	if err != nil {
+		return dnsSnapshot{}, err
+	}
+
+	state.SourceIdentity = identity
 
 	state.Default.Servers = []netip.AddrPort{netip.MustParseAddrPort("127.0.0.53:53")}
 	for _, domain := range domains {
@@ -180,6 +213,8 @@ func (source linuxDNSSource) resolvedDefault(ctx context.Context, connection *db
 		return fmt.Errorf("decode resolved DNS: %w", err)
 	}
 
+	var routeIdentity []string
+
 	for _, server := range servers {
 		if server.Index != 0 {
 			enabled, err := resolvedLinkDefault(ctx, connection, server.Index)
@@ -208,7 +243,13 @@ func (source linuxDNSSource) resolvedDefault(ctx context.Context, connection *db
 		}
 
 		state.VPNDefault = state.VPNDefault || linuxVPNInterface(iface)
+		routeIdentity = append(
+			routeIdentity,
+			fmt.Sprintf("route:%s:%d:%s", address, iface.Attrs().Index, iface.Attrs().Name),
+		)
 	}
+
+	state.SourceIdentity += "\n" + dnsSourceIdentity(routeIdentity)
 
 	return nil
 }
@@ -490,4 +531,71 @@ func bindDNSInterface(dialer *net.Dialer, index int) {
 
 		return nil
 	}
+}
+
+func readHostDNS(ctx context.Context) (dnsScope, error) {
+	if err := ctx.Err(); err != nil {
+		return dnsScope{}, fmt.Errorf("read current host DNS: %w", err)
+	}
+
+	state, err := readLinuxResolvConf("/etc/resolv.conf")
+
+	return state.Default, err
+}
+
+func resolvedSourceIdentity(properties map[string]dbus.Variant) (string, error) {
+	var (
+		servers []struct {
+			Index   int32
+			Family  int32
+			Address []byte
+		}
+		extended []struct {
+			Index   int32
+			Family  int32
+			Address []byte
+			Port    uint16
+			Name    string
+		}
+		domains []struct {
+			Index     int32
+			Domain    string
+			RouteOnly bool
+		}
+	)
+
+	fields := []struct {
+		name   string
+		target any
+	}{
+		{"DNS", &servers}, {"DNSEx", &extended}, {"Domains", &domains},
+	}
+	for _, field := range fields {
+		value, ok := properties[field.name]
+		if !ok {
+			continue
+		}
+
+		if err := value.Store(field.target); err != nil {
+			return "", fmt.Errorf("decode resolved %s identity: %w", field.name, err)
+		}
+	}
+
+	var entries []string
+	for _, server := range servers {
+		entries = append(entries, fmt.Sprintf("dns:%d:%d:%x", server.Index, server.Family, server.Address))
+	}
+
+	for _, server := range extended {
+		entries = append(
+			entries,
+			fmt.Sprintf("dnsex:%d:%d:%x:%d:%q", server.Index, server.Family, server.Address, server.Port, server.Name),
+		)
+	}
+
+	for _, domain := range domains {
+		entries = append(entries, fmt.Sprintf("domain:%d:%q:%t", domain.Index, domain.Domain, domain.RouteOnly))
+	}
+
+	return dnsSourceIdentity(entries), nil
 }

@@ -49,8 +49,8 @@ func TestValidation(t *testing.T) {
 		{"ports", func(c *vm.Config) {
 			c.Ports = []vm.Port{{HostAddr: "127.0.0.1", HostPort: 8080, GuestPort: 80, Proto: "tcp"}}
 		}},
-		{"private_dns", func(c *vm.Config) { c.DNS.PrivateDomains = []string{"private.test"} }},
-		{"dns", func(c *vm.Config) { c.DNS.Mode = "host" }},
+		{"private_dns", func(c *vm.Config) { c.DNS.PrivateDomains = []string{"*.private.test"} }},
+		{"dns", func(c *vm.Config) { c.DNS.Mode = "invalid" }},
 		{"egress", func(c *vm.Config) { c.Egress.Mode = "hostnames" }},
 		{"digest_hex", func(c *vm.Config) { c.Image.Digest = "sha256:" + strings.Repeat("z", 64) }},
 		{"digest_uppercase", func(c *vm.Config) { c.Image.Digest = "sha256:" + strings.Repeat("A", 64) }},
@@ -100,6 +100,30 @@ func TestSupportedConfig(t *testing.T) {
 		c.Autostart = true
 		if err := c.Validate(arch); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestDNSConfig(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"auto", "host", "cloudflare"} {
+		c := validConfig()
+
+		c.DNS = vm.DNS{Mode: mode, PrivateDomains: []string{"corp.example", "CORP.EXAMPLE."}}
+		if err := c.Validate("arm64"); err != nil {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+
+	for _, suffix := range []string{
+		"", ".", "*.example", "https://example.com", "a..b", " example.com", "example.com/",
+	} {
+		c := validConfig()
+
+		c.DNS.PrivateDomains = []string{suffix}
+		if err := c.Validate("arm64"); err == nil {
+			t.Errorf("invalid suffix %q accepted", suffix)
 		}
 	}
 }

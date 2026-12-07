@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"regexp"
+	"strings"
 )
 
 // Config is the versioned content of vm.json.
@@ -83,7 +84,7 @@ func DefaultConfig(image Image, arch string) Config {
 	}
 }
 
-// Validate checks the persistent definition before it is used by P1.
+// Validate checks the persistent definition before it is used.
 func (c Config) Validate(hostArch string) error {
 	if c.Version != 1 {
 		return errors.New("unsupported vm.json version")
@@ -133,12 +134,14 @@ func (c Config) Validate(hostArch string) error {
 		return errors.New("egress mode is not supported until P2; use all")
 	}
 
-	if c.DNS.Mode != "auto" {
-		return errors.New("DNS mode is not supported until P2; use auto")
+	if c.DNS.Mode != "auto" && c.DNS.Mode != "host" && c.DNS.Mode != "cloudflare" {
+		return errors.New("DNS mode must be auto, host or cloudflare")
 	}
 
-	if len(c.DNS.PrivateDomains) != 0 {
-		return errors.New("private DNS domains are not supported until P2")
+	for _, domain := range c.DNS.PrivateDomains {
+		if !validDNSSuffix(domain) {
+			return errors.New("private DNS domains must be nonempty domain suffixes")
+		}
 	}
 
 	if len(c.Ports) != 0 {
@@ -150,4 +153,26 @@ func (c Config) Validate(hostArch string) error {
 	}
 
 	return nil
+}
+
+func validDNSSuffix(domain string) bool {
+	domain = strings.TrimSuffix(domain, ".")
+	if len(domain) == 0 || len(domain) > 253 {
+		return false
+	}
+
+	for label := range strings.SplitSeq(domain, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+
+		for _, char := range label {
+			if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') && char != '-' &&
+				char != '_' {
+				return false
+			}
+		}
+	}
+
+	return true
 }
