@@ -1,0 +1,33 @@
+name: Weekly tool update
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: weekly-tool-update
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          minimum_release_age: 7d
+          cache_save: false
+      - run: mise run upgrade
+      - run: scripts/ci/linux-test-tools.sh
+      - run: mise run ci
+      - uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1
+        with:
+          branch: automation/weekly-tool-update
+          commit-message: "chore: update development tools"
+          title: "chore: update development tools"
+          body: "Updates development tools after passing the full CI checks."
