@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json/v2"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -20,13 +21,14 @@ import (
 )
 
 const (
-	daemonStatusAction = "status"
-	daemonRunning      = "running"
-	daemonMalformed    = "malformed"
-	daemonStale        = "stale"
-	daemonSubcommand   = "daemon"
-	daemonUninstall    = "uninstall"
-	daemonJSONFlag     = "--json"
+	daemonInstallAction = "install"
+	daemonStatusAction  = "status"
+	daemonRunning       = "running"
+	daemonMalformed     = "malformed"
+	daemonStale         = "stale"
+	daemonSubcommand    = "daemon"
+	daemonUninstall     = "uninstall"
+	daemonJSONFlag      = "--json"
 )
 
 //nolint:paralleltest // Subtests share HOME and the same Unix socket.
@@ -57,7 +59,7 @@ func TestDaemonCommands(t *testing.T) {
 		t.Setenv("PATH", home+":"+os.Getenv("PATH"))
 	}
 
-	for _, sub := range []string{"install", daemonUninstall, daemonStatusAction} {
+	for _, sub := range []string{daemonInstallAction, daemonUninstall, daemonStatusAction} {
 		var stdout, stderr bytes.Buffer
 		if err := run([]string{daemonSubcommand, sub, "-h"}, &stdout, &stderr); err != nil {
 			t.Errorf("%s help: %v", sub, err)
@@ -146,6 +148,46 @@ func TestDaemonCommands(t *testing.T) {
 		})
 	}
 
+	var plain, diagnostics bytes.Buffer
+	if err := run([]string{daemonSubcommand, daemonStatusAction}, &plain, &diagnostics); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		"Installed: false\n", "Loaded: ", "Running: ", "PID: ", "Daemon running: false\n",
+		"Daemon version: \n", "CLI version: " + buildVersion() + "\n",
+	} {
+		if !strings.Contains(plain.String(), want) {
+			t.Errorf("plain status lacks %q: %s", want, plain.String())
+		}
+	}
+
+	if diagnostics.Len() != 0 || strings.Contains(plain.String(), "\x1b") {
+		t.Fatalf("unexpected diagnostics/color: %q, %q", diagnostics.String(), plain.String())
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	command := daemonControlCommand()
+	command.SilenceUsage = true
+	command.SilenceErrors = true
+
+	var failed bytes.Buffer
+	command.SetOut(&failed)
+	command.SetErr(&diagnostics)
+	command.SetArgs([]string{daemonStatusAction, daemonJSONFlag})
+	err = executeCommand(ctx, command)
+
+	var record daemonStatus
+	if decodeErr := json.Unmarshal(failed.Bytes(), &record); decodeErr != nil {
+		t.Fatalf("native failure JSON: %v: %s", decodeErr, failed.String())
+	}
+
+	if !errors.Is(err, context.Canceled) || !strings.Contains(record.Error, "inspect ") {
+		t.Fatalf("native failure: error %v, record %+v", err, record)
+	}
+
 	if _, err := os.Stat(dirs.State); !os.IsNotExist(err) {
 		t.Fatalf("status mutated state directory: %v", err)
 	}
@@ -218,7 +260,13 @@ func TestDaemonCommandsInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, action := range []string{"install", daemonStatusAction, daemonUninstall} {
+	var installedPID int
+
+	for index, action := range []string{daemonInstallAction, daemonInstallAction, daemonStatusAction, daemonUninstall} {
+		if index == 1 {
+			environment["XDG_CACHE_HOME"] += "/changed"
+		}
+
 		child := exec.CommandContext(t.Context(), helper, "-test.run=^TestDaemonInstallHelper$")
 
 		child.Env = append(
@@ -238,6 +286,10 @@ func TestDaemonCommandsInstall(t *testing.T) {
 
 		if data, err := os.ReadFile(preserved); err != nil || string(data) != savedDefinition {
 			t.Fatalf("%s changed VM definition: %q, %v", action, data, err)
+		}
+
+		if index == 1 && !strings.Contains(string(output), "sbxr daemon uninstall && sbxr daemon install") {
+			t.Fatalf("missing actionable reload notice: %s", output)
 		}
 
 		if action == daemonStatusAction {
@@ -272,6 +324,12 @@ func TestDaemonCommandsInstall(t *testing.T) {
 			}
 
 			if status.Running {
+				if installedPID != 0 && status.PID != installedPID {
+					t.Fatalf("reinstall changed PID from %d to %d", installedPID, status.PID)
+				}
+
+				installedPID = status.PID
+
 				break
 			}
 
@@ -292,7 +350,7 @@ func TestDaemonCommandsInstall(t *testing.T) {
 			ProgramArguments     []string
 			EnvironmentVariables map[string]string
 			RunAtLoad            bool
-			KeepAlive            struct{ SuccessfulExit bool }
+			KeepAlive            map[string]bool
 			AbandonProcessGroup  bool
 			ExitTimeOut          int
 		}
@@ -305,7 +363,11 @@ func TestDaemonCommandsInstall(t *testing.T) {
 			t.Fatalf("installed invocation = %v", config.ProgramArguments)
 		}
 
-		if !config.RunAtLoad || config.KeepAlive.SuccessfulExit || !config.AbandonProcessGroup ||
+		if successful, ok := config.KeepAlive["SuccessfulExit"]; !ok || successful {
+			t.Fatalf("missing or incorrect KeepAlive.SuccessfulExit: %v", config.KeepAlive)
+		}
+
+		if !config.RunAtLoad || config.KeepAlive["SuccessfulExit"] || !config.AbandonProcessGroup ||
 			config.ExitTimeOut != 30 {
 			t.Fatalf("lifetime settings = %+v", config)
 		}

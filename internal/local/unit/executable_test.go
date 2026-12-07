@@ -8,15 +8,20 @@ import (
 	"testing"
 )
 
+const (
+	testOldExecutable = "old"
+	testNewExecutable = "new"
+)
+
 func TestUnitKeepsInvocationSymlink(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	target := filepath.Join(root, "old")
-	replacement := filepath.Join(root, "new")
+	target := filepath.Join(root, testOldExecutable)
+	replacement := filepath.Join(root, testNewExecutable)
 	//nolint:gocritic // Quotes and expansion characters are intentional Unix filename bytes.
 	link := filepath.Join(root, "sbxr space'\"%$tools")
 
-	for path, output := range map[string]string{target: "old", replacement: "new"} {
+	for path, output := range map[string]string{target: testOldExecutable, replacement: testNewExecutable} {
 		if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '"+output+"'\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -48,7 +53,7 @@ func TestUnitKeepsInvocationSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if string(output) != "new" {
+	if string(output) != testNewExecutable {
 		t.Fatalf("after symlink swap = %q, want new", output)
 	}
 }
@@ -129,5 +134,22 @@ func TestSystemdExecutableValidation(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "plain path") {
 			t.Errorf("invalid systemd executable %q: %v", path, err)
 		}
+	}
+}
+
+func TestExecutablePathUsesOwnerPermissions(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("owner permission-class test requires a non-root user")
+	}
+
+	path := filepath.Join(t.TempDir(), "owner-no-execute")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o601); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ExecutablePath(path); err == nil {
+		t.Fatal("accepted owner mode 0601 without owner execute permission")
 	}
 }

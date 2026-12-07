@@ -41,6 +41,13 @@ func daemonControlCommand() *cobra.Command {
 				err = manager.Uninstall(command.Context())
 			}
 
+			if errors.Is(err, unit.ErrReloadRequired) {
+				_, err = fmt.Fprintln(
+					command.ErrOrStderr(),
+					"Daemon configuration changed. Run sbxr daemon uninstall && sbxr daemon install to apply it.",
+				)
+			}
+
 			if err != nil {
 				return fmt.Errorf("daemon %s: %w", action, err)
 			}

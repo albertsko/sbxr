@@ -313,3 +313,127 @@ Could not find service "dev.sbxr.test" in domain for user gui: 501`, true},
 		}
 	}
 }
+
+func TestLaunchdReinstallChangedConfiguration(t *testing.T) {
+	t.Parallel()
+
+	for _, running := range []bool{false, true} {
+		for _, change := range []string{"executable", "environment"} {
+			t.Run(fmt.Sprintf("%s/running-%t", change, running), func(t *testing.T) {
+				t.Parallel()
+				root := t.TempDir()
+				label := "dev.sbxr.test." + strings.ToLower(rand.Text())
+				first := filepath.Join(root, "first")
+
+				second := filepath.Join(root, "second")
+				for path, name := range map[string]string{first: "first", second: "second"} {
+					script := "#!/bin/sh\nprintf '" + name + ":%s\\n' \"$MODE\"\n"
+					if running {
+						script += "while :; do sleep 1; done\n"
+					}
+
+					if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				manager, err := New(
+					Options{
+						Executable:  first,
+						Home:        root,
+						Label:       label,
+						Environment: map[string]string{"MODE": testOldExecutable},
+					},
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				t.Cleanup(func() {
+					ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 15*time.Second)
+					defer cancel()
+
+					if err := manager.Uninstall(ctx); err != nil {
+						t.Error(err)
+					}
+				})
+
+				if err := manager.Install(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+
+				waitLaunchdLog(t, manager, "first:old")
+
+				deadline := time.Now().Add(5 * time.Second)
+
+				var before Status
+				for {
+					before, err = manager.Status(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					if before.Running == running {
+						break
+					}
+
+					if time.Now().After(deadline) {
+						t.Fatal("job did not reach expected state")
+					}
+
+					time.Sleep(10 * time.Millisecond)
+				}
+
+				want := "first:new"
+
+				if change == "executable" {
+					manager.executable = second
+					want = "second:old"
+				} else {
+					manager.environment["MODE"] = testNewExecutable
+				}
+
+				for range 2 {
+					err = manager.Install(t.Context())
+					if running {
+						if !errors.Is(err, ErrReloadRequired) {
+							t.Errorf("changed running install = %v, want reload notice", err)
+						}
+
+						after, err := manager.Status(t.Context())
+						if err != nil || after.PID != before.PID {
+							t.Fatalf("live job changed: %+v, %v; before %+v", after, err, before)
+						}
+
+						continue
+					}
+
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					waitLaunchdLog(t, manager, want)
+				}
+			})
+		}
+	}
+}
+
+func waitLaunchdLog(t *testing.T, manager *Manager, want string) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for {
+		data, err := os.ReadFile(manager.logPath())
+		if err == nil && strings.Contains(string(data), want) {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("daemon log = %q, %v; want %q", data, err, want)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}

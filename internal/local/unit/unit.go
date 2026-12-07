@@ -12,12 +12,17 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
 	defaultSystemdName = "sbxr.service"
 	defaultStopSeconds = 30
 )
+
+// ErrReloadRequired means a running unit kept its loaded configuration after installation.
+var ErrReloadRequired = errors.New("running daemon configuration requires reload")
 
 // The Darwin e2e task links a private job label into its disposable binary.
 var defaultLabel = "dev.sbxr.daemon"
@@ -121,6 +126,7 @@ func New(opts Options) (*Manager, error) {
 }
 
 // Install writes and starts the native user unit.
+// ErrReloadRequired means the file was written but the running job needs an explicit reload.
 func (manager *Manager) Install(ctx context.Context) error {
 	return manager.install(ctx)
 }
@@ -276,8 +282,12 @@ func ExecutablePath(argv0 string) (string, error) {
 		return "", fmt.Errorf("inspect executable: %w", err)
 	}
 
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+	if !info.Mode().IsRegular() {
 		return "", fmt.Errorf("path is not an executable file: %q", path)
+	}
+
+	if err := unix.Access(path, unix.X_OK); err != nil {
+		return "", fmt.Errorf("executable access %q: %w", path, err)
 	}
 
 	return path, nil
