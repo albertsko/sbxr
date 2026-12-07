@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -10,7 +13,6 @@ import (
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/vmrun"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
-	"github.com/albertsko/sbxr/internal/proto"
 	"github.com/albertsko/sbxr/internal/vm"
 	"github.com/spf13/cobra"
 )
@@ -25,17 +27,31 @@ func lifecycleCommands() []*cobra.Command {
 			return err
 		}
 
+		if err := paths.ValidateVMName(args[0]); err != nil {
+			return fmt.Errorf("start VM: %w", err)
+		}
+
 		store, err := commandStore()
 		if err != nil {
 			return fmt.Errorf("VM lifecycle: %w", err)
 		}
 
-		_, err = vmrun.Start(command.Context(), store, args[0], ports)
+		client, err := ensureDaemon(command.Context(), store, nil)
 		if err != nil {
-			return fmt.Errorf("start VM: %w", err)
+			return err
 		}
 
-		return nil
+		_, err = client.Start(command.Context(), args[0], ports)
+		if err == nil {
+			return nil
+		}
+
+		_, transportError := errors.AsType[*url.Error](err)
+		if transportError || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+			return fmt.Errorf("start may have completed. Run sbxr vm ls to check: %w", err)
+		}
+
+		return fmt.Errorf("start VM: %w", err)
 	}
 
 	var force bool
@@ -132,14 +148,6 @@ func requestedPorts(command *cobra.Command) (*[]vm.Port, error) {
 	return &ports, nil
 }
 
-type listEntry struct {
-	Name string `json:"name"`
-	proto.Status
-	Autostart bool     `json:"autostart"`
-	Image     string   `json:"image"`
-	Ports     []string `json:"ports"`
-}
-
 func listCommand() *cobra.Command {
 	var asJSON bool
 
@@ -152,38 +160,9 @@ func listCommand() *cobra.Command {
 			return fmt.Errorf("VM lifecycle: %w", err)
 		}
 
-		names, err := store.Names()
+		entries, err := listVMs(command.Context(), store)
 		if err != nil {
 			return fmt.Errorf("VM lifecycle: %w", err)
-		}
-
-		entries := make([]listEntry, 0, len(names))
-		for _, name := range names {
-			config, err := store.Read(name)
-			if err != nil {
-				return fmt.Errorf("VM lifecycle: %w", err)
-			}
-
-			status, err := vmrun.Status(command.Context(), store, name)
-			if err != nil {
-				return fmt.Errorf("VM lifecycle: %w", err)
-			}
-
-			ports := make([]string, 0, len(config.Ports))
-			for _, port := range config.Ports {
-				ports = append(ports, port.String())
-			}
-
-			entries = append(
-				entries,
-				listEntry{
-					Name:      name,
-					Status:    status,
-					Autostart: config.Autostart,
-					Image:     config.Image.Ref,
-					Ports:     ports,
-				},
-			)
 		}
 
 		if asJSON {
@@ -202,7 +181,12 @@ func listCommand() *cobra.Command {
 		writer := tabwriter.NewWriter(command.OutOrStdout(), 0, 4, 2, ' ', 0)
 
 		_, _ = fmt.Fprintln(writer, "NAME\tSTATE\tWORKLOAD\tAUTOSTART\tIMAGE\tPORTS")
+
 		for _, entry := range entries {
+			if entry.Error != "" {
+				_, _ = fmt.Fprintf(command.ErrOrStderr(), "%s: %s\n", entry.Name, entry.Error)
+			}
+
 			_, _ = fmt.Fprintf(
 				writer,
 				"%s\t%s\t%s\t%t\t%s\t%s\n",

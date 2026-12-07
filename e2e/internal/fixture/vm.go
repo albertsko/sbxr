@@ -23,6 +23,15 @@ type VM struct {
 // NewVM requires virtualization and the ordinary adjacent build payload.
 func NewVM(t *testing.T) VM {
 	t.Helper()
+	vm := NewVMWithoutDaemon(t)
+	StartDaemon(t, vm)
+
+	return vm
+}
+
+// NewVMWithoutDaemon isolates tests that intentionally omit the daemon.
+func NewVMWithoutDaemon(t *testing.T) VM {
+	t.Helper()
 
 	if os.Getenv("SBXR_E2E") != "1" {
 		t.Skip("set SBXR_E2E=1 for accelerated VM tests")

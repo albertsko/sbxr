@@ -29,6 +29,11 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && (os.Args[1] == "__vm-host" || os.Args[1] == daemonProcessCommand) {
+		main()
+		os.Exit(0)
+	}
+
 	name := os.Getenv(envCase)
 	if name == "" {
 		os.Exit(m.Run())

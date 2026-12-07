@@ -416,12 +416,9 @@ func TestPublishCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if output, err := broken.Command(t, "vm", "start", "ports", "-p", first.String()); err == nil {
-		t.Fatalf("missing boot payload accepted: %s", output)
-	}
-
-	wantCLIPorts(t, host, []vm.Port{second}, "stopped")
-	wantClosedPort(t, first)
+	broken.MustRun(t, "vm", "start", "ports")
+	wantCLIPorts(t, host, []vm.Port{second}, "running")
+	host.MustRun(t, "vm", "stop", "ports")
 
 	editVMConfig(t, host, "ports", func(config *vm.Config) { config.Image.Config.Entrypoint = []string{"/missing"} })
 

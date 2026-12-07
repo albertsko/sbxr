@@ -14,8 +14,9 @@ import (
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
+//nolint:paralleltest // daemonTestStore isolates process environment.
 func TestListEmptyJSONSucceeds(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	daemonTestStore(t)
 
 	var output bytes.Buffer
 

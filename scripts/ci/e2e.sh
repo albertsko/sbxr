@@ -2,7 +2,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 [[ $(uname -s)/$(uname -m) == Linux/x86_64 ]]
-[[ ${SHARD:?missing shard} == vm || $SHARD == docker || $SHARD == network ]]
+[[ ${SHARD:?missing shard} == vm || $SHARD == docker || $SHARD == network || $SHARD == daemon ]]
 printf '%s\n' 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
 	sudo tee /etc/udev/rules.d/99-sbxr-kvm.rules >/dev/null
 sudo udevadm control --reload-rules
