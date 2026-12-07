@@ -3,6 +3,7 @@ package vmstore
 import (
 	"archive/tar"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json/v2"
 	"errors"
@@ -11,16 +12,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"syscall"
 
 	"github.com/klauspost/compress/zstd"
+	"golang.org/x/sys/unix"
 
 	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
 // Export writes a stopped VM to an archive without replacing an existing destination.
-func (s Store) Export(ctx context.Context, name, filename string) error {
+func (s Store) Export(ctx context.Context, name, filename string) (resultErr error) {
 	lock, err := s.Lock(name)
 	if err != nil {
 		return err
@@ -40,7 +41,7 @@ func (s Store) Export(ctx context.Context, name, filename string) error {
 		return err
 	}
 
-	configFile, err := openExportFile(filepath.Join(dir, archiveConfigName))
+	configFile, err := openManagedFile(filepath.Join(dir, archiveConfigName))
 	if err != nil {
 		return err
 	}
@@ -56,7 +57,7 @@ func (s Store) Export(ctx context.Context, name, filename string) error {
 		return err
 	}
 
-	disk, err := openExportFile(filepath.Join(dir, archiveDiskName))
+	disk, err := openManagedFile(filepath.Join(dir, archiveDiskName))
 	if err != nil {
 		return err
 	}
@@ -71,23 +72,35 @@ func (s Store) Export(ctx context.Context, name, filename string) error {
 		return errors.New("export disk size does not match VM config")
 	}
 
-	if _, err := os.Lstat(filename); err == nil {
-		return fmt.Errorf("export destination: %w", os.ErrExist)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect export destination: %w", err)
+	parentPath, basename := filepath.Split(filename)
+	if parentPath == "" {
+		parentPath = "./"
 	}
 
-	temp, err := os.CreateTemp(filepath.Dir(filename), "."+filepath.Base(filename)+".tmp-*")
+	parent, err := os.OpenFile(parentPath, os.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return fmt.Errorf("open export destination directory: %w", err)
+	}
+	defer func() { _ = parent.Close() }()
+
+	tempName := ".sbxr-export-" + rand.Text()
+
+	fd, err := unix.Openat(int(parent.Fd()), tempName, unix.O_CREAT|unix.O_EXCL|unix.O_RDWR|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return fmt.Errorf("create export temporary file: %w", err)
 	}
 
+	tempPath := parentPath + tempName
+	temp := os.NewFile(uintptr(fd), tempPath)
 	published := false
 
 	defer func() {
 		_ = temp.Close()
+
 		if !published {
-			_ = os.Remove(temp.Name())
+			if err := unix.Unlinkat(int(parent.Fd()), tempName, 0); err != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("remove export temporary file %s: %w", tempPath, err))
+			}
 		}
 	}()
 
@@ -111,31 +124,17 @@ func (s Store) Export(ctx context.Context, name, filename string) error {
 		return fmt.Errorf("publish export: %w", err)
 	}
 
-	if err := state.RenameNoReplace(temp.Name(), filename); err != nil {
+	if err := state.RenameNoReplaceAt(int(parent.Fd()), tempName, int(parent.Fd()), basename); err != nil {
 		return fmt.Errorf("publish export: %w", err)
 	}
 
 	published = true
 
-	if err := state.SyncDirectory(filepath.Dir(filename)); err != nil {
+	if err := parent.Sync(); err != nil {
 		return fmt.Errorf("complete archive is visible but durability is uncertain: %w: %w", state.ErrDurability, err)
 	}
 
 	return nil
-}
-
-func openExportFile(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open export source: %w", err)
-	}
-
-	if err := checkFile(file); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-
-	return file, nil
 }
 
 func writeExport(ctx context.Context, output io.Writer, data []byte, config vm.Config, disk *os.File) error {

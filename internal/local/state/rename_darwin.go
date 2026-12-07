@@ -8,7 +8,12 @@ import (
 
 // RenameNoReplace moves a file or directory without replacing an existing destination.
 func RenameNoReplace(oldpath, newpath string) error {
-	if err := unix.RenameatxNp(unix.AT_FDCWD, oldpath, unix.AT_FDCWD, newpath, unix.RENAME_EXCL); err != nil {
+	return RenameNoReplaceAt(unix.AT_FDCWD, oldpath, unix.AT_FDCWD, newpath)
+}
+
+// RenameNoReplaceAt moves a file or directory relative to open directory descriptors without replacement.
+func RenameNoReplaceAt(olddirfd int, oldpath string, newdirfd int, newpath string) error {
+	if err := unix.RenameatxNp(olddirfd, oldpath, newdirfd, newpath, unix.RENAME_EXCL); err != nil {
 		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: err}
 	}
 

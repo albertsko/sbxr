@@ -265,20 +265,11 @@ func (s Store) Read(name string) (vm.Config, error) {
 		return vm.Config{}, err
 	}
 
-	file, err := os.OpenFile(
-		filepath.Join(s.State, "vms", name, "vm.json"),
-		os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK,
-		0,
-	)
+	file, err := openManagedFile(filepath.Join(s.State, "vms", name, "vm.json"))
 	if err != nil {
-		return vm.Config{}, fmt.Errorf("open VM config: %w", err)
-	}
-
-	defer func() { _ = file.Close() }()
-
-	if err := checkFile(file); err != nil {
 		return vm.Config{}, err
 	}
+	defer func() { _ = file.Close() }()
 
 	data, err := io.ReadAll(file)
 	if err != nil {
@@ -465,4 +456,18 @@ func (s Store) saveConfig(name string, config vm.Config, write func(string, []by
 	}
 
 	return nil
+}
+
+func openManagedFile(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open managed VM file: %w", err)
+	}
+
+	if err := checkFile(file); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+
+	return file, nil
 }

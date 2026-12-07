@@ -19,7 +19,7 @@ func TestRenameNoReplace(t *testing.T) {
 	t.Parallel()
 
 	for _, directory := range []bool{false, true} {
-		t.Run(map[bool]string{false: fileKind, true: directoryKind}[directory], func(t *testing.T) {
+		t.Run("race/"+map[bool]string{false: fileKind, true: directoryKind}[directory], func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 			target := filepath.Join(root, "target")
@@ -82,7 +82,7 @@ func TestRenameNoReplace(t *testing.T) {
 	}
 
 	for _, kind := range []string{fileKind, directoryKind, "symlink", missingParent} {
-		t.Run(kind, func(t *testing.T) {
+		t.Run("existing/"+kind, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
 
