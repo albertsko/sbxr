@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+#MISE description="Build the default Ubuntu Docker image"
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+
+usage='usage: tasks/image/build [--arch <amd64|arm64>] [--tag <ref>] [--out <oci-tar>] [--sbom] [--provenance]'
+# shellcheck disable=SC1091
+source scripts/_lib.sh
+
+arch=$(uname -m)
+case "$arch" in
+aarch64) arch=arm64 ;;
+x86_64) arch=amd64 ;;
+esac
+tag=sbxr-docker:local
+out=
+attestations=()
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+	--arch | --tag | --out)
+		[[ -n "${2:-}" && "$2" != --* ]] || die "$1 requires a value; $usage"
+		case "$1" in
+		--arch) arch=$2 ;;
+		--tag) tag=$2 ;;
+		--out) out=$2 ;;
+		esac
+		shift
+		;;
+	--arch=*) arch=${1#*=} ;;
+	--tag=*) tag=${1#*=} ;;
+	--out=) die "--out requires a value; $usage" ;;
+	--out=*) out=${1#*=} ;;
+	--sbom) attestations+=(--sbom=true) ;;
+	--provenance) attestations+=(--provenance=true) ;;
+	*) die "unknown argument: $1; $usage" ;;
+	esac
+	shift
+done
+[[ "$arch" == amd64 || "$arch" == arm64 ]] || die "--arch must be amd64 or arm64; $usage"
+[[ -n "$tag" ]] || die "--tag requires a value; $usage"
+
+: "${UBUNTU_IMAGE:?run with mise exec to set UBUNTU_IMAGE}"
+: "${DOCKERFILE_SYNTAX:?run with mise exec to set DOCKERFILE_SYNTAX}"
+args=(buildx build --file images/Dockerfile --platform "linux/$arch"
+	--build-arg "UBUNTU_IMAGE=$UBUNTU_IMAGE" --build-arg "BUILDKIT_SYNTAX=$DOCKERFILE_SYNTAX" --tag "$tag")
+if [[ -n "$out" ]]; then
+	args+=(--output "type=oci,dest=$out")
+else
+	args+=(--load)
+fi
+exec docker "${args[@]}" "${attestations[@]}" .
