@@ -2,6 +2,7 @@ package vmstore
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/albertsko/sbxr/internal/local/state"
 	"github.com/albertsko/sbxr/internal/vm"
 )
 
@@ -183,5 +185,37 @@ func TestSavePortsPreRenameIdenticalBytes(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if err != nil || string(after) != string(before) {
 		t.Fatalf("original changed: %q %v", after, err)
+	}
+}
+
+func TestAutostartReportsPostRenameDurability(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := Store{State: filepath.Join(root, "state"), Run: testRunDir}
+	config := vm.DefaultConfig(vm.Image{Ref: "autostart", Digest: "sha256:" + strings.Repeat("a", 64)}, runtime.GOARCH)
+
+	config.DiskGiB = 1
+	if err := store.Create("autostart", config, func(string, *os.File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	err := store.editStopped("autostart", "set autostart", func(path string, data []byte) error {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return fmt.Errorf("%w: directory sync failed", state.ErrDurability)
+	}, func(config *vm.Config) error {
+		config.Autostart = true
+
+		return nil
+	})
+	if !errors.Is(err, state.ErrDurability) || !strings.Contains(err.Error(), "requested config is visible") {
+		t.Fatalf("post-rename durability failure = %v", err)
+	}
+
+	saved, err := store.Read("autostart")
+	if err != nil || !saved.Autostart {
+		t.Fatalf("visible config: %+v %v", saved, err)
 	}
 }

@@ -81,6 +81,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		vmChildCommand(),
 		hostCommand(),
 		secretCommand(),
+		envCommand(),
 		daemonCommand(),
 		daemonControlCommand(),
 	)

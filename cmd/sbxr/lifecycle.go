@@ -76,7 +76,9 @@ func lifecycleCommands() []*cobra.Command {
 		return store.Remove(args[0])
 	}
 
-	return []*cobra.Command{start, stop, remove, listCommand(), credentialCommand()}
+	return []*cobra.Command{
+		start, stop, remove, listCommand(), credentialCommand(), autostartCommand(), logsCommand(),
+	}
 }
 
 func commandStore() (vmstore.Store, error) {
