@@ -4,12 +4,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
-	"net/url"
 	"os"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/albertsko/sbxr/internal/local/daemon"
 	"github.com/albertsko/sbxr/internal/local/paths"
 	"github.com/albertsko/sbxr/internal/local/vmrun"
 	"github.com/albertsko/sbxr/internal/local/vmstore"
@@ -46,8 +45,7 @@ func lifecycleCommands() []*cobra.Command {
 			return nil
 		}
 
-		_, transportError := errors.AsType[*url.Error](err)
-		if transportError || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		if errors.Is(err, daemon.ErrAmbiguous) {
 			return fmt.Errorf("start may have completed. Run sbxr vm ls to check: %w", err)
 		}
 

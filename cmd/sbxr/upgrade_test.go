@@ -79,7 +79,7 @@ func TestUpgradeStartFailure(t *testing.T) {
 		case upgradeDetachEndpoint:
 			detaches.Add(1)
 			http.Error(w, "upgrade unavailable", http.StatusInternalServerError)
-		case "/v1/vms":
+		case "/v1/status":
 			io.WriteString(w, "[]")
 		default:
 			starts.Add(1)

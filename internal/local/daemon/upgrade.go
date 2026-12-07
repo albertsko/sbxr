@@ -38,7 +38,7 @@ func Upgrade(ctx context.Context, client Client, current string) error {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 
-	_, observed, err := client.List(ctx)
+	observed, err := client.Probe(ctx)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
 		return nil
 	}
@@ -63,7 +63,7 @@ func Upgrade(ctx context.Context, client Client, current string) error {
 	defer ticker.Stop()
 
 	for {
-		_, running, err := client.List(ctx)
+		running, err := client.Probe(ctx)
 		if err == nil && semver.IsValid(semanticVersion(running)) &&
 			semver.Compare(semanticVersion(running), semanticVersion(current)) >= 0 {
 			return nil

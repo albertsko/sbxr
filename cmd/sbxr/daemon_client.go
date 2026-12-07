@@ -37,7 +37,7 @@ func ensureDaemonRunning(ctx context.Context, store vmstore.Store, manager *unit
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	if _, _, err := client.List(ctx); err == nil {
+	if _, err := client.Probe(ctx); err == nil {
 		return client, nil
 	} else if !daemonAbsent(err) {
 		return client, fmt.Errorf("probe daemon: %w", err)
@@ -75,7 +75,7 @@ func ensureDaemonRunning(ctx context.Context, store vmstore.Store, manager *unit
 	defer ticker.Stop()
 
 	for {
-		if _, _, err := client.List(ctx); err == nil {
+		if _, err := client.Probe(ctx); err == nil {
 			return client, nil
 		} else if !daemonAbsent(err) {
 			return client, fmt.Errorf("wait for daemon: %w", err)
@@ -90,10 +90,7 @@ func ensureDaemonRunning(ctx context.Context, store vmstore.Store, manager *unit
 }
 
 func listVMs(ctx context.Context, store vmstore.Store) ([]daemon.Entry, error) {
-	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	entries, _, err := (daemon.Client{Run: store.Run}).List(probeCtx)
+	entries, _, err := (daemon.Client{Run: store.Run}).List(ctx)
 	if daemonAbsent(err) {
 		entries, err = daemon.List(ctx, store)
 	}

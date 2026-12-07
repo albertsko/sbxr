@@ -148,6 +148,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Sbxr-Version", s.version)
 
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/status":
+		w.Header().Set("Content-Length", "0")
+		w.WriteHeader(http.StatusOK)
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/vms":
 		entries, err := List(r.Context(), s.store)
 		if err != nil {

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/albertsko/sbxr/internal/local/daemon"
 	"github.com/albertsko/sbxr/internal/local/unit"
 
 	"github.com/albertsko/sbxr/internal/local/vmstore"
@@ -306,7 +307,7 @@ func TestListFallbackKeepsDamagedRow(t *testing.T) {
 
 func TestEnsureDaemonStartsInstalledUnit(t *testing.T) {
 	if runtime.GOOS != secretDarwin {
-		return
+		t.Skip("darwin launchd test")
 	}
 
 	store := daemonTestStore(t)
@@ -364,5 +365,103 @@ func TestEnsureDaemonStartsInstalledUnit(t *testing.T) {
 	after, err := manager.Status(t.Context())
 	if err != nil || after.PID != before.PID {
 		t.Fatalf("reachable daemon restarted: %+v -> %+v: %v", before, after, err)
+	}
+}
+
+func TestDaemonStartReplyFailure(t *testing.T) {
+	for _, mode := range []string{"timeout", "truncated"} {
+		t.Run(mode, func(t *testing.T) {
+			store := daemonTestStore(t)
+
+			var posts atomic.Int32
+
+			daemonTestServer(t, store, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Sbxr-Version", "test")
+
+				if r.Method == http.MethodGet {
+					_, _ = io.WriteString(w, `[]`)
+					return
+				}
+
+				posts.Add(1)
+				w.Header().Set("Content-Length", "100")
+				w.WriteHeader(http.StatusOK)
+				_ = http.NewResponseController(w).Flush()
+
+				if mode == "timeout" {
+					<-r.Context().Done()
+					return
+				}
+
+				_, _ = io.WriteString(w, `{"status":`)
+			})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+
+			command := lifecycleCommands()[0]
+			command.SetContext(ctx)
+			command.SetOut(io.Discard)
+			command.SetErr(io.Discard)
+
+			err := command.RunE(command, []string{daemonTestVM})
+			if !errors.Is(err, daemon.ErrAmbiguous) || !strings.Contains(err.Error(), "sbxr vm ls") ||
+				posts.Load() != 1 {
+				t.Fatalf("%s reply: %v, POSTs=%d", mode, err, posts.Load())
+			}
+		})
+	}
+}
+
+func TestDaemonStartIgnoresSlowInventory(t *testing.T) {
+	store := upgradeCLI(t)
+
+	var posts atomic.Int32
+
+	daemonTestServer(t, store, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Sbxr-Version", "0.2.1")
+
+		if r.URL.Path == "/v1/vms" {
+			<-r.Context().Done()
+			return
+		}
+
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+
+			_, _ = io.WriteString(w, `{"status":{"state":"running"}}`)
+
+			return
+		}
+
+		_, _ = io.WriteString(w, `{}`)
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	command := lifecycleCommands()[0]
+	command.SetContext(ctx)
+
+	err := command.RunE(command, []string{daemonTestVM})
+	if err != nil || posts.Load() != 1 {
+		t.Fatalf("start behind slow inventory: %v, POSTs=%d", err, posts.Load())
+	}
+}
+
+func TestDaemonListAllowsSlowInventory(t *testing.T) {
+	store := daemonTestStore(t)
+	daemonTestServer(t, store, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(10100 * time.Millisecond):
+			w.Header().Set("X-Sbxr-Version", "test")
+			_, _ = io.WriteString(w, `[{"name":"slow","state":"unknown","error":"control timeout"}]`)
+		case <-r.Context().Done():
+		}
+	})
+
+	entries, err := listVMs(t.Context(), store)
+	if err != nil || len(entries) != 1 || entries[0].Name != "slow" {
+		t.Fatalf("slow inventory: %+v %v", entries, err)
 	}
 }

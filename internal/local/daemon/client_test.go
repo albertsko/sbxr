@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -271,5 +272,41 @@ func TestDaemonErrorRequiresVersion(t *testing.T) {
 	_, version, err := (Client{Run: run}).List(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "missing version header") || version != "" {
 		t.Fatalf("missing error version: %q %v", version, err)
+	}
+}
+
+func TestDaemonClientDefiniteStartFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"absent", "rejected", "workload"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+
+			run := shortDirectory(t)
+			if mode != "absent" {
+				serveUnix(
+					t,
+					filepath.Join(run, "daemon.sock"),
+					http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("X-Sbxr-Version", testVersion)
+
+						if mode == "rejected" {
+							http.Error(w, "rejected", http.StatusServiceUnavailable)
+							return
+						}
+
+						_, _ = fmt.Fprint(
+							w,
+							`{"status":{"state":"running","workload":"failed"},"error":"workload failed"}`,
+						)
+					}),
+				)
+			}
+
+			_, err := (Client{Run: run}).Start(t.Context(), testVM, nil)
+			if err == nil || errors.Is(err, ErrAmbiguous) {
+				t.Fatalf("definite %s failure: %v", mode, err)
+			}
+		})
 	}
 }

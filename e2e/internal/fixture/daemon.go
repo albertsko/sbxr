@@ -4,14 +4,13 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/albertsko/sbxr/internal/local/daemon"
+	"github.com/albertsko/sbxr/internal/local/paths"
 )
 
 // StartDaemon launches the private daemon and joins it during cleanup.
@@ -59,9 +58,12 @@ func StartDaemon(t *testing.T, vm VM) *os.Process {
 		values[key] = value
 	}
 
-	run := filepath.Join(values["XDG_RUNTIME_DIR"], "sbxr")
-	if runtime.GOOS != linuxOS {
-		run = filepath.Join(values["HOME"], ".sbxr", "run")
+	dirs, err := paths.ResolveEnvironment(
+		values["HOME"],
+		func(name string) (string, bool) { value, ok := values[name]; return value, ok },
+	)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -71,7 +73,7 @@ func StartDaemon(t *testing.T, vm VM) *os.Process {
 	defer ticker.Stop()
 
 	for {
-		if _, _, err := (daemon.Client{Run: run}).List(ctx); err == nil {
+		if _, err := (daemon.Client{Run: dirs.Runtime}).Probe(ctx); err == nil {
 			return command.Process
 		}
 

@@ -31,7 +31,12 @@ func Resolve() (Dirs, error) {
 		return Dirs{}, fmt.Errorf("resolve home directory: %w", err)
 	}
 
-	return resolve(home, runtime.GOOS, os.LookupEnv)
+	return ResolveEnvironment(home, os.LookupEnv)
+}
+
+// ResolveEnvironment resolves directories for an explicit home and environment on this platform.
+func ResolveEnvironment(home string, lookup func(string) (string, bool)) (Dirs, error) {
+	return resolve(home, runtime.GOOS, lookup)
 }
 
 // StateDir resolves the state directory alone, ignoring a relative XDG value for crash reporting.
