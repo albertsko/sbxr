@@ -247,8 +247,19 @@ func (v *instance) serveFilesystem(ctx context.Context, stream net.Conn) error {
 
 func (v *instance) Client() *ttrpc.Client { return v.client }
 
+type stdioStream struct{ *yamux.Stream }
+
+// CloseWrite sends yamux's ordered FIN after the last stdin byte.
+func (s stdioStream) CloseWrite() error {
+	if err := s.Close(); err != nil {
+		return fmt.Errorf("finish workload stdin: %w", err)
+	}
+
+	return nil
+}
+
 func (v *instance) StartStream(_ context.Context, id string, _ ...vm.StreamOpt) (net.Conn, error) {
-	conn, err := v.session.Open()
+	conn, err := v.session.OpenStream()
 	if err != nil {
 		return nil, fmt.Errorf("open workload stdio: %w", err)
 	}
@@ -264,7 +275,7 @@ func (v *instance) StartStream(_ context.Context, id string, _ ...vm.StreamOpt) 
 		return nil, fmt.Errorf("workload stream %q was not acknowledged", id)
 	}
 
-	return conn, nil
+	return stdioStream{Stream: conn}, nil
 }
 
 func (v *instance) Shutdown(context.Context) error {
