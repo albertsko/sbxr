@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -119,7 +118,7 @@ func TestDoctorDriftAndIndependentOwner(t *testing.T) {
 		t.Errorf("missing drift diagnosis: %+v", d)
 	}
 
-	if d := checks["dev owner"]; d.Status != "reachable" || runtime.GOOS == "darwin" && d.PID != os.Getpid() {
+	if d := checks["dev owner"]; d.Status != "reachable" || d.PID != os.Getpid() {
 		t.Errorf("expected reachable owner: %+v", d)
 	}
 

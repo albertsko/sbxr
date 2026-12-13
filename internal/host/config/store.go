@@ -33,14 +33,19 @@ func Open() (Store, error) {
 		return filepath.Join(path, "sbxr")
 	}
 
+	config := root("XDG_CONFIG_HOME", ".config")
+
 	var loginPath string
 
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		loginPath = filepath.Join(home, "Library", "LaunchAgents", loginLabel+".plist")
+	case "linux":
+		loginPath = filepath.Join(filepath.Dir(config), "systemd", "user", loginUnit)
 	}
 
 	return Store{
-		Config:    root("XDG_CONFIG_HOME", ".config"),
+		Config:    config,
 		State:     root("XDG_STATE_HOME", ".local/state"),
 		Cache:     root("XDG_CACHE_HOME", ".cache"),
 		loginPath: loginPath,
@@ -193,7 +198,15 @@ func (s Store) Create(meta Metadata, settings Settings, install func(dir string)
 		return err
 	}
 
-	if err := s.publish(meta.Name, dir, data); err != nil {
+	publish := func() error {
+		if !settings.Autostart {
+			return s.publish(meta.Name, dir, data)
+		}
+
+		return s.withLogin(meta.Name, true, func() error { return s.publish(meta.Name, dir, data) })
+	}
+
+	if err := publish(); err != nil {
 		return errors.Join(err, os.RemoveAll(dir))
 	}
 

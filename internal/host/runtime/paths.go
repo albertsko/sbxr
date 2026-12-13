@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/albertsko/sbxr/internal/host/vm"
 )
 
 type components struct {
@@ -24,6 +26,11 @@ func bundled() (components, error) {
 }
 
 func bundledAt(exe string) (components, error) {
+	host, err := vm.Native()
+	if err != nil {
+		return components{}, fmt.Errorf("select bundled components: %w", err)
+	}
+
 	resolved, err := filepath.EvalSymlinks(exe)
 	if err != nil {
 		return components{}, fmt.Errorf("resolve sbxr: %w", err)
@@ -37,8 +44,8 @@ func bundledAt(exe string) (components, error) {
 	}
 
 	return components{
-		library:   filepath.Join(dir, "libkrun.dylib"),
-		kernel:    filepath.Join(dir, "Image"),
+		library:   filepath.Join(dir, host.Library),
+		kernel:    filepath.Join(dir, host.Kernel),
 		initramfs: filepath.Join(dir, "initramfs.cpio"),
 	}, nil
 }

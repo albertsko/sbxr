@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -108,6 +109,10 @@ func upgradeCLIs(t *testing.T) (lifecycleCLI, lifecycleCLI) {
 		oldCLI.add(t, "fresh", archive)
 
 		return oldCLI, newCLI
+	}
+
+	if runtime.GOOS == "linux" && os.Getenv("SBXR_E2E_BINARY") != "" {
+		t.Fatal("set SBXR_E2E_OLD_BINARY to an older Linux bundle's sbxr executable for the upgrade test")
 	}
 
 	cli := lifecycle(t, "existing", "fresh")

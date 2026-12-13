@@ -24,9 +24,20 @@ func (s Store) CheckLogin(enabled bool) error {
 		return nil
 	}
 
-	want, err := s.loginPlist(enabled)
+	want, err := s.loginJob(enabled)
 	if err != nil {
 		return err
+	}
+
+	if filepath.Base(s.loginPath) == loginUnit {
+		target, err := loginTarget(s.loginPath)
+		if err != nil {
+			return err
+		}
+
+		if target != wantedTarget(enabled) {
+			return errors.New("systemd login link differs from applied settings")
+		}
 	}
 
 	got, err := os.ReadFile(s.loginPath)
@@ -68,9 +79,15 @@ func (s Store) withLogin(name string, enabled bool, commit func() error) (err er
 		}
 	}
 
-	next, err := s.loginPlist(enabled)
+	next, err := s.loginJob(enabled)
 	if err != nil {
 		return err
+	}
+
+	if filepath.Base(s.loginPath) == loginUnit {
+		return updateLogin(s.loginPath, next, func() error {
+			return updateLoginLink(s.loginPath, enabled, commit)
+		})
 	}
 
 	return updateLogin(s.loginPath, next, commit)
@@ -131,13 +148,13 @@ func writeLogin(path string, data []byte) error {
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create LaunchAgents directory: %w", err)
+		return fmt.Errorf("create login directory: %w", err)
 	}
 
 	return write(path, data)
 }
 
-func (s Store) loginPlist(enabled bool) ([]byte, error) {
+func (s Store) loginJob(enabled bool) ([]byte, error) {
 	if !enabled {
 		return nil, nil
 	}
@@ -145,6 +162,10 @@ func (s Store) loginPlist(enabled bool) ([]byte, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("resolve login executable: %w", err)
+	}
+
+	if filepath.Base(s.loginPath) == loginUnit {
+		return s.systemdUnit(executable), nil
 	}
 
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>

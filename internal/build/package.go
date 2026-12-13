@@ -27,14 +27,26 @@ type manifest struct {
 }
 
 // Manifest hashes the installed runtime, independent of its installation prefix.
-func Manifest(root fs.FS, version, kernel, libkrun string) ([]byte, error) {
+func Manifest(root fs.FS, target, version, kernel, libkrun string) ([]byte, error) {
 	if version == "" || kernel == "" || libkrun == "" {
 		return nil, errors.New("missing package or component version")
 	}
 
-	m := manifest{Version: version, Target: "darwin-arm64", Kernel: kernel, Libkrun: libkrun, SHA256: make(map[string]string)}
+	image, library := "Image", "libkrun.so"
 
-	for _, path := range []string{cliPath, runtimePath + "Image", runtimePath + "libkrun.dylib", runtimePath + "initramfs.cpio"} {
+	switch target {
+	case "darwin-arm64":
+		library = "libkrun.dylib"
+	case "linux-amd64":
+		image = "vmlinux"
+	case "linux-arm64":
+	default:
+		return nil, fmt.Errorf("unsupported package target: %s", target)
+	}
+
+	m := manifest{Version: version, Target: target, Kernel: kernel, Libkrun: libkrun, SHA256: make(map[string]string)}
+
+	for _, path := range []string{cliPath, runtimePath + image, runtimePath + library, runtimePath + "initramfs.cpio"} {
 		data, err := fs.ReadFile(root, path)
 		if err != nil {
 			return nil, fmt.Errorf("read runtime component: %w", err)
@@ -80,9 +92,9 @@ func addFile(out *tar.Writer, root fs.FS, path string) error {
 
 	h.Name, h.Mode = "sbxr/"+path, 0o644
 	switch path {
-	case cliPath, runtimePath + "libkrun.dylib":
+	case cliPath, runtimePath + "libkrun.dylib", runtimePath + "libkrun.so":
 		h.Mode = 0o755
-	case manifestPath, runtimePath + "Image", runtimePath + "initramfs.cpio":
+	case manifestPath, runtimePath + "Image", runtimePath + "vmlinux", runtimePath + "initramfs.cpio":
 	default:
 		if !strings.HasPrefix(path, "share/licenses/") {
 			return fmt.Errorf("unexpected package file: %s", path)

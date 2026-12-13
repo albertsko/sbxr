@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 
 	"github.com/albertsko/sbxr/internal/build"
 )
@@ -27,7 +28,13 @@ func run(args []string) error {
 	}
 
 	if len(args) == 5 && args[0] == "manifest" {
-		data, err := build.Manifest(os.DirFS(args[1]), args[2], args[3], args[4])
+		if runtime.GOOS == "linux" {
+			if err := build.VerifyLinux(args[1], runtime.GOARCH); err != nil {
+				return fmt.Errorf("verify Linux runtime: %w", err)
+			}
+		}
+
+		data, err := build.Manifest(os.DirFS(args[1]), runtime.GOOS+"-"+runtime.GOARCH, args[2], args[3], args[4])
 		if err != nil {
 			return fmt.Errorf("create manifest: %w", err)
 		}

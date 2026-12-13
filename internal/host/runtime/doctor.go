@@ -8,15 +8,11 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/albertsko/sbxr/internal/host/daemon"
 	"github.com/albertsko/sbxr/internal/host/disk"
@@ -118,23 +114,14 @@ func check(name string, err error, fix string) diagnosis {
 }
 
 func hostChecks(ctx context.Context) []diagnosis {
-	hv, err := exec.CommandContext(ctx, "/usr/sbin/sysctl", "-n", "kern.hv_support").Output()
-	if err == nil && (runtime.GOARCH != "arm64" || strings.TrimSpace(string(hv)) != "1") {
-		err = errors.New("hardware virtualization unavailable")
-	}
+	checks := []diagnosis{hypervisorCheck(ctx)}
 
-	checks := []diagnosis{check("hypervisor", err, "Use an Apple silicon Mac with virtualization enabled.")}
 	for _, tool := range []string{"mke2fs", "debugfs"} {
 		_, err := disk.LookupTool(tool)
-		checks = append(checks, check(tool, err, "Check the sbxr Homebrew dependency or PATH."))
+		checks = append(checks, check(tool, err, "Check the e2fsprogs installation or PATH."))
 	}
 
-	dns, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--dns").Output()
-	if err == nil && !strings.Contains(string(dns), "nameserver[") {
-		err = errors.New("no DNS nameservers configured")
-	}
-
-	return append(checks, check("host DNS", err, "Check the DNS settings for your network."))
+	return append(checks, check("host DNS", hostDNS(ctx), "Check the DNS settings for your network."))
 }
 
 func privateDir(path string) error {
@@ -268,7 +255,7 @@ func probe(ctx context.Context, name, path string, expected bool, lockErr error)
 
 func peerPID(conn net.Conn) int {
 	c, ok := conn.(*net.UnixConn)
-	if !ok || runtime.GOOS != "darwin" {
+	if !ok {
 		return 0
 	}
 
@@ -280,8 +267,7 @@ func peerPID(conn net.Conn) int {
 	var pid int
 
 	_ = raw.Control(func(fd uintptr) {
-		// Darwin SOL_LOCAL, LOCAL_PEERPID. These constants are absent on Linux.
-		pid, _ = unix.GetsockoptInt(int(fd), 0, 2)
+		pid = socketPeerPID(int(fd))
 	})
 
 	return pid

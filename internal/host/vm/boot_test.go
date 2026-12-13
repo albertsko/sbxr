@@ -11,6 +11,28 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestPlatform(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		osName, arch string
+		want         Platform
+	}{
+		{"darwin", "arm64", Platform{"libkrun.dylib", "Image", 0}},
+		{"linux", "arm64", Platform{"libkrun.so", "Image", 0}},
+		{"linux", "amd64", Platform{"libkrun.so", "vmlinux", 1}},
+	} {
+		got, err := platform(tt.osName, tt.arch)
+		if err != nil || got != tt.want {
+			t.Errorf("%s/%s: got %+v, %v, want %+v", tt.osName, tt.arch, got, err, tt.want)
+		}
+	}
+
+	if _, err := platform("darwin", "amd64"); err == nil {
+		t.Error("accepted unsupported Intel Mac")
+	}
+}
+
 func TestDiskExcludesSecondOwner(t *testing.T) {
 	t.Parallel()
 

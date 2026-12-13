@@ -17,7 +17,7 @@ bin/sbxr start build
 guest=(bin/sbxr exec build --)
 "${guest[@]}" apk add --no-cache build-base bash perl bc bison flex openssl-dev elfutils-dev linux-headers xz diffutils findutils coreutils
 "${guest[@]}" tar -C / -xJf - <"$HOME/$archive"
-"${guest[@]}" sh -c 'cat >/arm64.config' <kernel/arm64.config
-"${guest[@]}" bash -s -- "/linux-$KERNEL_VERSION" <kernel/compile.sh
+cat kernel/common.config kernel/arm64.config | "${guest[@]}" sh -c 'cat >/arm64.config'
+"${guest[@]}" bash -s -- "/linux-$KERNEL_VERSION" /arm64.config Image 4 <kernel/compile.sh
 "${guest[@]}" cat "/linux-$KERNEL_VERSION/.config" >"$HOME/.config"
 "${guest[@]}" cat "/linux-$KERNEL_VERSION/arch/arm64/boot/Image" >"$HOME/Image"

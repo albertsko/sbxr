@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+#MISE description="Test extracted Linux KVM candidates without rebuilding (full or smoke)"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+mode=${1:-full}
+if [[ $(uname -s) != Linux || ($mode != full && $mode != smoke) || $# -gt 1 ]]; then
+	echo 'Usage on Linux: mise run acceptance-linux [full|smoke]' >&2
+	exit 1
+fi
+
+arch=$(go env GOHOSTARCH)
+work=$(mktemp -d "$PWD/bin/package/test.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+unset LD_LIBRARY_PATH LD_PRELOAD SBXR_E2E_BREW_UPGRADE
+
+extract() {
+	local archive=$1 dir=$2 version=$3
+	local expected
+	read -r expected _ <"bin/package/$archive.sha256"
+	printf '%s  %s\n' "$expected" "bin/package/$archive" | sha256sum -c -
+	mkdir -p "$dir"
+	tar -xzf "bin/package/$archive" -C "$dir"
+	test "$("$dir/sbxr/bin/sbxr" --version)" = "$version"
+}
+
+export SBXR_E2E_BINARY="$work/new/sbxr/bin/sbxr"
+export SBXR_E2E_OLD_BINARY="$work/old/sbxr/bin/sbxr"
+export SBXR_TEST_LIBKRUN="$work/new/sbxr/libexec/sbxr/libkrun.so"
+{
+	uname -smr
+	getconf GNU_LIBC_VERSION
+	cat /etc/os-release
+	extract "sbxr-linux-$arch.tar.gz" "$work/new" "$SBXR_VERSION"
+	extract "sbxr-baseline-linux-$arch.tar.gz" "$work/old" "$SBXR_BASELINE_VERSION"
+	cat "$work/new/sbxr/libexec/sbxr/manifest.json"
+	sha256sum bin/package/sbxr-{baseline-,}linux-"$arch".tar.gz
+	mkdir "$work/home"
+	env -i HOME="$work/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$SBXR_E2E_BINARY" doctor
+} | tee "$work/build.txt"
+
+tests='^(TestRunningVMLock|TestOfflineBoot|TestLibkrunConfiguration)$'
+required='["TestRunningVMLock","TestOfflineBoot","TestLibkrunConfiguration"]'
+if [[ $mode == full ]]; then
+	tests='.'
+	required=$(jq -c '. + ["TestQuickstart","TestDockerService","TestCredentialRedirects","TestDaemonUpgradePreservesOwner","TestRoundTrip","TestNetworkPublishedPortsWithoutEgress","TestLoginUsesOnlyAppliedSettings"]' <<<"$required")
+	export SBXR_E2E_DOCKER_IMAGE="$PWD/bin/sbxr-docker.tar"
+	export SBXR_E2E_DOCKER_INVENTORY="$PWD/bin/sbxr-docker.packages.tsv"
+	export SBXR_E2E_DOCKER_DIGEST
+	SBXR_E2E_DOCKER_DIGEST=$(<bin/sbxr-docker.digest)
+	[[ $SBXR_E2E_DOCKER_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+	printf 'Docker image: %s\n' "$SBXR_E2E_DOCKER_DIGEST" | tee -a "$work/build.txt"
+fi
+
+go test -count=1 -parallel=3 -run "$tests" -json ./internal/host/{backup,httpsproxy,vm} ./e2e |
+	tee "$work/results.jsonl" |
+	jq -jr 'select(.Action == "output") | .Output'
+jq -es --argjson required "$required" '
+	[.[] | select(.Action == "skip") | .Test] as $skips |
+	($required - [.[] | select(.Action == "pass") | .Test]) as $missing |
+	if ($skips + $missing | length) > 0 then error("skipped: \($skips), missing: \($missing)") else true end
+' "$work/results.jsonl" >/dev/null
+mv "$work/results.jsonl" "bin/package/acceptance-linux-$arch-$mode.jsonl"
+mv "$work/build.txt" "bin/package/acceptance-linux-$arch-$mode.txt"

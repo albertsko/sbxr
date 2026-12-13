@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Collect licenses for the local macOS arm64 candidate"
+#MISE description="Collect licenses for the native candidate"
 set -euo pipefail
 
 if [[ $# != 1 || -z $1 ]]; then
@@ -25,8 +25,8 @@ done
 format='{{if and .Module (not .Module.Main)}}{{.Module.Path}}@{{.Module.Version}}|{{.Module.Dir}}|{{.Module.Dir}}
 {{.Module.Path}}@{{.Module.Version}}|{{.Module.Dir}}|{{.Dir}}{{end}}'
 {
-	GOOS=darwin GOARCH=arm64 go list -deps -f "$format" ./cmd/sbxr || exit 1
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go list -deps -f "$format" ./cmd/sbxr-guest
+	go list -deps -f "$format" ./cmd/sbxr || exit 1
+	CGO_ENABLED=0 GOOS=linux go list -deps -f "$format" ./cmd/sbxr-guest
 } | LC_ALL=C sort -u | while IFS='|' read -r module root dir; do
 	target="$dest/go/$module${dir#"$root"}"
 	for file in "$dir"/{LICENSE,LICENSE.txt,COPYING,NOTICE,PATENTS}; do

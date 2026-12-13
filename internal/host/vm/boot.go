@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Options describes one boot with an uncompressed arm64 Linux Image.
+// Options describes one boot with a native Linux kernel.
 // Disk is optional. Socket must already have a host listener.
 // Network is a caller-owned connected Unix stream. Nil disables the NIC.
 type Options struct {
@@ -116,9 +116,35 @@ func lockDisk(path string) (*os.File, error) {
 	return disk, nil
 }
 
+// Platform pairs bundled file names with the kernel format in libkrun.h.
+type Platform struct {
+	Library, Kernel string
+	format          uint32
+}
+
+// Native selects the components for the running host.
+func Native() (Platform, error) {
+	return platform(runtime.GOOS, runtime.GOARCH)
+}
+
+func platform(osName, arch string) (Platform, error) {
+	const kernelRaw, kernelELF = 0, 1
+
+	switch osName + "/" + arch {
+	case "darwin/arm64":
+		return Platform{"libkrun.dylib", "Image", kernelRaw}, nil
+	case "linux/arm64":
+		return Platform{"libkrun.so", "Image", kernelRaw}, nil
+	case "linux/amd64":
+		return Platform{"libkrun.so", "vmlinux", kernelELF}, nil
+	default:
+		return Platform{}, fmt.Errorf("unsupported VM host: %s/%s", osName, arch)
+	}
+}
+
 func (o Options) validate() error {
-	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
-		return errors.New("VM boot requires macOS arm64")
+	if _, err := Native(); err != nil {
+		return err
 	}
 
 	if !regexp.MustCompile(`^[a-zA-Z0-9_=-]{1,256}$`).MatchString(o.Token) {
@@ -186,10 +212,13 @@ func (k *krun) configure(ctx uint32, o Options) error {
 		return err
 	}
 
-	const kernelRaw = 0
+	host, err := Native()
+	if err != nil {
+		return err
+	}
 
 	cmdline := "console=hvc0 quiet panic=1 rdinit=/init sbxr.token=" + o.Token
-	if err := result("krun_set_kernel", k.setKernel(ctx, o.Kernel, kernelRaw, o.Initramfs, cmdline)); err != nil {
+	if err := result("krun_set_kernel", k.setKernel(ctx, o.Kernel, host.format, o.Initramfs, cmdline)); err != nil {
 		return err
 	}
 

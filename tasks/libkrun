@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-#MISE description="Build and verify the bundled libkrun for Apple silicon"
+#MISE description="Build and verify native libkrun for Apple silicon or Linux KVM"
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-if [[ $(uname -sm) != "Darwin arm64" ]]; then
-	echo "The local libkrun build requires macOS arm64." >&2
+platform=$(uname -sm)
+if [[ $platform != "Darwin arm64" && $platform != "Linux aarch64" && $platform != "Linux x86_64" ]]; then
+	echo "Unsupported libkrun platform: $platform" >&2
 	exit 1
 fi
 
@@ -21,18 +22,32 @@ if [[ $actual != "$LIBKRUN_COMMIT" ]]; then
 fi
 
 # sbxr supplies its own kernel and initramfs instead of libkrun's init blob.
-export MACOSX_DEPLOYMENT_TARGET=14.0
+if [[ $platform == Darwin* ]]; then
+	export MACOSX_DEPLOYMENT_TARGET=14.0
+fi
 export CARGO_TARGET_DIR="$PWD/bin/krun-target"
 cargo build --manifest-path "$work/src/Cargo.toml" --locked --release \
 	-p libkrun --no-default-features --features blk,net
 
-cp "$CARGO_TARGET_DIR/release/libkrun.dylib" "$work/"
-install_name_tool -id @loader_path/libkrun.dylib "$work/libkrun.dylib"
-codesign --force --sign - "$work/libkrun.dylib"
-codesign --verify --strict "$work/libkrun.dylib"
-cc -I"$work/src/include" libkrun/check.c "$work/libkrun.dylib" -o "$work/check"
+library=libkrun.so
+destination=bin/components
+if [[ $platform == Darwin* ]]; then
+	library=libkrun.dylib
+	destination=bin
+fi
+cp "$CARGO_TARGET_DIR/release/$library" "$work/"
+if [[ $platform == Darwin* ]]; then
+	install_name_tool -id @loader_path/libkrun.dylib "$work/$library"
+	codesign --force --sign - "$work/$library"
+	codesign --verify --strict "$work/$library"
+	cc -I"$work/src/include" libkrun/check.c "$work/$library" -o "$work/check"
+else
+	ln -s "$library" "$work/$library.${LIBKRUN_VERSION%%.*}"
+	cc -I"$work/src/include" libkrun/check.c "$work/$library" -Wl,-rpath,"\$ORIGIN" -o "$work/check"
+fi
 "$work/check"
 
 cp "$work/src/LICENSE" bin/libkrun.LICENSE
 cp "$work/src/include/libkrun.h" bin/libkrun.h
-mv "$work/libkrun.dylib" bin/libkrun.dylib
+mkdir -p "$destination"
+mv "$work/$library" "$destination/$library"

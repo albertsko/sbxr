@@ -27,6 +27,10 @@ func TestLoginRegistration(t *testing.T) {
 		t.Fatalf("unexpected LaunchAgent path %q", s.loginPath)
 	}
 
+	if runtime.GOOS == "linux" && s.loginPath != filepath.Join(home, "a & b", "systemd", "user", loginUnit) {
+		t.Fatalf("unexpected systemd unit path %q", s.loginPath)
+	}
+
 	s.loginPath = path
 	check(t, s.Create(Metadata{Name: dev}, Defaults(false), nil))
 	check(t, s.Create(Metadata{Name: second}, Defaults(false), nil))

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#MISE description="Build the verified LTS guest kernel natively on Linux amd64 or arm64"
+set -euo pipefail
+
+# Debian/Ubuntu: apt-get install build-essential bc bison flex libelf-dev libssl-dev perl curl ca-certificates xz-utils
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+case $(uname -sm) in
+"Linux x86_64")
+	arch=amd64
+	image=vmlinux
+	;;
+"Linux aarch64")
+	arch=arm64
+	image=arch/arm64/boot/Image
+	;;
+*)
+	printf 'kernel-linux requires Linux amd64 or arm64.\n' >&2
+	exit 1
+	;;
+esac
+
+: "${KERNEL_VERSION:?}" "${KERNEL_SHA256:?}"
+mkdir -p bin/components
+stage="$(mktemp -d "$PWD/bin/kernel-XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+
+archive="linux-$KERNEL_VERSION.tar.xz"
+url="https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_VERSION%%.*}.x/$archive"
+curl -fsSL --proto '=https' --retry 3 "$url" -o "$stage/$archive"
+printf '%s  %s\n' "$KERNEL_SHA256" "$stage/$archive" | sha256sum -c -
+tar -C "$stage" -xJf "$stage/$archive"
+
+src="$stage/linux-$KERNEL_VERSION"
+cat kernel/common.config kernel/linux.config "kernel/$arch.config" >"$stage/guest.config"
+bash kernel/compile.sh "$src" "$stage/guest.config" "${image##*/}" "$(nproc)"
+sha256sum "$src/$image"
+mv "$src/$image" "bin/components/${image##*/}"

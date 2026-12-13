@@ -5,10 +5,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/albertsko/sbxr/internal/host/vm"
 )
 
 func TestBundledAt(t *testing.T) {
 	t.Parallel()
+
+	host, err := vm.Native()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	root := t.TempDir()
 	prefix := filepath.Join(root, "Cellar", "sbxr", "1")
@@ -42,7 +49,7 @@ func TestBundledAt(t *testing.T) {
 			t.Fatalf("accepted incomplete bundle in %s", dir)
 		}
 
-		for _, name := range []string{"Image", "initramfs.cpio", "libkrun.dylib"} {
+		for _, name := range []string{host.Kernel, "initramfs.cpio", host.Library} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte("component"), 0o600); err != nil {
 				t.Fatal(err)
 			}
