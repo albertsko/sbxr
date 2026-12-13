@@ -24,6 +24,8 @@ REPOS = {
     "tini": "krallin/tini",
 }
 NOTICE = re.compile(r"(license|licence|notice|copying|copyright|authors|patents|unlicense|third.party)", re.I)
+HEADER = re.compile(rb"(?:\s*(?://[^\n]*|/\*.*?\*/|#[^\n]*))+", re.S)
+ATTRIBUTION = re.compile(rb"copyright|SPDX-License-Identifier|all rights reserved|licensed under", re.I)
 
 
 def api(endpoint):
@@ -75,7 +77,7 @@ def source(out, project, repo, tag, observed):
     archive = out / "sources" / f"{project}-{rev}.tar.gz"
     subprocess.run(["curl", "-q", "--proto", "=https", "-fsSL", "--retry", "3", url, "-o", archive],
                    check=True, timeout=240)
-    notices, modules, recipes, entries = {}, {}, [], {}
+    notices, modules, recipes, entries, headers = {}, {}, [], {}, {}
     with tarfile.open(archive) as tar:
         if tar.pax_headers.get("comment") != rev:
             raise ValueError(url)
@@ -86,6 +88,7 @@ def source(out, project, repo, tag, observed):
             content = git_entry(entries, path, member, tar)
             if member.issym():
                 continue
+            header_notice(headers, path, content)
             if path == "vendor/modules.txt":
                 for line in content.decode().splitlines():
                     if line.startswith("# ") and len(line.split()) >= 3:
@@ -102,6 +105,7 @@ def source(out, project, repo, tag, observed):
         raise ValueError(f"{repo} has no LICENSE")
     record = dict(repo=repo, ref=tag, revision=rev, tree=commit["commit"]["tree"]["sha"], url=url,
                   archive=str(archive.relative_to(out)), notices=notices)
+    record["headers"] = save_headers(out, project, headers)
     if project == "packaging":
         required = {f"pkg/{p}/deb/rules" for p in ("docker-cli", "docker-engine", "buildx", "compose", "containerd")}
         if required.difference(recipes):
@@ -115,6 +119,21 @@ def save_notice(out, data):
     # Keep upstream names in the mapping, not on the host filesystem.
     path = Path("notices") / hashlib.sha256(data).hexdigest()
     (out / path).write_bytes(data)
+    return str(path)
+
+
+def header_notice(headers, path, data):
+    if not path.endswith((".go", ".c", ".h", ".cc", ".cpp", ".s", ".S", ".sh", ".py", ".rs")):
+        return
+    header = HEADER.match(data)
+    if header and ATTRIBUTION.search(header[0]):
+        headers.setdefault(header[0], []).append(path)
+
+
+def save_headers(out, label, headers):
+    path = Path("headers") / (label + ".json")
+    index = {save_notice(out, data): names for data, names in headers.items()}
+    (out / path).write_text(json.dumps(index, indent=2) + "\n")
     return str(path)
 
 
@@ -135,12 +154,16 @@ def download_module(out, key):
         raise ValueError((key, item["Sum"]))
     path = Path("modules") / (hashlib.sha256(item["Sum"].encode()).hexdigest() + ".zip")
     shutil.copyfile(item["Zip"], out / path)
-    notices = {}
+    notices, headers = {}, {}
     with zipfile.ZipFile(out / path) as archive:
         for member in archive.infolist():
-            if not member.is_dir() and NOTICE.match(PurePosixPath(member.filename).name):
-                notices[member.filename] = save_notice(out, archive.read(member))
-    return dict(archive=str(path), sum=item["Sum"], notices=notices)
+            if member.is_dir():
+                continue
+            data = archive.read(member)
+            header_notice(headers, member.filename, data)
+            if NOTICE.match(PurePosixPath(member.filename).name):
+                notices[member.filename] = save_notice(out, data)
+    return dict(archive=str(path), sum=item["Sum"], notices=notices, headers=save_headers(out, path.stem, headers))
 
 
 def dependencies(out, rows, sources, vendors, pool):
@@ -151,7 +174,14 @@ def dependencies(out, rows, sources, vendors, pool):
         row["modules"] = []
         if "GoVersion" in info:
             row["toolchain"] = info["GoVersion"]
-        for dep in info.get("Deps", []):
+        deps = info.get("Deps", [])
+        row["module_basis"] = "embedded" if deps else "none"
+        if project == "cli" and not deps:
+            if not vendors[project]:
+                raise ValueError("CLI is missing its vendor module inventory")
+            row["module_basis"] = "vendor/modules.txt (declared, not proof of linkage)"
+            deps = [{"Path": name, "Version": version} for name, version in vendors[project].items()]
+        for dep in deps:
             actual = dep.get("Replace", dep)
             name, version = actual["Path"], actual.get("Version", "")
             key = f"{project}:{name}@{version}"
@@ -162,7 +192,7 @@ def dependencies(out, rows, sources, vendors, pool):
             notices = {p: n for p, n in sources[project]["notices"].items()
                        if p.startswith(prefix) and "/" not in p[len(prefix):]}
             if actual is dep and vendors[project].get(name) == version and notices:
-                modules[key] = dict(archive=sources[project]["archive"], notices=notices)
+                modules[key] = dict(archive=sources[project]["archive"], notices=notices, headers=sources[project]["headers"])
                 continue
             identity = (name, version, actual.get("Sum"))
             if identity not in downloads:
@@ -175,8 +205,51 @@ def dependencies(out, rows, sources, vendors, pool):
     return [key for key, record in modules.items() if not record["notices"]]
 
 
+def plugin_recipe(out, project, upstream, rows):
+    # Docker's packaging release number is distinct from the Debian revision.
+    prefix = f"{project}/{upstream['ref']}-"
+    refs = api(f"docker/packaging/git/matching-refs/tags/{prefix}")
+    tags = [r for r in refs if re.fullmatch(re.escape("refs/tags/" + prefix) + r"\d+", r["ref"])]
+    if len(tags) != 1:
+        return {"selection": "No unique matching packaging release", "tags": [r["ref"] for r in tags]}
+    tag = tags[0]["ref"].removeprefix("refs/tags/")
+    revision = tags[0]["object"]["sha"]
+    release = api(f"docker/packaging/releases/tags/{tag}")
+    folder = out / "releases" / project
+    folder.mkdir(parents=True)
+    files = {}
+    for asset in release["assets"]:
+        name = asset["name"]
+        if name not in ("metadata.env", "packages.txt", "release-metadata.json"):
+            continue
+        url = f"https://github.com/docker/packaging/releases/download/{tag}/{name}"
+        data = subprocess.check_output(["curl", "-q", "--proto", "=https", "-fsSL", "--retry", "3", url], timeout=120)
+        if "sha256:" + hashlib.sha256(data).hexdigest() != asset["digest"]:
+            raise ValueError(url)
+        (folder / name).write_bytes(data)
+        files[name] = data.decode()
+    metadata = dict(line.split("=", 1) for line in files["metadata.env"].splitlines() if "=" in line)
+    if metadata["COMMIT"] != upstream["revision"] or metadata["VERSION"] != upstream["ref"]:
+        raise ValueError(tag)
+    builds = json.loads(files["release-metadata.json"])[f"release-{project}"]
+    for row in rows:
+        if row["project"] != project:
+            continue
+        build = builds[f"buildx.build.provenance/linux/{row['arch']}"]
+        if build["invocation"]["environment"]["github_workflow_sha"] != revision:
+            raise ValueError(f"{tag}: packaging workflow revision mismatch")
+        file = f"{row['package']}_{row['version']}_{row['arch']}.deb"
+        if file not in files["packages.txt"].split():
+            raise ValueError(file)
+    record, _ = source(out, "packaging-" + project, "docker/packaging", revision, revision)
+    record.update(release=release["html_url"], published=release["published_at"], tag=tag,
+                  selection="Workflow SHA, source revision and Debian filenames match. Installed payload hashes not proven.")
+    (folder / "release.json").write_text(json.dumps(release, indent=2) + "\n")
+    return record
+
+
 def collect(out, projects, rows, created):
-    for folder in ("sources", "notices", "modules"):
+    for folder in ("sources", "notices", "modules", "headers"):
         (out / folder).mkdir()
     print("Resolving source revisions and Docker packaging recipes", flush=True)
     query = urlencode({"until": created, "per_page": 1}) if created else "per_page=1"
@@ -194,13 +267,18 @@ def collect(out, projects, rows, created):
         futures = {p: pool.submit(source, out, p, *args) for p, args in requests.items()}
         for project, future in futures.items():
             sources[project], vendors[project] = future.result()
+        recipes = {p: pool.submit(plugin_recipe, out, p, sources[p], rows) for p in ("buildx", "compose")}
         print("Resolving installed Go dependencies", flush=True)
         missing = dependencies(out, rows, sources, vendors, pool)
+        for project, future in recipes.items():
+            sources["packaging-" + project] = future.result()
     (out / "limitations.txt").write_text(
         "Embedded revisions and upstream tags are not reproducible build proofs. CLI and Tini use short Git IDs.\n"
         f"docker/packaging is a candidate as of {created or 'retrieval'}, not verified as the exact recipe or patch set.\n"
         "CLI has no embedded module list. Its vendor tree and notices are included, not a linked module inventory.\n"
-        "Notice discovery uses filenames. Native dependencies and license text in source headers need separate review.\n"
+        "Plugin release evidence does not establish a byte match. Installed changelogs lack packaging commit IDs.\n"
+        "Native mapping covers PT_INTERP and direct DT_NEEDED imports against Ubuntu package files, not transitive, static or runtime-loaded code.\n"
+        "See the matching Ubuntu source bundle for native sources. Header detection covers leading comments, not all embedded notices.\n"
         "Modules with no separate notice found:\n" + "".join(key + "\n" for key in missing)
     )
     return sources

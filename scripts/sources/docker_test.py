@@ -3,6 +3,7 @@ import tarfile
 import unittest
 
 import docker
+import docker_upstream
 
 
 def layer(*entries):
@@ -43,6 +44,31 @@ class ImageFilesTest(unittest.TestCase):
         data = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00"
         with self.assertRaises(ValueError):
             docker.inspect(data, "arm64", "usr/bin/docker", "1", None)
+
+    def test_interpreter_follows_image_links_and_requires_dpkg_ownership(self):
+        path = "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+        elf = b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00"
+        files = {
+            "lib64": ("usr/lib64", "base"),
+            "usr/lib64/ld-linux-x86-64.so.2": ("../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "base"),
+            path: (elf, "update"),
+            **{f"var/lib/dpkg/info/{pkg}:amd64.list": (b"", "base") for pkg in docker.NATIVE},
+        }
+        name = "/lib64/ld-linux-x86-64.so.2"
+        with self.assertRaises(ValueError):
+            docker.library(files, "amd64", name)
+        files["var/lib/dpkg/info/libc6:amd64.list"] = (("/" + path + "\n").encode(), "update")
+        actual = docker.library(files, "amd64", name)
+        self.assertEqual(actual["package"], "libc6")
+        self.assertEqual(actual["sha256"], docker.sha(elf))
+        self.assertEqual(actual["layer"], "update")
+
+    def test_preserve_header_without_adding_program_text(self):
+        headers = {}
+        text = b"/* Copyright A */\n// SPDX-License-Identifier: MIT"
+        docker_upstream.header_notice(headers, "foo.go", text + b"\npackage foo")
+        docker_upstream.header_notice(headers, "bar.go", text + b"\npackage bar")
+        self.assertEqual(headers, {text: ["foo.go", "bar.go"]})
 
 
 if __name__ == "__main__":

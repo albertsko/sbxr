@@ -75,6 +75,8 @@ image)
 	fi
 	cmp "$assets/index.json" "$supplements/docker/index.json"
 	jq -e --arg index "$index" '.index == $index and (.binaries | length) == 20' "$supplements/docker/mapping.json" >/dev/null
+	jq -e 'length > 0 and all(.[]; (.notices | length) > 0)' "$supplements/docker/dependencies.json" >/dev/null
+	cat "$supplements/docker/limitations.txt"
 	for distro in ubuntu docker; do
 		dir=$supplements/$distro
 		(cd "$dir" && shasum -a 256 -c SHA256SUMS >/dev/null)
