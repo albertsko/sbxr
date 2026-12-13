@@ -77,7 +77,7 @@ func TestQuickstart(t *testing.T) {
 		t.Fatalf("default Docker relay: %+v", settings)
 	}
 
-	cmd.run(t, 0, configCommand, "--cpu", "4", "--mem", "4G")
+	cmd.run(t, 0, configCommand, "--cpu", "2", "--mem", "2G")
 	cmd.run(t, 0, configCommand, "--egress", "none")
 
 	for boot := range 2 {

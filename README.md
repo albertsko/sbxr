@@ -77,7 +77,42 @@ The [quickstart test](e2e/quickstart_test.go) runs `add dev` in the test process
 
 To try the formula separately, run `mise run homebrew-local`. Use the printed absolute `sbxr` path. The private prefix remains under `bin/homebrew.*`. Stop its VMs before removing it.
 
-[SBXRv2.md](SBXRv2.md) defines the full requirements. This candidate targets macOS arm64 only. It is not a public release or a complete source and license distribution.
+## Linux KVM candidates
+
+Use native Linux arm64 or amd64 with glibc 2.35 or newer. Your user needs read and write access to `/dev/kvm`. If you just joined the `kvm` group, start a new login session before testing. The systemd user manager also needs the new group membership for login activation. Use a stable installation path when enabling autostart.
+
+On Ubuntu 22.04, install `build-essential`, `pkg-config`, `git`, `bc`, `bison`, `flex`, `libelf-dev`, `libssl-dev`, `perl`, `curl`, `ca-certificates`, `xz-utils`, `e2fsprogs`, and `jq`. Keep `mke2fs` and `debugfs` on `PATH`. Build from the repository root:
+
+```sh
+mise install go rust
+mise run kernel-linux
+mise run libkrun
+sha256sum bin/components/*
+```
+
+[`kernel-linux`](tasks/kernel-linux) builds `Image` on arm64 and ELF `vmlinux` on amd64. [`libkrun`](tasks/libkrun) builds `libkrun.so` on Linux. Record the SHA-256 values of these two files. Set `LINUX_KERNEL_SHA256` and `LINUX_LIBKRUN_SHA256` to the expected values before running:
+
+```sh
+mise run package-linux
+mise run acceptance-linux smoke
+```
+
+[`package-linux`](tasks/package-linux) checks the component hashes, native dependencies and glibc symbol versions. It creates the candidate and a synthetic upgrade baseline in `bin/package/`. Extract the entire `sbxr/` directory and run `sbxr/bin/sbxr doctor`. The library and guest files must stay in `sbxr/libexec/sbxr/`.
+
+[`acceptance-linux`](tasks/acceptance-linux) checks the extracted packages without rebuilding them. Smoke tests cover native context setup, VM boot, commands, locking, shutdown, offline restart, and backup restoration. For the full suite, install the Docker CLI and supply the matching native `bin/sbxr-docker.{tar,digest,packages.tsv}` files. Run `mise run acceptance-linux full`. The CLI connects only to a disposable guest Docker daemon.
+
+### Linux arm64 on Apple silicon
+
+On a Mac with nested virtualization support, install Lima with the `vz` driver. Run `mise run components` first to prepare the verified arm64 kernel. Then run:
+
+```sh
+mise run linux-local smoke
+mise run linux-local full
+```
+
+[`linux-local`](tasks/linux-local) uses a disposable Ubuntu 22.04 VM with six CPUs, 10 GiB of RAM, a 40 GiB sparse disk, and no host mounts. It copies tracked source files from the working tree and the verified kernel. Full mode also copies the local Docker image and inventory. The task returns packages and test records to `bin/package/` and removes the VM. Run one hardware suite at a time to avoid CPU contention during nested boots.
+
+The [amd64 smoke workflow](.github/workflows/linux-kvm.yml) checks runner KVM access before building the components. Local and CI builds identify freshly built components by checksum. These are integration tests, not independent component releases or permission to promote a package. [SBXRv2.md](SBXRv2.md) defines the release requirements.
 
 ## Project history
 

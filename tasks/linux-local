@@ -10,7 +10,7 @@ if [[ $(uname -sm) != "Darwin arm64" || ($mode != full && $mode != smoke) || $# 
 fi
 
 printf '%s  bin/components/Image\n' "$LOCAL_KERNEL_SHA256" | shasum -a 256 -c -
-files=(cmd internal pkg e2e tasks libkrun packaging go.mod go.sum mise.toml bin/components/Image)
+files=(bin/components/Image)
 if [[ $mode == full ]]; then
 	files+=(bin/sbxr-docker.{tar,digest,packages.tsv})
 fi
@@ -32,12 +32,12 @@ timeout 300 limactl start --tty=false --name=k --vm-type=vz --nested-virt --plai
 
 # Open new SSH sessions so group membership changes take effect after provisioning.
 guest=(ssh -o ControlPath=none -F "$work/k/ssh.config" lima-k)
-timeout 300 "${guest[@]}" bash -se <<'EOF'
+timeout 600 "${guest[@]}" bash -se <<'EOF'
 test -c /dev/kvm
 sudo usermod -aG kvm "$USER"
 sudo apt-get update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-	build-essential pkg-config git jq e2fsprogs libclang-dev libcap-dev libseccomp-dev ca-certificates curl xz-utils
+	build-essential pkg-config git jq e2fsprogs ca-certificates curl xz-utils
 mkdir -p sbxr .local/bin
 EOF
 
@@ -45,7 +45,10 @@ url="https://github.com/jdx/mise/releases/download/v$LIMA_MISE_VERSION/mise-v$LI
 timeout 120 curl --proto '=https' -fsSL "$url" -o "$work/mise.tar.gz"
 printf '%s  %s\n' "$LIMA_MISE_SHA256" "$work/mise.tar.gz" | shasum -a 256 -c -
 timeout 30 "${guest[@]}" tar -xz --strip-components=2 -C .local/bin mise/bin/mise <"$work/mise.tar.gz"
-tar --no-xattrs -cf - "${files[@]}" | timeout 120 "${guest[@]}" tar -xf - -C sbxr
+git ls-files -z -- cmd internal pkg e2e tasks libkrun packaging go.mod go.sum mise.toml >"$work/files"
+printf '%s\0' "${files[@]}" >>"$work/files"
+COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf - --null -T "$work/files" |
+	timeout 120 "${guest[@]}" tar -xf - -C sbxr
 timeout 1800 "${guest[@]}" bash -se -- "$mode" <<'EOF'
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH"
@@ -61,7 +64,7 @@ mise trust
 mise install go rust
 mise run libkrun
 export LINUX_LIBKRUN_SHA256 LINUX_KERNEL_SHA256
-LINUX_LIBKRUN_SHA256=$(sha256sum bin/components/libkrun.so | cut -d ' ' -f1)
+LINUX_LIBKRUN_SHA256=$(mise config get --file mise.toml env.LOCAL_LIBKRUN_LINUX_ARM64_SHA256)
 LINUX_KERNEL_SHA256=$(mise config get --file mise.toml env.LOCAL_KERNEL_SHA256)
 mise run package-linux
 mise run acceptance-linux "$1"
