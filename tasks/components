@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-#MISE description="Verify local arm64 kernel and macOS arm64 libkrun candidates for packaging"
+#MISE description="Verify released components or local Apple silicon candidates for packaging"
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ ${SBXR_RELEASED_COMPONENTS:-} == true ]]; then
+	exec tasks/released-components
+fi
+
 if [[ $(uname -sm) != "Darwin arm64" ]]; then
 	printf 'Local component candidates require macOS on Apple silicon.\n' >&2
 	exit 1

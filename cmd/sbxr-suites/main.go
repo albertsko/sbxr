@@ -83,6 +83,8 @@ func selectTests(suite, platform string) ([]test, error) {
 	groups := suites(platform)
 
 	switch suite {
+	case "upgrade":
+		return []test{{e2e, "TestDaemonUpgradePreservesOwner"}}, nil
 	case "full":
 		var all []test
 		for _, name := range []string{"vm", "daemon", "docker", "credentials", "network", "backup"} {
@@ -163,15 +165,15 @@ func verify(r io.Reader, tests []test) error {
 
 func run(args []string) error {
 	selecting := len(args) == 2 && args[0] == "select"
-	verifying := len(args) == 3 && (args[0] == "verify" || args[0] == "verify-linux")
+	verifying := len(args) == 3 && (args[0] == "verify" || args[0] == "verify-linux" || args[0] == "verify-darwin")
 
 	if !selecting && !verifying {
-		return errors.New("usage: sbxr-suites select SUITE | verify[-linux] SUITE FILE.jsonl")
+		return errors.New("usage: sbxr-suites select SUITE | verify[-linux|-darwin] SUITE FILE.jsonl")
 	}
 
 	platform := runtime.GOOS
-	if args[0] == "verify-linux" {
-		platform = linux
+	if verifying && args[0] != "verify" {
+		platform = strings.TrimPrefix(args[0], "verify-")
 	}
 
 	tests, err := selectTests(args[1], platform)

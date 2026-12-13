@@ -8,29 +8,43 @@ if [[ $# != 1 || -z $1 ]]; then
 fi
 
 dest=$1
-mkdir -p "$dest"
-dest=$(cd "$dest" && pwd)
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-
-mkdir -p "$dest/go"
-install -m 644 LICENSE.md "$dest/"
-install -m 644 bin/libkrun.LICENSE "$dest/"
-sha=(sha256sum)
-if ! command -v sha256sum >/dev/null; then
-	sha=(shasum -a 256)
+if [[ $dest != --go-files ]]; then
+	mkdir -p "$dest"
+	dest=$(cd "$dest" && pwd)
 fi
-printf '%s  %s\n' "$LIBKRUN_LICENSE_SHA256" "$dest/libkrun.LICENSE" | "${sha[@]}" -c - >&2
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export GOWORK=off
+
+go_file() {
+	if [[ $dest == --go-files ]]; then
+		printf '%s|%s\n' "$1" "$2"
+		return
+	fi
+	mkdir -p "$dest/go/${2%/*}"
+	install -m 644 "$1" "$dest/go/$2"
+}
+
+if [[ $dest != --go-files ]]; then
+	install -m 644 LICENSE.md "$dest/"
+	install -m 644 bin/libkrun.LICENSE "$dest/"
+	sha=(sha256sum)
+	if ! command -v sha256sum >/dev/null; then
+		sha=(shasum -a 256)
+	fi
+	printf '%s  %s\n' "$LIBKRUN_LICENSE_SHA256" "$dest/libkrun.LICENSE" | "${sha[@]}" -c - >&2
+	for file in linux/{COPYING,LICENSES/preferred/GPL-2.0,LICENSES/exceptions/Linux-syscall-note}; do
+		mkdir -p "$dest/${file%/*}"
+		install -m 644 "packaging/licenses/$file" "$dest/$file"
+	done
+fi
 
 goroot=$(go env GOROOT)
-install -m 644 "$goroot/LICENSE" "$goroot/PATENTS" "$dest/go/"
+go_file "$goroot/LICENSE" ./LICENSE
+go_file "$goroot/PATENTS" ./PATENTS
 for dir in "$goroot"/src/vendor/golang.org/x/*; do
-	target="$dest/go/${dir#"$goroot/src/"}"
-	mkdir -p "$target"
-	install -m 644 "$dir/LICENSE" "$dir/PATENTS" "$target/"
-done
-for file in linux/{COPYING,LICENSES/preferred/GPL-2.0,LICENSES/exceptions/Linux-syscall-note}; do
-	mkdir -p "$dest/${file%/*}"
-	install -m 644 "packaging/licenses/$file" "$dest/$file"
+	for file in "$dir"/{LICENSE,PATENTS}; do
+		go_file "$file" "${file#"$goroot/src/"}"
+	done
 done
 
 # A notice can apply to a subtree between the module and the imported package.
@@ -47,13 +61,15 @@ format='{{if and .Module (not .Module.Main)}}{{.Module.Path}}@{{.Module.Version}
 	done
 	printf '%s|%s|%s\n' "$module" "$root" "$root"
 done | LC_ALL=C sort -u | while IFS='|' read -r module root dir; do
-	target="$dest/go/$module${dir#"$root"}"
+	found=false
 	for file in "$dir"/{LICENSE*,COPYING*,COPYRIGHT*,NOTICE*,PATENTS*,AUTHORS,CONTRIBUTORS}; do
 		[[ -f $file && -s $file ]] || continue
-		mkdir -p "$target"
-		install -m 644 "$file" "$target/"
+		go_file "$file" "$module${file#"$root"}"
+		case ${file##*/} in
+		LICENSE* | COPYING*) found=true ;;
+		esac
 	done
-	if [[ $dir == "$root" ]] && ! compgen -G "$target/LICENSE*" >/dev/null && ! compgen -G "$target/COPYING*" >/dev/null; then
+	if [[ $dir == "$root" && $found != true ]]; then
 		echo "Missing license for $module" >&2
 		exit 1
 	fi

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Verify Docker image binaries and retain matching sources, recipes and notices"
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+	echo "usage: mise run docker-sources INPUT_DIR OUTPUT_DIR" >&2
+	exit 2
+fi
+
+export GOWORK=off GOTOOLCHAIN=local PYTHONDONTWRITEBYTECODE=1
+exec uv run --offline --no-project --python '>=3.11' python -B scripts/sources/docker.py "$@"

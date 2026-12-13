@@ -66,3 +66,9 @@ offline uninstall --force local/test/sbxr
 for path in bin/sbxr opt/sbxr Cellar/sbxr; do
 	[[ ! -e $prefix/$path && ! -L $prefix/$path ]]
 done
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+	{
+		printf 'PASS: private Homebrew upgrade %s %s %s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+		sha256sum bin/package/sbxr-{baseline-,}linux-"$arch".tar.gz
+	} >bin/package/homebrew.txt
+fi

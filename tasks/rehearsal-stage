@@ -23,10 +23,13 @@ trap 'rm -rf -- "$work"' EXIT
 out=$work/payload
 proof=$out/evidence
 mkdir -p "$proof" "$work/accepted" "$out/components"
-cp "$input/run.json" "$proof/"
-cp "$input"/results-*/acceptance-linux-amd64-*.{txt,jsonl} "$proof/"
-cp bin/package/acceptance-build.txt bin/package/acceptance-darwin-arm64-full.jsonl \
-	bin/package/acceptance-linux-arm64-full.{txt,jsonl} "$proof/"
+cp "$input/run.json" "$input/homebrew/homebrew.txt" "$proof/"
+for suite in vm network daemon docker credentials backup; do
+	cp "$input/results-$suite/acceptance-linux-amd64-$suite".{txt,jsonl,json} "$proof/"
+done
+cp bin/package/acceptance-build.txt bin/package/acceptance-upgrade.jsonl \
+	bin/package/acceptance-darwin-arm64-full.{jsonl,json} \
+	bin/package/acceptance-linux-arm64-full.{txt,jsonl,json} "$proof/"
 
 # Recompute the index from the blobs and require the bytes served to each guest.
 go run ./cmd/sbxr-index "$input/image-arm64/sbxr-docker.tar" "$input/image-amd64/sbxr-docker.tar" "$work/index"
@@ -45,52 +48,27 @@ for arch in arm64 amd64; do
 	cp -R "$native" "$out/"
 done
 
-go run ./cmd/sbxr-suites verify full "$proof/acceptance-darwin-arm64-full.jsonl"
-go run ./cmd/sbxr-suites verify-linux full "$proof/acceptance-linux-arm64-full.jsonl"
-for suite in vm network daemon docker credentials backup; do
-	go run ./cmd/sbxr-suites verify-linux "$suite" "$proof/acceptance-linux-amd64-$suite.jsonl"
-done
-go run ./cmd/sbxr-evidence "$proof" "$SBXR_COMMIT" >"$proof/accepted.sha256"
+attempt=$(jq -er '.run_attempt | numbers' "$input/run.json")
+bash scripts/ci/check-evidence.sh "$proof" "$SBXR_COMMIT" "$run" "$attempt" >"$proof/accepted.sha256"
 cp bin/package/sbxr-{darwin,linux}-arm64.tar.gz{,.sha256} "$work/accepted/"
 cp "$input"/linux-amd64/sbxr-linux-amd64.tar.gz{,.sha256} "$work/accepted/"
 (
 	cd "$work/accepted"
 	shasum -a 256 -c "$proof/accepted.sha256"
 )
-export ACCEPTED_DARWIN_ARM64_SHA256 ACCEPTED_LINUX_ARM64_SHA256 ACCEPTED_LINUX_AMD64_SHA256
-ACCEPTED_DARWIN_ARM64_SHA256=$(awk '$2=="sbxr-darwin-arm64.tar.gz" {print $1}' "$proof/accepted.sha256")
-ACCEPTED_LINUX_ARM64_SHA256=$(awk '$2=="sbxr-linux-arm64.tar.gz" {print $1}' "$proof/accepted.sha256")
-ACCEPTED_LINUX_AMD64_SHA256=$(awk '$2=="sbxr-linux-amd64.tar.gz" {print $1}' "$proof/accepted.sha256")
 
-cp -R "$root/components"/{kernel-arm64,libkrun-darwin-arm64,libkrun-linux-arm64} \
-	"$input/component-kernel/kernel-amd64" "$input/component-libkrun/libkrun-linux-amd64" "$out/components/"
+if [[ -f $input/image-run ]]; then
+	image_run=$(<"$input/image-run")
+	[[ $image_run =~ ^[0-9]+$ ]]
+	cp "$input/image-run" "$proof/"
+	cp -R "$root/run-$image_run/components/." "$out/components/"
+else
+	cp -R "$root/components"/{kernel-arm64,libkrun-darwin-arm64,libkrun-linux-arm64} \
+		"$input/component-kernel/kernel-amd64" "$input/component-libkrun/libkrun-linux-amd64" "$out/components/"
+fi
 mkdir "$out/sources"
 cp "$root/sources"/{SHA256SUMS,sbxr-revision.txt,"linux-$KERNEL_VERSION.tar.xz","sbxr-$SBXR_VERSION.tar.gz","libkrun-$LIBKRUN_COMMIT.tar.gz","libkrun-$LIBKRUN_COMMIT-notices.tar.gz"} "$out/sources/"
-grep -Fx "commit=$SBXR_COMMIT" "$out/sources/sbxr-revision.txt"
-for dir in "$out"/components/*; do
-	(
-		cd "$dir"
-		find . -type f ! -path ./SHA256SUMS -exec shasum -a 256 {} + | LC_ALL=C sort | cmp - SHA256SUMS
-	)
-done
-(
-	cd "$out"
-	printf '%s  %s\n' \
-		"$LOCAL_KERNEL_SHA256" components/kernel-arm64/Image \
-		"$LOCAL_KERNEL_LINUX_AMD64_SHA256" components/kernel-amd64/vmlinux \
-		"$LOCAL_LIBKRUN_SHA256" components/libkrun-darwin-arm64/libkrun.dylib \
-		"$LOCAL_LIBKRUN_LINUX_ARM64_SHA256" components/libkrun-linux-arm64/libkrun.so \
-		"$LOCAL_LIBKRUN_LINUX_AMD64_SHA256" components/libkrun-linux-amd64/libkrun.so \
-		"$KERNEL_SHA256" "sources/linux-$KERNEL_VERSION.tar.xz" | shasum -a 256 -c -
-	cd sources
-	test -s "sbxr-$SBXR_VERSION.tar.gz"
-	test -s "libkrun-$LIBKRUN_COMMIT.tar.gz"
-	test -s "libkrun-$LIBKRUN_COMMIT-notices.tar.gz"
-	find . -type f ! -path ./SHA256SUMS -exec shasum -a 256 {} + | LC_ALL=C sort >"$work/current"
-	LC_ALL=C sort SHA256SUMS | cmp - "$work/current"
-)
-go run ./cmd/sbxr-release stage "$work/accepted" "$out/host"
-go run ./cmd/sbxr-release verify "$out/host"
+bash scripts/ci/accepted-hosts.sh "$proof" stage "$work/accepted" "$out/host"
 go run ./cmd/sbxr-tap rehearse "$SBXR_VERSION" "$out/host" >"$out/sbxr.rb"
 (
 	cd "$out"
@@ -100,5 +78,16 @@ go run ./cmd/sbxr-tap rehearse "$SBXR_VERSION" "$out/host" >"$out/sbxr.rb"
 )
 test "$(git rev-parse HEAD)" = "$SBXR_COMMIT"
 test -z "$(git status --porcelain)"
+keys=${XDG_STATE_HOME:-$HOME/.local/state}/sbxr/rehearsals
+mkdir -p "$keys"
+public="$keys/$run-$attempt.pub"
+test ! -e "$public"
+# Generate a throwaway test key only after all guest and build processes exit.
+go run ./cmd/sbxr-proof keygen "$work/key"
+go run ./cmd/sbxr-proof sign "$out" "$work/key/private.key"
+tasks/rehearsal-verify "$out" "$work/key/public.key" "$SBXR_COMMIT" "$run" "$attempt"
+cp -n "$work/key/public.key" "$public"
+cmp "$work/key/public.key" "$public"
 mv "$out" "$root/run-$run"
+shasum -a 256 "$public"
 shasum -a 256 "$root/run-$run/SHA256SUMS"

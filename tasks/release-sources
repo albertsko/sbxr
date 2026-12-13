@@ -34,6 +34,10 @@ fi
 test "$(git -C "$repo" rev-parse "v$LIBKRUN_VERSION^{commit}")" = "$LIBKRUN_COMMIT"
 krun=libkrun-$LIBKRUN_COMMIT
 git -C "$repo" archive --prefix="$krun/" "$LIBKRUN_COMMIT" | tar -xf - -C "$stage"
+cp scripts/sources/runtime-build.sh "$stage/$krun/build-offline.sh"
+cp libkrun/check.c "$stage/$krun/sbxr-check.c"
+printf '%s\n' "$LIBKRUN_RUST_VERSION" >"$stage/$krun/sbxr-rust-version"
+notices=$PWD/scripts/sources/runtime-notices.sh
 (
 	cd "$stage/$krun"
 	printf '%s  LICENSE\n' "$LIBKRUN_LICENSE_SHA256" | "${sha[@]}" -c -
@@ -41,10 +45,7 @@ git -C "$repo" archive --prefix="$krun/" "$LIBKRUN_COMMIT" | tar -xf - -C "$stag
 	printf '\n' >>.cargo/config.toml
 	cat vendor-config.toml >>.cargo/config.toml
 	rm vendor-config.toml
-	# Include the license declarations of crates without separate notice files.
-	find LICENSE AUTHORS vendor -type f \( -name Cargo.toml -o -iname 'license*' -o -iname 'unlicense*' \
-		-o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' -o -iname 'authors*' \
-		-o -iname 'patents*' \) -print0 | tar -czf "$out/$krun-notices.tar.gz" --null -T -
+	bash "$notices" "$out/$krun-notices.tar.gz"
 )
 tar -czf "$out/$krun.tar.gz" -C "$stage" "$krun"
 

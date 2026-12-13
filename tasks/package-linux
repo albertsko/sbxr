@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Assemble and verify standalone Linux candidates from pinned local components"
+#MISE description="Assemble and verify standalone Linux candidates from pinned components"
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
@@ -11,6 +11,20 @@ case "$(uname -sm)" in
 	exit 1
 	;;
 esac
+
+if [[ ${SBXR_RELEASED_COMPONENTS:-} == true ]]; then
+	tasks/released-components
+	case $arch in
+	arm64)
+		LINUX_KERNEL_SHA256=$LOCAL_KERNEL_SHA256
+		LINUX_LIBKRUN_SHA256=$LOCAL_LIBKRUN_LINUX_ARM64_SHA256
+		;;
+	amd64)
+		LINUX_KERNEL_SHA256=$LOCAL_KERNEL_LINUX_AMD64_SHA256
+		LINUX_LIBKRUN_SHA256=$LOCAL_LIBKRUN_LINUX_AMD64_SHA256
+		;;
+	esac
+fi
 
 export GOOS=linux GOARCH="$arch" CGO_ENABLED=1
 mkdir -p bin/package

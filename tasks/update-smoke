@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#MISE description="Build upstream sources and require native boot on Apple silicon or Linux KVM"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+unset SBXR_RELEASED_COMPONENTS
+export KERNEL_CANDIDATE_VERSION="$KERNEL_VERSION-sbxr.1"
+export LIBKRUN_CANDIDATE_VERSION="$LIBKRUN_VERSION-sbxr.1"
+uname -smr
+git rev-parse HEAD
+tasks/libkrun
+
+if [[ $(uname -sm) == 'Darwin arm64' ]]; then
+	tasks/kernel
+	tasks/runtime
+	tasks/kernel-lts
+	exec bash scripts/ci/update-macos.sh
+fi
+
+arch=$(go env GOHOSTARCH)
+test "$arch" = "${1:-$arch}"
+tasks/kernel-linux
+kernel=bin/components/vmlinux
+if [[ $arch == arm64 ]]; then
+	kernel=bin/components/Image
+	test "$(od -An -tx1 -j56 -N4 "$kernel" | tr -d ' ')" = 41524d64
+fi
+export LINUX_KERNEL_SHA256 LINUX_LIBKRUN_SHA256
+LINUX_KERNEL_SHA256=$(sha256sum "$kernel" | cut -d ' ' -f1)
+LINUX_LIBKRUN_SHA256=$(sha256sum bin/components/libkrun.so | cut -d ' ' -f1)
+tasks/package-linux
+
+if [[ ${1:-} == arm64 && ${GITHUB_ACTIONS:-} == true && ! -c /dev/kvm ]]; then
+	echo 'Native arm64 package and context checks only. Require a separate arm64 KVM boot before merge.'
+	exit 0
+fi
+exec tasks/acceptance-linux smoke

@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+#MISE description="Prepare verified release assets locally from a main branch acceptance run"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ $# != 2 || ! $1 =~ ^[0-9]+$ || ! $2 =~ ^(kernel|libkrun|image|host)$ ]]; then
+	echo 'Usage: mise run release-assets RUN_ID kernel|libkrun|image|host' >&2
+	exit 1
+fi
+
+repo=albertsko/sbxr
+run=$1
+kind=$2
+payload=$PWD/bin/rehearsal/run-$run
+root=$PWD/bin/releases
+mkdir -p "$root"
+work=$(mktemp -d "$root/stage.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export COPYFILE_DISABLE=1
+test -z "$(git status --porcelain)"
+sha=$(git rev-parse HEAD)
+test "$sha" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
+gh api "repos/$repo/immutable-releases" | jq -e .enabled >/dev/null
+event=push
+if [[ $kind == host ]]; then
+	event=workflow_dispatch
+fi
+gh api "repos/$repo/actions/runs/$run" >"$work/run.json"
+attempt=$(jq -er --arg sha "$sha" --arg repo "$repo" --arg event "$event" --arg kind "$kind" '
+	select(.head_sha == $sha and .repository.full_name == $repo and .head_repository.full_name == $repo and
+		($kind != "image" or .run_attempt == 1) and
+		.head_branch == "main" and .path == ".github/workflows/linux-kvm.yml" and .conclusion == "success" and
+		(.event == $event or ($kind == "image" and .event == "schedule"))) | .run_attempt | numbers' "$work/run.json")
+key=${XDG_STATE_HOME:-$HOME/.local/state}/sbxr/rehearsals/$run-$attempt.pub
+tasks/rehearsal-verify "$payload" "$key" "$sha" "$run" "$attempt"
+index=$(jq -er .image_digest "$payload/host/manifest.json")
+components=$payload/components
+sources=$payload/sources
+assets=$work/assets
+mkdir "$assets"
+case "$kind" in
+kernel)
+	tag=kernel-v$KERNEL_CANDIDATE_VERSION
+	cp "$components/kernel-arm64/Image" "$components/kernel-amd64/vmlinux" "$sources/linux-$KERNEL_VERSION.tar.xz" "$assets/"
+	tar -czf "$assets/kernel-build.tar.gz" -C "$components" kernel-arm64 kernel-amd64
+	;;
+libkrun)
+	tag=libkrun-v$LIBKRUN_CANDIDATE_VERSION
+	cp "$components/libkrun-darwin-arm64/libkrun.dylib" "$assets/libkrun-darwin-arm64.dylib"
+	for arch in amd64 arm64; do
+		cp "$components/libkrun-linux-$arch/libkrun.so" "$assets/libkrun-linux-$arch.so"
+	done
+	cp "$components/libkrun-darwin-arm64/LICENSE" "$sources"/libkrun-"$LIBKRUN_COMMIT"*.tar.gz "$assets/"
+	tar -czf "$assets/libkrun-build.tar.gz" -C "$components" libkrun-darwin-arm64 libkrun-linux-arm64 libkrun-linux-amd64
+	;;
+image)
+	tag=image-${index#sha256:}
+	cp "$payload/evidence/index.json" "$assets/"
+	mkdir -p "$work/input/docker-index"
+	cp "$assets/index.json" "$work/input/docker-index/"
+	for arch in amd64 arm64; do
+		ln -s "$payload/image-$arch" "$work/input/image-$arch"
+		for suffix in sources.tsv packages.tsv notices.tar.gz; do
+			cp "$payload/image-$arch/sbxr-docker.$suffix" "$assets/$arch.$suffix"
+		done
+	done
+	supplements=$PWD/bin/rehearsal/supplements/$run
+	mkdir -p "$supplements"
+	if [[ ! -e $supplements/ubuntu/SHA256SUMS ]]; then
+		tasks/image-sources "$work/input" "$supplements/ubuntu"
+	fi
+	tasks/image-sources verify "$work/input" "$supplements/ubuntu"
+	if [[ ! -e $supplements/docker/SHA256SUMS ]]; then
+		tasks/docker-sources "$work/input" "$supplements/docker"
+	fi
+	cmp "$assets/index.json" "$supplements/docker/index.json"
+	jq -e --arg index "$index" '.index == $index and (.binaries | length) == 20' "$supplements/docker/mapping.json" >/dev/null
+	for distro in ubuntu docker; do
+		dir=$supplements/$distro
+		(cd "$dir" && shasum -a 256 -c SHA256SUMS >/dev/null)
+		tar -czf "$assets/$distro-sources.tar.gz" -C "$dir" .
+	done
+	tar -czf "$assets/image-build.tar.gz" images tasks/image-ci tasks/image-sources tasks/docker-sources scripts/sources
+	;;
+host)
+	tag=v$SBXR_VERSION
+	test -s "$payload/evidence/image-run"
+	for component in "kernel-v$KERNEL_CANDIDATE_VERSION" "libkrun-v$LIBKRUN_CANDIDATE_VERSION" "image-${index#sha256:}"; do
+		gh api "repos/$repo/releases/tags/$component" | jq -e '.immutable and (.draft | not)' >/dev/null
+	done
+	cp "$payload"/host/{manifest.json,sbxr-*.tar.gz,sbxr-*.tar.gz.sha256} "$sources/sbxr-$SBXR_VERSION.tar.gz" "$assets/"
+	cp "$sources"/libkrun-"$LIBKRUN_COMMIT"*.tar.gz "$assets/"
+	cp LICENSE.md "$assets/"
+	;;
+esac
+test ! -e "$root/$tag"
+jq -n --arg sha "$sha" --arg tag "$tag" --arg index "$index" --arg run "$run" --arg attempt "$attempt" \
+	'{commit:$sha,tag:$tag,index:$index,run:$run,attempt:$attempt}' >"$assets/acceptance.json"
+cp "$payload/proof.json" "$assets/"
+cp "$key" "$assets/rehearsal.pub"
+(
+	cd "$assets"
+	shasum -a 256 ./* >"$work/SHA256SUMS"
+	mv "$work/SHA256SUMS" .
+	shasum -a 256 -c SHA256SUMS
+)
+mv "$assets" "$root/$tag"
+shasum -a 256 "$root/$tag/SHA256SUMS"

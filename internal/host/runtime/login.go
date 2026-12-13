@@ -45,12 +45,12 @@ func (m manager) autostart(ctx context.Context, name string) error {
 		return nil
 	}
 
-	running, err := m.store.Running(name)
+	busy, err := m.store.Busy(name)
 	if err != nil {
 		return fmt.Errorf("inspect %s at login: %w", name, err)
 	}
 
-	if running {
+	if busy {
 		return nil
 	}
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -110,8 +111,62 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+type pausedExport struct {
+	context.Context
+	pause func()
+}
+
+func (c pausedExport) Err() error {
+	c.pause()
+
+	return c.Context.Err() //nolint:wrapcheck // Preserve the context cancellation sentinel.
+}
+
 func TestExclusiveDestinations(t *testing.T) {
 	t.Parallel()
+
+	t.Run("concurrent export", func(t *testing.T) {
+		store, path := fixture(t)
+		reading, resume := make(chan struct{}), make(chan struct{})
+		// Pause at the first cancellation check in the disk stream.
+		ctx := pausedExport{t.Context(), sync.OnceFunc(func() {
+			close(reading)
+			<-resume
+		})}
+		done := make(chan error, 1)
+
+		go func() { done <- Export(ctx, store, dev, path) }()
+
+		select {
+		case <-reading:
+		case err := <-done:
+			t.Fatalf("export ended before reading disk: %v", err)
+		}
+
+		if running, err := store.Running(dev); running || err != nil {
+			t.Errorf("expected stopped VM during export: running=%v, err=%v", running, err)
+		}
+
+		if busy, err := store.Busy(dev); !busy || err != nil {
+			t.Errorf("expected busy VM during export: busy=%v, err=%v", busy, err)
+		}
+
+		if lock, err := store.Lock(dev); !errors.Is(err, unix.EWOULDBLOCK) {
+			_ = lock.Close()
+
+			t.Errorf("expected blocked start: %v", err)
+		}
+
+		if err := Export(t.Context(), store, dev, path+".other"); !errors.Is(err, unix.EWOULDBLOCK) {
+			t.Errorf("expected blocked second export: %v", err)
+		}
+
+		close(resume)
+
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	store, path := fixture(t)
 	lock, err := store.Lock("dev")

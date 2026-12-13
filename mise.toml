@@ -6,7 +6,7 @@ auto_install = false
 minimum_release_age = "7d"
 
 [env]
-SBXR_VERSION = "0.1.0-rc.1"
+SBXR_VERSION = "0.1.0"
 SBXR_BASELINE_VERSION = "0.1.0-rc.0"
 LINUX_BREW_VERSION = "5.0.15"
 LINUX_BREW_SHA256 = "2e540fe429def8fc0b3c04a3d8b6e93b5dbe8dc62ae24d77263e4a7837fc839f"
@@ -22,7 +22,7 @@ KERNEL_FIXTURE_SHA256 = "a68cbb6544de85da3281cfaf51affa32b87c62cb80b56efb846c02f
 LIBKRUN_VERSION = "1.19.8"
 LIBKRUN_COMMIT = "c4d283c233bc0ae1993c289ec2a1b4da2242f1f8"
 
-# Local candidates only, not published kernel-v* or libkrun-v* releases.
+# Bootstrap pins. Release assembly must download and verify these exact bytes.
 KERNEL_CANDIDATE_VERSION = "6.18.67-sbxr.1"
 LIBKRUN_CANDIDATE_VERSION = "1.19.8-sbxr.1"
 LOCAL_KERNEL_VERSION = "6.18.67-sbxr.1-local"

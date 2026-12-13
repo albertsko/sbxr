@@ -17,5 +17,6 @@ fi
 hk validate --deny-warnings
 tasks/fmt --check
 tasks/lint
+python3 -B -m unittest discover -s scripts/sources -p '*_test.py'
 tasks/test
 tasks/build

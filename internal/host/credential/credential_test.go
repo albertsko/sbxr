@@ -2,12 +2,15 @@ package credential
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/albertsko/sbxr/internal/host/config"
 )
@@ -91,9 +94,7 @@ func TestEnvironment(t *testing.T) {
 	}
 }
 
-func TestCommand(t *testing.T) {
-	t.Parallel()
-
+func TestCommand(t *testing.T) { //nolint:paralleltest // Forking the provider can keep another test's VM lock alive until exec.
 	store := install(t)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test provider")
@@ -195,6 +196,18 @@ func TestRejectInvalidGrants(t *testing.T) {
 	t.Parallel()
 
 	store := install(t)
+	reject := func(args ...string) {
+		t.Helper()
+
+		err := Run(t.Context(), store, append([]string{"add"}, args...), io.Discard)
+		if err == nil {
+			t.Fatalf("accepted invalid grant %q", args)
+		}
+
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			t.Fatalf("unexpected lock contention for %q: %v", args, err)
+		}
+	}
 
 	const (
 		destination = "--host"
@@ -210,9 +223,7 @@ func TestRejectInvalidGrants(t *testing.T) {
 		{destination, "*.example.com", env, variable},
 		{destination, "API.example.com", env, variable},
 	} {
-		if Run(t.Context(), store, append([]string{"add"}, args...), io.Discard) == nil {
-			t.Fatal("accepted invalid grant")
-		}
+		reject(args...)
 	}
 
 	settings := config.Defaults(false)
@@ -222,9 +233,7 @@ func TestRejectInvalidGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if Run(t.Context(), store, []string{"add", "--host", host, "--env", variable}, io.Discard) == nil {
-		t.Fatal("allowed environment with autostart")
-	}
+	reject(destination, host, env, variable)
 
 	if run(t, store, "ls", "--json") != "[]\n" {
 		t.Fatal("failed edits changed grants")

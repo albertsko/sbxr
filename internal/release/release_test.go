@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,8 +32,20 @@ func fixture(t *testing.T, target string) map[string]string {
 		licensePath: string(license), licenses + "libkrun.LICENSE": "apache",
 		licenses + "linux/COPYING": "linux", licenses + "linux/LICENSES/preferred/GPL-2.0": "gpl",
 		licenses + "linux/LICENSES/exceptions/Linux-syscall-note": "note",
-		licenses + "go/LICENSE":                                   "go", licenses + "go/PATENTS": "patents",
-		licenses + "go/example.org/mod@v1.0.0/LICENSE": "module",
+	}
+
+	sources, err := goLicenseFiles(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, source := range sources {
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		files[name] = string(data)
 	}
 
 	m := manifest{"1.0.0-rc.1", target, "6.18.67-sbxr.1-local", "1.19.8-sbxr.1-local", map[string]string{}}
@@ -218,20 +231,31 @@ func TestArchive(t *testing.T) {
 	}
 
 	c := r.Candidates[0]
+	original := fixture(t, c.Target)
+
 	for name, mutate := range map[string]func(map[string]string){
-		"missing":         func(f map[string]string) { delete(f, licensePath) },
-		"changed license": func(f map[string]string) { f[licensePath] = "other" },
-		"unsafe":          func(f map[string]string) { f[licenses+"go/../bad/LICENSE"] = "x" },
-		"extra":           func(f map[string]string) { f["bin/other"] = "extra" },
-		"empty":           func(f map[string]string) { f[licenses+"linux/COPYING"] = "" },
-		"runtime":         func(f map[string]string) { f["bin/sbxr"] = "different" },
+		"unexpected license": func(f map[string]string) { f[licenses+"go/example.org/mod@v1.0.0/LICENSE"] = "unrelated" },
+		"missing guest license": func(f map[string]string) {
+			for name := range f {
+				if strings.HasPrefix(name, licenses+"go/github.com/creack/pty@") {
+					delete(f, name)
+				}
+			}
+		},
+		"changed Go license": func(f map[string]string) { f[licenses+"go/LICENSE"] = "other" },
+		"missing":            func(f map[string]string) { delete(f, licensePath) },
+		"changed license":    func(f map[string]string) { f[licensePath] = "other" },
+		"unsafe":             func(f map[string]string) { f[licenses+"go/../bad/LICENSE"] = "x" },
+		"extra":              func(f map[string]string) { f["bin/other"] = "extra" },
+		"empty":              func(f map[string]string) { f[licenses+"linux/COPYING"] = "" },
+		"runtime":            func(f map[string]string) { f["bin/sbxr"] = "different" },
 		"target": func(f map[string]string) {
 			f[manifestPath] = strings.ReplaceAll(f[manifestPath], c.Target, "linux-arm64")
 		},
 		"version":   func(f map[string]string) { f[manifestPath] = strings.ReplaceAll(f[manifestPath], r.Version, "2.0.0") },
 		"duplicate": func(map[string]string) {},
 	} {
-		files := fixture(t, c.Target)
+		files := maps.Clone(original)
 		mutate(files)
 
 		if err := r.archive(strings.NewReader(pack(t, files, name == "duplicate")), c); err == nil {

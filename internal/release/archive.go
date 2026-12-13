@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"strings"
 )
@@ -62,8 +64,17 @@ func (r release) archive(input io.Reader, c candidate) error {
 		manifestPath: "", licensePath: "", licenses + "libkrun.LICENSE": "",
 		licenses + "linux/COPYING": "", licenses + "linux/LICENSES/preferred/GPL-2.0": "",
 		licenses + "linux/LICENSES/exceptions/Linux-syscall-note": "",
-		licenses + "go/LICENSE":                                   "", licenses + "go/PATENTS": "",
 	}
+
+	sources, err := goLicenseFiles(c.Target)
+	if err != nil {
+		return err
+	}
+
+	for name := range sources {
+		files[name] = ""
+	}
+
 	if err := scan(tar.NewReader(gz), files); err != nil {
 		return err
 	}
@@ -105,7 +116,45 @@ func (r release) archive(input io.Reader, c candidate) error {
 		return errors.New("package manifest differs from expected target, versions or runtime hashes")
 	}
 
+	for name, source := range sources {
+		data, err := os.ReadFile(source)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", source, err)
+		}
+
+		if files[name] != fmt.Sprintf("%x", sha256.Sum256(data)) {
+			return fmt.Errorf("changed Go license or notice %q", name)
+		}
+	}
+
 	return nil
+}
+
+// Recompute the host and guest dependency set instead of trusting an inventory in the archive.
+func goLicenseFiles(target string) (map[string]string, error) {
+	system, arch, _ := strings.Cut(target, "-")
+	cmd := exec.CommandContext(context.Background(), "tasks/licenses", "--go-files")
+
+	cmd.Env = append(os.Environ(), "GOOS="+system, "GOARCH="+arch, "CGO_ENABLED=1")
+	cmd.Stderr = os.Stderr
+
+	data, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("list Go licenses for %s: %w", target, err)
+	}
+
+	files := make(map[string]string)
+
+	for line := range strings.Lines(string(data)) {
+		source, name, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "|")
+		if !ok {
+			return nil, fmt.Errorf("invalid Go license entry %q", line)
+		}
+
+		files[path.Join(licenses, "go", name)] = source
+	}
+
+	return files, nil
 }
 
 func scan(tr *tar.Reader, files map[string]string) error {
@@ -144,7 +193,7 @@ func record(tr *tar.Reader, files map[string]string, name string) error {
 		return fmt.Errorf("duplicate package member %q", name)
 	}
 
-	if !required && !dependencyLicense(name) {
+	if !required {
 		return fmt.Errorf("unexpected package member %q", name)
 	}
 
@@ -167,33 +216,4 @@ func record(tr *tar.Reader, files map[string]string, name string) error {
 	files[name] = fmt.Sprintf("%x", sum.Sum(nil))
 
 	return nil
-}
-
-func dependencyLicense(name string) bool {
-	rel, ok := strings.CutPrefix(name, licenses+"go/")
-	if !ok {
-		return false
-	}
-
-	if strings.HasPrefix(rel, "vendor/golang.org/x/") {
-		return path.Base(rel) == "LICENSE" || path.Base(rel) == "PATENTS"
-	}
-
-	module, versioned, ok := strings.Cut(rel, "@v")
-	if !ok || module == "" || !strings.Contains(versioned, "/") || strings.HasPrefix(versioned, "/") {
-		return false
-	}
-
-	base := path.Base(rel)
-	if base == "AUTHORS" || base == "CONTRIBUTORS" {
-		return true
-	}
-
-	for _, prefix := range []string{"LICENSE", "COPYING", "COPYRIGHT", "NOTICE", "PATENTS"} {
-		if strings.HasPrefix(base, prefix) {
-			return true
-		}
-	}
-
-	return false
 }

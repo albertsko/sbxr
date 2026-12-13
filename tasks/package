@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-#MISE description="Assemble signed macOS arm64 candidates from verified local components"
+#MISE description="Assemble signed macOS arm64 candidates from verified components"
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+[[ $(uname -sm) == "Darwin arm64" ]] || exit 1
 tasks/components
 mkdir -p bin/package
 stage=$(mktemp -d "$PWD/bin/package/build.XXXXXXXX")
@@ -12,6 +13,7 @@ root="$stage/sbxr"
 runtime="$root/libexec/sbxr"
 mkdir -p "$root/bin" "$runtime"
 cp bin/components/{Image,libkrun.dylib} "$runtime/"
+printf '%s  %s\n' "$LOCAL_KERNEL_SHA256" "$runtime/Image" "$LOCAL_LIBKRUN_SHA256" "$runtime/libkrun.dylib" | shasum -a 256 -c -
 tasks/licenses "$root/share/licenses"
 
 export MACOSX_DEPLOYMENT_TARGET=14.0

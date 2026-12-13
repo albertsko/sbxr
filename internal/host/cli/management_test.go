@@ -96,6 +96,25 @@ func TestSelectionAndStatus(t *testing.T) {
 	invoke(t, "config --cpu 3", 1)
 }
 
+func TestOfflineExportStatus(t *testing.T) {
+	t.Setenv(stateHome, t.TempDir())
+
+	store := testStore(t)
+	install(t, store, vmName)
+
+	lock, err := store.LockForExport(vmName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	for _, args := range []string{"ls --json", "status --json"} {
+		if got := invoke(t, args, 0); !strings.Contains(got, `"state":"stopped"`) {
+			t.Errorf("%s during export: %s", args, got)
+		}
+	}
+}
+
 func TestSettings(t *testing.T) {
 	t.Setenv(stateHome, t.TempDir())
 

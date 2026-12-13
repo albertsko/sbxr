@@ -49,10 +49,14 @@ go test -count=1 -json ./internal/host/{backup,httpsproxy,vm} ./e2e |
 	jq -jr 'select(.Action == "output") | .Output'
 
 go run ./cmd/sbxr-suites verify full "$work/suites.jsonl"
-jq -es 'any(.[]; .Test == "TestDaemonUpgradePreservesOwner" and .Action == "pass")' "$work/upgrade.jsonl" >/dev/null
+go run ./cmd/sbxr-suites verify upgrade "$work/upgrade.jsonl"
 tasks/homebrew-local uninstall
 echo 'PASS: private Homebrew upgrade' >>"$work/build.txt"
 cat "$work/upgrade.jsonl" "$work/suites.jsonl" >"$work/results.jsonl"
 mv "$work/suites.jsonl" bin/package/acceptance-darwin-arm64-full.jsonl
 mv "$work/results.jsonl" bin/package/acceptance.jsonl
+mv "$work/upgrade.jsonl" bin/package/acceptance-upgrade.jsonl
 mv "$work/build.txt" bin/package/acceptance-build.txt
+if [[ ${SBXR_REHEARSAL:-} == true ]]; then
+	go run ./cmd/sbxr-evidence record bin/package full
+fi

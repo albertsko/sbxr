@@ -15,6 +15,7 @@ import (
 	"runtime"
 
 	"github.com/klauspost/compress/zstd"
+	"golang.org/x/sys/unix"
 
 	"github.com/albertsko/sbxr/internal/host/config"
 )
@@ -48,7 +49,7 @@ func (h header) capacity() (int64, error) {
 }
 
 func Export(ctx context.Context, store config.Store, name, path string) error {
-	lock, err := store.Lock(name)
+	lock, err := store.LockForExport(name)
 	if err != nil {
 		return fmt.Errorf("reserve VM for export: %w", err)
 	}
@@ -73,6 +74,10 @@ func Export(ctx context.Context, store config.Store, name, path string) error {
 		return fmt.Errorf("open VM disk: %w", err)
 	}
 	defer func() { _ = disk.Close() }()
+
+	if err := unix.Flock(int(disk.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return fmt.Errorf("reserve VM disk for export (busy): %w", err)
+	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".backup-*")
 	if err != nil {

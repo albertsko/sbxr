@@ -1,6 +1,13 @@
 name: Linux KVM
 on:
   workflow_dispatch:
+    inputs:
+      image_run:
+        description: "For host releases: reuse images from this successful main push run and download released components"
+        required: false
+        type: string
+  schedule:
+    - cron: "27 4 * * 1"
   push:
     branches: [main]
   pull_request:
@@ -22,11 +29,13 @@ on:
       - mise.toml
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: linux-kvm-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
   component:
+    if: ${{ !inputs.image_run }}
     name: amd64 / ${{ matrix.component }}
     strategy:
       fail-fast: false
@@ -87,6 +96,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   package:
+    if: ${{ !cancelled() && (needs.component.result == 'success' || (inputs.image_run && github.ref == 'refs/heads/main')) }}
     name: amd64 / package
     needs: component
     outputs:
@@ -97,12 +107,15 @@ jobs:
       - *checkout
       - *mise
       - run: mise install go
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: ${{ !inputs.image_run }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: component-*
           merge-multiple: true
           path: bin/rehearsal/components
       - run: mise exec -- bash scripts/ci/linux-package.sh
+        env:
+          SBXR_RELEASED_COMPONENTS: ${{ inputs.image_run && 'true' || 'false' }}
       - id: identity
         run: bash scripts/ci/identity.sh package
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -128,8 +141,16 @@ jobs:
       - *checkout
       - *mise
       - run: mise install go
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - run: mise run image-ci
+      - if: ${{ !inputs.image_run }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - if: ${{ !inputs.image_run }}
+        run: mise run image-ci
+      - if: inputs.image_run
+        run: bash scripts/ci/reuse-image.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_RUN: ${{ inputs.image_run }}
+          ARCH: ${{ matrix.arch }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.arch }}
@@ -162,6 +183,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   tap:
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
     name: amd64 / Homebrew
     needs: package
     runs-on: ubuntu-22.04
@@ -181,7 +203,14 @@ jobs:
         env:
           EXPECTED: ${{ needs.package.outputs.checksums }}
       - run: mise run homebrew-linux
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homebrew
+          path: bin/package/homebrew.txt
+          if-no-files-found: error
+          retention-days: 7
   acceptance:
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.index.result == 'success' }}
     needs: [package, index]
     name: e2e / ${{ matrix.suite }}
     strategy:

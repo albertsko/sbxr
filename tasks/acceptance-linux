@@ -90,3 +90,6 @@ fi
 
 mv "$record.txt" "$output.txt"
 mv "$record.jsonl" "$output.jsonl"
+if [[ ${SBXR_HOSTED_TESTS:-} == true ]]; then
+	SBXR_RUN_ID=$GITHUB_RUN_ID SBXR_RUN_ATTEMPT=$GITHUB_RUN_ATTEMPT go run ./cmd/sbxr-evidence record bin/package "$mode"
+fi

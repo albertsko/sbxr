@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -20,6 +21,10 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) == 3 && args[0] == "record" {
+		return record(args[1], runtime.GOOS+"-"+runtime.GOARCH, args[2])
+	}
+
 	if len(args) != 2 || !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(args[1]) {
 		return errors.New("usage: sbxr-evidence ROOT COMMIT (full lowercase commit SHA)")
 	}
@@ -30,6 +35,10 @@ func run(args []string) error {
 	}
 
 	defer func() { _ = root.Close() }()
+
+	if err := checkBindings(root.FS(), args[1]); err != nil {
+		return err
+	}
 
 	sums, err := verify(root.FS(), args[1])
 	if err != nil {
@@ -93,6 +102,14 @@ type target struct {
 	suites           []string
 }
 
+func targets() []target {
+	return []target{
+		{"darwin-arm64", "Darwin arm64", "arm64", []string{full}},
+		{"linux-arm64", "Linux aarch64", "arm64", []string{full}},
+		{"linux-amd64", "Linux x86_64", "amd64", []string{"vm", "network", "docker", "daemon", "credentials", "backup"}},
+	}
+}
+
 func verify(root fs.FS, commit string) (string, error) {
 	img, err := readIndex(root)
 	if err != nil {
@@ -101,11 +118,7 @@ func verify(root fs.FS, commit string) (string, error) {
 
 	var sums strings.Builder
 
-	for _, t := range []target{
-		{"darwin-arm64", "Darwin arm64", "arm64", []string{full}},
-		{"linux-arm64", "Linux aarch64", "arm64", []string{full}},
-		{"linux-amd64", "Linux x86_64", "amd64", []string{"vm", "network", "docker", "daemon", "credentials", "backup"}},
-	} {
+	for _, t := range targets() {
 		var first archives
 
 		for i, suite := range t.suites {

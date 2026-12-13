@@ -60,6 +60,38 @@ func TestDoctorIdle(t *testing.T) {
 	}
 }
 
+func TestDoctorOfflineExport(t *testing.T) {
+	t.Parallel()
+
+	store := addStore(t)
+	m := manager{store: store, dir: endpointDir(store.State)}
+
+	if err := store.Create(config.Metadata{Name: addName}, config.Defaults(false), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := store.LockForExport(addName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	if m.active() {
+		t.Error("offline export kept daemon active")
+	}
+
+	checks := make(map[string]diagnosis)
+	for _, d := range m.runtimeChecks(t.Context()) {
+		checks[d.Name] = d
+	}
+
+	for _, name := range []string{addName + " owner", "daemon"} {
+		if d := checks[name]; d.Status != "absent" || d.Error != "" {
+			t.Errorf("expected absent %s during export: %+v", name, d)
+		}
+	}
+}
+
 func TestDoctorDriftAndIndependentOwner(t *testing.T) {
 	t.Parallel()
 

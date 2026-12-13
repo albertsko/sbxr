@@ -52,7 +52,7 @@ func TestImportBoundaries(t *testing.T) {
 			}
 
 			if !allowed(path.Dir(file), name) {
-				t.Errorf("%s must not import %s (SBXRv2.md, Repository Layout)", file, name)
+				t.Errorf("%s must not import %s (see docs/development.md#import-boundaries)", file, name)
 			}
 		}
 

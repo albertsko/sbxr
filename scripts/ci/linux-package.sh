@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ ${SBXR_RELEASED_COMPONENTS:-} == true ]]; then
+	exec mise run package-linux
+fi
+
 # Check both cold builds and restored files against the same reviewed inputs.
 mkdir -p bin/components
 cp bin/rehearsal/components/kernel-amd64/vmlinux bin/components/
