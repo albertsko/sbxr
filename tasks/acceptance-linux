@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-#MISE description="Test extracted Linux KVM candidates without rebuilding (full or smoke)"
+#MISE description="Test extracted Linux KVM candidates without rebuilding (full, smoke, or one suite)"
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 mode=${1:-full}
-if [[ $(uname -s) != Linux || ($mode != full && $mode != smoke) || $# -gt 1 ]]; then
-	echo 'Usage on Linux: mise run acceptance-linux [full|smoke]' >&2
+if [[ $(uname -s) != Linux || $# -gt 1 ]]; then
+	echo 'Usage on Linux: mise run acceptance-linux [full|smoke|vm|daemon|docker|network|credentials|backup]' >&2
 	exit 1
 fi
 
 arch=$(go env GOHOSTARCH)
+tests=$(go run ./cmd/sbxr-suites select "$mode")
 work=$(mktemp -d "$PWD/bin/package/test.XXXXXXXX")
 record="bin/package/acceptance-linux-$arch-$mode"
 trap 'rm -rf -- "$work"' EXIT
@@ -40,13 +41,7 @@ export SBXR_TEST_LIBKRUN="$work/new/sbxr/libexec/sbxr/libkrun.so"
 	env -i HOME="$work/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$SBXR_E2E_BINARY" doctor
 } | tee "$record.txt"
 
-required='["TestRunningVMLock","TestOfflineBoot","TestLibkrunConfiguration","TestOwnerSIGTERM"]'
-tests=$(jq -r '"^(" + join("|") + ")$"' <<<"$required")
-packages=(./internal/host/vm ./e2e)
-if [[ $mode == full ]]; then
-	tests='.'
-	packages+=(./internal/host/backup ./internal/host/httpsproxy)
-	required=$(jq -c '. + ["TestQuickstart","TestDockerService","TestCredentialRedirects","TestDaemonUpgradePreservesOwner","TestRoundTrip","TestNetworkPublishedPortsWithoutEgress","TestLoginUsesOnlyAppliedSettings"]' <<<"$required")
+if [[ $mode == full || $mode == docker ]]; then
 	export SBXR_E2E_DOCKER_IMAGE="$PWD/bin/sbxr-docker.tar"
 	export SBXR_E2E_DOCKER_INVENTORY="$PWD/bin/sbxr-docker.packages.tsv"
 	export SBXR_E2E_DOCKER_DIGEST
@@ -55,11 +50,7 @@ if [[ $mode == full ]]; then
 	printf 'Docker image: %s\n' "$SBXR_E2E_DOCKER_DIGEST" | tee -a "$record.txt"
 fi
 
-go test -count=1 -timeout=20m -parallel=2 -run "$tests" -json "${packages[@]}" |
+go test -count=1 -timeout=20m -parallel=2 -run "$tests" -json ./internal/host/{backup,httpsproxy,vm} ./e2e |
 	tee "$record.jsonl" |
 	jq -jr 'select(.Action == "output") | .Output'
-jq -es --argjson required "$required" '
-	[.[] | select(.Action == "skip") | .Test] as $skips |
-	($required - [.[] | select(.Action == "pass") | .Test]) as $missing |
-	if ($skips + $missing | length) > 0 then error("skipped: \($skips), missing: \($missing)") else true end
-' "$record.jsonl" >/dev/null
+go run ./cmd/sbxr-suites verify "$mode" "$record.jsonl"

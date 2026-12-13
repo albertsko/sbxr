@@ -43,16 +43,7 @@ go test -count=1 -json ./internal/host/{backup,httpsproxy,vm} ./e2e |
 	tee "$work/suites.jsonl" |
 	jq -jr 'select(.Action == "output") | .Output'
 
-# A missing native prerequisite must never turn a skipped suite into a green run.
-jq -es '
-	[.[] | select(.Action == "skip") | .Test] as $skips |
-	if ($skips | length) > 0 then error("skipped: \($skips)") else . end |
-	[.[] | select(.Action == "pass") | .Test] as $passed |
-	(["TestLibkrunConfiguration", "TestCredentialRedirects", "TestOfflineBoot",
-	  "TestDockerService", "TestQuickstart", "TestDaemonUpgradePreservesOwner",
-	  "TestNetworkPublishedPortsWithoutEgress", "TestCredentialBootCA"] - $passed) as $missing |
-	if ($missing | length) > 0 then error("missing: \($missing)") else true end
-' "$work/suites.jsonl" >/dev/null
+go run ./cmd/sbxr-suites verify full "$work/suites.jsonl"
 jq -es 'any(.[]; .Test == "TestDaemonUpgradePreservesOwner" and .Action == "pass")' "$work/upgrade.jsonl" >/dev/null
 tasks/homebrew-local uninstall
 cat "$work/upgrade.jsonl" "$work/suites.jsonl" >"$work/results.jsonl"
