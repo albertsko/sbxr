@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"os/signal"
 	"sync"
 	"syscall"
@@ -13,6 +15,43 @@ import (
 	"github.com/albertsko/sbxr/internal/host/daemon"
 	"github.com/albertsko/sbxr/internal/proto"
 )
+
+const shutdownGrace = 15 * time.Second
+
+// systemd signals the entire service cgroup, including owners in new sessions.
+// The control listener queues a stop during boot until the supervisor is ready.
+func watchOwnerShutdown(ctx context.Context, path string) func() {
+	shutdown, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
+	unwatch := context.AfterFunc(shutdown, func() {
+		// libkrun exits this process on poweroff. Never wait for our own disk lock.
+		timer := time.AfterFunc(shutdownGrace, func() {
+			slog.ErrorContext(ctx, "owner shutdown timed out, forcing exit")
+			forceExit()
+		})
+		context.AfterFunc(ctx, func() { timer.Stop() })
+
+		var d net.Dialer
+
+		conn, err := d.DialContext(ctx, "unix", path)
+		if err != nil {
+			slog.ErrorContext(ctx, "connect for owner shutdown", "error", err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		var req proto.Request
+
+		req.Op = proto.OpStop
+		if _, err := exchange(conn, req); err != nil {
+			slog.ErrorContext(ctx, "request owner shutdown", "error", err)
+		}
+	})
+
+	return func() {
+		unwatch()
+		stop()
+	}
+}
 
 func (m manager) coordinateStarts(ctx context.Context) error {
 	shutdown, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
@@ -54,7 +93,7 @@ func (m manager) shutdown(ctx context.Context) error {
 }
 
 func (m manager) stopOwner(ctx context.Context, name string) error {
-	grace, cancel := context.WithTimeout(ctx, 15*time.Second)
+	grace, cancel := context.WithTimeout(ctx, shutdownGrace)
 	defer cancel()
 
 	_, err := m.live(grace, proto.OpStop, []string{name}, nil, io.Discard, io.Discard)

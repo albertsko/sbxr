@@ -218,6 +218,10 @@ func (k *krun) configure(ctx uint32, o Options) error {
 	}
 
 	cmdline := "console=hvc0 quiet panic=1 rdinit=/init sbxr.token=" + o.Token
+	if runtime.GOARCH == "amd64" {
+		cmdline += " reboot=k"
+	}
+
 	if err := result("krun_set_kernel", k.setKernel(ctx, o.Kernel, host.format, o.Initramfs, cmdline)); err != nil {
 		return err
 	}

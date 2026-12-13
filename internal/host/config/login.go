@@ -165,7 +165,7 @@ func (s Store) loginJob(enabled bool) ([]byte, error) {
 	}
 
 	if filepath.Base(s.loginPath) == loginUnit {
-		return s.systemdUnit(executable), nil
+		return s.systemdUnit(systemdExecutable(executable, os.Args)), nil
 	}
 
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>

@@ -116,10 +116,11 @@ func TestDockerService(t *testing.T) {
 func checkServices(t *testing.T, cli lifecycleCLI) {
 	t.Helper()
 
-	cli.run(t, 0, execCommand, "--", "/bin/sh", "-ec", `
-		timeout 15 sh -c 'until test -S /run/systemd/private; do sleep .1; done'
+	// On nested KVM, containerd and Docker can each take over 30 seconds to start.
+	cli.runWithin(t, 4*time.Minute, 0, execCommand, "--", "/bin/sh", "-ec", `
+		timeout 45 sh -c 'until test -S /run/systemd/private; do sleep .1; done'
 		test "$(cat /proc/1/comm)" = systemd
-		timeout 30 systemctl is-system-running --wait
+		timeout 180 systemctl is-system-running --wait
 		systemctl is-active --quiet docker
 		systemctl is-active --quiet containerd
 		for package in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do

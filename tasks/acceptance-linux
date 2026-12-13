@@ -39,8 +39,8 @@ export SBXR_TEST_LIBKRUN="$work/new/sbxr/libexec/sbxr/libkrun.so"
 	env -i HOME="$work/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$SBXR_E2E_BINARY" doctor
 } | tee "$work/build.txt"
 
-tests='^(TestRunningVMLock|TestOfflineBoot|TestLibkrunConfiguration)$'
-required='["TestRunningVMLock","TestOfflineBoot","TestLibkrunConfiguration"]'
+tests='^(TestRunningVMLock|TestOfflineBoot|TestLibkrunConfiguration|TestOwnerSIGTERM)$'
+required='["TestRunningVMLock","TestOfflineBoot","TestLibkrunConfiguration","TestOwnerSIGTERM"]'
 if [[ $mode == full ]]; then
 	tests='.'
 	required=$(jq -c '. + ["TestQuickstart","TestDockerService","TestCredentialRedirects","TestDaemonUpgradePreservesOwner","TestRoundTrip","TestNetworkPublishedPortsWithoutEgress","TestLoginUsesOnlyAppliedSettings"]' <<<"$required")
@@ -52,7 +52,7 @@ if [[ $mode == full ]]; then
 	printf 'Docker image: %s\n' "$SBXR_E2E_DOCKER_DIGEST" | tee -a "$work/build.txt"
 fi
 
-go test -count=1 -parallel=3 -run "$tests" -json ./internal/host/{backup,httpsproxy,vm} ./e2e |
+go test -count=1 -timeout=20m -parallel=2 -run "$tests" -json ./internal/host/{backup,httpsproxy,vm} ./e2e |
 	tee "$work/results.jsonl" |
 	jq -jr 'select(.Action == "output") | .Output'
 jq -es --argjson required "$required" '

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"syscall"
 	"time"
@@ -131,6 +132,13 @@ func awaitBoot(r io.Reader) error {
 }
 
 func (m manager) boot(name string, ready io.Writer, options daemon.Options) error {
+	// A user manager started before the user joined the kvm group may lack access.
+	if runtime.GOOS == "linux" {
+		if d := hypervisorCheck(context.Background()); d.Error != "" {
+			return fmt.Errorf("%s. %s", d.Error, d.Fix)
+		}
+	}
+
 	lock, err := m.store.Lock(name)
 	if err != nil {
 		return fmt.Errorf("reserve VM: %w", err)
@@ -231,6 +239,11 @@ func (m manager) boot(name string, ready io.Writer, options daemon.Options) erro
 		}
 
 		launch.SSH = true
+	}
+
+	if runtime.GOOS == "linux" {
+		stop := watchOwnerShutdown(ctx, path)
+		defer stop()
 	}
 
 	go daemon.Maintain(ctx, m.dir)

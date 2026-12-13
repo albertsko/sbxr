@@ -73,7 +73,13 @@ func (cli lifecycleCLI) cleanup(t *testing.T, name string) {
 func (cli lifecycleCLI) run(t *testing.T, code int, args ...string) string {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	return cli.runWithin(t, time.Minute, code, args...)
+}
+
+func (cli lifecycleCLI) runWithin(t *testing.T, budget time.Duration, code int, args ...string) string {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	defer cancel()
 
 	var diag bytes.Buffer

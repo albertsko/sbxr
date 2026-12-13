@@ -8,6 +8,8 @@ minimum_release_age = "7d"
 [env]
 SBXR_VERSION = "0.1.0-rc.1"
 SBXR_BASELINE_VERSION = "0.1.0-rc.0"
+LIMA_MISE_VERSION = "2026.12.7"
+LIMA_MISE_SHA256 = "98442d0a565fbd25a8e1393e9a830c8f118215210713065668109bada9e507a4"
 
 # Upstream sources and build inputs.
 KERNEL_VERSION = "6.18.67"

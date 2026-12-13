@@ -85,6 +85,44 @@ func TestSystemdUnit(t *testing.T) {
 	}
 }
 
+func TestSystemdExecutable(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+
+	root, err := os.Getwd()
+	check(t, err)
+
+	bin := filepath.Join(root, "stable %h $HOME")
+	check(t, os.Mkdir(bin, 0o700))
+	t.Setenv("PATH", bin)
+
+	executable := filepath.Join(root, "sbxr-1")
+	check(t, os.WriteFile(executable, nil, 0o700))
+
+	link := filepath.Join(bin, "sbxr")
+	check(t, os.Symlink(executable, link))
+
+	for _, invocation := range []string{link, "sbxr", filepath.Join(filepath.Base(bin), "sbxr")} {
+		if got := systemdExecutable(executable, []string{invocation}); got != link {
+			t.Errorf("invocation %q resolved to %q, want %q", invocation, got, link)
+		}
+	}
+
+	other := filepath.Join(root, "sbxr-2")
+	check(t, os.WriteFile(other, nil, 0o700))
+	check(t, os.Remove(link))
+	check(t, os.Symlink(other, link))
+
+	unsafe := link + "\nExecStart=other"
+	check(t, os.Symlink(executable, unsafe))
+
+	for _, args := range [][]string{nil, {""}, {"missing"}, {"sbxr"}, {link}, {unsafe}, {"bad\x00name"}} {
+		if got := systemdExecutable(executable, args); got != executable {
+			t.Errorf("invocation %q selected %q instead of the running executable", args, got)
+		}
+	}
+}
+
 func TestSystemdRollback(t *testing.T) {
 	t.Parallel()
 

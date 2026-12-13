@@ -5,12 +5,50 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const loginUnit = "sbxr-login.service"
+
+// Linux resolves installation symlinks in os.Executable. Keep the invocation
+// path across upgrades, but never trust argv[0] to identify a different file.
+func systemdExecutable(executable string, args []string) string {
+	if len(args) == 0 || args[0] == "" {
+		return executable
+	}
+
+	path, err := exec.LookPath(args[0])
+	if err != nil {
+		return executable
+	}
+
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return executable
+	}
+
+	// systemd rejects these characters in executable names even when quoted.
+	if !utf8.ValidString(path) || strings.ContainsAny(path, "\"'\\") || strings.IndexFunc(path, unicode.IsControl) >= 0 {
+		return executable
+	}
+
+	actual, err := os.Stat(executable)
+	if err != nil {
+		return executable
+	}
+
+	invoked, err := os.Stat(path) //nolint:gosec // Only compare file identity before accepting the invocation path.
+	if err != nil || !os.SameFile(actual, invoked) {
+		return executable
+	}
+
+	return path
+}
 
 func (s Store) systemdUnit(executable string) []byte {
 	// Disable command variable expansion with ":" and escape systemd specifiers.

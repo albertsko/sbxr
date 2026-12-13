@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"time"
 
@@ -116,11 +117,21 @@ func Run(logger *log.Logger) error {
 			unix.Sync()
 			reply(conn, proto.Response{}, logger)
 
-			return fmt.Errorf("power off: %w", unix.Reboot(unix.LINUX_REBOOT_CMD_POWER_OFF))
+			return powerOff()
 		}
 
 		go s.serve(conn, req, logger)
 	}
+}
+
+func powerOff() error {
+	cmd := unix.LINUX_REBOOT_CMD_POWER_OFF
+	if runtime.GOARCH == "amd64" {
+		// libkrun's x86 machine exits on an i8042 reset, not an ACPI poweroff.
+		cmd = unix.LINUX_REBOOT_CMD_RESTART
+	}
+
+	return fmt.Errorf("power off: %w", unix.Reboot(cmd))
 }
 
 func configureAccess(req *proto.Request, token string, logger *log.Logger) bool {
