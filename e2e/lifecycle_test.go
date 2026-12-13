@@ -73,7 +73,12 @@ func (cli lifecycleCLI) cleanup(t *testing.T, name string) {
 func (cli lifecycleCLI) run(t *testing.T, code int, args ...string) string {
 	t.Helper()
 
-	return cli.runWithin(t, time.Minute, code, args...)
+	budget := time.Minute
+	if len(args) > 0 && args[0] == startCommand {
+		budget = 2 * time.Minute
+	}
+
+	return cli.runWithin(t, budget, code, args...)
 }
 
 func (cli lifecycleCLI) runWithin(t *testing.T, budget time.Duration, code int, args ...string) string {
@@ -89,8 +94,13 @@ func (cli lifecycleCLI) runWithin(t *testing.T, budget time.Duration, code int, 
 
 	out, err := cmd.Output()
 	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
-		if len(args) > 1 && args[0] == startCommand {
-			logBootFailure(t, cli.root, args[1])
+		if len(args) > 0 && args[0] == startCommand {
+			name := quickstartVM
+			if len(args) > 1 {
+				name = args[1]
+			}
+
+			logBootFailure(t, cli.root, name)
 		}
 
 		t.Fatalf("sbxr %q: want exit %d, got %v\n%s\n%s", args, code, err, out, diag.String())

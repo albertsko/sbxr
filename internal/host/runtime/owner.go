@@ -29,6 +29,8 @@ import (
 
 var errRepair = errors.New("workload launch failed, VM is available for repair with sbxr exec")
 
+const linuxHost = runtime.GOOS == "linux"
+
 type manager struct {
 	store config.Store
 	dir   string
@@ -102,13 +104,19 @@ func (m manager) start(ctx context.Context, name string, options daemon.Options)
 		_ = cmd.Wait()
 	}()
 
+	bootTimeout := 30 * time.Second
+	if linuxHost {
+		// Cold boots of the default 64 GiB VM can exceed 30 seconds on nested KVM.
+		bootTimeout = 90 * time.Second
+	}
+
 	select {
 	case err := <-ready:
 		return err
 	case <-ctx.Done():
 		_ = cmd.Process.Kill()
 		return fmt.Errorf("start %s: %w", name, ctx.Err())
-	case <-time.After(30 * time.Second):
+	case <-time.After(bootTimeout):
 		_ = cmd.Process.Kill()
 		return fmt.Errorf("boot timed out, inspect sbxr logs %s", name)
 	}
@@ -133,7 +141,7 @@ func awaitBoot(r io.Reader) error {
 
 func (m manager) boot(name string, ready io.Writer, options daemon.Options) error {
 	// A user manager started before the user joined the kvm group may lack access.
-	if runtime.GOOS == "linux" {
+	if linuxHost {
 		if d := hypervisorCheck(context.Background()); d.Error != "" {
 			return fmt.Errorf("%s. %s", d.Error, d.Fix)
 		}
@@ -241,7 +249,7 @@ func (m manager) boot(name string, ready io.Writer, options daemon.Options) erro
 		launch.SSH = true
 	}
 
-	if runtime.GOOS == "linux" {
+	if linuxHost {
 		stop := watchOwnerShutdown(ctx, path)
 		defer stop()
 	}
