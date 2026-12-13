@@ -262,7 +262,8 @@ func (m manager) boot(name string, ready io.Writer, options daemon.Options) erro
 	}
 
 	go func() {
-		if err := serve(ctx, control, guest, opts.Token, ready, launch, dockerPath); err != nil {
+		// Boot failure cancels ctx before closing the listeners. Preserve the boot error.
+		if err := serve(ctx, control, guest, opts.Token, ready, launch, dockerPath); err != nil && ctx.Err() == nil {
 			_, _ = fmt.Fprintln(ready, err)
 
 			os.Exit(1)
