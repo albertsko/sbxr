@@ -64,7 +64,8 @@ jobs:
           minimum_release_age: 7d
           cache: false
           install: false
-      - if: steps.components.outputs.cache-hit != 'true' && matrix.component == 'libkrun'
+      # Kconfig records the Rust compiler version even when the kernel uses no Rust code.
+      - if: steps.components.outputs.cache-hit != 'true'
         run: mise install rust
       - if: steps.components.outputs.cache-hit != 'true' && matrix.component == 'libkrun'
         run: mise run libkrun

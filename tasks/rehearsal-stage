@@ -64,7 +64,8 @@ ACCEPTED_LINUX_AMD64_SHA256=$(awk '$2=="sbxr-linux-amd64.tar.gz" {print $1}' "$p
 
 cp -R "$root/components"/{kernel-arm64,libkrun-darwin-arm64,libkrun-linux-arm64} \
 	"$input/component-kernel/kernel-amd64" "$input/component-libkrun/libkrun-linux-amd64" "$out/components/"
-cp -R "$root/sources" "$out/"
+mkdir "$out/sources"
+cp "$root/sources"/{SHA256SUMS,sbxr-revision.txt,"linux-$KERNEL_VERSION.tar.xz","sbxr-$SBXR_VERSION.tar.gz","libkrun-$LIBKRUN_COMMIT.tar.gz","libkrun-$LIBKRUN_COMMIT-notices.tar.gz"} "$out/sources/"
 grep -Fx "commit=$SBXR_COMMIT" "$out/sources/sbxr-revision.txt"
 for dir in "$out"/components/*; do
 	(
@@ -85,7 +86,8 @@ done
 	test -s "sbxr-$SBXR_VERSION.tar.gz"
 	test -s "libkrun-$LIBKRUN_COMMIT.tar.gz"
 	test -s "libkrun-$LIBKRUN_COMMIT-notices.tar.gz"
-	shasum -a 256 -c SHA256SUMS
+	find . -type f ! -path ./SHA256SUMS -exec shasum -a 256 {} + | LC_ALL=C sort >"$work/current"
+	LC_ALL=C sort SHA256SUMS | cmp - "$work/current"
 )
 go run ./cmd/sbxr-release stage "$work/accepted" "$out/host"
 go run ./cmd/sbxr-release verify "$out/host"
