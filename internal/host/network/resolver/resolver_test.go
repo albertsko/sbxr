@@ -200,6 +200,10 @@ func TestHostRoutes(t *testing.T) {
 	handler := dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
 		reply := new(dns.Msg).SetReply(q)
 		reply.Truncated = w.LocalAddr().Network() == "udp"
+		reply.Answer = []dns.RR{&dns.A{
+			Hdr: dns.RR_Header{Name: q.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 37},
+			A:   net.IPv4(192, 0, 2, 1),
+		}}
 		w.WriteMsg(reply)
 	})
 	for _, server := range []*dns.Server{{PacketConn: conn, Handler: handler}, {Listener: listener, Handler: handler}} {
@@ -239,6 +243,10 @@ func TestHostRoutes(t *testing.T) {
 		var reply dns.Msg
 		if resolveErr != nil || reply.Unpack(data) != nil || reply.Truncated || reply.Id != query.Id || changes != want {
 			t.Fatalf("route=%s error=%v changes=%d reply=%v", route, resolveErr, changes, reply)
+		}
+
+		if len(reply.Answer) != 1 || reply.Answer[0].Header().Ttl != 37 {
+			t.Fatalf("host TTL lost: %v", reply.Answer)
 		}
 	}
 	check(host, 0)

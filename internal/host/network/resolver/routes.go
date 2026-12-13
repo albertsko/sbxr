@@ -1,25 +1,23 @@
 package resolver
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
-	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/miekg/dns"
 )
 
 type routes struct {
-	servers []server
-	search  []string
-	iface   string
-	failed  bool
+	servers  []server
+	search   []string
+	iface    string
+	vpn      bool
+	resolved string
+	failed   bool
 }
 
 type server struct {
@@ -29,7 +27,7 @@ type server struct {
 }
 
 func (t *routes) selectServer(name string) (string, bool) {
-	local := t.failed || tunnel(t.iface) || dns.CountLabel(name) <= 1
+	local := t.failed || t.vpn || tunnel(t.iface) || dns.CountLabel(name) <= 1
 	for _, suffix := range []string{"local.", "home.arpa.", "internal.", "lan."} {
 		local = local || dns.IsSubDomain(suffix, name)
 	}
@@ -58,35 +56,6 @@ func (t *routes) selectServer(name string) (string, bool) {
 	}
 
 	return net.JoinHostPort(best.address, strconv.Itoa(int(best.port))), local || length > 0 || tunnel(best.iface)
-}
-
-func discover(ctx context.Context) (routes, error) {
-	if runtime.GOOS != "darwin" {
-		return resolvConf()
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-
-	data, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--dns").Output()
-	if err != nil {
-		return routes{}, fmt.Errorf("read macOS DNS configuration: %w", err)
-	}
-
-	table, err := parseDNS(string(data))
-	if err != nil {
-		return table, err
-	}
-
-	// A VPN can install two /1 routes without replacing the /0 route.
-	data, err = exec.CommandContext(ctx, "/sbin/route", "-n", "get", "1.1.1.2").Output()
-	if err != nil {
-		return table, fmt.Errorf("read macOS default interface: %w", err)
-	}
-
-	table.iface, err = routeInterface(string(data))
-
-	return table, err
 }
 
 func routeInterface(output string) (string, error) {
@@ -199,23 +168,63 @@ func (t *routes) field(s *server, key, value string) error {
 	return nil
 }
 
-func resolvConf() (routes, error) {
-	conf, err := dns.ClientConfigFromFile("/etc/resolv.conf")
-	if err != nil {
-		return routes{}, fmt.Errorf("read host DNS configuration: %w", err)
-	}
-
+func resolvConf(conf *dns.ClientConfig) (routes, error) {
 	var table routes
+
 	for _, suffix := range conf.Search {
-		table.search = append(table.search, dns.Fqdn(suffix))
+		if suffix != "." { // systemd-resolved writes "search ." for an empty list.
+			table.search = append(table.search, dns.Fqdn(suffix))
+		}
 	}
 
-	if len(conf.Servers) > 0 {
-		var s server
-
-		s.domain, s.address, s.port = ".", conf.Servers[0], 53
-		table.servers = append(table.servers, s)
+	if len(conf.Servers) == 0 {
+		return table, errors.New("missing host DNS server")
 	}
 
-	return table, errors.New("split DNS discovery requires macOS")
+	var s server
+
+	s.domain, s.address, s.port = ".", conf.Servers[0], 53
+	table.servers = append(table.servers, s)
+
+	if s.address != "127.0.0.53" && s.address != "127.0.0.54" {
+		return table, errors.New("host DNS does not use the systemd-resolved stub")
+	}
+
+	return table, nil
+}
+
+func vpnLink(kind string) bool {
+	switch kind {
+	case "tun", "tuntap", "wireguard", "ppp", "vti", "vti6", "xfrm":
+		return true
+	}
+
+	return false
+}
+
+func (t *routes) resolvedDomains(domains, servers string) error {
+	// A link or upstream change invalidates grants even when the stub stays put.
+	t.resolved = domains + "\n" + servers
+	if !strings.HasPrefix(domains, "Global:") || !strings.HasPrefix(servers, "Global:") {
+		return errors.New("missing systemd-resolved configuration")
+	}
+
+	// Let the stub choose the longest matching link and return DNS wire TTLs.
+	for line := range strings.SplitSeq(strings.TrimSpace(domains), "\n") {
+		scope, values, ok := strings.Cut(line, ":")
+		if !ok || (scope != "Global" && !strings.HasPrefix(scope, "Link ")) {
+			return errors.New("malformed systemd-resolved domain list")
+		}
+
+		for value := range strings.FieldsSeq(values) {
+			domain := strings.TrimPrefix(value, "~")
+			if _, valid := dns.IsDomainName(domain); !valid || domain == "" {
+				return errors.New("invalid systemd-resolved domain")
+			}
+
+			t.search = append(t.search, dns.Fqdn(domain)) // "~." routes every name to the stub.
+		}
+	}
+
+	return nil
 }

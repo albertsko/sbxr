@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"runtime"
 	"time"
 	"unsafe"
@@ -12,6 +13,31 @@ import (
 	"github.com/miekg/dns"
 	"golang.org/x/sys/unix"
 )
+
+func discover(ctx context.Context) (routes, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	data, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--dns").Output()
+	if err != nil {
+		return routes{}, fmt.Errorf("read macOS DNS configuration: %w", err)
+	}
+
+	table, err := parseDNS(string(data))
+	if err != nil {
+		return table, err
+	}
+
+	// A VPN can install two /1 routes without replacing the /0 route.
+	data, err = exec.CommandContext(ctx, "/sbin/route", "-n", "get", "1.1.1.2").Output()
+	if err != nil {
+		return table, fmt.Errorf("read macOS default interface: %w", err)
+	}
+
+	table.iface, err = routeInterface(string(data))
+
+	return table, err
+}
 
 // DNSServiceQueryRecord returns wire-format RDATA and the remaining TTL,
 // including for multicast routes with no nameserver in scutil.
