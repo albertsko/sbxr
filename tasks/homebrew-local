@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+#MISE description="Install a local sbxr archive in a private Homebrew prefix [archive] [version]"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+archive="${1:-bin/package/sbxr-darwin-arm64.tar.gz}"
+version="${2:-${SBXR_VERSION:-}}"
+if (($# > 2)) || [[ ! $version =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
+	printf 'Usage: homebrew-local [archive] [version], default version: SBXR_VERSION\n' >&2
+	exit 1
+fi
+
+brew_root=/opt/homebrew
+prefix="${SBXR_BREW_PREFIX:-}"
+if [[ -z $prefix ]]; then
+	mkdir -p bin
+	prefix=$(mktemp -d "$PWD/bin/homebrew.XXXXXXXX")
+fi
+if [[ $prefix != "$PWD"/bin/homebrew.???????? && $prefix != "$PWD"/bin/package/acceptance.????????/brew ]]; then
+	echo 'Expected a private Homebrew staging prefix.' >&2
+	exit 1
+fi
+
+brew_local() {
+	env -i HOME="$prefix/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+		HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_FROM_API=1 \
+		HOMEBREW_NO_AUTOREMOVE=1 \
+		HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+		GIT_ALLOW_PROTOCOL=file ALL_PROXY=http://127.0.0.1:1 \
+		"$prefix/bin/brew" "$@"
+}
+
+if [[ $archive == uninstall ]]; then
+	brew_local uninstall --force local/test/sbxr
+	test ! -e "$prefix/bin/sbxr"
+	exit 0
+fi
+
+digest="$(shasum -a 256 <"$archive")"
+if [[ -f $archive.sha256 ]]; then
+	read -r expected _ <"$archive.sha256"
+	test "${digest%% *}" = "$expected"
+fi
+seed() {
+	mkdir -p "$prefix"/{bin,Library,Cellar,opt,home}
+	cp "$brew_root/bin/brew" "$prefix/bin/"
+	cp -cR "$brew_root/Library/Homebrew" "$prefix/Library/"
+
+	# Seed a private core tap and Cellar from installed kegs, without fetching metadata.
+	core="$prefix/Library/Taps/homebrew/homebrew-core/Formula"
+	deps="$(/usr/bin/ruby -rjson -e 'puts "e2fsprogs", JSON.parse(File.read(ARGV.first)).fetch("runtime_dependencies").map { |d| d.fetch("full_name") }' \
+		"$brew_root/opt/e2fsprogs/INSTALL_RECEIPT.json")"
+	while read -r name; do
+		keg="$(realpath "$brew_root/opt/$name")"
+		mkdir -p "$prefix/Cellar/$name" "$core/${name:0:1}"
+		cp -cR "$keg" "$prefix/Cellar/$name/"
+		ln -s "../Cellar/$name/${keg##*/}" "$prefix/opt/$name"
+		# These kegs are already installed. No offline build dependencies are available.
+		sed '/depends_on .* => :build$/d' "$keg/.brew/$name.rb" >"$core/${name:0:1}/$name.rb"
+	done <<<"$deps"
+}
+
+if [[ ! -x $prefix/bin/brew ]]; then
+	seed
+fi
+
+tap="$prefix/Library/Taps/local/homebrew-test/Formula"
+mkdir -p "$tap"
+cp "$archive" "$prefix/sbxr-$version.tar.gz"
+go run ./cmd/sbxr-tap local "$version" "$prefix/sbxr-$version.tar.gz" "${digest%% *}" >"$tap/sbxr.rb"
+
+if [[ -x $prefix/bin/sbxr ]]; then
+	brew_local upgrade --formula local/test/sbxr
+else
+	brew_local install --formula local/test/sbxr
+fi
+
+for file in bin/sbxr libexec/sbxr/{Image,initramfs.cpio,libkrun.dylib,manifest.json}; do
+	tar -xOf "$archive" "sbxr/$file" | cmp - "$prefix/opt/sbxr/$file"
+done
+cmp LICENSE.md "$prefix/opt/sbxr/share/licenses/sbxr/LICENSE.md"
+for tool in debugfs mke2fs; do
+	link="$prefix/opt/sbxr/libexec/sbxr/$tool"
+	[[ -L "$link" && -x "$link" && "$link" -ef "$prefix/opt/e2fsprogs/sbin/$tool" ]]
+done
+test "$(env -i HOME="$prefix/home" PATH=/usr/bin:/bin "$prefix/bin/sbxr" --version)" = "$version"
+printf '%s\n' "$prefix/bin/sbxr"

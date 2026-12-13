@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+#MISE description="Test Linux arm64 packages in a disposable Ubuntu 22.04 Lima VM [smoke|full]"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+mode=${1:-smoke}
+if [[ $(uname -sm) != "Darwin arm64" || ($mode != full && $mode != smoke) || $# -gt 1 ]]; then
+	echo 'Usage on Apple silicon with nested virtualization: mise run linux-local [smoke|full]' >&2
+	exit 1
+fi
+
+released=false
+files=(LICENSE.md)
+if [[ ${SBXR_RELEASED_COMPONENTS:-} == true ]]; then
+	released=true
+else
+	printf '%s  bin/components/Image\n' "$LOCAL_KERNEL_SHA256" | shasum -a 256 -c -
+	files+=(bin/components/Image)
+fi
+if [[ $mode == full ]]; then
+	if [[ ${SBXR_REHEARSAL:-} == true ]]; then
+		files+=(bin/rehearsal/input/image-arm64/sbxr-docker.{tar,digest,packages.tsv} bin/rehearsal/input/docker-index/index.json)
+	else
+		files+=(bin/sbxr-docker.{tar,digest,packages.tsv})
+	fi
+fi
+
+mkdir -p bin/package
+work=$(mktemp -d "$PWD/bin/kvm.XXXXXX")
+export LIMA_HOME="$work" LIMA_CACHE_HOME="$work/_cache"
+unset SSH_AUTH_SOCK
+cleanup() {
+	if [[ -d $work/k ]]; then
+		timeout 60 limactl delete --force k || return 1
+	fi
+	rm -rf -- "$work"
+}
+trap cleanup EXIT
+
+timeout 300 limactl start --tty=false --name=k --vm-type=vz --nested-virt --plain --mount-none \
+	--containerd=none --cpus=6 --memory=10 --disk=40 template:ubuntu-22.04
+
+# Open new SSH sessions so group membership changes take effect after provisioning.
+guest=(ssh -o ControlPath=none -F "$work/k/ssh.config" lima-k)
+timeout 600 "${guest[@]}" bash -se <<'EOF'
+test -c /dev/kvm
+sudo usermod -aG kvm "$USER"
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+	build-essential pkg-config git jq e2fsprogs ca-certificates curl xz-utils
+mkdir -p sbxr .local/bin
+EOF
+
+url="https://github.com/jdx/mise/releases/download/v$LIMA_MISE_VERSION/mise-v$LIMA_MISE_VERSION-linux-arm64.tar.gz"
+timeout 120 curl --proto '=https' -fsSL "$url" -o "$work/mise.tar.gz"
+printf '%s  %s\n' "$LIMA_MISE_SHA256" "$work/mise.tar.gz" | shasum -a 256 -c -
+timeout 30 "${guest[@]}" tar -xz --strip-components=2 -C .local/bin mise/bin/mise <"$work/mise.tar.gz"
+git ls-files -z -- cmd internal pkg e2e tasks libkrun packaging kernel go.mod go.sum mise.toml >"$work/files"
+printf '%s\0' "${files[@]}" >>"$work/files"
+COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf - --null -T "$work/files" |
+	timeout 120 "${guest[@]}" tar -xf - -C sbxr
+timeout 1800 "${guest[@]}" bash -se -- "$mode" "$(git rev-parse HEAD)" "${SBXR_RUN_ID:-0}" "${SBXR_RUN_ATTEMPT:-0}" "$released" <<'EOF'
+set -uo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+test -w /dev/kvm
+if [[ $1 == full ]]; then
+	# Extract just the CLI. Never start a host Docker daemon.
+	apt-get download docker.io
+	dpkg-deb -x docker.io_*.deb docker-cli
+	install docker-cli/usr/bin/docker .local/bin/
+fi
+cd sbxr
+export SBXR_COMMIT="$2"
+export SBXR_RUN_ID="$3" SBXR_RUN_ATTEMPT="$4"
+export SBXR_RELEASED_COMPONENTS="$5"
+if [[ -f bin/rehearsal/input/docker-index/index.json ]]; then
+	export SBXR_IMAGE_DIR="$PWD/bin/rehearsal/input/image-arm64"
+	export SBXR_E2E_INDEX="$PWD/bin/rehearsal/input/docker-index/index.json"
+fi
+mise trust
+if [[ $SBXR_RELEASED_COMPONENTS == true ]]; then
+	mise install go
+else
+	mise install go rust
+	mise run libkrun
+	mise run component-candidate libkrun linux-arm64
+	export LINUX_LIBKRUN_SHA256 LINUX_KERNEL_SHA256
+	LINUX_LIBKRUN_SHA256=$(mise config get --file mise.toml env.LOCAL_LIBKRUN_LINUX_ARM64_SHA256)
+	LINUX_KERNEL_SHA256=$(mise config get --file mise.toml env.LOCAL_KERNEL_SHA256)
+fi
+mise run package-linux
+mise run acceptance-linux "$1"
+if [[ $1 == full ]]; then
+	mise run homebrew-linux
+	echo 'PASS: private Homebrew upgrade' >>bin/package/acceptance-linux-arm64-full.txt
+	if [[ -n ${SBXR_E2E_INDEX:-} ]]; then
+		mise exec -- go run ./cmd/sbxr-evidence record bin/package full
+	fi
+fi
+EOF
+timeout 60 "${guest[@]}" tar -cf - -C sbxr/bin/package . | tar -xf - -C bin/package
+if [[ $released == true ]]; then
+	exit 0
+fi
+mkdir -p bin/rehearsal/components
+timeout 60 "${guest[@]}" tar -cf - -C sbxr/bin/rehearsal/components libkrun-linux-arm64 | tar -xf - -C bin/rehearsal/components

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+#MISE description="Download and verify the native kernel, libkrun and license from GitHub releases"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+case "$(uname -sm)" in
+"Darwin arm64")
+	kernel=Image
+	kernel_pin=$LOCAL_KERNEL_SHA256
+	library=libkrun-darwin-arm64.dylib
+	library_pin=$LOCAL_LIBKRUN_SHA256
+	;;
+"Linux aarch64")
+	kernel=Image
+	kernel_pin=$LOCAL_KERNEL_SHA256
+	library=libkrun-linux-arm64.so
+	library_pin=$LOCAL_LIBKRUN_LINUX_ARM64_SHA256
+	;;
+"Linux x86_64")
+	kernel=vmlinux
+	kernel_pin=$LOCAL_KERNEL_LINUX_AMD64_SHA256
+	library=libkrun-linux-amd64.so
+	library_pin=$LOCAL_LIBKRUN_LINUX_AMD64_SHA256
+	;;
+*)
+	echo 'No released components for this host.' >&2
+	exit 1
+	;;
+esac
+
+mkdir -p bin/components
+stage=$(mktemp -d bin/components/release.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+sha=(sha256sum)
+if ! command -v sha256sum >/dev/null; then
+	sha=(shasum -a 256)
+fi
+
+download() {
+	local tag=$1 asset=$2 pin=$3
+	curl --proto '=https' -fsSL --retry 3 --max-time 300 \
+		"https://github.com/albertsko/sbxr/releases/download/$tag/$asset" -o "$stage/$asset"
+	printf '%s  %s\n' "$pin" "$stage/$asset" | "${sha[@]}" -c -
+}
+
+download "kernel-v$KERNEL_CANDIDATE_VERSION" "$kernel" "$kernel_pin"
+download "libkrun-v$LIBKRUN_CANDIDATE_VERSION" "$library" "$library_pin"
+download "libkrun-v$LIBKRUN_CANDIDATE_VERSION" LICENSE "$LIBKRUN_LICENSE_SHA256"
+
+mv "$stage/$kernel" bin/components/
+mv "$stage/$library" "bin/components/libkrun.${library##*.}"
+mv "$stage/LICENSE" bin/libkrun.LICENSE

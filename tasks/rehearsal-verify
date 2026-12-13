@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+#MISE description="Verify a signed rehearsal offline against an external key, commit, run and attempt"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ $# != 5 ]]; then
+	echo 'Usage: mise run rehearsal-verify PAYLOAD PUBLIC_KEY COMMIT RUN_ID ATTEMPT' >&2
+	exit 1
+fi
+
+export GOPROXY=off GOTOOLCHAIN=local
+payload=$(cd "$1" && pwd -P)
+proof=$payload/evidence
+go run ./cmd/sbxr-proof verify "$payload" "$2"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+bash scripts/ci/check-evidence.sh "$proof" "$3" "$4" "$5" >"$work/accepted.sha256"
+cmp "$work/accepted.sha256" "$proof/accepted.sha256"
+go run ./cmd/sbxr-index "$payload/image-arm64/sbxr-docker.tar" "$payload/image-amd64/sbxr-docker.tar" "$work/index"
+cmp "$work/index/index.json" "$proof/index.json"
+export SBXR_COMMIT="$3" SBXR_TAG="v$SBXR_VERSION" SBXR_IMAGE_DIGEST
+SBXR_IMAGE_DIGEST=$(<"$work/index/digest")
+bash scripts/ci/accepted-hosts.sh "$proof" verify "$payload/host"
+go run ./cmd/sbxr-tap rehearse "$SBXR_VERSION" "$payload/host" | cmp - "$payload/sbxr.rb"
+
+for dir in "$payload"/components/* "$payload/sources"; do
+	(
+		cd "$dir"
+		find . -type f ! -path ./SHA256SUMS -exec shasum -a 256 {} + | LC_ALL=C sort >"$work/current"
+		LC_ALL=C sort SHA256SUMS | cmp - "$work/current"
+	)
+done
+(
+	cd "$payload"
+	find . -type f ! -path ./SHA256SUMS ! -path ./proof.json -exec shasum -a 256 {} + | LC_ALL=C sort | cmp - SHA256SUMS
+	printf '%s  %s\n' \
+		"$LOCAL_KERNEL_SHA256" components/kernel-arm64/Image \
+		"$LOCAL_KERNEL_LINUX_AMD64_SHA256" components/kernel-amd64/vmlinux \
+		"$LOCAL_LIBKRUN_SHA256" components/libkrun-darwin-arm64/libkrun.dylib \
+		"$LOCAL_LIBKRUN_LINUX_ARM64_SHA256" components/libkrun-linux-arm64/libkrun.so \
+		"$LOCAL_LIBKRUN_LINUX_AMD64_SHA256" components/libkrun-linux-amd64/libkrun.so \
+		"$KERNEL_SHA256" "sources/linux-$KERNEL_VERSION.tar.xz" | shasum -a 256 -c -
+	grep -Fx "commit=$SBXR_COMMIT" sources/sbxr-revision.txt
+	test -s "sources/sbxr-$SBXR_VERSION.tar.gz"
+	test -s "sources/libkrun-$LIBKRUN_COMMIT.tar.gz"
+	test -s "sources/libkrun-$LIBKRUN_COMMIT-notices.tar.gz"
+)
+echo 'Rehearsal verified. Not eligible for publication.'

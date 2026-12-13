@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+#MISE description="Stage one pinned local kernel or libkrun candidate without rebuilding"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export LC_ALL=C
+
+usage() {
+	echo 'Usage: mise run component-candidate kernel arm64|amd64' >&2
+	echo '       mise run component-candidate libkrun darwin-arm64|linux-arm64|linux-amd64' >&2
+	exit 1
+}
+
+[[ $# == 2 ]] || usage
+kind=$1
+target=$2
+case "$kind/$target" in
+kernel/arm64)
+	native=bin/kernel-lts/Image
+	config=bin/kernel-lts/.config
+	pin=$LOCAL_KERNEL_SHA256
+	build=kernel-lts
+	if [[ ! -f $native ]]; then
+		native=bin/components/Image
+		config=$native.config
+		build=kernel-linux
+	fi
+	;;
+kernel/amd64)
+	native=bin/components/vmlinux
+	config=$native.config
+	pin=$LOCAL_KERNEL_LINUX_AMD64_SHA256
+	build=kernel-linux
+	;;
+libkrun/darwin-arm64)
+	native=bin/libkrun.dylib
+	pin=$LOCAL_LIBKRUN_SHA256
+	;;
+libkrun/linux-arm64)
+	native=bin/components/libkrun.so
+	pin=$LOCAL_LIBKRUN_LINUX_ARM64_SHA256
+	;;
+libkrun/linux-amd64)
+	native=bin/components/libkrun.so
+	pin=$LOCAL_LIBKRUN_LINUX_AMD64_SHA256
+	;;
+*) usage ;;
+esac
+
+root=bin/rehearsal/components
+dest=$root/$kind-$target
+mkdir -p "$root"
+stage=$(mktemp -d "$root/.$kind-$target.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+
+sha=(sha256sum)
+if ! command -v sha256sum >/dev/null; then
+	sha=(shasum -a 256)
+fi
+
+file=${native##*/}
+cp "$native" "$stage/"
+printf '%s  %s\n' "$pin" "$stage/$file" | "${sha[@]}" -c -
+mkdir -p "$stage/recipe/tasks" "$stage/recipe/$kind"
+case $kind in
+kernel)
+	version=$KERNEL_CANDIDATE_VERSION
+	upstream=$KERNEL_VERSION
+	source="https://cdn.kernel.org/pub/linux/kernel/v${upstream%%.*}.x/linux-$upstream.tar.xz"
+	input="source_sha256=$KERNEL_SHA256"
+	cp "$config" "$stage/kernel.config"
+	arch=$target
+	if [[ $target == amd64 ]]; then
+		arch=x86
+	fi
+	grep -Fxq "# Linux/$arch $upstream Kernel Configuration" "$stage/kernel.config"
+	cp "tasks/$build" "$stage/recipe/tasks/"
+	cp kernel/compile.sh kernel/common.config "kernel/$target.config" "$stage/recipe/kernel/"
+	if [[ $build == kernel-lts ]]; then
+		cp kernel/build.sh "$stage/recipe/kernel/"
+		input+=$'\n'"builder_sha256=$KERNEL_BUILDER_SHA256"
+	else
+		cp kernel/linux.config "$stage/recipe/kernel/"
+	fi
+	cp -R packaging/licenses/linux "$stage/licenses"
+	;;
+libkrun)
+	version=$LIBKRUN_CANDIDATE_VERSION
+	upstream=$LIBKRUN_VERSION
+	source=https://github.com/containers/libkrun.git
+	input="source_commit=$LIBKRUN_COMMIT"$'\n'"rust_version=$LIBKRUN_RUST_VERSION"
+	cp bin/libkrun.LICENSE "$stage/LICENSE"
+	printf '%s  %s\n' "$LIBKRUN_LICENSE_SHA256" "$stage/LICENSE" | "${sha[@]}" -c -
+	cp bin/libkrun.h "$stage/"
+	test -s "$stage/libkrun.h"
+	cp tasks/libkrun "$stage/recipe/tasks/"
+	cp libkrun/check.c "$stage/recipe/libkrun/"
+	;;
+esac
+
+revision=${version#"$upstream-sbxr."}
+if [[ $version != "$upstream-sbxr.$revision" || ! $revision =~ ^[1-9][0-9]*$ ]]; then
+	echo "Expected $kind candidate version $upstream-sbxr.N, got $version" >&2
+	exit 1
+fi
+
+(
+	cd "$stage"
+	printf '%s\n' "kind=$kind" "target=$target" "version=$version" "tag=$kind-v$version" \
+		"upstream=$upstream" "source=$source" "$input" "file=$file" "sha256=$pin" >metadata
+	sums=$(find . -type f -exec "${sha[@]}" {} + | sort)
+	printf '%s\n' "$sums" >SHA256SUMS
+	"${sha[@]}" -c SHA256SUMS
+)
+
+if [[ -e $dest ]]; then
+	diff -qr "$stage" "$dest"
+else
+	mv "$stage" "$dest"
+fi
+echo "$dest"

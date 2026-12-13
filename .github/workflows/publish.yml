@@ -1,0 +1,32 @@
+name: Publish approved draft
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Numeric release ID
+        required: true
+        type: string
+      checksum:
+        description: Approved SHA-256 of SHA256SUMS
+        required: true
+        type: string
+permissions: {}
+concurrency: publish-release
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'albertsko/sbxr'
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/ci/publish.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+          CHECKSUM: ${{ inputs.checksum }}

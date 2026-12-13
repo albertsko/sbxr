@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+#MISE description="Verify local archives, native signatures, component pins and relocated doctor"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+stage=$(mktemp -d "$PWD/bin/package/check.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+go build -o "$stage/builder" ./cmd/sbxr-build
+
+verify() {
+	local version=$1 archive=$2
+	local dir="$stage/$archive" root="$stage/$archive/sbxr"
+	local runtime="$root/libexec/sbxr"
+	local file="bin/package/$archive"
+	local expected
+	read -r expected _ <"$file.sha256"
+	printf '%s  %s\n' "$expected" "$file" | shasum -a 256 -c -
+	mkdir -p "$dir/home"
+	tar -xzf "$file" -C "$dir"
+	cmp LICENSE.md "$root/share/licenses/LICENSE.md"
+	"$stage/builder" manifest "$root" "$version" "$KERNEL_CANDIDATE_VERSION" "$LIBKRUN_CANDIDATE_VERSION" | cmp - "$runtime/manifest.json"
+	printf '%s  %s\n' "$LOCAL_KERNEL_SHA256" "$runtime/Image" "$LOCAL_LIBKRUN_SHA256" "$runtime/libkrun.dylib" | shasum -a 256 -c -
+	codesign --verify --strict "$root/bin/sbxr"
+	codesign --verify --strict "$runtime/libkrun.dylib"
+	codesign -d --entitlements - --xml "$root/bin/sbxr" >"$dir/entitlements.plist"
+	test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.hypervisor' "$dir/entitlements.plist")" = true
+	test "$("$root/bin/sbxr" --version)" = "$version"
+	(cd "$dir/home" && env -i HOME="$dir/home" PATH=/usr/bin:/bin "$root/bin/sbxr" doctor)
+}
+
+verify "$SBXR_BASELINE_VERSION" sbxr-baseline-darwin-arm64.tar.gz
+verify "$SBXR_VERSION" sbxr-darwin-arm64.tar.gz

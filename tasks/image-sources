@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+#MISE description="Collect or verify matching Ubuntu sources: [verify] INPUT_DIR OUTPUT_DIR"
+set -euo pipefail
+
+if [[ ${1:-} == verify ]]; then
+	shift
+	set -- --verify "$@"
+fi
+exec python3 scripts/sources/ubuntu.py "$@"

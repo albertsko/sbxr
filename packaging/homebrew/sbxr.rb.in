@@ -1,0 +1,56 @@
+class Sbxr < Formula
+  desc "Run persistent microVMs from OCI images"
+  homepage "https://github.com/albertsko/sbxr"
+  version "<<.Version>>"
+
+  on_macos do
+    <<- with index .Sources "darwin-arm64">>
+    url "<<.URL>>"
+    sha256 "<<.SHA256>>"
+    <<- end>>
+
+    depends_on arch: :arm64
+    depends_on macos: :sonoma
+    depends_on "e2fsprogs"
+
+    post_install_steps do
+      if_path_exists "sbxr/libkrun.dylib.gz", base: :libexec do
+        run "/usr/bin/gunzip", args: ["{{libexec}}/sbxr/libkrun.dylib.gz"], writable_paths: ["sbxr"], writable_base: :libexec
+      end
+    end
+  end
+
+  on_linux do
+    <<- with index .Sources "linux-amd64">>
+    on_intel do
+      url "<<.URL>>"
+      sha256 "<<.SHA256>>"
+    end
+    <<- end>>
+    <<- with index .Sources "linux-arm64">>
+    on_arm do
+      url "<<.URL>>"
+      sha256 "<<.SHA256>>"
+    end
+    <<- end>>
+  end
+
+  def install
+    bin.install "bin/sbxr"
+    # Keep Homebrew's linkage fixer from rewriting the signed dylib and its checksum.
+    system "/usr/bin/gzip", "-n", "libexec/sbxr/libkrun.dylib" if OS.mac?
+    libexec.install "libexec/sbxr"
+    (share/"licenses/sbxr").install Dir["share/licenses/*"]
+    return unless OS.mac?
+
+    %w[debugfs mke2fs].each do |tool|
+      (libexec/"sbxr").install_symlink Formula["e2fsprogs"].opt_sbin/tool
+    end
+  end
+
+  def caveats
+    return unless OS.linux?
+
+    "Install your distribution's e2fsprogs and include its sbin directory in PATH."
+  end
+end

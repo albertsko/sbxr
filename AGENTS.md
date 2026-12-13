@@ -1,36 +1,9 @@
-### Implementation independence
+## Working agreements
 
-- Read [SBXRv2.md](SBXRv2.md) before designing or implementing sbxr. Work from the specification and ask for clarification when requirements are ambiguous.
-- Design from scratch. Do not consult or reuse the deprecated `albertsko/sbxr-archive` implementation unless explicitly requested.
-
-### Commands
-
-- Run `mise run <task> [args...]` to execute a task. When no `default` task is defined, bare `mise run` opens the task picker or, outside a terminal, lists tasks and exits with status 1.
-- Run `mise run ci` before considering a change complete.
-
-### Tools
-
-- Install with `mise install`.
-- Add a tool to `[tools]` in `mise.toml`.
-- When adding a Go module dependency, run `golangci-lint linters` and check for a linter for that dependency.
-
-### Commits
-
-- Commit and push only when asked.
-- Use _Conventional Commits_ for commits and pull request titles. Mark breaking changes with `!`.
-- The squash merge uses the pull request title.
-
-### CI
-
-- Put executable task scripts in `tasks/` with their descriptions in `#MISE` headers.
-- CI installs the tools configured in `mise.toml`.
-
-### Releases
-
-- Tag with `git tag -a v1.2.3 -m "Summary."` and push. Lightweight tags fail.
-- The tag message opens the release notes.
-
-### This file
-
-- `CLAUDE.md` is a symlink to `AGENTS.md`.
-- Write each list item on one line.
+- Design from scratch. Consult or reuse the deprecated `albertsko/sbxr-archive` only when explicitly asked.
+- Ask for clarification when requirements are ambiguous.
+- Run tasks with `mise run <task> [args...]`. Run `mise run ci` before considering a change complete.
+- For setup, import boundaries, tools, dependencies, or CI changes, follow [Development](docs/development.md).
+- Commit and push only when asked. Use Conventional Commits for commits and PR titles. Mark breaking changes with `!`. The PR title becomes the squash commit.
+- Before tagging or publishing, follow [Releases](docs/releases.md).
+- Keep `CLAUDE.md` as a symlink to `AGENTS.md`. Write each list item in this file on one line.

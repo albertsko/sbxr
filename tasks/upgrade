@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
-#MISE description="Upgrade all mise tools"
+#MISE description="Upgrade mise tool pins with jq and sync hk.pkl"
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 mise install
-mise upgrade --bump --local --no-prune
+updates=$(mise outdated --bump --no-global --json | jq -r '.[] | [.name, .latest] | @tsv')
+while read -r tool version; do
+	[[ -n $tool ]] || continue
+	template=$(mise config get --file mise.toml "tools.\"$tool\"")
+	if [[ ! $template =~ \{\{env\.([A-Z0-9_]+_VERSION)\}\} ]]; then
+		printf 'Expected an env version template for %s\n' "$tool" >&2
+		exit 1
+	fi
+	mise config set --file mise.toml "env.${BASH_REMATCH[1]}" "$version"
+done <<<"$updates"
+mise install
 
-hk_version="$(mise config get --file mise.toml 'tools."github:jdx/hk"')"
+hk_version="$(mise config get --file mise.toml env.HK_VERSION)"
 tmp="$(mktemp ./hk.pkl.XXXXXX)"
 trap 'rm -f "$tmp"' EXIT
 awk -v version="$hk_version" '

@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+#MISE description="Collect licenses for the native candidate"
+set -euo pipefail
+
+if [[ $# != 1 || -z $1 ]]; then
+	echo 'Usage: mise run licenses DEST_DIR' >&2
+	exit 1
+fi
+
+dest=$1
+if [[ $dest != --go-files ]]; then
+	mkdir -p "$dest"
+	dest=$(cd "$dest" && pwd)
+fi
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export GOWORK=off
+
+go_file() {
+	if [[ $dest == --go-files ]]; then
+		printf '%s|%s\n' "$1" "$2"
+		return
+	fi
+	mkdir -p "$dest/go/${2%/*}"
+	install -m 644 "$1" "$dest/go/$2"
+}
+
+if [[ $dest != --go-files ]]; then
+	install -m 644 LICENSE.md "$dest/"
+	install -m 644 bin/libkrun.LICENSE "$dest/"
+	sha=(sha256sum)
+	if ! command -v sha256sum >/dev/null; then
+		sha=(shasum -a 256)
+	fi
+	printf '%s  %s\n' "$LIBKRUN_LICENSE_SHA256" "$dest/libkrun.LICENSE" | "${sha[@]}" -c - >&2
+	for file in linux/{COPYING,LICENSES/preferred/GPL-2.0,LICENSES/exceptions/Linux-syscall-note}; do
+		mkdir -p "$dest/${file%/*}"
+		install -m 644 "packaging/licenses/$file" "$dest/$file"
+	done
+fi
+
+goroot=$(go env GOROOT)
+go_file "$goroot/LICENSE" ./LICENSE
+go_file "$goroot/PATENTS" ./PATENTS
+for dir in "$goroot"/src/vendor/golang.org/x/*; do
+	for file in "$dir"/{LICENSE,PATENTS}; do
+		go_file "$file" "${file#"$goroot/src/"}"
+	done
+done
+
+# A notice can apply to a subtree between the module and the imported package.
+format='{{if and .Module (not .Module.Main)}}{{.Module.Path}}@{{.Module.Version}}|{{.Module.Dir}}|{{.Dir}}{{end}}'
+{
+	go list -deps -f "$format" ./cmd/sbxr || exit 1
+	CGO_ENABLED=0 GOOS=linux go list -deps -f "$format" ./cmd/sbxr-guest
+} | while IFS='|' read -r module root dir; do
+	# Vendored packages have no module directory in `go list`.
+	[[ -n $root ]] || root=$PWD/vendor/${module%@*}
+	while [[ $dir == "$root"/* ]]; do
+		printf '%s|%s|%s\n' "$module" "$root" "$dir"
+		dir=${dir%/*}
+	done
+	printf '%s|%s|%s\n' "$module" "$root" "$root"
+done | LC_ALL=C sort -u | while IFS='|' read -r module root dir; do
+	found=false
+	for file in "$dir"/{LICENSE*,COPYING*,COPYRIGHT*,NOTICE*,PATENTS*,AUTHORS,CONTRIBUTORS}; do
+		[[ -f $file && -s $file ]] || continue
+		go_file "$file" "$module${file#"$root"}"
+		case ${file##*/} in
+		LICENSE* | COPYING*) found=true ;;
+		esac
+	done
+	if [[ $dir == "$root" && $found != true ]]; then
+		echo "Missing license for $module" >&2
+		exit 1
+	fi
+done

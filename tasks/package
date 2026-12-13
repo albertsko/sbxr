@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+#MISE description="Assemble signed macOS arm64 candidates from verified components"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+[[ $(uname -sm) == "Darwin arm64" ]] || exit 1
+tasks/components
+mkdir -p bin/package
+stage=$(mktemp -d "$PWD/bin/package/build.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+
+root="$stage/sbxr"
+runtime="$root/libexec/sbxr"
+mkdir -p "$root/bin" "$runtime"
+cp bin/components/{Image,libkrun.dylib} "$runtime/"
+printf '%s  %s\n' "$LOCAL_KERNEL_SHA256" "$runtime/Image" "$LOCAL_LIBKRUN_SHA256" "$runtime/libkrun.dylib" | shasum -a 256 -c -
+tasks/licenses "$root/share/licenses"
+
+export MACOSX_DEPLOYMENT_TARGET=14.0
+go build -trimpath -buildvcs=false -o "$stage/builder" ./cmd/sbxr-build
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -o "$stage/init" ./cmd/sbxr-guest
+"$stage/builder" <"$stage/init" >"$runtime/initramfs.cpio"
+
+assemble() {
+	local version=$1 archive=$2
+	go build -trimpath -buildvcs=false -ldflags "-X main.version=$version" -o "$root/bin/sbxr" ./cmd/sbxr
+	codesign --force --sign - --entitlements packaging/hypervisor.plist "$root/bin/sbxr"
+	"$stage/builder" manifest "$root" "$version" "$KERNEL_CANDIDATE_VERSION" "$LIBKRUN_CANDIDATE_VERSION" >"$runtime/manifest.json"
+	"$stage/builder" archive "$root" >"$stage/$archive"
+	(cd "$stage" && shasum -a 256 "$archive" >"$archive.sha256")
+}
+
+# Until a released predecessor exists, package the same source with an earlier version.
+assemble "$SBXR_BASELINE_VERSION" sbxr-baseline-darwin-arm64.tar.gz
+assemble "$SBXR_VERSION" sbxr-darwin-arm64.tar.gz
+mv "$stage"/*.tar.gz "$stage"/*.sha256 bin/package/

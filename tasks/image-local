@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+#MISE description="Build and verify bin/sbxr-docker.tar in an isolated native sbxr VM"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ -f bin/kernel-lts/Image ]]; then
+	cmp bin/kernel-lts/Image bin/Image
+else
+	printf '%s  bin/Image\n' "$KERNEL_FIXTURE_SHA256" | shasum -a 256 -c -
+fi
+codesign --verify bin/sbxr
+
+work="$(mktemp -d "$PWD/bin/image-local.XXXXXXXX")"
+resources=(--cpu 4 --mem 3GiB --disk 8GiB)
+isolated=(env -i PATH=/usr/bin:/bin HOME="$work" XDG_CONFIG_HOME="$work/c"
+	XDG_STATE_HOME="$work/s" XDG_CACHE_HOME="$work/cache")
+client=("${isolated[@]}" bin/sbxr)
+
+sbxr() {
+	local remaining=$((900 - SECONDS))
+	((remaining > 0)) || return 124
+	timeout "$remaining" "${client[@]}" "$@"
+}
+
+cleanup() {
+	if [[ $running != no ]]; then
+		timeout 15 "${client[@]}" stop "$running" --force ||
+			timeout 10 "${client[@]}" status "$running" --json | jq -e '.state == "stopped"' >/dev/null || return 1
+	fi
+	rm -rf -- "$work"
+}
+
+running=no
+trap cleanup EXIT
+mkdir "$work/docker" "$work/context"
+printf '%s\n' '{"cliPluginsExtraDirs":["/opt/homebrew/lib/docker/cli-plugins"]}' >"$work/docker/config.json"
+docker_cli="$(command -v docker)"
+timeout 10 "${isolated[@]}" DOCKER_CONFIG="$work/docker" DOCKER_HOST="unix://$work/not-running" "$docker_cli" buildx version
+
+bootstrap=bin/sbxr-docker.tar
+if [[ ! -f $bootstrap ]]; then
+	# The flat filesystem is only a seed for Buildx, never the output image.
+	bootstrap="$work/seed.tar"
+	sbxr add seed --from-registry ubuntu:26.04 "${resources[@]}"
+	running=seed
+	sbxr start seed
+	sbxr exec seed -- bash -s <images/install.sh
+	sbxr exec seed -- bash -s <images/export.sh >"$work/layer.tar"
+	sbxr stop seed
+	running=no
+	timeout 30 uv run --offline --no-project --python '>=3.11' images/oci.py "$work/layer.tar" "$bootstrap"
+fi
+
+sbxr add build --archive "$bootstrap" "${resources[@]}"
+sbxr config build --docker >/dev/null
+host="$(sbxr config build --json | jq -er '.docker_host | select(startswith("unix:///"))')"
+docker=("${isolated[@]}" DOCKER_HOST="$host" DOCKER_CONFIG="$work/docker" "$docker_cli")
+cp images/{Dockerfile,install.sh} "$work/context/"
+
+running=build
+sbxr start build
+sbxr exec build -- timeout 60 bash -c 'until docker info >/dev/null 2>&1; do sleep 1; done'
+timeout 500 "${docker[@]}" buildx build --pull --no-cache --provenance=false --sbom=false \
+	--output "type=oci,dest=$work/image.tar,compression=gzip" "$work/context"
+sbxr stop build
+running=no
+
+# Install without booting to verify the manifest, layers and disk conversion.
+sbxr add verify --archive "$work/image.tar" "${resources[@]}"
+bash images/inventory.sh "$work"
+for file in packages.tsv sources.tsv notices.tar.gz; do
+	mv "$work/$file" "bin/sbxr-docker.$file"
+done
+mv "$work/digest" bin/sbxr-docker.digest
+mv "$work/image.tar" bin/sbxr-docker.tar
+printf 'bin/sbxr-docker.tar %s\n' "$(<bin/sbxr-docker.digest)"

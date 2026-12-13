@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+#MISE description="Verify Linux tap install, upgrade and removal in a disposable Homebrew prefix"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+case "$(uname -sm)" in
+"Linux x86_64") arch=amd64 ;;
+"Linux aarch64") arch=arm64 ;;
+*)
+	echo 'Expected Linux amd64 or arm64.' >&2
+	exit 1
+	;;
+esac
+
+work=$(mktemp -d /var/tmp/sbxr.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+go build -o "$work/sbxr-tap" ./cmd/sbxr-tap
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+for tool in debugfs mke2fs; do
+	command -v "$tool"
+done
+prefix="$work/brew"
+tap="$prefix/Library/Taps/local/homebrew-test/Formula"
+mkdir -p "$tap" "$prefix/Library/Taps/homebrew/homebrew-core/Formula" "$work/home"
+
+# Library/Homebrew/vendor pins portable Ruby 3.4.8. Ruby 4.0.10 traps on Ubuntu 22.04 arm64 under VZ.
+curl -q --proto '=https' -fsSL --max-time 120 \
+	"https://codeload.github.com/Homebrew/brew/tar.gz/refs/tags/$LINUX_BREW_VERSION" -o "$work/brew.tar.gz"
+printf '%s  %s\n' "$LINUX_BREW_SHA256" "$work/brew.tar.gz" | sha256sum -c -
+tar -xzf "$work/brew.tar.gz" --strip-components=1 -C "$prefix"
+clean=(env -i HOME="$work/home" PATH="$PATH")
+brew=("${clean[@]}" HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_FROM_API=1
+	HOMEBREW_NO_INSTALL_CLEANUP=1 "$prefix/bin/brew")
+"${brew[@]}" vendor-install ruby
+
+offline() {
+	unshare --user --map-current-user --net "${brew[@]}" "$@"
+}
+test "$(offline --prefix)" = "$prefix"
+
+verify() {
+	local action=$1 version=$2 archive=$3 digest
+	[[ $version =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+	read -r digest _ <"$archive.sha256"
+	[[ $digest =~ ^[0-9a-f]{64}$ ]]
+	printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+	cp "$archive" "$work/sbxr-$version.tar.gz"
+	"$work/sbxr-tap" local "$version" "$work/sbxr-$version.tar.gz" "$digest" >"$tap/sbxr.rb"
+	offline "$action" --formula local/test/sbxr
+
+	local keg="$prefix/opt/sbxr" expected="$work/$version/sbxr"
+	mkdir "$work/$version"
+	tar -xzf "$archive" -C "$work/$version"
+	[[ "$prefix/bin/sbxr" -ef "$keg/bin/sbxr" ]]
+	cmp "$expected/bin/sbxr" "$keg/bin/sbxr"
+	diff -r "$expected/libexec/sbxr" "$keg/libexec/sbxr"
+	diff -r "$expected/share/licenses" "$keg/share/licenses/sbxr"
+	test "$("${clean[@]}" "$prefix/bin/sbxr" --version)" = "$version"
+	"${clean[@]}" "$prefix/bin/sbxr" doctor
+}
+
+verify install "$SBXR_BASELINE_VERSION" "bin/package/sbxr-baseline-linux-$arch.tar.gz"
+verify upgrade "$SBXR_VERSION" "bin/package/sbxr-linux-$arch.tar.gz"
+offline uninstall --force local/test/sbxr
+for path in bin/sbxr opt/sbxr Cellar/sbxr; do
+	[[ ! -e $prefix/$path && ! -L $prefix/$path ]]
+done
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+	{
+		printf 'PASS: private Homebrew upgrade %s %s %s\n' "$(git rev-parse HEAD)" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+		sha256sum bin/package/sbxr-{baseline-,}linux-"$arch".tar.gz
+	} >bin/package/homebrew.txt
+fi

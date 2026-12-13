@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#MISE description="Assemble and verify standalone Linux candidates from pinned components"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+case "$(uname -sm)" in
+"Linux x86_64") arch=amd64 kernel=vmlinux ;;
+"Linux aarch64") arch=arm64 kernel=Image ;;
+*)
+	echo "Linux packaging requires native Linux amd64 or arm64." >&2
+	exit 1
+	;;
+esac
+
+if [[ ${SBXR_RELEASED_COMPONENTS:-} == true ]]; then
+	tasks/released-components
+	case $arch in
+	arm64)
+		LINUX_KERNEL_SHA256=$LOCAL_KERNEL_SHA256
+		LINUX_LIBKRUN_SHA256=$LOCAL_LIBKRUN_LINUX_ARM64_SHA256
+		;;
+	amd64)
+		LINUX_KERNEL_SHA256=$LOCAL_KERNEL_LINUX_AMD64_SHA256
+		LINUX_LIBKRUN_SHA256=$LOCAL_LIBKRUN_LINUX_AMD64_SHA256
+		;;
+	esac
+fi
+
+export GOOS=linux GOARCH="$arch" CGO_ENABLED=1
+mkdir -p bin/package
+stage=$(mktemp -d "$PWD/bin/package/build.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+
+root="$stage/sbxr"
+runtime="$root/libexec/sbxr"
+mkdir -p "$root/bin" "$runtime"
+cp "bin/components/$kernel" bin/components/libkrun.so "$runtime/"
+
+check_components() {
+	printf '%s  %s\n' "$LINUX_KERNEL_SHA256" "$1/$kernel" "$LINUX_LIBKRUN_SHA256" "$1/libkrun.so" | sha256sum --strict -c -
+}
+
+check_components "$runtime"
+tasks/licenses "$root/share/licenses"
+go build -trimpath -buildvcs=false -o "$stage/builder" ./cmd/sbxr-build
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$stage/init" ./cmd/sbxr-guest
+"$stage/builder" <"$stage/init" >"$runtime/initramfs.cpio"
+
+manifest() {
+	"$stage/builder" manifest "$1" "$2" "$KERNEL_CANDIDATE_VERSION" "$LIBKRUN_CANDIDATE_VERSION"
+}
+
+assemble() {
+	local version=$1 archive=$2
+	local dir="$stage/$archive.check"
+	local installed="$dir/sbxr"
+	go build -trimpath -buildvcs=false -ldflags "-X main.version=$version" -o "$root/bin/sbxr" ./cmd/sbxr
+	manifest "$root" "$version" >"$runtime/manifest.json"
+	"$stage/builder" archive "$root" >"$stage/$archive"
+	(cd "$stage" && sha256sum "$archive" >"$archive.sha256")
+
+	mkdir -p "$dir/home"
+	tar -xzf "$stage/$archive" -C "$dir"
+	test -s "$installed/share/licenses/libkrun.LICENSE"
+	cmp LICENSE.md "$installed/share/licenses/LICENSE.md"
+	check_components "$installed/libexec/sbxr"
+	manifest "$installed" "$version" | cmp - "$installed/libexec/sbxr/manifest.json"
+	test "$(env -i HOME="$dir/home" PATH=/usr/bin:/bin "$installed/bin/sbxr" --version)" = "$version"
+}
+
+assemble "$SBXR_BASELINE_VERSION" "sbxr-baseline-linux-$arch.tar.gz"
+assemble "$SBXR_VERSION" "sbxr-linux-$arch.tar.gz"
+mv "$stage"/*.tar.gz "$stage"/*.sha256 bin/package/

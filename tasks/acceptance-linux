@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+#MISE description="Test extracted Linux KVM candidates without rebuilding (full, smoke, or one suite)"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+mode=${1:-full}
+if [[ $(uname -s) != Linux || $# -gt 1 ]]; then
+	echo 'Usage on Linux: mise run acceptance-linux [full|smoke|vm|daemon|docker|network|credentials|backup]' >&2
+	exit 1
+fi
+
+arch=$(go env GOHOSTARCH)
+tests=$(go run ./cmd/sbxr-suites select "$mode")
+work=$(mktemp -d "$PWD/bin/package/test.XXXXXXXX")
+output="bin/package/acceptance-linux-$arch-$mode"
+record="$work/record"
+rm -f -- "$output".{txt,jsonl,failed.txt,failed.jsonl}
+cleanup() {
+	if [[ -f $record.txt ]]; then
+		mv "$record.txt" "$output.failed.txt"
+	fi
+	if [[ -f $record.jsonl ]]; then
+		mv "$record.jsonl" "$output.failed.jsonl"
+	fi
+	rm -rf -- "$work"
+}
+trap cleanup EXIT
+unset LD_LIBRARY_PATH LD_PRELOAD SBXR_E2E_BREW_UPGRADE
+
+extract() {
+	local archive=$1 dir=$2 version=$3
+	local expected
+	read -r expected _ <"bin/package/$archive.sha256"
+	printf '%s  %s\n' "$expected" "bin/package/$archive" | sha256sum -c -
+	mkdir -p "$dir"
+	tar -xzf "bin/package/$archive" -C "$dir"
+	test "$("$dir/sbxr/bin/sbxr" --version)" = "$version"
+}
+
+export SBXR_E2E_BINARY="$work/new/sbxr/bin/sbxr"
+export SBXR_E2E_OLD_BINARY="$work/old/sbxr/bin/sbxr"
+export SBXR_TEST_LIBKRUN="$work/new/sbxr/libexec/sbxr/libkrun.so"
+{
+	uname -smr
+	getconf GNU_LIBC_VERSION
+	printf 'Commit: %s\n' "${SBXR_COMMIT:-local}"
+	cat /etc/os-release
+	extract "sbxr-linux-$arch.tar.gz" "$work/new" "$SBXR_VERSION"
+	extract "sbxr-baseline-linux-$arch.tar.gz" "$work/old" "$SBXR_BASELINE_VERSION"
+	cat "$work/new/sbxr/libexec/sbxr/manifest.json"
+	sha256sum bin/package/sbxr-{baseline-,}linux-"$arch".tar.gz
+	mkdir "$work/home"
+	env -i HOME="$work/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$SBXR_E2E_BINARY" doctor
+} | tee "$record.txt"
+
+if [[ ${SBXR_HOSTED_TESTS:-} == true ]]; then
+	export SBXR_E2E_INDEX="$PWD/bin/index/index.json"
+	SBXR_IMAGE_DIR="$PWD/bin/image-amd64"
+fi
+image="${SBXR_IMAGE_DIR:-$PWD/bin}/sbxr-docker"
+if [[ $mode == full || $mode == docker ]]; then
+	export SBXR_E2E_DOCKER_IMAGE="$image.tar"
+	export SBXR_E2E_DOCKER_INVENTORY="$image.packages.tsv"
+	export SBXR_E2E_DOCKER_DIGEST
+	SBXR_E2E_DOCKER_DIGEST=$(<"$image.digest")
+	[[ $SBXR_E2E_DOCKER_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+	printf 'Docker image: %s\n' "$SBXR_E2E_DOCKER_DIGEST" | tee -a "$record.txt"
+	if [[ -n ${SBXR_E2E_INDEX:-} ]]; then
+		printf 'Docker index: sha256:%s\n' "$(sha256sum "$SBXR_E2E_INDEX" | cut -d ' ' -f1)" | tee -a "$record.txt"
+	fi
+fi
+
+go test -count=1 -timeout=20m -parallel=2 -run "$tests" -json ./internal/host/{backup,httpsproxy,vm} ./e2e |
+	tee "$record.jsonl" |
+	jq -jr 'select(.Action == "output") | .Output'
+go run ./cmd/sbxr-suites verify "$mode" "$record.jsonl"
+
+if [[ ${SBXR_HOSTED_TESTS:-} == true ]]; then
+	case $mode in
+	credentials)
+		bash scripts/ci/egress.sh
+		echo 'PASS: guest credential isolation' >>"$record.txt"
+		;;
+	daemon)
+		SBXR_E2E_DOCKER_IMAGE="$image.tar" bash scripts/ci/login.sh
+		echo 'PASS: systemd login and logout' >>"$record.txt"
+		;;
+	esac
+fi
+
+mv "$record.txt" "$output.txt"
+mv "$record.jsonl" "$output.jsonl"
+if [[ ${SBXR_HOSTED_TESTS:-} == true ]]; then
+	SBXR_RUN_ID=$GITHUB_RUN_ID SBXR_RUN_ATTEMPT=$GITHUB_RUN_ATTEMPT go run ./cmd/sbxr-evidence record bin/package "$mode"
+fi

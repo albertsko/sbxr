@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+#MISE description="Rehearse release from a successful Linux KVM run on this commit, without publishing"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ $# -lt 1 || $# -gt 2 || ! $1 =~ ^[0-9]+$ || ! ${2:-0} =~ ^[0-9]+$ || $(uname -sm) != "Darwin arm64" ]]; then
+	echo 'Usage on Apple silicon: mise run rehearse RUN_ID [IMAGE_RUN_ID]' >&2
+	exit 1
+fi
+
+test -z "$(git status --porcelain)"
+export SBXR_COMMIT
+SBXR_COMMIT=$(git rev-parse HEAD)
+repo=albertsko/sbxr
+root=$PWD/bin/rehearsal
+mkdir -p "$root"
+work=$(mktemp -d "$root/download.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+# Do not pass GitHub credentials through to local test processes.
+gh api "repos/$repo/actions/runs/$1" >"$work/run.json"
+jq -e --arg sha "$SBXR_COMMIT" --arg repo "$repo" --arg id "$1" '
+	(.id | tostring) == $id and .repository.full_name == $repo and
+	.head_sha == $sha and .head_repository.full_name == $repo and
+	.path == ".github/workflows/linux-kvm.yml" and .conclusion == "success"
+' "$work/run.json" >/dev/null
+gh run download "$1" --repo "$repo" --dir "$work" --pattern '*'
+export SBXR_RELEASED_COMPONENTS=false
+if [[ $# == 2 ]]; then
+	jq -e '.event == "workflow_dispatch" and .head_branch == "main"' "$work/run.json" >/dev/null
+	bootstrap=$root/run-$2
+	cmp "$work/docker-index/index.json" "$bootstrap/evidence/index.json"
+	bootstrap_attempt=$(jq -er '.run_attempt | numbers' "$bootstrap/evidence/run.json")
+	key=${XDG_STATE_HOME:-$HOME/.local/state}/sbxr/rehearsals/$2-$bootstrap_attempt.pub
+	tasks/rehearsal-verify "$bootstrap" "$key" "$SBXR_COMMIT" "$2" "$bootstrap_attempt"
+	printf '%s\n' "$2" >"$work/image-run"
+	export SBXR_RELEASED_COMPONENTS=true
+fi
+unset GH_TOKEN GITHUB_TOKEN
+test ! -e "$root/run-$1"
+if [[ -e $root/input ]]; then
+	mv "$root/input" "$work.previous"
+fi
+mv "$work" "$root/input"
+
+export SBXR_REHEARSAL=true SBXR_IMAGE_DIR="$root/input/image-arm64"
+export SBXR_RUN_ID="$1" SBXR_RUN_ATTEMPT
+SBXR_RUN_ATTEMPT=$(jq -er '.run_attempt | numbers' "$root/input/run.json")
+export SBXR_E2E_INDEX="$root/input/docker-index/index.json"
+if [[ $SBXR_RELEASED_COMPONENTS == false ]]; then
+	tasks/component-candidate kernel arm64
+	tasks/component-candidate libkrun darwin-arm64
+fi
+tasks/package
+tasks/acceptance
+tasks/linux-local full
+tasks/release-sources
+tasks/rehearsal-stage

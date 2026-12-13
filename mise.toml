@@ -1,18 +1,57 @@
 min_version = "2026.10.14"
 
 [settings]
+lockfile = false
 auto_install = false
 minimum_release_age = "7d"
+
+[env]
+SBXR_VERSION = "0.1.0"
+SBXR_BASELINE_VERSION = "0.1.0-rc.0"
+LINUX_BREW_VERSION = "5.0.15"
+LINUX_BREW_SHA256 = "2e540fe429def8fc0b3c04a3d8b6e93b5dbe8dc62ae24d77263e4a7837fc839f"
+LIMA_MISE_VERSION = "2026.12.7"
+LIMA_MISE_SHA256 = "98442d0a565fbd25a8e1393e9a830c8f118215210713065668109bada9e507a4"
+
+# Upstream sources and build inputs.
+KERNEL_VERSION = "6.18.67"
+KERNEL_SHA256 = "5101aecb9198c8153f6915b5f5186333b8e5f01b7f19ae465f39c14dc3a0a54c"
+KERNEL_BUILDER_SHA256 = "5dda816445facf5f7282dc7689a333278834c74265ba25db2e2eb90509e3a9dd"
+KERNEL_FIXTURE_TAG = "ch-release-v7.2.8-20261209"
+KERNEL_FIXTURE_SHA256 = "a68cbb6544de85da3281cfaf51affa32b87c62cb80b56efb846c02ff98785ea4"
+LIBKRUN_VERSION = "1.19.8"
+LIBKRUN_COMMIT = "c4d283c233bc0ae1993c289ec2a1b4da2242f1f8"
+
+# Bootstrap pins. Release assembly must download and verify these exact bytes.
+KERNEL_CANDIDATE_VERSION = "6.18.67-sbxr.1"
+LIBKRUN_CANDIDATE_VERSION = "1.19.8-sbxr.1"
+LOCAL_KERNEL_VERSION = "6.18.67-sbxr.1-local"
+LOCAL_KERNEL_SHA256 = "a018053861c070d7b1b3efb14f0f6beede968c68041cf70a9d3162edc113185b"
+LOCAL_LIBKRUN_VERSION = "1.19.8-sbxr.1-local"
+LOCAL_LIBKRUN_SHA256 = "02d82b34209efd725037a3d7b0ff30d9aad0b41ba242adcce46a951d634ab1e5"
+LOCAL_LIBKRUN_LINUX_ARM64_SHA256 = "edd28fa2a2b2fb60181c0248328af5941f1d30f7090381ceb69e66a2da70f27a"
+LOCAL_KERNEL_LINUX_AMD64_SHA256 = "bef9b4643ff3b015a9998372a9bfc00b3fbefc5d826dd9627d4cdc875eede1fb"
+LOCAL_LIBKRUN_LINUX_AMD64_SHA256 = "7fdce8efd9db4735c124eaace5001dbd8ce2326c7bbe6df94ee19f97f8869c2d"
+LIBKRUN_LICENSE_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+GO_VERSION = "1.27.4"
+LIBKRUN_RUST_VERSION = "1.100.0"
+GOLANGCI_LINT_VERSION = "2.15.0"
+HK_VERSION = "2.15.0"
+JACTIONLINT_VERSION = "2.7.1"
+SHELLCHECK_VERSION = "0.12.0"
+SHFMT_VERSION = "3.15.0"
+OXFMT_VERSION = "0.81.0"
 
 [task_config]
 includes = ["tasks"]
 
 [tools]
-go = "latest"
-"github:golangci/golangci-lint" = "2.15.0"
-"github:goreleaser/goreleaser" = "2.20.4"
-"github:jdx/hk" = "2.15.0"
-"github:jdx/jactionlint" = "2.7.1"
-"github:koalaman/shellcheck" = "0.12.0"
-"github:mvdan/sh" = { version = "3.15.0", rename_exe = "shfmt" }
-"github:oxc-project/oxc" = { version = "0.81.0", version_prefix = "oxfmt_v", bin = "oxfmt" }
+go = "{{env.GO_VERSION}}"
+rust = "{{env.LIBKRUN_RUST_VERSION}}"
+"github:golangci/golangci-lint" = "{{env.GOLANGCI_LINT_VERSION}}"
+"github:jdx/hk" = "{{env.HK_VERSION}}"
+"github:jdx/jactionlint" = "{{env.JACTIONLINT_VERSION}}"
+"github:koalaman/shellcheck" = "{{env.SHELLCHECK_VERSION}}"
+"github:mvdan/sh" = { version = "{{env.SHFMT_VERSION}}", rename_exe = "shfmt" }
+"github:oxc-project/oxc" = { version = "{{env.OXFMT_VERSION}}", version_prefix = "oxfmt_v", bin = "oxfmt" }

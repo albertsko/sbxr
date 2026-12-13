@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+#MISE description="Check collected rehearsal evidence and stage the exact accepted bytes locally"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+test -z "$(git status --porcelain)"
+root=$PWD/bin/rehearsal
+input=$root/input
+export SBXR_COMMIT SBXR_TAG="v$SBXR_VERSION" SBXR_IMAGE_DIGEST
+SBXR_COMMIT=$(git rev-parse HEAD)
+# A rehearsal does not create tags. Never stage against a lightweight or moved tag.
+if git show-ref --verify --quiet "refs/tags/$SBXR_TAG"; then
+	test "$(git cat-file -t "refs/tags/$SBXR_TAG")" = tag
+	test "$(git rev-parse "refs/tags/$SBXR_TAG^{commit}")" = "$SBXR_COMMIT"
+fi
+run=$(jq -er --arg sha "$SBXR_COMMIT" '
+	select(.head_sha == $sha and .conclusion == "success" and
+		.path == ".github/workflows/linux-kvm.yml" and .head_repository.full_name == "albertsko/sbxr") |
+	.id | numbers' "$input/run.json")
+[[ $run =~ ^[0-9]+$ && ! -e $root/run-$run ]]
+work=$(mktemp -d "$root/stage.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+out=$work/payload
+proof=$out/evidence
+mkdir -p "$proof" "$work/accepted" "$out/components"
+cp "$input/run.json" "$input/homebrew/homebrew.txt" "$proof/"
+for suite in vm network daemon docker credentials backup; do
+	cp "$input/results-$suite/acceptance-linux-amd64-$suite".{txt,jsonl,json} "$proof/"
+done
+cp bin/package/acceptance-build.txt bin/package/acceptance-upgrade.jsonl \
+	bin/package/acceptance-darwin-arm64-full.{jsonl,json} \
+	bin/package/acceptance-linux-arm64-full.{txt,jsonl,json} "$proof/"
+
+# Recompute the index from the blobs and require the bytes served to each guest.
+go run ./cmd/sbxr-index "$input/image-arm64/sbxr-docker.tar" "$input/image-amd64/sbxr-docker.tar" "$work/index"
+cmp "$work/index/index.json" "$input/docker-index/index.json"
+cmp "$work/index/digest" "$input/docker-index/digest"
+SBXR_IMAGE_DIGEST=$(<"$work/index/digest")
+cp "$work/index/index.json" "$proof/"
+for arch in arm64 amd64; do
+	native=$input/image-$arch
+	mkdir "$work/$arch"
+	ln -s "$native/sbxr-docker.tar" "$work/$arch/image.tar"
+	bash images/inventory.sh "$work/$arch"
+	for file in digest packages.tsv sources.tsv notices.tar.gz; do
+		cmp "$work/$arch/$file" "$native/sbxr-docker.$file"
+	done
+	cp -R "$native" "$out/"
+done
+
+attempt=$(jq -er '.run_attempt | numbers' "$input/run.json")
+bash scripts/ci/check-evidence.sh "$proof" "$SBXR_COMMIT" "$run" "$attempt" >"$proof/accepted.sha256"
+cp bin/package/sbxr-{darwin,linux}-arm64.tar.gz{,.sha256} "$work/accepted/"
+cp "$input"/linux-amd64/sbxr-linux-amd64.tar.gz{,.sha256} "$work/accepted/"
+(
+	cd "$work/accepted"
+	shasum -a 256 -c "$proof/accepted.sha256"
+)
+
+if [[ -f $input/image-run ]]; then
+	image_run=$(<"$input/image-run")
+	[[ $image_run =~ ^[0-9]+$ ]]
+	cp "$input/image-run" "$proof/"
+	cp -R "$root/run-$image_run/components/." "$out/components/"
+else
+	cp -R "$root/components"/{kernel-arm64,libkrun-darwin-arm64,libkrun-linux-arm64} \
+		"$input/component-kernel/kernel-amd64" "$input/component-libkrun/libkrun-linux-amd64" "$out/components/"
+fi
+mkdir "$out/sources"
+cp "$root/sources"/{SHA256SUMS,sbxr-revision.txt,"linux-$KERNEL_VERSION.tar.xz","sbxr-$SBXR_VERSION.tar.gz","libkrun-$LIBKRUN_COMMIT.tar.gz","libkrun-$LIBKRUN_COMMIT-notices.tar.gz"} "$out/sources/"
+bash scripts/ci/accepted-hosts.sh "$proof" stage "$work/accepted" "$out/host"
+go run ./cmd/sbxr-tap rehearse "$SBXR_VERSION" "$out/host" >"$out/sbxr.rb"
+(
+	cd "$out"
+	find . -type f -exec shasum -a 256 {} + | LC_ALL=C sort >"$work/SHA256SUMS"
+	mv "$work/SHA256SUMS" .
+	shasum -a 256 -c SHA256SUMS >/dev/null
+)
+test "$(git rev-parse HEAD)" = "$SBXR_COMMIT"
+test -z "$(git status --porcelain)"
+keys=${XDG_STATE_HOME:-$HOME/.local/state}/sbxr/rehearsals
+mkdir -p "$keys"
+public="$keys/$run-$attempt.pub"
+test ! -e "$public"
+# Generate a throwaway test key only after all guest and build processes exit.
+go run ./cmd/sbxr-proof keygen "$work/key"
+go run ./cmd/sbxr-proof sign "$out" "$work/key/private.key"
+tasks/rehearsal-verify "$out" "$work/key/public.key" "$SBXR_COMMIT" "$run" "$attempt"
+cp -n "$work/key/public.key" "$public"
+cmp "$work/key/public.key" "$public"
+mv "$out" "$root/run-$run"
+shasum -a 256 "$public"
+shasum -a 256 "$root/run-$run/SHA256SUMS"

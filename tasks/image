@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+#MISE description="Build the native sbxr-docker OCI archive, package inventories and notices"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+arch="$(go env GOHOSTARCH)"
+case "$arch" in
+amd64 | arm64) ;;
+*)
+	echo "Unsupported host architecture: $arch" >&2
+	exit 1
+	;;
+esac
+
+mkdir -p bin
+out="$(mktemp -d "bin/sbxr-docker-$arch.XXXXXXXX")"
+trap 'rm -rf "$out"' EXIT
+archive="$out/image.tar"
+
+# Use an empty client configuration for anonymous pulls.
+mkdir "$out/config" "$out/context"
+cp images/{Dockerfile,install.sh} "$out/context/"
+DOCKER_CONFIG="$PWD/$out/config" buildctl build \
+	--frontend dockerfile.v0 \
+	--local context="$out/context" --local dockerfile="$out/context" \
+	--opt "platform=linux/$arch" --opt image-resolve-mode=pull --no-cache \
+	--output "type=oci,dest=$archive,compression=gzip"
+rmdir "$out/config"
+rm -rf "$out/context"
+
+bash images/inventory.sh "$out"
+trap - EXIT
+printf '%s %s\n' "$archive" "$(<"$out/digest")"
