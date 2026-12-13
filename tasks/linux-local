@@ -68,5 +68,8 @@ LINUX_LIBKRUN_SHA256=$(mise config get --file mise.toml env.LOCAL_LIBKRUN_LINUX_
 LINUX_KERNEL_SHA256=$(mise config get --file mise.toml env.LOCAL_KERNEL_SHA256)
 mise run package-linux
 mise run acceptance-linux "$1"
+if [[ $1 == full ]]; then
+	mise run homebrew-linux
+fi
 EOF
 timeout 60 "${guest[@]}" tar -cf - -C sbxr/bin/package . | tar -xf - -C bin/package

@@ -7,5 +7,7 @@ for suite in vm network docker daemon credentials backup; do
 	test "$(wc -l <"$record.hashes")" -eq 2
 	cmp bin/results/acceptance-linux-amd64-vm.hashes "$record.hashes"
 done
+grep -Fx 'PASS: guest credential isolation' bin/results/acceptance-linux-amd64-credentials.txt
+grep -Fx 'PASS: systemd login and logout' bin/results/acceptance-linux-amd64-daemon.txt
 cat bin/results/acceptance-*.jsonl >bin/results/all.jsonl
 go run ./cmd/sbxr-suites verify full bin/results/all.jsonl

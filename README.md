@@ -101,6 +101,8 @@ mise run acceptance-linux smoke
 
 [`acceptance-linux`](tasks/acceptance-linux) checks the extracted packages without rebuilding them. Smoke tests cover native context setup, VM boot, commands, locking, shutdown, offline restart, and backup restoration. For the full suite, install the Docker CLI and supply the matching native `bin/sbxr-docker.{tar,digest,packages.tsv}` files. Run `mise run acceptance-linux full`. The CLI connects only to a disposable guest Docker daemon.
 
+Run `mise run homebrew-linux` to test the same archives in a temporary Linux Homebrew prefix. This task downloads a pinned Homebrew and its portable Ruby, then isolates tap installation, upgrade and removal from the network using unprivileged user namespaces. It compares installed files with both archives and runs `doctor` on both versions. The Linux formula uses the host's `e2fsprogs`.
+
 ### Linux arm64 on Apple silicon
 
 On a Mac with nested virtualization support, install Lima with the `vz` driver. Run `mise run components` first to prepare the verified arm64 kernel. Then run:
@@ -112,7 +114,21 @@ mise run linux-local full
 
 [`linux-local`](tasks/linux-local) uses a disposable Ubuntu 22.04 VM with six CPUs, 10 GiB of RAM, a 40 GiB sparse disk, and no host mounts. It copies tracked source files from the working tree and the verified kernel. Full mode also copies the local Docker image and inventory. The task returns packages and test records to `bin/package/` and removes the VM. Run one hardware suite at a time to avoid CPU contention during nested boots.
 
-The [amd64 smoke workflow](.github/workflows/linux-kvm.yml) checks runner KVM access before building the components. Local and CI builds identify freshly built components by checksum. These are integration tests, not independent component releases or permission to promote a package. [SBXRv2.md](SBXRv2.md) defines the release requirements.
+### GitHub hardware acceptance
+
+The [Linux KVM workflow](.github/workflows/linux-kvm.yml) checks KVM access on Ubuntu 22.04 and packages the amd64 baseline and candidate once. In parallel, [`image-ci`](tasks/image-ci) uses a Docker Buildx container builder to produce a fresh OCI archive and package inventory. No image is pushed.
+
+Six jobs test the shared archives. To repeat one suite on a Linux KVM host, pass `vm`, `network`, `docker`, `daemon`, `credentials`, or `backup` to `mise run acceptance-linux`. Only the local `docker` suite needs the image files. For example:
+
+```sh
+mise run acceptance-linux vm
+```
+
+The hosted `credentials` job also tests guest HTTPS requests in private network and mount namespaces. The hosted `daemon` job checks login and logout with a disposable systemd user and the Docker image. These extra checks require a disposable runner with passwordless `sudo`. Local `full` runs do not change host accounts.
+
+Download `linux-amd64` and the `results-*` artifacts from the workflow run for the tested packages, environment, hashes, and Go test events. The [final check](scripts/ci/verify-suites.sh) compares package hashes and checks the combined results against the [suite assignments](cmd/sbxr-suites/main.go). Missing, duplicate, skipped, or unexpected top-level tests fail verification.
+
+These are integration tests, not independent component releases or permission to promote a package. [SBXRv2.md](SBXRv2.md) defines the release requirements.
 
 ## Project history
 

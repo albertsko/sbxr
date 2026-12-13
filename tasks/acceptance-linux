@@ -12,8 +12,19 @@ fi
 arch=$(go env GOHOSTARCH)
 tests=$(go run ./cmd/sbxr-suites select "$mode")
 work=$(mktemp -d "$PWD/bin/package/test.XXXXXXXX")
-record="bin/package/acceptance-linux-$arch-$mode"
-trap 'rm -rf -- "$work"' EXIT
+output="bin/package/acceptance-linux-$arch-$mode"
+record="$work/record"
+rm -f -- "$output".{txt,jsonl,failed.txt,failed.jsonl}
+cleanup() {
+	if [[ -f $record.txt ]]; then
+		mv "$record.txt" "$output.failed.txt"
+	fi
+	if [[ -f $record.jsonl ]]; then
+		mv "$record.jsonl" "$output.failed.jsonl"
+	fi
+	rm -rf -- "$work"
+}
+trap cleanup EXIT
 unset LD_LIBRARY_PATH LD_PRELOAD SBXR_E2E_BREW_UPGRADE
 
 extract() {
@@ -57,7 +68,16 @@ go run ./cmd/sbxr-suites verify "$mode" "$record.jsonl"
 
 if [[ ${SBXR_HOSTED_TESTS:-} == true ]]; then
 	case $mode in
-	credentials) bash scripts/ci/egress.sh ;;
-	daemon) SBXR_E2E_DOCKER_IMAGE="$PWD/bin/sbxr-docker.tar" bash scripts/ci/login.sh ;;
+	credentials)
+		bash scripts/ci/egress.sh
+		echo 'PASS: guest credential isolation' >>"$record.txt"
+		;;
+	daemon)
+		SBXR_E2E_DOCKER_IMAGE="$PWD/bin/sbxr-docker.tar" bash scripts/ci/login.sh
+		echo 'PASS: systemd login and logout' >>"$record.txt"
+		;;
 	esac
 fi
+
+mv "$record.txt" "$output.txt"
+mv "$record.jsonl" "$output.jsonl"
