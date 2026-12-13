@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+#MISE description="Verify local arm64 kernel and macOS arm64 libkrun candidates for packaging"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ $(uname -sm) != "Darwin arm64" ]]; then
+	printf 'Local component candidates require macOS on Apple silicon.\n' >&2
+	exit 1
+fi
+
+mkdir -p bin/components
+stage=$(mktemp -d bin/components/stage.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+
+candidate() {
+	local identity=$1 source=$2 checksum=$3
+	local archive="bin/components/$identity" file="${source##*/}"
+
+	# Keep the pinned candidate available when a later source build replaces its output.
+	if [[ ! -f $archive/$file ]]; then
+		cp "$source" "$stage/$file"
+		printf '%s  %s\n' "$checksum" "$stage/$file" | shasum -a 256 -c -
+		mkdir -p "$archive"
+		mv "$stage/$file" "$archive/"
+	fi
+
+	printf 'Checking %s\n' "$identity"
+	cp "$archive/$file" "$stage/"
+	printf '%s  %s\n' "$checksum" "$stage/$file" | shasum -a 256 -c -
+}
+
+candidate "kernel-$LOCAL_KERNEL_VERSION-arm64" bin/kernel-lts/Image "$LOCAL_KERNEL_SHA256"
+candidate "libkrun-$LOCAL_LIBKRUN_VERSION-darwin-arm64" bin/libkrun.dylib "$LOCAL_LIBKRUN_SHA256"
+
+mv "$stage/Image" "$stage/libkrun.dylib" bin/components/

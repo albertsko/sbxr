@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#MISE description="Collect licenses for the local macOS arm64 candidate"
+set -euo pipefail
+
+if [[ $# != 1 || -z $1 ]]; then
+	echo 'Usage: mise run licenses DEST_DIR' >&2
+	exit 1
+fi
+
+dest=$1
+mkdir -p "$dest"
+dest=$(cd "$dest" && pwd)
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+mkdir -p "$dest/go"
+install -m 644 bin/libkrun.LICENSE "$dest/"
+goroot=$(go env GOROOT)
+install -m 644 "$goroot/LICENSE" "$goroot/PATENTS" "$dest/go/"
+for file in linux/{COPYING,LICENSES/preferred/GPL-2.0,LICENSES/exceptions/Linux-syscall-note}; do
+	mkdir -p "$dest/${file%/*}"
+	install -m 644 "packaging/licenses/$file" "$dest/$file"
+done
+
+# Include package-specific licenses as well as each module's root license.
+format='{{if and .Module (not .Module.Main)}}{{.Module.Path}}@{{.Module.Version}}|{{.Module.Dir}}|{{.Module.Dir}}
+{{.Module.Path}}@{{.Module.Version}}|{{.Module.Dir}}|{{.Dir}}{{end}}'
+{
+	GOOS=darwin GOARCH=arm64 go list -deps -f "$format" ./cmd/sbxr || exit 1
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go list -deps -f "$format" ./cmd/sbxr-guest
+} | LC_ALL=C sort -u | while IFS='|' read -r module root dir; do
+	target="$dest/go/$module${dir#"$root"}"
+	for file in "$dir"/{LICENSE,LICENSE.txt,COPYING,NOTICE,PATENTS}; do
+		[[ -s $file ]] || continue
+		mkdir -p "$target"
+		install -m 644 "$file" "$target/"
+	done
+	if [[ $dir == "$root" && ! -s $dir/LICENSE && ! -s $dir/LICENSE.txt && ! -s $dir/COPYING ]]; then
+		echo "Missing license for $module" >&2
+		exit 1
+	fi
+done

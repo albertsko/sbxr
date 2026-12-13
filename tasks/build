@@ -3,6 +3,10 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ $(go env GOOS)/$(go env GOARCH) == darwin/arm64 ]]; then
+	exec tasks/runtime
+fi
+
 # shellcheck disable=SC1091
 source scripts/_lib.sh
 

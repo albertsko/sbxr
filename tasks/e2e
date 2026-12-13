@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="Build the signed macOS runtime and run local hardware-backed tests"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+if [[ -z ${SBXR_E2E_BINARY:-} ]]; then
+	tasks/runtime
+	export SBXR_E2E_BINARY="$PWD/bin/sbxr"
+fi
+if [[ -z ${SBXR_E2E_DOCKER_IMAGE:-} && -f bin/sbxr-docker.tar && -f bin/kernel-lts/Image ]]; then
+	export SBXR_E2E_DOCKER_IMAGE="$PWD/bin/sbxr-docker.tar"
+fi
+exec go test -count=1 -v ./e2e "$@"

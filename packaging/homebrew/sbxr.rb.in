@@ -1,0 +1,28 @@
+class Sbxr < Formula
+  desc "Run persistent microVMs from OCI images"
+  homepage "https://github.com/albertsko/sbxr"
+  url "@URL@"
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  depends_on arch: :arm64
+  depends_on macos: :sonoma
+  depends_on "e2fsprogs"
+
+  def install
+    bin.install "bin/sbxr"
+    # Keep Homebrew's linkage fixer from rewriting the signed dylib and its checksum.
+    system "/usr/bin/gzip", "-n", "libexec/sbxr/libkrun.dylib"
+    libexec.install "libexec/sbxr"
+    (share/"licenses/sbxr").install Dir["share/licenses/*"]
+    %w[debugfs mke2fs].each do |tool|
+      (libexec/"sbxr").install_symlink Formula["e2fsprogs"].opt_sbin/tool
+    end
+  end
+
+  post_install_steps do
+    if_path_exists "sbxr/libkrun.dylib.gz", base: :libexec do
+      run "/usr/bin/gunzip", args: ["{{libexec}}/sbxr/libkrun.dylib.gz"], writable_paths: ["sbxr"], writable_base: :libexec
+    end
+  end
+end

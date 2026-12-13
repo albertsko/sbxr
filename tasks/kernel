@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+#MISE description="Fetch the ARM64 development kernel fixture into bin/Image"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+url="https://github.com/cloud-hypervisor/linux/releases/download/${KERNEL_FIXTURE_TAG}/Image-arm64"
+checksum="${KERNEL_FIXTURE_SHA256}"
+
+verified() {
+	printf '%s  %s\n' "$checksum" "$1" | shasum -a 256 -c -
+}
+
+if [[ -f bin/Image ]] && verified bin/Image; then
+	exit 0
+fi
+
+mkdir -p bin
+image="$(mktemp bin/Image.XXXXXXXX)"
+trap 'rm -f -- "$image"' EXIT
+
+curl -fsSL --proto '=https' --retry 3 "$url" -o "$image"
+verified "$image"
+mv -f -- "$image" bin/Image

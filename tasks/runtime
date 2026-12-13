@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+#MISE description="Build the Linux initramfs and sign the local macOS CLI"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+if [[ $(uname -sm) != "Darwin arm64" ]]; then
+	echo "Local hardware-backed builds require an Apple silicon Mac." >&2
+	exit 1
+fi
+
+mkdir -p bin
+stage="$(mktemp -d bin/runtime.XXXXXXXX)"
+trap 'rm -rf "$stage"' EXIT
+
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$stage/init" ./cmd/sbxr-guest
+go run ./cmd/sbxr-build <"$stage/init" >"$stage/initramfs.cpio"
+
+go build -o "$stage/sbxr" ./cmd/sbxr
+codesign --force --sign - --entitlements packaging/hypervisor.plist "$stage/sbxr"
+
+mv "$stage/initramfs.cpio" "$stage/sbxr" bin/
+
+# Replace the bootstrap fixture once the local LTS build is available.
+if [[ -s bin/kernel-lts/Image ]]; then
+	cp bin/kernel-lts/Image "$stage/Image"
+	mv "$stage/Image" bin/Image
+fi

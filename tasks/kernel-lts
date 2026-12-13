@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+#MISE description="Build the arm64 LTS kernel in a disposable local sbxr VM on Apple silicon"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ $(uname -sm) != "Darwin arm64" ]]; then
+	printf 'kernel-lts requires macOS on Apple silicon.\n' >&2
+	exit 1
+fi
+
+: "${KERNEL_VERSION:?}" "${KERNEL_SHA256:?}" "${KERNEL_BUILDER_SHA256:?}"
+mkdir -p bin/kernel-lts
+stage="$(mktemp -d "$PWD/bin/kernel-XXXXXXXX")"
+export HOME="$stage" XDG_CONFIG_HOME="$stage/c" XDG_STATE_HOME="$stage/s" XDG_CACHE_HOME="$stage/i"
+
+cleanup() {
+	if [[ -f $stage/started ]]; then
+		timeout 30 bin/sbxr stop build || timeout 15 bin/sbxr stop build --force ||
+			timeout 10 bin/sbxr status build --json | jq -e '.state == "stopped"' >/dev/null || return 1
+	fi
+	rm -rf -- "$stage"
+}
+trap cleanup EXIT
+
+timeout 15m bash kernel/build.sh
+mv "$stage/.config" bin/kernel-lts/.config
+mv "$stage/Image" bin/kernel-lts/Image
+shasum -a 256 bin/kernel-lts/Image
+cp bin/kernel-lts/Image "$stage/Image"
+mv "$stage/Image" bin/Image
