@@ -4,6 +4,16 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
+# Archive and disk tests skip missing tools on developer machines.
+if [[ -n ${CI:-} && $(uname -s) == Linux ]]; then
+	for tool in mke2fs debugfs e2fsck; do
+		if ! command -v "$tool" >/dev/null; then
+			printf 'Missing %s. Install e2fsprogs and add its sbin directory to PATH.\n' "$tool" >&2
+			exit 1
+		fi
+	done
+fi
+
 hk validate --deny-warnings
 tasks/fmt --check
 tasks/lint

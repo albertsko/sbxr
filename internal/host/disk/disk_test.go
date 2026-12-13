@@ -102,6 +102,8 @@ func TestOfflineDisk(t *testing.T) {
 	t.Parallel()
 
 	tool(t, "mke2fs")
+	debugfs := tool(t, "debugfs")
+	e2fsck := tool(t, "e2fsck")
 
 	base := io.MultiReader(layer(t, tar.Header{Name: "a/old"}, tar.Header{Name: "gone"}), bytes.NewReader(make([]byte, 4096)))
 	top := layer(t, tar.Header{Name: "a/new", Mode: 0o755, Size: 3, Uid: 123}, tar.Header{Name: "a/.wh..wh..opq"}, tar.Header{Name: ".wh.gone"}, tar.Header{Name: "hard", Typeflag: tar.TypeLink, Linkname: "a/new"}, tar.Header{Name: "sym", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd", Mode: 0o777})
@@ -111,12 +113,12 @@ func TestOfflineDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out, err := exec.CommandContext(t.Context(), tool(t, "e2fsck"), "-fn", dst).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(t.Context(), e2fsck, "-fn", dst).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 
 	read := func(command string) string {
-		out, err := exec.CommandContext(t.Context(), tool(t, "debugfs"), "-R", command, dst).Output()
+		out, err := exec.CommandContext(t.Context(), debugfs, "-R", command, dst).Output()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -140,6 +142,8 @@ func TestLargeLinkDirectory(t *testing.T) {
 	t.Parallel()
 
 	tool(t, "mke2fs")
+	debugfs := tool(t, "debugfs")
+	e2fsck := tool(t, "e2fsck")
 
 	dir := strings.Repeat(strings.Repeat("a", 240)+"/", 6)
 	source := strings.Repeat(strings.Repeat("b", 240)+"/", 6) + "file"
@@ -161,19 +165,19 @@ func TestLargeLinkDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if out, err := exec.CommandContext(t.Context(), tool(t, "e2fsck"), "-fn", dst).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(t.Context(), e2fsck, "-fn", dst).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 
-	if out, err := exec.CommandContext(t.Context(), tool(t, "debugfs"), "-R", "cat /"+entries[100].Name, dst).Output(); err != nil || string(out) != "x" {
+	if out, err := exec.CommandContext(t.Context(), debugfs, "-R", "cat /"+entries[100].Name, dst).Output(); err != nil || string(out) != "x" {
 		t.Fatalf("last link: %q, %v", out, err)
 	}
 
-	if out, err := exec.CommandContext(t.Context(), tool(t, "debugfs"), "-R", "stat /"+source, dst).Output(); err != nil || !bytes.Contains(out, []byte("Links: 101")) {
+	if out, err := exec.CommandContext(t.Context(), debugfs, "-R", "stat /"+source, dst).Output(); err != nil || !bytes.Contains(out, []byte("Links: 101")) {
 		t.Fatalf("source: %q, %v", out, err)
 	}
 
-	if out, err := exec.CommandContext(t.Context(), tool(t, "debugfs"), "-R", "stat /"+dir+"<2>", dst).Output(); err != nil || !bytes.Contains(out, []byte("/etc/passwd")) {
+	if out, err := exec.CommandContext(t.Context(), debugfs, "-R", "stat /"+dir+"<2>", dst).Output(); err != nil || !bytes.Contains(out, []byte("/etc/passwd")) {
 		t.Fatalf("symlink: %q, %v", out, err)
 	}
 }
@@ -182,6 +186,7 @@ func TestLiteralBackslashes(t *testing.T) {
 	t.Parallel()
 
 	tool(t, "mke2fs")
+	debugfs := tool(t, "debugfs")
 
 	const (
 		unit     = `system-systemd\x2dcryptsetup.slice`
@@ -196,7 +201,7 @@ func TestLiteralBackslashes(t *testing.T) {
 	}
 
 	// Read the directory block directly so no filename parser can mask a change.
-	out, err := exec.CommandContext(t.Context(), tool(t, "debugfs"), "-R", "blocks /", dst).Output()
+	out, err := exec.CommandContext(t.Context(), debugfs, "-R", "blocks /", dst).Output()
 	if err != nil {
 		t.Fatal(err)
 	}

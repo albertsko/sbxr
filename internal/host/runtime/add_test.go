@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/albertsko/sbxr/internal/host/config"
+	"github.com/albertsko/sbxr/internal/host/disk"
 )
 
 const (
@@ -71,8 +72,10 @@ func testArchive(t *testing.T, layer string) ([]byte, string) {
 func TestAddArchive(t *testing.T) {
 	t.Parallel()
 
-	if _, err := os.Stat("/opt/homebrew/opt/e2fsprogs/sbin/mke2fs"); errors.Is(err, os.ErrNotExist) {
-		t.Skip("requires Homebrew e2fsprogs")
+	for _, name := range []string{"mke2fs", "debugfs"} {
+		if _, err := disk.LookupTool(name); err != nil {
+			t.Skip(err)
+		}
 	}
 
 	store := addStore(t)
