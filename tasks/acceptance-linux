@@ -54,3 +54,10 @@ go test -count=1 -timeout=20m -parallel=2 -run "$tests" -json ./internal/host/{b
 	tee "$record.jsonl" |
 	jq -jr 'select(.Action == "output") | .Output'
 go run ./cmd/sbxr-suites verify "$mode" "$record.jsonl"
+
+if [[ ${SBXR_HOSTED_TESTS:-} == true ]]; then
+	case $mode in
+	credentials) bash scripts/ci/egress.sh ;;
+	daemon) SBXR_E2E_DOCKER_IMAGE="$PWD/bin/sbxr-docker.tar" bash scripts/ci/login.sh ;;
+	esac
+fi
