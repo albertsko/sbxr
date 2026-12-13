@@ -34,26 +34,41 @@ func listen(path string) (net.Listener, error) {
 }
 
 func acceptGuest(l net.Listener, token string) (net.Conn, error) {
-	conn, err := l.Accept()
-	if err != nil {
-		return nil, fmt.Errorf("accept supervisor: %w", err)
-	}
+	for {
+		conn, err := l.Accept()
+		if err != nil {
+			return nil, fmt.Errorf("accept supervisor: %w", err)
+		}
 
-	if err := authenticate(conn, token); err != nil {
+		err = authenticate(conn, token)
+		if err == nil {
+			return conn, nil
+		}
+
 		_ = conn.Close()
-		return nil, err
+		// An interrupted guest connect can leave an empty stream before PID 1 retries.
+		if !errors.Is(err, errEmptyStream) {
+			return nil, err
+		}
 	}
-
-	return conn, nil
 }
 
-var errGreeting = errors.New("invalid or incomplete supervisor greeting")
+var (
+	errEmptyStream = errors.New("supervisor disconnected before greeting")
+	errGreeting    = errors.New("invalid or incomplete supervisor greeting")
+)
 
 func authenticate(conn net.Conn, token string) error {
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 
 	var hello proto.Hello
-	if err := json.NewDecoder(io.LimitReader(conn, 1024)).Decode(&hello); err != nil {
+
+	input := &io.LimitedReader{R: conn, N: 1024}
+	if err := json.NewDecoder(input).Decode(&hello); err != nil {
+		if input.N == 1024 {
+			return errEmptyStream
+		}
+
 		return errGreeting
 	}
 

@@ -11,6 +11,58 @@ import (
 	"github.com/albertsko/sbxr/internal/proto"
 )
 
+func TestInterruptedGuestConnect(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(endpointDir(t.TempDir()), "boot.sock")
+	if err := ensurePrivate(filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(filepath.Dir(path))
+
+	listener, err := listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	done := make(chan error, 1)
+
+	go func() {
+		conn, err := acceptGuest(listener, "boot")
+		if conn != nil {
+			_ = conn.Close()
+		}
+
+		done <- err
+	}()
+
+	var d net.Dialer
+	for _, interrupted := range []bool{true, false} {
+		conn, err := d.DialContext(t.Context(), "unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !interrupted {
+			if err := json.NewEncoder(conn).Encode(proto.Hello{Token: "boot", Disk: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		_ = conn.Close()
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("supervisor retry not accepted")
+	}
+}
+
 func TestRejectedGreetingDoesNotStopOwner(t *testing.T) {
 	t.Parallel()
 
