@@ -9,5 +9,6 @@ for suite in vm network docker daemon credentials backup; do
 done
 grep -Fx 'PASS: guest credential isolation' bin/results/acceptance-linux-amd64-credentials.txt
 grep -Fx 'PASS: systemd login and logout' bin/results/acceptance-linux-amd64-daemon.txt
+grep -Ex 'Docker index: sha256:[0-9a-f]{64}' bin/results/acceptance-linux-amd64-docker.txt
 cat bin/results/acceptance-*.jsonl >bin/results/all.jsonl
 go run ./cmd/sbxr-suites verify full bin/results/all.jsonl

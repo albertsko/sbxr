@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	linux  = "linux"
 	module = "github.com/albertsko/sbxr/"
 	e2e    = module + "e2e"
 	vm     = module + "internal/host/vm"
@@ -51,6 +52,7 @@ func suites(platform string) map[string][]test {
 			{e2e, "TestDockerRelay"},
 			{e2e, "TestDockerService"},
 			{e2e, "TestQuickstart"},
+			{e2e, "TestRehearsalRegistry"},
 		},
 		"credentials": {
 			{e2e, "TestCredentialBootCA"},
@@ -70,7 +72,7 @@ func suites(platform string) map[string][]test {
 		},
 	}
 
-	if platform == "linux" {
+	if platform == linux {
 		groups["vm"] = append(groups["vm"], test{e2e, "TestOwnerSIGTERM"})
 	}
 
@@ -90,7 +92,7 @@ func selectTests(suite, platform string) ([]test, error) {
 		return all, nil
 	case "smoke":
 		smoke := []test{{e2e, "TestRunningVMLock"}, {e2e, "TestOfflineBoot"}, {vm, "TestLibkrunConfiguration"}}
-		if platform == "linux" {
+		if platform == linux {
 			smoke = append(smoke, test{e2e, "TestOwnerSIGTERM"})
 		}
 
@@ -161,13 +163,18 @@ func verify(r io.Reader, tests []test) error {
 
 func run(args []string) error {
 	selecting := len(args) == 2 && args[0] == "select"
-	verifying := len(args) == 3 && args[0] == "verify"
+	verifying := len(args) == 3 && (args[0] == "verify" || args[0] == "verify-linux")
 
 	if !selecting && !verifying {
-		return errors.New("usage: sbxr-suites select SUITE | verify SUITE FILE.jsonl")
+		return errors.New("usage: sbxr-suites select SUITE | verify[-linux] SUITE FILE.jsonl")
 	}
 
-	tests, err := selectTests(args[1], runtime.GOOS)
+	platform := runtime.GOOS
+	if args[0] == "verify-linux" {
+		platform = linux
+	}
+
+	tests, err := selectTests(args[1], platform)
 	if err != nil {
 		return err
 	}

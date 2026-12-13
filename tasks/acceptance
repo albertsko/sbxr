@@ -4,7 +4,8 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 tasks/package-check
-for file in bin/sbxr-docker.{tar,digest,packages.tsv}; do
+image="${SBXR_IMAGE_DIR:-$PWD/bin}/sbxr-docker"
+for file in "$image".{tar,digest,packages.tsv}; do
 	if [[ ! -s $file ]]; then
 		printf 'Missing %s. Run mise run image-local first.\n' "$file" >&2
 		exit 1
@@ -19,15 +20,19 @@ export SBXR_BREW_PREFIX="$work/brew"
 tasks/homebrew-local bin/package/sbxr-baseline-darwin-arm64.tar.gz "$SBXR_BASELINE_VERSION"
 export SBXR_E2E_OLD_BINARY="$SBXR_BREW_PREFIX/Cellar/sbxr/$SBXR_BASELINE_VERSION/bin/sbxr"
 export SBXR_E2E_BINARY="$work/new/sbxr/bin/sbxr"
-export SBXR_E2E_DOCKER_IMAGE="$PWD/bin/sbxr-docker.tar"
-export SBXR_E2E_DOCKER_INVENTORY="$PWD/bin/sbxr-docker.packages.tsv"
+export SBXR_E2E_DOCKER_IMAGE="$image.tar"
+export SBXR_E2E_DOCKER_INVENTORY="$image.packages.tsv"
 export SBXR_E2E_DOCKER_DIGEST
-SBXR_E2E_DOCKER_DIGEST=$(<bin/sbxr-docker.digest)
+SBXR_E2E_DOCKER_DIGEST=$(<"$image.digest")
 [[ $SBXR_E2E_DOCKER_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
 
 {
 	uname -sm
 	sw_vers
+	printf 'Commit: %s\n' "$(git rev-parse HEAD)"
+	if [[ -n ${SBXR_E2E_INDEX:-} ]]; then
+		printf 'Docker index: sha256:%s\n' "$(shasum -a 256 "$SBXR_E2E_INDEX" | cut -d ' ' -f1)"
+	fi
 	cat bin/package/sbxr-{baseline-,}darwin-arm64.tar.gz.sha256
 	printf 'Docker image: %s\n' "$SBXR_E2E_DOCKER_DIGEST"
 } | tee "$work/build.txt"
@@ -46,6 +51,8 @@ go test -count=1 -json ./internal/host/{backup,httpsproxy,vm} ./e2e |
 go run ./cmd/sbxr-suites verify full "$work/suites.jsonl"
 jq -es 'any(.[]; .Test == "TestDaemonUpgradePreservesOwner" and .Action == "pass")' "$work/upgrade.jsonl" >/dev/null
 tasks/homebrew-local uninstall
+echo 'PASS: private Homebrew upgrade' >>"$work/build.txt"
 cat "$work/upgrade.jsonl" "$work/suites.jsonl" >"$work/results.jsonl"
+mv "$work/suites.jsonl" bin/package/acceptance-darwin-arm64-full.jsonl
 mv "$work/results.jsonl" bin/package/acceptance.jsonl
 mv "$work/build.txt" bin/package/acceptance-build.txt

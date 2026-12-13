@@ -60,7 +60,7 @@ cp images/{Dockerfile,install.sh} "$work/context/"
 running=build
 sbxr start build
 sbxr exec build -- timeout 60 bash -c 'until docker info >/dev/null 2>&1; do sleep 1; done'
-timeout 500 "${docker[@]}" buildx build --pull --no-cache --provenance=false \
+timeout 500 "${docker[@]}" buildx build --pull --no-cache --provenance=false --sbom=false \
 	--output "type=oci,dest=$work/image.tar,compression=gzip" "$work/context"
 sbxr stop build
 running=no
@@ -68,7 +68,9 @@ running=no
 # Install without booting to verify the manifest, layers and disk conversion.
 sbxr add verify --archive "$work/image.tar" "${resources[@]}"
 bash images/inventory.sh "$work"
-mv "$work/packages.tsv" bin/sbxr-docker.packages.tsv
+for file in packages.tsv sources.tsv notices.tar.gz; do
+	mv "$work/$file" "bin/sbxr-docker.$file"
+done
 mv "$work/digest" bin/sbxr-docker.digest
 mv "$work/image.tar" bin/sbxr-docker.tar
 printf 'bin/sbxr-docker.tar %s\n' "$(<bin/sbxr-docker.digest)"

@@ -33,6 +33,22 @@ truncate -s 0 /etc/machine-id
 mkdir -p /var/lib/dbus
 ln -sf /etc/machine-id /var/lib/dbus/machine-id
 
-dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Architecture}\t${Version}\n' |
-	awk -F '\t' '$1 == "installed" {print $2 "\t" $3 "\t" $4}' |
-	LC_ALL=C sort >/usr/share/sbxr-packages.tsv
+cd /
+dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Architecture}\t${Version}\t${source:Package}\t${source:Version}\n' |
+	awk -F '\t' '$1 == "installed" {print $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6}' |
+	LC_ALL=C sort >usr/share/sbxr-sources.tsv
+cut -f1-3 usr/share/sbxr-sources.tsv >usr/share/sbxr-packages.tsv
+
+# Preserve the actual copyright texts, including shared documentation and license targets.
+notices=(usr/share/common-licenses)
+while IFS=$'\t' read -r package _; do
+	path="usr/share/doc/$package/copyright"
+	if [[ ! -s $path ]]; then
+		printf 'missing\t-\n'
+		continue
+	fi
+	notices+=("$path")
+	hash="$(sha256sum "$path")"
+	printf '%s\t%s\n' "$path" "${hash%% *}"
+done <usr/share/sbxr-packages.tsv >usr/share/sbxr-notices.tsv
+tar --dereference --hard-dereference -czf usr/share/sbxr-notices.tar.gz "${notices[@]}"

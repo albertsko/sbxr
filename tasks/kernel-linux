@@ -44,4 +44,5 @@ cat kernel/common.config kernel/linux.config "kernel/$arch.config" >"$stage/gues
 printf '%s\n' CONFIG_RANDSTRUCT_NONE=y CONFIG_GCC_PLUGIN_LATENT_ENTROPY=n >>"$stage/guest.config"
 bash kernel/compile.sh "$src" "$stage/guest.config" "${image##*/}" "$(nproc)"
 sha256sum "$src/.config" "$src/$image"
+mv "$src/.config" "bin/components/${image##*/}.config"
 mv "$src/$image" "bin/components/${image##*/}"

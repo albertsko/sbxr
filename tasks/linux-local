@@ -12,7 +12,11 @@ fi
 printf '%s  bin/components/Image\n' "$LOCAL_KERNEL_SHA256" | shasum -a 256 -c -
 files=(bin/components/Image)
 if [[ $mode == full ]]; then
-	files+=(bin/sbxr-docker.{tar,digest,packages.tsv})
+	if [[ ${SBXR_REHEARSAL:-} == true ]]; then
+		files+=(bin/rehearsal/input/image-arm64/sbxr-docker.{tar,digest,packages.tsv} bin/rehearsal/input/docker-index/index.json)
+	else
+		files+=(bin/sbxr-docker.{tar,digest,packages.tsv})
+	fi
 fi
 
 mkdir -p bin/package
@@ -45,11 +49,11 @@ url="https://github.com/jdx/mise/releases/download/v$LIMA_MISE_VERSION/mise-v$LI
 timeout 120 curl --proto '=https' -fsSL "$url" -o "$work/mise.tar.gz"
 printf '%s  %s\n' "$LIMA_MISE_SHA256" "$work/mise.tar.gz" | shasum -a 256 -c -
 timeout 30 "${guest[@]}" tar -xz --strip-components=2 -C .local/bin mise/bin/mise <"$work/mise.tar.gz"
-git ls-files -z -- cmd internal pkg e2e tasks libkrun packaging go.mod go.sum mise.toml >"$work/files"
+git ls-files -z -- cmd internal pkg e2e tasks libkrun packaging kernel go.mod go.sum mise.toml LICENSE.md >"$work/files"
 printf '%s\0' "${files[@]}" >>"$work/files"
 COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf - --null -T "$work/files" |
 	timeout 120 "${guest[@]}" tar -xf - -C sbxr
-timeout 1800 "${guest[@]}" bash -se -- "$mode" <<'EOF'
+timeout 1800 "${guest[@]}" bash -se -- "$mode" "$(git rev-parse HEAD)" <<'EOF'
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 test -w /dev/kvm
@@ -60,9 +64,15 @@ if [[ $1 == full ]]; then
 	install docker-cli/usr/bin/docker .local/bin/
 fi
 cd sbxr
+export SBXR_COMMIT="$2"
+if [[ -f bin/rehearsal/input/docker-index/index.json ]]; then
+	export SBXR_IMAGE_DIR="$PWD/bin/rehearsal/input/image-arm64"
+	export SBXR_E2E_INDEX="$PWD/bin/rehearsal/input/docker-index/index.json"
+fi
 mise trust
 mise install go rust
 mise run libkrun
+mise run component-candidate libkrun linux-arm64
 export LINUX_LIBKRUN_SHA256 LINUX_KERNEL_SHA256
 LINUX_LIBKRUN_SHA256=$(mise config get --file mise.toml env.LOCAL_LIBKRUN_LINUX_ARM64_SHA256)
 LINUX_KERNEL_SHA256=$(mise config get --file mise.toml env.LOCAL_KERNEL_SHA256)
@@ -70,6 +80,9 @@ mise run package-linux
 mise run acceptance-linux "$1"
 if [[ $1 == full ]]; then
 	mise run homebrew-linux
+	echo 'PASS: private Homebrew upgrade' >>bin/package/acceptance-linux-arm64-full.txt
 fi
 EOF
 timeout 60 "${guest[@]}" tar -cf - -C sbxr/bin/package . | tar -xf - -C bin/package
+mkdir -p bin/rehearsal/components
+timeout 60 "${guest[@]}" tar -cf - -C sbxr/bin/rehearsal/components libkrun-linux-arm64 | tar -xf - -C bin/rehearsal/components

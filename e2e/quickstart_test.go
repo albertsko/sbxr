@@ -103,6 +103,12 @@ func TestQuickstart(t *testing.T) {
 				if got := cmd.run(t, 0, execCommand, "--", "cat", "/usr/share/sbxr-packages.tsv"); got != string(want) {
 					t.Fatal("guest package inventory differs from the image build")
 				}
+
+				const query = `dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Architecture}\t${Version}\n' |
+awk -F '\t' '$1 == "installed" {print $2 "\t" $3 "\t" $4}' | LC_ALL=C sort`
+				if got := cmd.run(t, 0, execCommand, "--", "bash", "-o", "pipefail", "-c", query); got != string(want) {
+					t.Fatal("installed guest packages differ from the image build")
+				}
 			}
 
 			cmd.run(t, 0, execCommand, "--", "touch", "/quickstart")
@@ -134,7 +140,7 @@ func (r localRegistry) RoundTrip(req *http.Request) (*http.Response, error) {
 func addDefaultImage(t *testing.T, image string) string {
 	t.Helper()
 
-	server, digest := serveImage(t, image)
+	server, digest := serveImage(t, image, os.Getenv("SBXR_E2E_INDEX"))
 	defer server.Close()
 
 	previous := remote.DefaultTransport
@@ -157,7 +163,7 @@ func addDefaultImage(t *testing.T, image string) string {
 	return digest
 }
 
-func serveImage(t *testing.T, path string) (*httptest.Server, string) {
+func serveImage(t *testing.T, path, indexPath string) (*httptest.Server, string) {
 	t.Helper()
 
 	file, err := os.Open(path)
@@ -204,6 +210,9 @@ func serveImage(t *testing.T, path string) (*httptest.Server, string) {
 	}
 
 	child := manifest.Manifests[0]
+	if indexPath != "" {
+		index = rehearsalIndex(t, indexPath, child)
+	}
 
 	const repo = "/v2/albertsko/sbxr-docker/"
 

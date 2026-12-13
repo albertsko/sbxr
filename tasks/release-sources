@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+#MISE description="Collect local kernel, libkrun and sbxr sources without building or publishing"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export LC_ALL=C COPYFILE_DISABLE=1 GOWORK=off
+dest=$PWD/bin/rehearsal/sources
+mkdir -p "$dest"
+stage=$(mktemp -d "$PWD/bin/rehearsal/.sources.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+out=$stage/out
+mkdir "$out"
+
+sha=(sha256sum)
+if ! command -v sha256sum >/dev/null; then
+	sha=(shasum -a 256)
+fi
+
+kernel=linux-$KERNEL_VERSION.tar.xz
+if [[ -f $dest/$kernel ]]; then
+	cp "$dest/$kernel" "$out/"
+else
+	curl -fsSL --proto '=https' --retry 3 \
+		"https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_VERSION%%.*}.x/$kernel" -o "$out/$kernel"
+fi
+printf '%s  %s\n' "$KERNEL_SHA256" "$out/$kernel" | "${sha[@]}" -c -
+
+# Archive the pinned Git object, never a cached checkout's working files.
+repo=bin/krun-src
+if ! git -C "$repo" cat-file -e "$LIBKRUN_COMMIT^{commit}" 2>/dev/null; then
+	repo=$stage/upstream
+	git clone --quiet --depth 1 --branch "v$LIBKRUN_VERSION" https://github.com/containers/libkrun.git "$repo"
+fi
+test "$(git -C "$repo" rev-parse "v$LIBKRUN_VERSION^{commit}")" = "$LIBKRUN_COMMIT"
+krun=libkrun-$LIBKRUN_COMMIT
+git -C "$repo" archive --prefix="$krun/" "$LIBKRUN_COMMIT" | tar -xf - -C "$stage"
+(
+	cd "$stage/$krun"
+	printf '%s  LICENSE\n' "$LIBKRUN_LICENSE_SHA256" | "${sha[@]}" -c -
+	cargo vendor --locked --versioned-dirs vendor >vendor-config.toml
+	printf '\n' >>.cargo/config.toml
+	cat vendor-config.toml >>.cargo/config.toml
+	rm vendor-config.toml
+	# Include the license declarations of crates without separate notice files.
+	find LICENSE AUTHORS vendor -type f \( -name Cargo.toml -o -iname 'license*' -o -iname 'unlicense*' \
+		-o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' -o -iname 'authors*' \
+		-o -iname 'patents*' \) -print0 | tar -czf "$out/$krun-notices.tar.gz" --null -T -
+)
+tar -czf "$out/$krun.tar.gz" -C "$stage" "$krun"
+
+host=sbxr-$SBXR_VERSION
+mkdir "$stage/$host"
+if [[ -n ${SBXR_COMMIT:-} ]]; then
+	test "$(git rev-parse --verify "$SBXR_COMMIT^{commit}")" = "$SBXR_COMMIT"
+	git archive "$SBXR_COMMIT" | tar -xf - -C "$stage/$host"
+	printf 'commit=%s\n' "$SBXR_COMMIT" >"$out/sbxr-revision.txt"
+else
+	# A local rehearsal can include edits. Only the snapshot checksum identifies that source.
+	printf 'worktree_base=%s\n' "$(git rev-parse HEAD)" >"$out/sbxr-revision.txt"
+	git ls-files -z --cached --others --exclude-standard -- \
+		cmd internal pkg e2e kernel libkrun packaging scripts tasks LICENSE.md go.mod go.sum mise.toml |
+		while IFS= read -r -d '' file; do
+			[[ -f $file ]] || continue
+			printf '%s\0' "$file"
+		done | tar -cf - --null -T - | tar -xf - -C "$stage/$host"
+fi
+(
+	cd "$stage/$host"
+	go mod vendor
+	go mod verify
+)
+tar -czf "$out/$host.tar.gz" -C "$stage" "$host"
+(
+	cd "$out"
+	"${sha[@]}" ./* >SHA256SUMS
+)
+mv "$out"/* "$dest/"

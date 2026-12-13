@@ -23,7 +23,7 @@ assemble() {
 	local version=$1 archive=$2
 	go build -trimpath -buildvcs=false -ldflags "-X main.version=$version" -o "$root/bin/sbxr" ./cmd/sbxr
 	codesign --force --sign - --entitlements packaging/hypervisor.plist "$root/bin/sbxr"
-	"$stage/builder" manifest "$root" "$version" "$LOCAL_KERNEL_VERSION" "$LOCAL_LIBKRUN_VERSION" >"$runtime/manifest.json"
+	"$stage/builder" manifest "$root" "$version" "$KERNEL_CANDIDATE_VERSION" "$LIBKRUN_CANDIDATE_VERSION" >"$runtime/manifest.json"
 	"$stage/builder" archive "$root" >"$stage/$archive"
 	(cd "$stage" && shasum -a 256 "$archive" >"$archive.sha256")
 }

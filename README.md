@@ -130,6 +130,19 @@ Download `linux-amd64` and the `results-*` artifacts from the workflow run for t
 
 These are integration tests, not independent component releases or permission to promote a package. [SBXRv2.md](SBXRv2.md) defines the release requirements.
 
+## Release rehearsal
+
+The branch has no tag publisher. A rehearsal creates local files only. It does not create tags, write to a registry, change the public tap, or grant permission to publish.
+
+1. Use a clean, reviewed checkout on an Apple silicon Mac with nested virtualization, the prerequisites above, GitHub CLI read access, and the pinned arm64 kernel, its `bin/kernel-lts/.config` and the matching macOS library and headers. Run `mise run components` first.
+2. Select a successful [Linux KVM](.github/workflows/linux-kvm.yml) run for exactly this commit. Download before its native images expire after two days. The workflow builds the amd64 kernel and library in separate jobs. It assembles the Ubuntu image index from native arm64 and amd64 Buildx exports before testing the amd64 package.
+3. Run `mise run rehearse RUN_ID` with the numeric run ID. The task runs macOS acceptance and disposable Linux arm64 acceptance against the same index. It does not use or overwrite `bin/sbxr-docker.tar`. Both local suites require real virtualization and private Homebrew installation.
+4. Preserve `bin/rehearsal/run-RUN_ID/` and the printed SHA-256 of `SHA256SUMS` separately. The directory includes the three unchanged host archives, five component candidates with recipes, both native image exports, index, inventories, source archives, acceptance records and a preview formula. To check a copy, compare the top-level checksum with the saved value first, then run `shasum -a 256 -c SHA256SUMS` inside the directory.
+
+[`rehearsal-stage`](tasks/rehearsal-stage) repeats the local verification and staging step without rebuilding or rerunning the guests. It rejects existing output directories. A failed stage leaves the inputs available for diagnosis. [`sbxr-tap rehearse`](packaging/homebrew/formula.go) renders future download URLs only. Stable rendering rejects prereleases and requires a higher version than the existing formula.
+
+The baseline is synthetic until a previous host release exists. The isolated registry fixture serves the exact index and native blobs, not a public `latest` tag. The image inventory records binary and source package versions and available notices, not the full source of every distribution package. A local checksum is not an authenticated approval or a retention service. Keep publication disabled until a trusted publisher verifies signed evidence, resolves outstanding notices and sources, and provides durable historical access and source fulfillment for at least three years.
+
 ## Project history
 
 We moved the previous implementation to the private [sbxr-archive](https://github.com/albertsko/sbxr-archive) repository. That implementation is deprecated. Its architecture and behavior do not constrain the new design.

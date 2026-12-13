@@ -67,9 +67,7 @@ fi
 tap="$prefix/Library/Taps/local/homebrew-test/Formula"
 mkdir -p "$tap"
 cp "$archive" "$prefix/sbxr-$version.tar.gz"
-url="$(/usr/bin/ruby -ruri -e 'puts URI::DEFAULT_PARSER.escape(ARGV.first, /[^a-zA-Z0-9._\/-]/)' "$prefix/sbxr-$version.tar.gz")"
-sed -e "s|@URL@|file://$url|" -e "s/@VERSION@/$version/" -e "s/@SHA256@/${digest%% *}/" \
-	packaging/homebrew/sbxr.rb.in >"$tap/sbxr.rb"
+go run ./cmd/sbxr-tap local "$version" "$prefix/sbxr-$version.tar.gz" "${digest%% *}" >"$tap/sbxr.rb"
 
 if [[ -x $prefix/bin/sbxr ]]; then
 	brew_local upgrade --formula local/test/sbxr
@@ -80,6 +78,7 @@ fi
 for file in bin/sbxr libexec/sbxr/{Image,initramfs.cpio,libkrun.dylib,manifest.json}; do
 	tar -xOf "$archive" "sbxr/$file" | cmp - "$prefix/opt/sbxr/$file"
 done
+cmp LICENSE.md "$prefix/opt/sbxr/share/licenses/sbxr/LICENSE.md"
 for tool in debugfs mke2fs; do
 	link="$prefix/opt/sbxr/libexec/sbxr/$tool"
 	[[ -L "$link" && -x "$link" && "$link" -ef "$prefix/opt/e2fsprogs/sbin/$tool" ]]

@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+#MISE description="Check collected rehearsal evidence and stage the exact accepted bytes locally"
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+test -z "$(git status --porcelain)"
+root=$PWD/bin/rehearsal
+input=$root/input
+export SBXR_COMMIT SBXR_TAG="v$SBXR_VERSION" SBXR_IMAGE_DIGEST
+SBXR_COMMIT=$(git rev-parse HEAD)
+# A rehearsal does not create tags. Never stage against a lightweight or moved tag.
+if git show-ref --verify --quiet "refs/tags/$SBXR_TAG"; then
+	test "$(git cat-file -t "refs/tags/$SBXR_TAG")" = tag
+	test "$(git rev-parse "refs/tags/$SBXR_TAG^{commit}")" = "$SBXR_COMMIT"
+fi
+run=$(jq -er --arg sha "$SBXR_COMMIT" '
+	select(.head_sha == $sha and .conclusion == "success" and
+		.path == ".github/workflows/linux-kvm.yml" and .head_repository.full_name == "albertsko/sbxr") |
+	.id | numbers' "$input/run.json")
+[[ $run =~ ^[0-9]+$ && ! -e $root/run-$run ]]
+work=$(mktemp -d "$root/stage.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+out=$work/payload
+proof=$out/evidence
+mkdir -p "$proof" "$work/accepted" "$out/components"
+cp "$input/run.json" "$proof/"
+cp "$input"/results-*/acceptance-linux-amd64-*.{txt,jsonl} "$proof/"
+cp bin/package/acceptance-build.txt bin/package/acceptance-darwin-arm64-full.jsonl \
+	bin/package/acceptance-linux-arm64-full.{txt,jsonl} "$proof/"
+
+# Recompute the index from the blobs and require the bytes served to each guest.
+go run ./cmd/sbxr-index "$input/image-arm64/sbxr-docker.tar" "$input/image-amd64/sbxr-docker.tar" "$work/index"
+cmp "$work/index/index.json" "$input/docker-index/index.json"
+cmp "$work/index/digest" "$input/docker-index/digest"
+SBXR_IMAGE_DIGEST=$(<"$work/index/digest")
+cp "$work/index/index.json" "$proof/"
+for arch in arm64 amd64; do
+	native=$input/image-$arch
+	mkdir "$work/$arch"
+	ln -s "$native/sbxr-docker.tar" "$work/$arch/image.tar"
+	bash images/inventory.sh "$work/$arch"
+	for file in digest packages.tsv sources.tsv notices.tar.gz; do
+		cmp "$work/$arch/$file" "$native/sbxr-docker.$file"
+	done
+	cp -R "$native" "$out/"
+done
+
+go run ./cmd/sbxr-suites verify full "$proof/acceptance-darwin-arm64-full.jsonl"
+go run ./cmd/sbxr-suites verify-linux full "$proof/acceptance-linux-arm64-full.jsonl"
+for suite in vm network daemon docker credentials backup; do
+	go run ./cmd/sbxr-suites verify-linux "$suite" "$proof/acceptance-linux-amd64-$suite.jsonl"
+done
+go run ./cmd/sbxr-evidence "$proof" "$SBXR_COMMIT" >"$proof/accepted.sha256"
+cp bin/package/sbxr-{darwin,linux}-arm64.tar.gz{,.sha256} "$work/accepted/"
+cp "$input"/linux-amd64/sbxr-linux-amd64.tar.gz{,.sha256} "$work/accepted/"
+(
+	cd "$work/accepted"
+	shasum -a 256 -c "$proof/accepted.sha256"
+)
+export ACCEPTED_DARWIN_ARM64_SHA256 ACCEPTED_LINUX_ARM64_SHA256 ACCEPTED_LINUX_AMD64_SHA256
+ACCEPTED_DARWIN_ARM64_SHA256=$(awk '$2=="sbxr-darwin-arm64.tar.gz" {print $1}' "$proof/accepted.sha256")
+ACCEPTED_LINUX_ARM64_SHA256=$(awk '$2=="sbxr-linux-arm64.tar.gz" {print $1}' "$proof/accepted.sha256")
+ACCEPTED_LINUX_AMD64_SHA256=$(awk '$2=="sbxr-linux-amd64.tar.gz" {print $1}' "$proof/accepted.sha256")
+
+cp -R "$root/components"/{kernel-arm64,libkrun-darwin-arm64,libkrun-linux-arm64} \
+	"$input/component-kernel/kernel-amd64" "$input/component-libkrun/libkrun-linux-amd64" "$out/components/"
+cp -R "$root/sources" "$out/"
+grep -Fx "commit=$SBXR_COMMIT" "$out/sources/sbxr-revision.txt"
+for dir in "$out"/components/*; do
+	(
+		cd "$dir"
+		find . -type f ! -path ./SHA256SUMS -exec shasum -a 256 {} + | LC_ALL=C sort | cmp - SHA256SUMS
+	)
+done
+(
+	cd "$out"
+	printf '%s  %s\n' \
+		"$LOCAL_KERNEL_SHA256" components/kernel-arm64/Image \
+		"$LOCAL_KERNEL_LINUX_AMD64_SHA256" components/kernel-amd64/vmlinux \
+		"$LOCAL_LIBKRUN_SHA256" components/libkrun-darwin-arm64/libkrun.dylib \
+		"$LOCAL_LIBKRUN_LINUX_ARM64_SHA256" components/libkrun-linux-arm64/libkrun.so \
+		"$LOCAL_LIBKRUN_LINUX_AMD64_SHA256" components/libkrun-linux-amd64/libkrun.so \
+		"$KERNEL_SHA256" "sources/linux-$KERNEL_VERSION.tar.xz" | shasum -a 256 -c -
+	cd sources
+	test -s "sbxr-$SBXR_VERSION.tar.gz"
+	test -s "libkrun-$LIBKRUN_COMMIT.tar.gz"
+	test -s "libkrun-$LIBKRUN_COMMIT-notices.tar.gz"
+	shasum -a 256 -c SHA256SUMS
+)
+go run ./cmd/sbxr-release stage "$work/accepted" "$out/host"
+go run ./cmd/sbxr-release verify "$out/host"
+go run ./cmd/sbxr-tap rehearse "$SBXR_VERSION" "$out/host" >"$out/sbxr.rb"
+(
+	cd "$out"
+	find . -type f -exec shasum -a 256 {} + | LC_ALL=C sort >"$work/SHA256SUMS"
+	mv "$work/SHA256SUMS" .
+	shasum -a 256 -c SHA256SUMS >/dev/null
+)
+test "$(git rev-parse HEAD)" = "$SBXR_COMMIT"
+test -z "$(git status --porcelain)"
+mv "$out" "$root/run-$run"
+shasum -a 256 "$root/run-$run/SHA256SUMS"

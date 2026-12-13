@@ -11,7 +11,7 @@ import (
 	"github.com/albertsko/sbxr/internal/host/runtime"
 )
 
-// version is set by goreleaser through -ldflags.
+// The packaging tasks set version through -ldflags.
 var version = "dev"
 
 func main() {

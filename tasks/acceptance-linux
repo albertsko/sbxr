@@ -43,6 +43,7 @@ export SBXR_TEST_LIBKRUN="$work/new/sbxr/libexec/sbxr/libkrun.so"
 {
 	uname -smr
 	getconf GNU_LIBC_VERSION
+	printf 'Commit: %s\n' "${SBXR_COMMIT:-local}"
 	cat /etc/os-release
 	extract "sbxr-linux-$arch.tar.gz" "$work/new" "$SBXR_VERSION"
 	extract "sbxr-baseline-linux-$arch.tar.gz" "$work/old" "$SBXR_BASELINE_VERSION"
@@ -52,13 +53,21 @@ export SBXR_TEST_LIBKRUN="$work/new/sbxr/libexec/sbxr/libkrun.so"
 	env -i HOME="$work/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$SBXR_E2E_BINARY" doctor
 } | tee "$record.txt"
 
+if [[ ${SBXR_HOSTED_TESTS:-} == true ]]; then
+	export SBXR_E2E_INDEX="$PWD/bin/index/index.json"
+	SBXR_IMAGE_DIR="$PWD/bin/image-amd64"
+fi
+image="${SBXR_IMAGE_DIR:-$PWD/bin}/sbxr-docker"
 if [[ $mode == full || $mode == docker ]]; then
-	export SBXR_E2E_DOCKER_IMAGE="$PWD/bin/sbxr-docker.tar"
-	export SBXR_E2E_DOCKER_INVENTORY="$PWD/bin/sbxr-docker.packages.tsv"
+	export SBXR_E2E_DOCKER_IMAGE="$image.tar"
+	export SBXR_E2E_DOCKER_INVENTORY="$image.packages.tsv"
 	export SBXR_E2E_DOCKER_DIGEST
-	SBXR_E2E_DOCKER_DIGEST=$(<bin/sbxr-docker.digest)
+	SBXR_E2E_DOCKER_DIGEST=$(<"$image.digest")
 	[[ $SBXR_E2E_DOCKER_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
 	printf 'Docker image: %s\n' "$SBXR_E2E_DOCKER_DIGEST" | tee -a "$record.txt"
+	if [[ -n ${SBXR_E2E_INDEX:-} ]]; then
+		printf 'Docker index: sha256:%s\n' "$(sha256sum "$SBXR_E2E_INDEX" | cut -d ' ' -f1)" | tee -a "$record.txt"
+	fi
 fi
 
 go test -count=1 -timeout=20m -parallel=2 -run "$tests" -json ./internal/host/{backup,httpsproxy,vm} ./e2e |
@@ -73,7 +82,7 @@ if [[ ${SBXR_HOSTED_TESTS:-} == true ]]; then
 		echo 'PASS: guest credential isolation' >>"$record.txt"
 		;;
 	daemon)
-		SBXR_E2E_DOCKER_IMAGE="$PWD/bin/sbxr-docker.tar" bash scripts/ci/login.sh
+		SBXR_E2E_DOCKER_IMAGE="$image.tar" bash scripts/ci/login.sh
 		echo 'PASS: systemd login and logout' >>"$record.txt"
 		;;
 	esac

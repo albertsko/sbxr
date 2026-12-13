@@ -33,7 +33,7 @@ CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$stage/init" ./cmd/sbxr-gue
 "$stage/builder" <"$stage/init" >"$runtime/initramfs.cpio"
 
 manifest() {
-	"$stage/builder" manifest "$1" "$2" "$LOCAL_KERNEL_VERSION" "$LOCAL_LIBKRUN_VERSION"
+	"$stage/builder" manifest "$1" "$2" "$KERNEL_CANDIDATE_VERSION" "$LIBKRUN_CANDIDATE_VERSION"
 }
 
 assemble() {
@@ -48,6 +48,7 @@ assemble() {
 	mkdir -p "$dir/home"
 	tar -xzf "$stage/$archive" -C "$dir"
 	test -s "$installed/share/licenses/libkrun.LICENSE"
+	cmp LICENSE.md "$installed/share/licenses/LICENSE.md"
 	check_components "$installed/libexec/sbxr"
 	manifest "$installed" "$version" | cmp - "$installed/libexec/sbxr/manifest.json"
 	test "$(env -i HOME="$dir/home" PATH=/usr/bin:/bin "$installed/bin/sbxr" --version)" = "$version"

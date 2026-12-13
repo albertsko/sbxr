@@ -15,7 +15,9 @@ docker buildx build --platform "linux/$arch" --pull --no-cache --provenance=fals
 	--output "type=oci,dest=$work/image.tar,compression=gzip" "$work/context"
 
 bash images/inventory.sh "$work"
-mv "$work/packages.tsv" bin/sbxr-docker.packages.tsv
+for file in packages.tsv sources.tsv notices.tar.gz; do
+	mv "$work/$file" "bin/sbxr-docker.$file"
+done
 mv "$work/digest" bin/sbxr-docker.digest
 mv "$work/image.tar" bin/sbxr-docker.tar
 printf 'bin/sbxr-docker.tar %s\n' "$(<bin/sbxr-docker.digest)"

@@ -3,7 +3,7 @@ set -euo pipefail
 
 case "$1" in
 package) files=(bin/package/sbxr-{baseline-,}linux-amd64.tar.gz{,.sha256}) ;;
-image) files=(bin/sbxr-docker.{tar,digest,packages.tsv}) ;;
+index) files=(bin/image-amd64/sbxr-docker.{tar,digest,packages.tsv} bin/index/{index.json,digest}) ;;
 *) exit 1 ;;
 esac
 

@@ -17,8 +17,8 @@ verify() {
 	printf '%s  %s\n' "$expected" "$file" | shasum -a 256 -c -
 	mkdir -p "$dir/home"
 	tar -xzf "$file" -C "$dir"
-	test -d "$root/share/licenses"
-	"$stage/builder" manifest "$root" "$version" "$LOCAL_KERNEL_VERSION" "$LOCAL_LIBKRUN_VERSION" | cmp - "$runtime/manifest.json"
+	cmp LICENSE.md "$root/share/licenses/LICENSE.md"
+	"$stage/builder" manifest "$root" "$version" "$KERNEL_CANDIDATE_VERSION" "$LIBKRUN_CANDIDATE_VERSION" | cmp - "$runtime/manifest.json"
 	printf '%s  %s\n' "$LOCAL_KERNEL_SHA256" "$runtime/Image" "$LOCAL_LIBKRUN_SHA256" "$runtime/libkrun.dylib" | shasum -a 256 -c -
 	codesign --verify --strict "$root/bin/sbxr"
 	codesign --verify --strict "$runtime/libkrun.dylib"

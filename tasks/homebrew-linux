@@ -12,12 +12,14 @@ case "$(uname -sm)" in
 	;;
 esac
 
+work=$(mktemp -d /var/tmp/sbxr.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+go build -o "$work/sbxr-tap" ./cmd/sbxr-tap
+
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 for tool in debugfs mke2fs; do
 	command -v "$tool"
 done
-work=$(mktemp -d /var/tmp/sbxr.XXXXXXXX)
-trap 'rm -rf -- "$work"' EXIT
 prefix="$work/brew"
 tap="$prefix/Library/Taps/local/homebrew-test/Formula"
 mkdir -p "$tap" "$prefix/Library/Taps/homebrew/homebrew-core/Formula" "$work/home"
@@ -44,8 +46,7 @@ verify() {
 	[[ $digest =~ ^[0-9a-f]{64}$ ]]
 	printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
 	cp "$archive" "$work/sbxr-$version.tar.gz"
-	sed -e "s|@URL@|file://$work/sbxr-$version.tar.gz|" -e "s/@VERSION@/$version/" -e "s/@SHA256@/$digest/" \
-		packaging/homebrew/sbxr-linux.rb.in >"$tap/sbxr.rb"
+	"$work/sbxr-tap" local "$version" "$work/sbxr-$version.tar.gz" "$digest" >"$tap/sbxr.rb"
 	offline "$action" --formula local/test/sbxr
 
 	local keg="$prefix/opt/sbxr" expected="$work/$version/sbxr"
