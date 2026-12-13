@@ -18,7 +18,8 @@ func TestDoctorDiskTools(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 
-	for _, name := range []string{"debugfs", "mke2fs"} {
+	tools := []string{"debugfs", "mke2fs"}
+	for _, name := range tools {
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -29,7 +30,7 @@ func TestDoctorDiskTools(t *testing.T) {
 		checks[d.Name] = d
 	}
 
-	for _, name := range []string{"debugfs", "mke2fs"} {
+	for _, name := range tools {
 		if d := checks[name]; d.Status != "ok" {
 			t.Errorf("expected %s on PATH: %+v", name, d)
 		}
