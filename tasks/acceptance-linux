@@ -11,6 +11,7 @@ fi
 
 arch=$(go env GOHOSTARCH)
 work=$(mktemp -d "$PWD/bin/package/test.XXXXXXXX")
+record="bin/package/acceptance-linux-$arch-$mode"
 trap 'rm -rf -- "$work"' EXIT
 unset LD_LIBRARY_PATH LD_PRELOAD SBXR_E2E_BREW_UPGRADE
 
@@ -37,7 +38,7 @@ export SBXR_TEST_LIBKRUN="$work/new/sbxr/libexec/sbxr/libkrun.so"
 	sha256sum bin/package/sbxr-{baseline-,}linux-"$arch".tar.gz
 	mkdir "$work/home"
 	env -i HOME="$work/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$SBXR_E2E_BINARY" doctor
-} | tee "$work/build.txt"
+} | tee "$record.txt"
 
 required='["TestRunningVMLock","TestOfflineBoot","TestLibkrunConfiguration","TestOwnerSIGTERM"]'
 tests=$(jq -r '"^(" + join("|") + ")$"' <<<"$required")
@@ -51,16 +52,14 @@ if [[ $mode == full ]]; then
 	export SBXR_E2E_DOCKER_DIGEST
 	SBXR_E2E_DOCKER_DIGEST=$(<bin/sbxr-docker.digest)
 	[[ $SBXR_E2E_DOCKER_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
-	printf 'Docker image: %s\n' "$SBXR_E2E_DOCKER_DIGEST" | tee -a "$work/build.txt"
+	printf 'Docker image: %s\n' "$SBXR_E2E_DOCKER_DIGEST" | tee -a "$record.txt"
 fi
 
 go test -count=1 -timeout=20m -parallel=2 -run "$tests" -json "${packages[@]}" |
-	tee "$work/results.jsonl" |
+	tee "$record.jsonl" |
 	jq -jr 'select(.Action == "output") | .Output'
 jq -es --argjson required "$required" '
 	[.[] | select(.Action == "skip") | .Test] as $skips |
 	($required - [.[] | select(.Action == "pass") | .Test]) as $missing |
 	if ($skips + $missing | length) > 0 then error("skipped: \($skips), missing: \($missing)") else true end
-' "$work/results.jsonl" >/dev/null
-mv "$work/results.jsonl" "bin/package/acceptance-linux-$arch-$mode.jsonl"
-mv "$work/build.txt" "bin/package/acceptance-linux-$arch-$mode.txt"
+' "$record.jsonl" >/dev/null

@@ -31,7 +31,17 @@ printf '%s  %s\n' "$KERNEL_SHA256" "$stage/$archive" | sha256sum -c -
 tar -C "$stage" -xJf "$stage/$archive"
 
 src="$stage/linux-$KERNEL_VERSION"
+export LC_ALL=C TZ=UTC
+export KBUILD_BUILD_USER=sbxr KBUILD_BUILD_HOST=sbxr KBUILD_BUILD_VERSION=1
+# Use the verified archive's timestamp for both uname and the built-in initramfs.
+SOURCE_DATE_EPOCH=$(stat -c %Y "$src/Makefile")
+KBUILD_BUILD_TIMESTAMP=$(date -u -d "@$SOURCE_DATE_EPOCH")
+export SOURCE_DATE_EPOCH KBUILD_BUILD_TIMESTAMP
+export KCFLAGS="-ffile-prefix-map=$src=." KAFLAGS="-ffile-prefix-map=$src=."
+
 cat kernel/common.config kernel/linux.config "kernel/$arch.config" >"$stage/guest.config"
+# Module signing is unavailable with CONFIG_MODULES=n. Avoid per-build compiler seeds too.
+printf '%s\n' CONFIG_RANDSTRUCT_NONE=y CONFIG_GCC_PLUGIN_LATENT_ENTROPY=n >>"$stage/guest.config"
 bash kernel/compile.sh "$src" "$stage/guest.config" "${image##*/}" "$(nproc)"
-sha256sum "$src/$image"
+sha256sum "$src/.config" "$src/$image"
 mv "$src/$image" "bin/components/${image##*/}"

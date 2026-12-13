@@ -6,6 +6,7 @@ on:
       - .github/workflows/linux-kvm.yml
       - scripts/ci/**
       - tasks/**
+      - images/**
       - kernel/**
       - libkrun/**
       - packaging/**
@@ -22,13 +23,14 @@ concurrency:
   group: linux-kvm-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  smoke:
-    name: amd64 / smoke
+  package:
+    name: amd64 / package
     runs-on: ubuntu-22.04
     # Cold builds compile both the guest kernel and libkrun from verified sources.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: bash scripts/ci/check-kvm.sh
@@ -38,11 +40,62 @@ jobs:
           build-essential pkg-config
           bc bison flex libelf-dev libssl-dev perl curl ca-certificates xz-utils
           e2fsprogs jq
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - &mise
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           minimum_release_age: 7d
           cache: false
           install: false
       - run: mise install go rust
       - run: "mise run kernel-linux ::: libkrun"
-      - run: bash scripts/ci/linux-smoke.sh
+      - run: bash scripts/ci/linux-package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-amd64
+          path: bin/package/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  image:
+    name: amd64 / image
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *mise
+      - run: mise install go
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: mise run image-ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-amd64
+          path: bin/sbxr-docker.*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+  acceptance:
+    needs: [package, image]
+    name: amd64 / full
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - *checkout
+      - run: bash scripts/ci/check-kvm.sh
+      - *mise
+      - run: mise install go
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-amd64
+          path: bin/package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-amd64
+          path: bin
+      - run: mise run acceptance-linux full
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-full
+          path: bin/package/acceptance-*
+          if-no-files-found: error
+          retention-days: 7
